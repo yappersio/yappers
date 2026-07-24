@@ -13,6 +13,7 @@ describe("product route descriptors", () => {
     { kind: "home" },
     { kind: "people" },
     { kind: "devices" },
+    { kind: "activity" },
   ])("round trips the $kind route", (descriptor) => {
     expect(parseBackedProductRoute(buildProductRoute(descriptor))).toEqual(
       descriptor,
@@ -25,7 +26,6 @@ describe("product route descriptors", () => {
 
   it.each([
     "/",
-    "/activity",
     "/settings",
     "/messages",
     "/spaces/private",

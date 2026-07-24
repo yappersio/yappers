@@ -307,6 +307,7 @@ try {
   await captureDevicesEvidence({ browser, url, artifacts });
   await captureGovernanceEvidence({ browser, url, artifacts });
   await captureActivityRevisionEvidence({ browser, url, artifacts });
+  await captureActivityRouteEvidence({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -1063,6 +1064,234 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
     `${JSON.stringify(trace, null, 2)}\n`,
   );
   await context.close();
+}
+
+async function captureActivityRouteEvidence({ browser, url, artifacts }) {
+  const state = mockState();
+  const nextCursor = {
+    createdAtMs: 1_700_000_000_000,
+    deliveryId: "page-one-tail",
+  };
+  const firstPage = [
+    activityFixture("route-pending", {
+      state: "pending",
+      direction: "outgoing",
+      packetKind: "generic",
+      createdAtMs: 1_700_000_003_000,
+    }),
+    activityFixture("route-friend", {
+      state: "received",
+      direction: "incoming",
+      packetKind: "friend_request",
+      createdAtMs: 1_700_000_002_000,
+    }),
+    activityFixture("route-failed", {
+      state: "failed",
+      direction: "outgoing",
+      packetKind: "friend_decision",
+      createdAtMs: 1_700_000_001_000,
+    }),
+  ];
+  const secondPage = [
+    activityFixture("page-two", {
+      state: "sent",
+      direction: "outgoing",
+      packetKind: "generic",
+      createdAtMs: 1_699_999_999_000,
+    }),
+  ];
+  state.activity = firstPage;
+  state.activityPages = [
+    {
+      after: null,
+      response: {
+        revision: state.snapshot.revision,
+        items: firstPage,
+        nextCursor,
+      },
+    },
+    {
+      after: nextCursor,
+      response: {
+        revision: state.snapshot.revision,
+        items: secondPage,
+        nextCursor: null,
+      },
+    },
+  ];
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Open activity" }).click();
+  await page.getByRole("button", { name: "Show all activity" }).click();
+  await page.getByRole("heading", { name: "All network activity", exact: true }).waitFor();
+  assert.deepEqual(await productRouterState(page), {
+    pathname: "/activity",
+    accountId: "a".repeat(64),
+  });
+  await page.locator(".activity-route .activity-item").first().waitFor();
+  assert.equal(
+    await page.locator(".activity-route .activity-item").count(),
+    3,
+    "Activity route did not preserve first backend page",
+  );
+  assert.ok(
+    (await page.locator(".activity-route").innerText()).includes(
+      "Provider history is not available on this route.",
+    ),
+    "Activity route omitted provider-history boundary",
+  );
+  assert.equal(await page.locator(".activity-route .provider-activity").count(), 0);
+  await page.screenshot({
+    path: path.join(artifacts, "activity-route.png"),
+  });
+
+  const callsBeforeFilter = await page.evaluate(
+    () => window.__HUB_TEST__.activityPageCalls(),
+  );
+  await page.getByLabel("Direction").selectOption("incoming");
+  assert.equal(await page.locator(".activity-route .activity-item").count(), 1);
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.activityPageCalls()),
+    callsBeforeFilter,
+    "loaded-data filter issued another backend query",
+  );
+  await page.getByRole("button", { name: "Clear filters" }).click();
+  await page.locator(".activity-route .activity-item").first().waitFor();
+
+  const firstSummary = page.locator(".activity-route .activity-item summary").first();
+  await firstSummary.focus();
+  await page.keyboard.press("Enter");
+  assert.equal(await firstSummary.evaluate((element) => element.parentElement?.open), true);
+  await page.screenshot({
+    path: path.join(artifacts, "activity-detail.png"),
+  });
+
+  await page
+    .locator(".activity-route .activity-item")
+    .first()
+    .getByRole("button", { name: "Retry", exact: true })
+    .click();
+  await page
+    .getByText("Retry requested. Delivery remains pending.", { exact: true })
+    .waitFor();
+
+  await page.evaluate(() =>
+    window.__HUB_TEST__.setNextDeliveryActionOutcome({
+      state: "cancelled",
+      mailboxDelete: "failed",
+    }),
+  );
+  page.once("dialog", (dialog) => dialog.accept());
+  await page
+    .locator(".activity-route .activity-item")
+    .first()
+    .getByRole("button", { name: "Cancel delivery", exact: true })
+    .click();
+  await page
+    .getByText(
+      "Local retries cancelled. The mailbox copy could not be deleted; the peer may still receive it.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.deepEqual(
+    (await page.evaluate(() => window.__HUB_TEST__.deliveryActionCalls())).slice(-2),
+    [
+      {
+        command: "retry_delivery",
+        peerAccountId: "b".repeat(64),
+        deliveryId: "route-pending",
+      },
+      {
+        command: "cancel_delivery",
+        peerAccountId: "b".repeat(64),
+        deliveryId: "route-pending",
+      },
+    ],
+    "delivery controls changed target identity",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "activity-mailbox-delete-failed.png"),
+  });
+
+  const productView = page.locator(".product-view");
+  const scrollBefore = await productView.evaluate((element) => element.scrollTop);
+  const nextButton = page.getByRole("button", { name: "Next", exact: true });
+  await nextButton.focus();
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(async () => {
+    const { activityStore } = await import(
+      "/src/features/activity/activityStore.ts"
+    );
+    return activityStore.getState().page.items?.[0]?.deliveryId === "page-two";
+  });
+  assert.deepEqual(
+    (await page.evaluate(() => window.__HUB_TEST__.activityPageCursors())).at(-1),
+    nextCursor,
+    "Activity route changed backend cursor",
+  );
+  assert.equal(
+    await productView.evaluate((element) => element.scrollTop),
+    scrollBefore,
+    "Activity pagination stole route scroll",
+  );
+  assert.equal(
+    await page
+      .getByRole("button", { name: "Previous", exact: true })
+      .evaluate((element) => document.activeElement === element),
+    true,
+    "Activity pagination did not hand focus to the available control",
+  );
+  await page.getByRole("button", { name: "Previous", exact: true }).click();
+  await page.waitForFunction(async () => {
+    const { activityStore } = await import(
+      "/src/features/activity/activityStore.ts"
+    );
+    return (
+      activityStore.getState().page.items?.[0]?.deliveryId === "route-pending"
+    );
+  });
+  assert.equal(
+    (await page.evaluate(() => window.__HUB_TEST__.activityPageCursors())).at(-1),
+    null,
+    "Activity previous page did not restore the exact prior cursor",
+  );
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.screenshot({
+    path: path.join(artifacts, "activity-route-compact.png"),
+    fullPage: true,
+  });
+  await context.close();
+}
+
+function activityFixture(deliveryId, overrides = {}) {
+  return {
+    deliveryId,
+    packetId: `packet-${deliveryId}`,
+    localDeviceId: "d".repeat(64),
+    localDeviceGeneration: 1,
+    direction: "outgoing",
+    peerAccountId: "b".repeat(64),
+    deliveryRevision: 1,
+    packetKind: "generic",
+    contentType: "text/plain; charset=utf-8",
+    byteCount: 42,
+    createdAtMs: 1_700_000_000_000,
+    state: "pending",
+    localDelivery: {
+      attemptCount: 1,
+      lastAttemptAtMs: 1_700_000_000_000,
+      nextRetryAtMs: null,
+      terminalAtMs: null,
+    },
+    ...overrides,
+  };
 }
 
 async function assertSecretAbsent(page, secret, label) {

@@ -2,6 +2,7 @@ export const backedRouteTargets = [
   { kind: "home", path: "/home", placement: "anchored" },
   { kind: "people", path: "/people", placement: "anchored" },
   { kind: "devices", path: "/devices", placement: "entity" },
+  { kind: "activity", path: "/activity", placement: "anchored" },
 ] as const;
 
 export const backedUtilityTargets = [

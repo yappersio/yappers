@@ -56,6 +56,7 @@ export function ActivityItem({
   peerName,
   actionPending,
   actionsDisabled,
+  actionResult,
   onRetry,
   onCancel,
 }: {
@@ -63,6 +64,10 @@ export function ActivityItem({
   peerName: string;
   actionPending: boolean;
   actionsDisabled: boolean;
+  actionResult: {
+    tone: "pending" | "success" | "warning" | "error";
+    message: string;
+  } | null;
   onRetry(): void;
   onCancel(): void;
 }) {
@@ -133,6 +138,14 @@ export function ActivityItem({
             </dd>
           </div>
         </dl>
+        {actionResult !== null && (
+          <p
+            className={`activity-action-result activity-action-${actionResult.tone}`}
+            role={actionResult.tone === "error" || actionResult.tone === "warning" ? "alert" : "status"}
+          >
+            {actionResult.message}
+          </p>
+        )}
         {actionable && (
           <div className="activity-actions">
             <button type="button" onClick={onRetry} disabled={actionsDisabled}>

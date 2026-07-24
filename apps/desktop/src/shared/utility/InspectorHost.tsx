@@ -1,14 +1,19 @@
 import { ActivitySidebar } from "../../features/activity/ActivitySidebar";
+import { useNavigate } from "react-router";
 import { ContentSettingsSidebar } from "../../features/content-settings/ContentSettingsSidebar";
 import { DeviceInspector } from "../../features/devices/DeviceInspector";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import {
+  productLocationState,
+  productRoutePaths,
+} from "../../app/router/routeDescriptors";
 
 export function InspectorHost() {
+  const navigate = useNavigate();
   const inspector = useUtilityStore((state) => state.inspector);
   const closeInspector = useUtilityStore((state) => state.closeInspector);
-  const openModal = useUtilityStore((state) => state.openModal);
   const openFloating = useUtilityStore((state) => state.openFloating);
   const loadState = useCanonicalStore((state) => state.loadState);
 
@@ -21,6 +26,7 @@ export function InspectorHost() {
   }
 
   const { descriptor, sessionId } = inspector;
+  const accountId = loadState.snapshot.account.accountId;
   const target =
     descriptor.kind === "network-activity"
       ? descriptor.target.scope
@@ -47,13 +53,14 @@ export function InspectorHost() {
           revision={loadState.snapshot.revision}
           contacts={loadState.snapshot.account.contacts}
           onClose={() => void closeInspector(sessionId)}
-          onViewAll={() =>
-            void openModal({
-              kind: "activity-history",
-              target: { scope: "all" },
-              origin: descriptor.origin,
-            })
-          }
+          onViewAll={() => {
+            closeInspector(sessionId);
+            void navigate(productRoutePaths.activity, {
+              state: productLocationState(
+                accountId,
+              ),
+            });
+          }}
           onHelp={() => void openHelp()}
         />
       ) : descriptor.kind === "content-settings" ? (

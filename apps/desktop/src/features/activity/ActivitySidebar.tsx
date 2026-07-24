@@ -1,19 +1,16 @@
 import {
-  ChevronLeft,
-  ChevronRight,
   CircleAlert,
   CircleHelp,
   History,
   LoaderCircle,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
   cancelDelivery,
   commandErrorCode,
   retryDelivery,
-  type ActivityCursorSnapshot,
   type ActivityItemSnapshot,
   type ContentProviderActivitySnapshot,
   type ContactSnapshot,
@@ -44,7 +41,6 @@ export function ActivitySidebar({
 }: ActivityProps & { onViewAll(): void; onHelp(): void }) {
   const { messages } = useI18n();
   const recent = useActivityStore((state) => state.recent);
-  const [actionErrorCode, setActionErrorCode] = useState<string | null>(null);
 
   useEffect(() => {
     void activityQueryAdapter.openRecent(revision);
@@ -104,108 +100,22 @@ export function ActivitySidebar({
       <ActivityBody
         items={recent.items}
         providerItems={recent.providerItems}
-        errorCode={actionErrorCode ?? recent.errorCode}
+        errorCode={recent.errorCode}
         contacts={contacts}
         onChanged={() => void activityQueryAdapter.retryRecent(revision)}
         onRetryLoad={() => void activityQueryAdapter.retryRecent(revision)}
-        onError={setActionErrorCode}
       />
     </GlassSurface>
   );
 }
 
-export function ActivityHistory({ revision, contacts, onClose }: ActivityProps) {
-  const { messages } = useI18n();
-  const dialogRef = useRef<HTMLElement>(null);
-  const [cursor, setCursor] = useState<ActivityCursorSnapshot | null>(null);
-  const [backStack, setBackStack] = useState<(ActivityCursorSnapshot | null)[]>([]);
-  const page = useActivityStore((state) => state.page);
-  const [actionErrorCode, setActionErrorCode] = useState<string | null>(null);
-
-  useEffect(() => {
-    void activityQueryAdapter.openPage(cursor, revision);
-    return () => activityQueryAdapter.closePage();
-  }, []);
-
-  useEffect(() => {
-    void activityQueryAdapter.invalidatePage(cursor, revision);
-  }, [cursor, revision]);
-
-  useDialogFocusTrap(dialogRef);
-
-  function nextPage() {
-    if (page.nextCursor === null) return;
-    setBackStack((stack) => [...stack, cursor]);
-    setCursor(page.nextCursor);
-  }
-
-  function previousPage() {
-    const previous = backStack.at(-1);
-    if (previous === undefined) return;
-    setBackStack((stack) => stack.slice(0, -1));
-    setCursor(previous);
-  }
-
-  return (
-    <div className="activity-history-backdrop">
-      <section
-        ref={dialogRef}
-        className="activity-history"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="activity-history-title"
-      >
-        <header className="activity-sidebar-header">
-          <div>
-            <h2 id="activity-history-title">{messages.activity.allActivity}</h2>
-            <span>{messages.activity.pageSummary(backStack.length + 1, 100)}</span>
-          </div>
-          <button
-            className="icon-button compact-icon-button"
-            type="button"
-            onClick={onClose}
-            aria-label={messages.activity.closeHistory}
-            title={messages.common.close}
-            autoFocus
-          >
-            <X aria-hidden="true" size={18} />
-          </button>
-        </header>
-
-        <ActivityBody
-          items={page.items}
-          providerItems={[]}
-          errorCode={actionErrorCode ?? page.errorCode}
-          contacts={contacts}
-          onChanged={() => void activityQueryAdapter.retryPage()}
-          onRetryLoad={() => void activityQueryAdapter.retryPage()}
-          onError={setActionErrorCode}
-        />
-
-        <footer className="activity-history-pagination">
-          <button type="button" onClick={previousPage} disabled={backStack.length === 0}>
-            <ChevronLeft aria-hidden="true" size={16} />
-            {messages.activity.previous}
-          </button>
-          <span>{backStack.length + 1}</span>
-          <button type="button" onClick={nextPage} disabled={page.nextCursor === null}>
-            {messages.activity.next}
-            <ChevronRight aria-hidden="true" size={16} />
-          </button>
-        </footer>
-      </section>
-    </div>
-  );
-}
-
-function ActivityBody({
+export function ActivityBody({
   items,
   providerItems,
   errorCode,
   contacts,
   onChanged,
   onRetryLoad,
-  onError,
 }: {
   items: ActivityItemSnapshot[] | null;
   providerItems: ContentProviderActivitySnapshot[] | null;
@@ -213,11 +123,21 @@ function ActivityBody({
   contacts: ContactSnapshot[];
   onChanged(): void;
   onRetryLoad(): void;
-  onError(code: string | null): void;
 }) {
   const { messages } = useI18n();
   const [actionDeliveryId, setActionDeliveryId] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionResult, setActionResult] = useState<{
+    deliveryId: string;
+    tone: "pending" | "success" | "warning" | "error";
+    message: string;
+  } | null>(null);
+  const actionGeneration = useRef(0);
+  useEffect(
+    () => () => {
+      actionGeneration.current += 1;
+    },
+    [],
+  );
   const contactNames = useMemo(
     () =>
       new Map(
@@ -237,25 +157,53 @@ function ActivityBody({
     ) {
       return;
     }
+    const generation = actionGeneration.current + 1;
+    actionGeneration.current = generation;
     setActionDeliveryId(item.deliveryId);
-    setActionNotice(null);
+    setActionResult({
+      deliveryId: item.deliveryId,
+      tone: "pending",
+      message:
+        action === "retry"
+          ? messages.activity.retryPending
+          : messages.activity.cancelPending,
+    });
     try {
       if (action === "retry") {
-        await retryDelivery(item.peerAccountId, item.deliveryId);
+        const response = await retryDelivery(item.peerAccountId, item.deliveryId);
+        if (actionGeneration.current !== generation) return;
+        setActionResult({
+          deliveryId: item.deliveryId,
+          tone: response.delivered > 0 ? "success" : "pending",
+          message: messages.activity.retryResult(
+            response.delivered,
+            response.deferred,
+          ),
+        });
       } else {
         const response = await cancelDelivery(item.peerAccountId, item.deliveryId);
-        if (response.mailboxDelete === "failed") {
-          setActionNotice(
-            messages.activity.remoteCopyDeleteFailed,
-          );
-        }
+        if (actionGeneration.current !== generation) return;
+        setActionResult({
+          deliveryId: item.deliveryId,
+          tone: response.mailboxDelete === "failed" ? "warning" : "success",
+          message: messages.activity.cancelResult(
+            response.state,
+            response.mailboxDelete,
+          ),
+        });
       }
-      onError(null);
       onChanged();
     } catch (error) {
-      onError(commandErrorCode(error));
+      if (actionGeneration.current !== generation) return;
+      setActionResult({
+        deliveryId: item.deliveryId,
+        tone: "error",
+        message: messages.activity.actionError(commandErrorCode(error)),
+      });
     } finally {
-      setActionDeliveryId(null);
+      if (actionGeneration.current === generation) {
+        setActionDeliveryId(null);
+      }
     }
   }
 
@@ -289,12 +237,6 @@ function ActivityBody({
           </HubButton>
         </div>
       )}
-      {actionNotice !== null && (
-        <p className="activity-sidebar-warning" role="alert">
-          <CircleAlert aria-hidden="true" size={17} />
-          {actionNotice}
-        </p>
-      )}
       {items !== null &&
         items.length === 0 &&
         providerItems !== null &&
@@ -311,6 +253,11 @@ function ActivityBody({
               peerName={contactNames.get(item.peerAccountId) ?? shortId(item.peerAccountId)}
               actionPending={actionDeliveryId === item.deliveryId}
               actionsDisabled={actionDeliveryId !== null}
+              actionResult={
+                actionResult?.deliveryId === item.deliveryId
+                  ? actionResult
+                  : null
+              }
               onRetry={() => void runAction(item, "retry")}
               onCancel={() => void runAction(item, "cancel")}
             />
@@ -329,35 +276,4 @@ function ActivityBody({
       )}
     </div>
   );
-}
-
-function useDialogFocusTrap(dialogRef: RefObject<HTMLElement | null>) {
-  useEffect(() => {
-    function trapFocus(event: KeyboardEvent) {
-      if (event.key !== "Tab") return;
-      const dialog = dialogRef.current;
-      if (dialog === null) return;
-      const focusable = Array.from(
-        dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      );
-      const first = focusable[0];
-      const last = focusable.at(-1);
-      if (first === undefined || last === undefined) return;
-      if (!dialog.contains(document.activeElement)) {
-        event.preventDefault();
-        first.focus();
-      } else if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    }
-
-    document.addEventListener("keydown", trapFocus);
-    return () => document.removeEventListener("keydown", trapFocus);
-  }, [dialogRef]);
 }

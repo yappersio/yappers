@@ -1,6 +1,8 @@
 import type {
   ActivityItemSnapshot,
+  AppSnapshot,
   ContentProviderActivitySnapshot,
+  DeliveryActionResponse,
 } from "../../../bridge/backend";
 
 export const activityMessages = {
@@ -8,10 +10,24 @@ export const activityMessages = {
   recentPackets: (count: number) => `Latest ${count} packets`,
   showAll: "Show all activity",
   allActivity: "All network activity",
+  deliveryHistory: "Delivery history",
+  routeDescription:
+    "Device-local delivery records in backend order. Provider history is not available on this route.",
+  filters: "Activity filters",
+  directionFilter: "Direction",
+  kindFilter: "Kind",
+  stateFilter: "State",
+  filterAll: "All",
+  filterIncoming: "Incoming",
+  filterOutgoing: "Outgoing",
+  filterDelivery: "Delivery",
+  filterFriendControl: "Friend control",
+  needsAttention: "Needs attention",
+  clearFilters: "Clear filters",
+  noFilterMatches: "No loaded records match these filters.",
+  pageNumber: (page: number) => `Page ${page}`,
   closeActivity: "Close activity",
   help: "About Network Activity",
-  closeHistory: "Close activity history",
-  pageSummary: (page: number, limit: number) => `Page ${page} · Up to ${limit} records`,
   previous: "Previous",
   next: "Next",
   empty: "No activity yet.",
@@ -19,8 +35,68 @@ export const activityMessages = {
   retry: "Retry",
   cancelDelivery: "Cancel delivery",
   confirmCancel: "Cancel this delivery?",
-  remoteCopyDeleteFailed:
-    "Delivery was cancelled locally. The remote copy could not be deleted; the peer may still receive it.",
+  retryPending: "Retry request pending.",
+  cancelPending: "Cancellation request pending.",
+  retryResult: (delivered: number, deferred: number) => {
+    if (delivered > 0) {
+      return `Retry requested. ${delivered} verified delivery result${
+        delivered === 1 ? "" : "s"
+      } recorded.`;
+    }
+    if (deferred > 0) {
+      return "Retry requested. Delivery remains pending.";
+    }
+    return "Retry requested. Awaiting activity verification.";
+  },
+  cancelResult: (
+    state: DeliveryActionResponse["state"],
+    mailboxDelete: DeliveryActionResponse["mailboxDelete"],
+  ) => {
+    const local =
+      state === "cancelled"
+        ? "Local retries cancelled."
+        : "Cancellation requested; local result is not yet confirmed.";
+    switch (mailboxDelete) {
+      case "not_queued":
+        return `${local} No mailbox copy was queued.`;
+      case "deleted":
+        return `${local} Queued mailbox copy deleted.`;
+      case "failed":
+        return `${local} The mailbox copy could not be deleted; the peer may still receive it.`;
+      case null:
+        return local;
+    }
+  },
+  actionError: (code: string) => {
+    switch (code) {
+      case "delivery_not_retryable":
+        return "This delivery can no longer be retried.";
+      case "delivery_action_failed":
+        return "Delivery action could not be completed.";
+      case "backend_unavailable":
+        return "Delivery controls are temporarily unavailable.";
+      default:
+        return `Delivery action failed. Diagnostic code: ${code}`;
+    }
+  },
+  networkState: (
+    state: AppSnapshot["backend"]["network"]["state"],
+  ): string => {
+    switch (state) {
+      case "unconfigured":
+        return "Network is not configured";
+      case "waiting_for_account":
+        return "Waiting for account";
+      case "starting":
+        return "Starting local network";
+      case "ready":
+        return "Local network service is running";
+      case "error":
+        return "Local network service needs attention";
+      case "stopped":
+        return "Local network service stopped";
+    }
+  },
   packetId: "Packet ID",
   deliveryId: "Delivery ID",
   localRecordDevice: "Local record device",

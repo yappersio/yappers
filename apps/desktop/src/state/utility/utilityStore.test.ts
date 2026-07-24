@@ -69,9 +69,9 @@ describe("utility slot ownership", () => {
       origin: "inspector-help-trigger",
     });
     store.getState().openModal({
-      kind: "activity-history",
-      target: { scope: "all" },
-      origin: "activity-trigger",
+      kind: "profile-edit",
+      target: { accountId: "account-a" },
+      origin: "profile-trigger",
     });
 
     expect(store.getState().modal.status).toBe("open");

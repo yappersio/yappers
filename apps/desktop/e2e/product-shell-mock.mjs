@@ -94,6 +94,8 @@ export function installTauriMock(initial) {
   let snapshotFetches = 0;
   let recentActivityCalls = 0;
   let activityPageCalls = 0;
+  const activityPageCursors = [];
+  const deliveryActionCalls = [];
   let friendRequestCalls = 0;
   const relationshipCalls = [];
   const governanceCalls = [];
@@ -102,9 +104,11 @@ export function installTauriMock(initial) {
   let snapshot = structuredClone(initial.snapshot);
   let activity = structuredClone(initial.activity);
   let providerActivity = structuredClone(initial.providerActivity ?? []);
+  let activityPages = structuredClone(initial.activityPages ?? []);
   let settings = structuredClone(initial.settings);
   let nextFriendOutcome = null;
   let nextRevokeOutcome = null;
+  let nextDeliveryActionOutcome = null;
   let nextFriendRequestGate = null;
   let releaseNextFriendRequest = null;
   Object.defineProperty(navigator, "clipboard", {
@@ -360,11 +364,44 @@ export function installTauriMock(initial) {
           };
         case "get_activity_page":
           activityPageCalls += 1;
+          activityPageCursors.push(structuredClone(args.after ?? null));
+          {
+            const configured = activityPages.find(
+              (entry) =>
+                JSON.stringify(entry.after) ===
+                JSON.stringify(args.after ?? null),
+            );
+            if (configured !== undefined) {
+              return structuredClone(configured.response);
+            }
+          }
           return {
             revision: snapshot.revision,
             items: structuredClone(activity),
             nextCursor: null,
           };
+        case "retry_delivery":
+        case "cancel_delivery": {
+          deliveryActionCalls.push({
+            command,
+            peerAccountId: args.peerAccountId,
+            deliveryId: args.deliveryId,
+          });
+          const outcome = nextDeliveryActionOutcome ?? {};
+          nextDeliveryActionOutcome = null;
+          return {
+            revision: snapshot.revision,
+            attempted: outcome.attempted ?? 1,
+            delivered: outcome.delivered ?? 0,
+            deferred: outcome.deferred ?? (command === "retry_delivery" ? 1 : 0),
+            state:
+              outcome.state ??
+              (command === "cancel_delivery" ? "cancelled" : null),
+            mailboxDelete:
+              outcome.mailboxDelete ??
+              (command === "cancel_delivery" ? "not_queued" : null),
+          };
+        }
         case "get_content_resource_settings":
           return structuredClone(settings);
         case "update_content_resource_settings":
@@ -545,6 +582,8 @@ export function installTauriMock(initial) {
     snapshotFetches: () => snapshotFetches,
     recentActivityCalls: () => recentActivityCalls,
     activityPageCalls: () => activityPageCalls,
+    activityPageCursors: () => structuredClone(activityPageCursors),
+    deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     activeListeners: () => listeners.size,
     resources: () => ({
       timeouts: activeTimeouts.size,
@@ -588,6 +627,9 @@ export function installTauriMock(initial) {
     },
     setNextRevokeOutcome(outcome) {
       nextRevokeOutcome = structuredClone(outcome);
+    },
+    setNextDeliveryActionOutcome(outcome) {
+      nextDeliveryActionOutcome = structuredClone(outcome);
     },
     holdNextFriendRequest() {
       nextFriendRequestGate = new Promise((resolve) => {
@@ -665,6 +707,9 @@ export function installTauriMock(initial) {
       activity = structuredClone(items);
       providerActivity = structuredClone(providerItems);
       snapshot = { ...snapshot, revision };
+    },
+    setActivityPages(pages) {
+      activityPages = structuredClone(pages);
     },
     setAccount(accountId, revision) {
       snapshot = {

@@ -13,6 +13,7 @@ describe("backed target registry", () => {
       "home",
       "people",
       "devices",
+      "activity",
     ]);
     expect(backedUtilityTargets.map((target) => target.kind)).toEqual([
       "network-activity",
@@ -30,6 +31,7 @@ describe("backed target registry", () => {
     expect(backedRouteKind(backedRoutePath("home"))).toBe("home");
     expect(backedRouteKind(backedRoutePath("people"))).toBe("people");
     expect(backedRouteKind(backedRoutePath("devices"))).toBe("devices");
+    expect(backedRouteKind(backedRoutePath("activity"))).toBe("activity");
     expect(backedRouteKind("/spaces")).toBeNull();
     expect(backedRouteKind("/settings")).toBeNull();
   });

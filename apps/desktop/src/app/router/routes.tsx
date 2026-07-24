@@ -2,6 +2,7 @@ import { CircleAlert } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRoute";
+import { ActivityRoute } from "../../features/activity/ActivityRoute";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { HomeRoute } from "../../features/home/HomeRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
@@ -74,6 +75,24 @@ export function DevicesRoute() {
   }
   const projection = projectReadyDevices(state.snapshot.account);
   return projection === null ? null : <DevicesSurface projection={projection} />;
+}
+
+export function ActivityProductRoute() {
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  if (
+    state.kind !== "ready" ||
+    state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending
+  ) {
+    return null;
+  }
+  return (
+    <ActivityRoute
+      revision={state.snapshot.revision}
+      contacts={state.snapshot.account.contacts}
+      networkState={state.snapshot.backend.network.state}
+    />
+  );
 }
 
 export function ProductNotFoundRoute() {

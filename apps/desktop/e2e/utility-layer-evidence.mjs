@@ -122,18 +122,20 @@ export async function exerciseUtilityLayer({
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await page.getByRole("button", { name: "Show all activity" }).click();
-  await page.getByRole("dialog", { name: "All network activity" }).waitFor();
+  await page
+    .getByRole("heading", { name: "All network activity", exact: true })
+    .waitFor();
   assert.equal(
     await page.locator("#activity-sidebar").count(),
     0,
-    "activity modal did not replace its inspector root",
+    "activity route did not close its inspector root",
   );
-  await page.keyboard.press("Escape");
-  await page.getByRole("dialog", { name: "All network activity" }).waitFor({
-    state: "detached",
+  await page.evaluate(async () => {
+    const { productRouter } = await import("/src/app/router/router.tsx");
+    await productRouter.navigate(-1);
   });
-  await assertFocused(page, activityButton, "activity trigger after modal");
-  trace.push("modal:activity-history:root-closed");
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  trace.push("route:activity-history:inspector-closed");
 
   await writeFile(
     path.join(artifacts, "utility-focus-retarget-escape.json"),

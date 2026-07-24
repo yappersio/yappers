@@ -141,6 +141,8 @@ function ReadyDesktopShell({
   const routeTitle =
     activeRoute?.kind === "home"
       ? messages.home.title
+      : activeRoute?.kind === "activity"
+      ? messages.activity.allActivity
       : activeRoute?.kind === "devices"
       ? messages.app.devices
       : activeRoute?.kind === "people"
@@ -149,6 +151,8 @@ function ReadyDesktopShell({
   const routeSummary =
     activeRoute?.kind === "home"
       ? messages.home.introduction
+      : activeRoute?.kind === "activity"
+      ? messages.activity.deliveryHistory
       : activeRoute?.kind === "devices"
       ? messages.app.activeCount(activeDeviceCount)
       : activeRoute?.kind === "people"

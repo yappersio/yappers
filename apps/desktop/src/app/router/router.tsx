@@ -7,6 +7,7 @@ import {
   productRoutePaths,
 } from "./routeDescriptors";
 import {
+  ActivityProductRoute,
   DevicesRoute,
   HomeProductRoute,
   PeopleRoute,
@@ -35,6 +36,10 @@ export const productRouter = createMemoryRouter(
         {
           path: productRoutePaths.devices.slice(1),
           element: <DevicesRoute />,
+        },
+        {
+          path: productRoutePaths.activity.slice(1),
+          element: <ActivityProductRoute />,
         },
         {
           path: "*",

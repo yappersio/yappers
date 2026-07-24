@@ -33,11 +33,6 @@ export type InspectorDescriptor =
 
 export type ModalDescriptor =
   | {
-      kind: "activity-history";
-      target: { scope: "all" };
-      origin: FocusOrigin;
-    }
-  | {
       kind: "profile-edit";
       target: { accountId: string };
       origin: FocusOrigin;

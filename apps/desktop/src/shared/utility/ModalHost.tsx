@@ -6,7 +6,6 @@ import {
   type AppSnapshot,
 } from "../../bridge/backend";
 import { classifyFeedback } from "../../features/feedback/feedbackModel";
-import { ActivityHistory } from "../../features/activity/ActivitySidebar";
 import {
   FriendCodeQrDialog,
   FriendRequestModal,
@@ -32,16 +31,6 @@ export function ModalHost() {
     loadState.snapshot.account.state !== "ready"
   ) {
     return null;
-  }
-
-  if (modal.descriptor.kind === "activity-history") {
-    return (
-      <ActivityHistory
-        revision={loadState.snapshot.revision}
-        contacts={loadState.snapshot.account.contacts}
-        onClose={() => void closeModal(modal.sessionId)}
-      />
-    );
   }
 
   if (modal.descriptor.kind === "friend-request") {
