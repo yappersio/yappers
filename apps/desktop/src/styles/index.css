@@ -5,6 +5,8 @@
 @import "./tokens/motion.css";
 @import "./tokens/layout.css";
 @import "./globals.css";
+@import "./materials/surfaces.css";
+@import "./components/primitives.css";
 
 /*
  * Temporary legacy owner: existing app/feature class selectors below.
@@ -1005,7 +1007,8 @@
   width: 100%;
 }
 
-.friend-dialog .primary-button {
+.friend-dialog .primary-button,
+.friend-dialog .hub-button-primary {
   justify-self: end;
 }
 

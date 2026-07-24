@@ -4,6 +4,10 @@ import { useRef, useState, type FormEvent } from "react";
 import type { ProfileSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { GlassSurface } from "../../shared/ui/material/Surfaces";
+import { HubButton, HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
+import { HubPortal } from "../../shared/ui/primitive/HubPortal";
 
 export function ProfileDialog({
   profile,
@@ -33,66 +37,75 @@ export function ProfileDialog({
   }
 
   return (
-    <div
-      className="dialog-backdrop"
-      role="presentation"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) onClose();
-      }}
-    >
-      <section
-        ref={dialog}
-        className="friend-dialog profile-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="profile-title"
+    <HubPortal>
+      <div
+        className="dialog-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget && !busy) onClose();
+        }}
       >
-        <div className="dialog-title-row">
-          <h2 id="profile-title">{messages.profile.editProfile}</h2>
-          <button
-            className="icon-button compact-icon-button"
-            type="button"
-            onClick={onClose}
-            aria-label={messages.common.close}
-            title={messages.common.close}
-            disabled={busy}
-          >
-            <X aria-hidden="true" size={18} />
-          </button>
-        </div>
-        <form onSubmit={submit}>
-          <label className="field">
-            <span>{messages.profile.displayName}</span>
-            <input
-              autoFocus
-              autoComplete="name"
-              value={displayName}
-              onChange={(event) => setDisplayName(event.target.value)}
-            />
-          </label>
-          <label className="field">
-            <span>{messages.profile.about}</span>
-            <textarea value={about} onChange={(event) => setAbout(event.target.value)} />
-          </label>
-          <label className="field">
-            <span>{messages.profile.status}</span>
-            <input value={status} onChange={(event) => setStatus(event.target.value)} />
-          </label>
-          {error !== null && <p className="form-error">{error}</p>}
-          <button
-            className="primary-button"
-            type="submit"
-            disabled={busy || displayName.trim() === ""}
-          >
-            {busy ? (
-              <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
-            ) : (
-              <Check aria-hidden="true" size={17} />
-            )}
-            {messages.common.save}
-          </button>
-        </form>
-      </section>
-    </div>
+        <GlassSurface
+          as="section"
+          surfaceRef={dialog}
+          material="floating"
+          className="friend-dialog profile-dialog"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="profile-title"
+        >
+          <div className="dialog-title-row">
+            <h2 id="profile-title">{messages.profile.editProfile}</h2>
+            <HubIconButton
+              size="compact"
+              type="button"
+              onClick={onClose}
+              label={messages.common.close}
+              disabled={busy}
+            >
+              <X aria-hidden="true" size={18} />
+            </HubIconButton>
+          </div>
+          <form onSubmit={submit}>
+            <HubFieldGroup>
+              <HubField label={messages.profile.displayName}>
+                <input
+                  autoFocus
+                  autoComplete="name"
+                  value={displayName}
+                  onChange={(event) => setDisplayName(event.target.value)}
+                />
+              </HubField>
+              <HubField label={messages.profile.about}>
+                <textarea
+                  value={about}
+                  onChange={(event) => setAbout(event.target.value)}
+                />
+              </HubField>
+              <HubField label={messages.profile.status}>
+                <input
+                  value={status}
+                  onChange={(event) => setStatus(event.target.value)}
+                />
+              </HubField>
+            </HubFieldGroup>
+            {error !== null && <p className="form-error">{error}</p>}
+            <HubButton
+              variant="primary"
+              type="submit"
+              busy={busy}
+              disabled={displayName.trim() === ""}
+            >
+              {busy ? (
+                <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
+              ) : (
+                <Check aria-hidden="true" size={17} />
+              )}
+              {messages.common.save}
+            </HubButton>
+          </form>
+        </GlassSurface>
+      </div>
+    </HubPortal>
   );
 }

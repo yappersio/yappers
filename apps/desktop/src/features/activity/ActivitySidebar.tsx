@@ -14,6 +14,8 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
+import { GlassSurface } from "../../shared/ui/material/Surfaces";
+import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { ActivityItem, ProviderActivityItem } from "./ActivityItems";
 
 const POLL_INTERVAL_MS = 3_000;
@@ -67,7 +69,9 @@ export function ActivitySidebar({
   useCloseOnEscape(onClose);
 
   return (
-    <aside
+    <GlassSurface
+      as="aside"
+      material="floating"
       id="activity-sidebar"
       className="activity-sidebar"
       aria-labelledby="activity-sidebar-title"
@@ -108,7 +112,7 @@ export function ActivitySidebar({
         onChanged={() => setReloadToken((value) => value + 1)}
         onError={setErrorCode}
       />
-    </aside>
+    </GlassSurface>
   );
 }
 
@@ -279,10 +283,18 @@ function ActivityBody({
   return (
     <div className="activity-scroll">
       {items === null && errorCode === null && (
-        <p className="activity-sidebar-loading" role="status">
-          <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
-          {messages.common.loading}
-        </p>
+        <div
+          className="activity-skeleton-row"
+          role="status"
+          aria-label={messages.common.loading}
+        >
+          <span className="hub-visually-hidden">{messages.common.loading}</span>
+          <HubSkeleton shape="avatar" />
+          <span className="activity-skeleton-copy" aria-hidden="true">
+            <HubSkeleton shape="line" width="medium" />
+            <HubSkeleton shape="line" width="long" />
+          </span>
+        </div>
       )}
       {errorCode !== null && (
         <p className="activity-sidebar-error" role="alert">

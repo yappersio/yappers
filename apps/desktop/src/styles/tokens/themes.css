@@ -54,5 +54,8 @@
     --hub-depth-floating: none;
     --hub-depth-modal: none;
     --hub-depth-active-edge: inset 3px 0 Highlight;
+    --hub-material-soft-fill: Canvas;
+    --hub-material-floating-fill: Canvas;
+    --hub-material-border: CanvasText;
   }
 }

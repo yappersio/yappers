@@ -35,6 +35,8 @@
   --hub-control-compact: 36px;
   --hub-control-default: 44px;
   --hub-control-large: 48px;
+  --hub-material-blur-soft: 14px;
+  --hub-material-blur-floating: 18px;
 
   --hub-type-display-size: 42px;
   --hub-type-display-line: 48px;

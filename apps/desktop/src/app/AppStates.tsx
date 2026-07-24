@@ -7,6 +7,8 @@ import type {
 } from "../bridge/backend";
 import { Onboarding } from "../features/onboarding/Onboarding";
 import { useI18n } from "../i18n/I18nProvider";
+import { SolidSurface } from "../shared/ui/material/Surfaces";
+import { HubStatus } from "../shared/ui/primitive/HubStatus";
 import type { LoadState } from "../state/canonicalStore";
 
 export function AppContent({
@@ -100,7 +102,7 @@ function ReadyState({
   const networkState = snapshot.backend.network.state;
 
   return (
-    <div className="workspace">
+    <SolidSurface className="workspace">
       <div className="health-row">
         <ConnectionStatus
           accountReady={account.state === "ready"}
@@ -135,7 +137,7 @@ function ReadyState({
           <h1>{messages.app.accountRecoveryRequired}</h1>
         </div>
       )}
-    </div>
+    </SolidSurface>
   );
 }
 
@@ -152,10 +154,12 @@ function ConnectionStatus({
   if (pairing !== null) {
     if (pairing.state === "failed") {
       return (
-        <span className="health-offline">
-          <CircleAlert aria-hidden="true" size={16} />
+        <HubStatus
+          variant="danger"
+          icon={<CircleAlert aria-hidden="true" size={16} />}
+        >
           {messages.app.pairingFailed}
-        </span>
+        </HubStatus>
       );
     }
     if (pairing.state === "recovery") {
@@ -190,9 +194,11 @@ function ConnectionStatus({
     );
   }
   return (
-    <span className="health-offline">
-      <CircleAlert aria-hidden="true" size={16} />
-      {messages.app.offline}
-    </span>
+      <HubStatus
+        variant="offline"
+        icon={<CircleAlert aria-hidden="true" size={16} />}
+      >
+        {messages.app.offline}
+      </HubStatus>
   );
 }

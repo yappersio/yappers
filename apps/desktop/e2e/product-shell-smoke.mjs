@@ -3,9 +3,8 @@ import { spawn } from "node:child_process";
 import { mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-
 import { chromium } from "playwright-core";
-
+import { capturePrimitiveEvidence } from "./primitive-foundation-evidence.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -19,7 +18,6 @@ const server = spawn(process.execPath, [vite, "--host", "127.0.0.1", "--port", `
   windowsHide: true,
 });
 let browser;
-
 try {
   await waitForServer(url);
   await rm(artifacts, { recursive: true, force: true });
@@ -148,6 +146,13 @@ try {
   await assertLayout(fallbackPage, "font fallback");
   await assertNoTextClipping(fallbackPage, "font fallback");
   await fallbackContext.close();
+
+  await capturePrimitiveEvidence({
+    browser,
+    url,
+    artifacts,
+    assertFocused,
+  });
 } finally {
   await browser?.close();
   server.kill();

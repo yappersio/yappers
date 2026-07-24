@@ -6,6 +6,7 @@
   --hub-motion-route: 420ms;
   --hub-motion-atmosphere: 650ms;
   --hub-motion-spinner: 700ms;
+  --hub-motion-skeleton: 1600ms;
   --hub-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
   --hub-ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -18,5 +19,6 @@
     --hub-motion-route: 0ms;
     --hub-motion-atmosphere: 0ms;
     --hub-motion-spinner: 0ms;
+    --hub-motion-skeleton: 0ms;
   }
 }

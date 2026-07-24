@@ -1,0 +1,171 @@
+import { CircleAlert, CircleDashed, Info, Search, X } from "lucide-react";
+import { useRef, useState } from "react";
+
+import { GlassSurface, SolidSurface } from "../shared/ui/material/Surfaces";
+import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
+import { HubField } from "../shared/ui/primitive/HubField";
+import {
+  HubContextMenu,
+  HubMenu,
+  type HubMenuItem,
+} from "../shared/ui/primitive/HubMenu";
+import { HubPortal } from "../shared/ui/primitive/HubPortal";
+import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
+import { HubStatus } from "../shared/ui/primitive/HubStatus";
+import { HubTooltip } from "../shared/ui/primitive/HubTooltip";
+import { useDismissibleLayer } from "../shared/ui/primitive/useDismissibleLayer";
+import "./primitiveFixture.css";
+import { primitiveFixtureMessages as copy } from "./primitiveFixtureMessages";
+
+export function PrimitiveFixture() {
+  const [selection, setSelection] = useState<string>(copy.menuFirst);
+  const [modalOpen, setModalOpen] = useState(false);
+  const menuItems: HubMenuItem[] = [
+    {
+      id: "open",
+      label: copy.menuFirst,
+      onSelect: () => setSelection(copy.menuFirst),
+    },
+    {
+      id: "duplicate",
+      label: copy.menuSecond,
+      onSelect: () => setSelection(copy.menuSecond),
+    },
+    {
+      id: "unavailable",
+      label: copy.menuUnavailable,
+      disabled: true,
+      onSelect: () => undefined,
+    },
+  ];
+
+  return (
+    <main className="primitive-fixture">
+      <header className="primitive-fixture-header">
+        <div>
+          <h1>{copy.fixtureTitle}</h1>
+          <p>{copy.fixtureDetail}</p>
+        </div>
+        <HubTooltip label={copy.iconTooltip}>
+          <HubIconButton type="button" label={copy.iconAction}>
+            <Search aria-hidden="true" size={18} />
+          </HubIconButton>
+        </HubTooltip>
+      </header>
+
+      <div className="primitive-fixture-grid">
+        <SolidSurface as="section" className="primitive-fixture-section">
+          <h2>{copy.surfaces}</h2>
+          <p>{copy.solidSurface}</p>
+          <GlassSurface material="soft" className="primitive-fixture-glass">
+            {copy.glassSurface}
+          </GlassSurface>
+        </SolidSurface>
+
+        <GlassSurface
+          as="section"
+          material="floating"
+          className="primitive-fixture-section primitive-fixture-controls"
+        >
+          <h2>{copy.controls}</h2>
+          <div className="primitive-fixture-actions">
+            <HubButton variant="primary" type="button">
+              {copy.primaryAction}
+            </HubButton>
+            <HubButton type="button">{copy.secondaryAction}</HubButton>
+            <HubMenu label={copy.menuTrigger} items={menuItems} />
+          </div>
+          <HubField label={copy.fieldLabel} hint={copy.fieldHint}>
+            <input placeholder={copy.fieldPlaceholder} />
+          </HubField>
+          <HubContextMenu
+            label={copy.contextLabel}
+            items={menuItems}
+          >
+            <span>{copy.contextTarget}</span>
+          </HubContextMenu>
+          <p className="primitive-fixture-selection" role="status">
+            {copy.selected(selection)}
+          </p>
+        </GlassSurface>
+
+        <SolidSurface as="section" className="primitive-fixture-section">
+          <h2>{copy.feedback}</h2>
+          <div className="primitive-fixture-skeleton" aria-hidden="true">
+            <HubSkeleton shape="avatar" />
+            <span>
+              <HubSkeleton shape="line" width="medium" />
+              <HubSkeleton shape="line" width="long" />
+            </span>
+          </div>
+          <HubStatus
+            variant="pending"
+            icon={<CircleDashed aria-hidden="true" size={16} />}
+          >
+            {copy.pendingSample}
+          </HubStatus>
+          <HubStatus
+            variant="warning"
+            icon={<CircleAlert aria-hidden="true" size={16} />}
+          >
+            {copy.warningSample}
+          </HubStatus>
+          <HubButton type="button" onClick={() => setModalOpen(true)}>
+            <Info aria-hidden="true" size={16} />
+            {copy.modalTrigger}
+          </HubButton>
+        </SolidSurface>
+      </div>
+
+      {modalOpen && <FixtureModal onClose={() => setModalOpen(false)} />}
+    </main>
+  );
+}
+
+function FixtureModal({ onClose }: { onClose(): void }) {
+  const dialog = useRef<HTMLElement>(null);
+  useDismissibleLayer({
+    container: dialog,
+    onDismiss: onClose,
+    modal: true,
+  });
+
+  return (
+    <HubPortal>
+      <div
+        className="primitive-modal-backdrop"
+        role="presentation"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) onClose();
+        }}
+      >
+        <GlassSurface
+          as="section"
+          surfaceRef={dialog}
+          material="floating"
+          className="primitive-modal"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="primitive-modal-title"
+        >
+          <div className="primitive-modal-title">
+            <h2 id="primitive-modal-title">{copy.modalTitle}</h2>
+            <HubIconButton
+              type="button"
+              size="compact"
+              label={copy.modalClose}
+              onClick={onClose}
+              autoFocus
+            >
+              <X aria-hidden="true" size={18} />
+            </HubIconButton>
+          </div>
+          <p>{copy.modalDetail}</p>
+          <HubButton variant="primary" type="button" onClick={onClose}>
+            {copy.modalClose}
+          </HubButton>
+        </GlassSurface>
+      </div>
+    </HubPortal>
+  );
+}

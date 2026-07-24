@@ -10,12 +10,13 @@
   --hub-layer-route: 10;
   --hub-layer-sticky: 20;
   --hub-layer-dock: 30;
-  --hub-layer-popover: 50;
-  --hub-layer-inspector: 60;
-  --hub-layer-backdrop: 70;
-  --hub-layer-modal: 80;
-  --hub-layer-command: 90;
-  --hub-layer-feedback: 100;
-  --hub-layer-drag: 110;
+  --hub-layer-drag: 40;
+  --hub-layer-inspector: 50;
+  --hub-layer-popover: 60;
+  --hub-layer-command: 60;
+  --hub-layer-feedback: 70;
+  --hub-layer-backdrop: 80;
+  --hub-layer-modal: 90;
+  --hub-layer-modal-child: 100;
   --hub-layer-transition: 120;
 }

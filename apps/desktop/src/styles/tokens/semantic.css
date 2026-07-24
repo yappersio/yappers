@@ -60,6 +60,13 @@
   --hub-depth-floating: 0 18px 52px rgb(0 0 0 / 42%);
   --hub-depth-modal: 0 20px 60px rgb(0 0 0 / 38%);
   --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+  --hub-material-soft-fill:
+    linear-gradient(135deg, rgb(255 255 255 / 20%), rgb(255 255 255 / 5%)),
+    rgb(4 27 35 / 18%);
+  --hub-material-floating-fill:
+    linear-gradient(145deg, rgb(255 255 255 / 17%), rgb(255 255 255 / 4%)),
+    rgb(6 20 23 / 88%);
+  --hub-material-border: rgb(255 255 255 / 28%);
 }
 
 :root[data-hub-theme="light"] {
@@ -117,6 +124,13 @@
   --hub-depth-floating: 0 18px 52px rgb(6 20 23 / 18%);
   --hub-depth-modal: 0 20px 60px rgb(6 20 23 / 22%);
   --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+  --hub-material-soft-fill:
+    linear-gradient(135deg, rgb(255 255 255 / 72%), rgb(237 244 240 / 58%)),
+    rgb(217 231 228 / 84%);
+  --hub-material-floating-fill:
+    linear-gradient(145deg, rgb(255 255 255 / 92%), rgb(237 244 240 / 82%)),
+    rgb(237 244 240 / 94%);
+  --hub-material-border: rgb(9 40 46 / 24%);
 }
 
 @media (prefers-color-scheme: light) {
@@ -176,5 +190,12 @@
     --hub-depth-floating: 0 18px 52px rgb(6 20 23 / 18%);
     --hub-depth-modal: 0 20px 60px rgb(6 20 23 / 22%);
     --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+    --hub-material-soft-fill:
+      linear-gradient(135deg, rgb(255 255 255 / 72%), rgb(237 244 240 / 58%)),
+      rgb(217 231 228 / 84%);
+    --hub-material-floating-fill:
+      linear-gradient(145deg, rgb(255 255 255 / 92%), rgb(237 244 240 / 82%)),
+      rgb(237 244 240 / 94%);
+    --hub-material-border: rgb(9 40 46 / 24%);
   }
 }

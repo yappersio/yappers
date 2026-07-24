@@ -1,0 +1,60 @@
+.hub-solid-surface {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-content);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-panel);
+}
+
+.hub-glass-surface {
+  color: var(--hub-text-primary);
+  border: 1px solid var(--hub-material-border);
+  border-radius: var(--hub-radius-floating);
+}
+
+.hub-glass-soft {
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-raised);
+  backdrop-filter:
+    blur(var(--hub-material-blur-soft))
+    saturate(138%);
+}
+
+.hub-glass-floating {
+  background: var(--hub-material-floating-fill);
+  box-shadow: var(--hub-depth-floating);
+  backdrop-filter:
+    blur(var(--hub-material-blur-floating))
+    saturate(128%);
+}
+
+.hub-glass-interactive {
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-raised);
+  backdrop-filter:
+    blur(var(--hub-material-blur-soft))
+    saturate(138%);
+}
+
+:root[data-hub-reduced-transparency="true"] .hub-glass-surface {
+  background: var(--hub-surface-content);
+  backdrop-filter: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .hub-glass-surface {
+    background: var(--hub-surface-content);
+    backdrop-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .hub-solid-surface,
+  .hub-glass-surface {
+    color: CanvasText;
+    background: Canvas;
+    border-color: CanvasText;
+    box-shadow: none;
+    backdrop-filter: none;
+    forced-color-adjust: auto;
+  }
+}
