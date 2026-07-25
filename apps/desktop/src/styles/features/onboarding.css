@@ -238,7 +238,7 @@
 }
 
 .pairing-actions {
-  width: min(100%, 360px);
+  width: min(100%, 440px);
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
   gap: 10px;
@@ -858,7 +858,8 @@
 }
 
 .onboarding-stage .seed-composer-actions {
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: min(100%, 600px);
+  grid-template-columns: max-content max-content minmax(140px, 1fr);
   justify-self: center;
 }
 
@@ -1026,11 +1027,16 @@
   }
 
   .onboarding-stage .seed-composer-actions {
+    width: min(100%, 520px);
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
   .onboarding-stage .seed-composer-actions > .primary-button {
     grid-column: 1 / -1;
+  }
+
+  .pairing-actions {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .identity-glass {

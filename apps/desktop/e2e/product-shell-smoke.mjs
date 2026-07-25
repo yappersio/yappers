@@ -4927,6 +4927,23 @@ async function assertFoundationFonts(page) {
 }
 
 async function assertNoTextClipping(page, label) {
+  const wrappingButtons = await page.evaluate(() =>
+    [...document.querySelectorAll("button")]
+      .filter(
+        (button) =>
+          button.textContent?.trim() &&
+          getComputedStyle(button).whiteSpace !== "nowrap",
+      )
+      .map((button) => ({
+        className: button.className,
+        text: button.textContent?.trim().slice(0, 80),
+      })),
+  );
+  assert.deepEqual(
+    wrappingButtons,
+    [],
+    `${label}: button text can wrap`,
+  );
   const clipped = await page.evaluate(() =>
     [...document.querySelectorAll("h1, h2, h3, p, button, label, strong")]
       .filter(

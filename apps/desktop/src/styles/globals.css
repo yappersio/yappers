@@ -29,6 +29,10 @@ textarea {
   font: inherit;
 }
 
+button {
+  white-space: nowrap;
+}
+
 h1,
 h2,
 h3,
