@@ -95,7 +95,7 @@ export function PrimitiveFixture() {
           <HubField label={copy.comboboxLabel}>
             <HubCombobox
               options={copy.comboboxOptions}
-              triggerLabel={copy.comboboxLabel}
+              triggerLabel={copy.comboboxTriggerLabel}
               defaultValue={copy.comboboxOptions[0]}
             />
           </HubField>

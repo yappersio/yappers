@@ -40,7 +40,8 @@
 }
 
 .home-composition {
-  display: grid;
+  display: flex;
+  flex-direction: column;
   gap: var(--hub-space-3);
   border-top: 1px solid var(--hub-border-quiet);
   isolation: isolate;

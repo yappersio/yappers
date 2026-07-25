@@ -37,6 +37,7 @@ export const onboardingMessages = {
   displayName: "Display name",
   about: "About",
   profileStatus: "Profile status",
+  profileStatusOptions: "Open profile status options",
   profileStatusTemplates: ["Available", "Busy", "Focusing", "Away"],
   profileStatusCount: (count: number, limit: number) =>
     `${count} of ${limit} characters`,

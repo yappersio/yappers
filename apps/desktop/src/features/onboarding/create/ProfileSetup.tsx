@@ -8,6 +8,7 @@ import {
 } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
 import { HubCombobox } from "../../../shared/ui/primitive/HubCombobox";
+import { HubField } from "../../../shared/ui/primitive/HubField";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
 import {
   analyzeProfileDraft,
@@ -114,8 +115,10 @@ export function ProfileSetup({
         {status.trim() && <span>{status.trim()}</span>}
         {about.trim() && <p>{about.trim()}</p>}
       </div>
-      <label className="field">
-        <span>{messages.onboarding.displayName}</span>
+      <HubField
+        className="field"
+        label={messages.onboarding.displayName}
+      >
         <input
           value={displayName}
           onChange={(event) => {
@@ -134,9 +137,8 @@ export function ProfileSetup({
               : undefined
           }
         />
-      </label>
-      <label className="field">
-        <span>{messages.onboarding.about}</span>
+      </HubField>
+      <HubField className="field" label={messages.onboarding.about}>
         <input
           value={about}
           onChange={(event) => {
@@ -146,9 +148,11 @@ export function ProfileSetup({
           disabled={pending}
           maxLength={2048}
         />
-      </label>
-      <label className="field">
-        <span>{messages.onboarding.profileStatus}</span>
+      </HubField>
+      <HubField
+        className="field"
+        label={messages.onboarding.profileStatus}
+      >
         <HubCombobox
           value={status}
           onChange={(event) => {
@@ -161,7 +165,7 @@ export function ProfileSetup({
           }}
           disabled={pending}
           options={messages.onboarding.profileStatusTemplates}
-          triggerLabel={messages.onboarding.profileStatus}
+          triggerLabel={messages.onboarding.profileStatusOptions}
           aria-invalid={
             visibleErrorCode === "invalid_profile_status" ||
             visibleErrorCode === "profile_status_too_long"
@@ -175,7 +179,7 @@ export function ProfileSetup({
               : undefined
           }
         />
-      </label>
+      </HubField>
       {statusIsCustom && (
         <p id="profile-status-count" className="field-hint">
           {messages.onboarding.profileStatusCount(

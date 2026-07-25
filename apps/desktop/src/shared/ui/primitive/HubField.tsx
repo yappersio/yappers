@@ -33,8 +33,10 @@ export function HubField({
   });
 
   return (
-    <label className={["hub-field", className].filter(Boolean).join(" ")}>
-      <span className="hub-field-label">{label}</span>
+    <div className={["hub-field", className].filter(Boolean).join(" ")}>
+      <label className="hub-field-label" htmlFor={control.props.id}>
+        {label}
+      </label>
       {control}
       {(hint !== undefined || error) && (
         <span
@@ -44,7 +46,7 @@ export function HubField({
           {error ?? hint}
         </span>
       )}
-    </label>
+    </div>
   );
 }
 
