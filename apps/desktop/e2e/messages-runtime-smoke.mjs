@@ -455,6 +455,7 @@ async function exerciseRealCanvas(
   await page
     .getByRole("heading", { name: "Runtime desk", exact: true })
     .waitFor();
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
   await page.getByRole("combobox").selectOption(receiverAccount.accountId);
   await page.getByRole("button", { name: "Add panel", exact: true }).click();
   await page.locator("[data-canvas-panel-container-id]").waitFor();
