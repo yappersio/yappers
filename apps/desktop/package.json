@@ -15,6 +15,8 @@
     "test:onboarding-runtime": "node e2e/onboarding-runtime-smoke.mjs",
     "test:governance-runtime": "node e2e/governance-runtime-smoke.mjs",
     "test:people-runtime": "node e2e/people-runtime-smoke.mjs",
+    "test:messages-shell": "node e2e/messages-shell-smoke.mjs",
+    "test:messages-runtime": "node e2e/messages-runtime-smoke.mjs",
     "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs"
   },
   "dependencies": {
