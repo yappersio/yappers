@@ -1,7 +1,7 @@
-import type { Locale } from "./types";
+const supportedLocales = ["en"] as const;
 
-export const DEFAULT_LOCALE: Locale = "en";
-const supportedLocales: readonly Locale[] = [DEFAULT_LOCALE];
+export type Locale = (typeof supportedLocales)[number];
+export const DEFAULT_LOCALE: Locale = supportedLocales[0];
 
 export function resolveLocale(input: unknown): Locale {
   if (typeof input !== "string") return DEFAULT_LOCALE;

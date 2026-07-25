@@ -1,5 +1,7 @@
 import type { enCatalog } from "./catalogs/en";
 
+export type { Locale } from "./locale";
+
 type WidenCatalog<T> = {
   [Key in keyof T]: T[Key] extends (...args: infer Args) => string
     ? (...args: Args) => string
@@ -9,4 +11,3 @@ type WidenCatalog<T> = {
 };
 
 export type MessageCatalog = WidenCatalog<typeof enCatalog>;
-export type Locale = "en";
