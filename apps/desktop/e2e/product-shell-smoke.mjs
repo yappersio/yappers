@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
 import { capturePrimitiveEvidence } from "./primitive-foundation-evidence.mjs";
 import { installTauriMock, mockState } from "./product-shell-mock.mjs";
@@ -2504,16 +2505,154 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         beforeApplyCanvas,
         "appearance undo did not restore the prior Canvas layer",
       );
-      assert.deepEqual(
-        (await currentLayoutDocument(page)).messages.canvases[
-          planningCanvasId
-        ].root,
-        resetAppearance.messages.canvases[planningCanvasId].root,
-        "inspector presentation width mutated Canvas geometry",
-      );
       await page.screenshot({
         path: path.join(artifacts, "messages-canvas-appearance-retarget.png"),
       });
+      const beforeImageImport = await currentLayoutDocument(page);
+      const tinyPng = createTinyPng();
+      const backgroundInput = appearanceInspector.locator(
+        'input[type="file"]',
+      );
+      await backgroundInput.setInputFiles({
+        name: "local-background.png",
+        mimeType: "image/png",
+        buffer: tinyPng,
+      });
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        beforeImageImport.layoutRevision + 1,
+      );
+      const importedImageLayout = await currentLayoutDocument(page);
+      const importedLinPanel = Object.entries(
+        importedImageLayout.messages.canvases[planningCanvasId].panels,
+      ).find(([, panel]) => panel.source.accountId === "d".repeat(64));
+      assert.equal(
+        importedLinPanel[1].appearanceOverrides.background.kind,
+        "managed-image",
+        "deliberate image selection did not attach a managed asset id",
+      );
+      const importedAssetId =
+        importedLinPanel[1].appearanceOverrides.background.assetId;
+      assert.match(importedAssetId, /^asset-[a-f0-9]{48}$/u);
+      const serializedManagedLayout = JSON.stringify(importedImageLayout);
+      assert.doesNotMatch(
+        serializedManagedLayout,
+        /blob:|file:|data:image|local-background|image\/png|image\/webp|\\\\/u,
+        "layout persisted image bytes, path, media type, or object URL",
+      );
+      await page
+        .locator(".messages-managed-background")
+        .first()
+        .waitFor();
+      const storedAssets = await page.evaluate(async (accountId) => {
+        const { indexedDbManagedBackgroundStorage } = await import(
+          "/src/features/messages/appearance/managedBackgroundAssets.ts"
+        );
+        return (await indexedDbManagedBackgroundStorage.list(accountId)).map(
+          (asset) => ({
+            assetId: asset.assetId,
+            mediaType: asset.mediaType,
+            width: asset.width,
+            height: asset.height,
+            mainBytes: asset.main.size,
+            thumbnailBytes: asset.thumbnail.size,
+          }),
+        );
+      }, accountId);
+      assert.equal(storedAssets.length, 1);
+      assert.equal(storedAssets[0].mediaType, "image/webp");
+      assert.ok(storedAssets[0].mainBytes > 0);
+      assert.ok(storedAssets[0].thumbnailBytes > 0);
+
+      await backgroundInput.setInputFiles({
+        name: "duplicate.png",
+        mimeType: "image/png",
+        buffer: tinyPng,
+      });
+      await page.waitForTimeout(100);
+      assert.equal(
+        (
+          await page.evaluate(async (accountId) => {
+            const { indexedDbManagedBackgroundStorage } = await import(
+              "/src/features/messages/appearance/managedBackgroundAssets.ts"
+            );
+            return indexedDbManagedBackgroundStorage.list(accountId);
+          }, accountId)
+        ).length,
+        1,
+        "duplicate managed image created a second stored asset",
+      );
+      assert.equal(
+        (await currentLayoutDocument(page)).layoutRevision,
+        importedImageLayout.layoutRevision,
+        "duplicate managed image created a redundant layout write",
+      );
+
+      await page.evaluate(() => {
+        const original = window.createImageBitmap;
+        window.createImageBitmap = (...args) => {
+          window.createImageBitmap = original;
+          return new Promise((resolve, reject) => {
+            window.setTimeout(() => {
+              original(...args).then(resolve, reject);
+            }, 120);
+          });
+        };
+      });
+      await backgroundInput.setInputFiles({
+        name: "stale.png",
+        mimeType: "image/png",
+        buffer: tinyPng,
+      });
+      await page
+        .getByRole("button", {
+          name: "Customize Ada panel",
+          exact: true,
+        })
+        .click();
+      await page.waitForTimeout(200);
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        importedImageLayout,
+        "stale import attached after appearance retarget",
+      );
+      await page
+        .getByRole("button", {
+          name: "Customize Lin panel",
+          exact: true,
+        })
+        .click();
+      await page.evaluate(() => {
+        window.__HUB_TEST__.managedUrlRevokes = 0;
+        const original = URL.revokeObjectURL;
+        URL.revokeObjectURL = (url) => {
+          window.__HUB_TEST__.managedUrlRevokes += 1;
+          original.call(URL, url);
+        };
+      });
+      const beforeRemoveImage = await currentLayoutDocument(page);
+      await appearanceInspector
+        .getByLabel("Background", { exact: true })
+        .selectOption("none");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        beforeRemoveImage.layoutRevision + 1,
+      );
+      await page.waitForFunction(
+        () => window.__HUB_TEST__.managedUrlRevokes > 0,
+      );
+      const removedImage = await currentLayoutDocument(page);
+      await appearanceInspector
+        .getByRole("button", { name: "Undo", exact: true })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        removedImage.layoutRevision + 1,
+      );
+      await page.locator(".messages-managed-background").first().waitFor();
       await appearanceInspector
         .getByRole("button", {
           name: "Close Messages appearance",
@@ -2527,6 +2666,82 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           exact: true,
         }),
         "retargeted appearance trigger",
+      );
+      await page.reload();
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Messages", exact: true }).click();
+      await page
+        .getByRole("heading", { name: "Planning", exact: true })
+        .waitFor();
+      await page.locator(".messages-managed-background").first().waitFor();
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-managed-background.png"),
+      });
+      await page.evaluate(
+        async ({ accountId, assetId }) => {
+          const { indexedDbManagedBackgroundStorage } = await import(
+            "/src/features/messages/appearance/managedBackgroundAssets.ts"
+          );
+          await indexedDbManagedBackgroundStorage.delete(accountId, assetId);
+        },
+        { accountId, assetId: importedAssetId },
+      );
+      await page.reload();
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Messages", exact: true }).click();
+      await page
+        .getByRole("button", {
+          name: "Remove unavailable background",
+          exact: true,
+        })
+        .waitFor();
+      await page.screenshot({
+        path: path.join(
+          artifacts,
+          "messages-canvas-managed-background-missing.png",
+        ),
+      });
+      const missingBackgroundLayout = await currentLayoutDocument(page);
+      await page
+        .getByRole("button", {
+          name: "Remove unavailable background",
+          exact: true,
+        })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        missingBackgroundLayout.layoutRevision + 1,
+      );
+      await writeFile(
+        path.join(artifacts, "canvas-managed-assets-trace.json"),
+        `${JSON.stringify(
+          {
+            sourceType: "image/png",
+            storedType: "image/webp",
+            sourcePathPersisted: false,
+            sourceBytesPersistedInLayout: false,
+            opaqueAssetId: importedAssetId,
+            derivative: storedAssets[0],
+            thumbnailCreated: true,
+            duplicateAssetCount: 1,
+            staleRetargetRejected: true,
+            objectUrlRevoked: true,
+            restartResolved: true,
+            missingFallbackRemoved: true,
+            orientation: "createImageBitmap-from-image",
+            nativeCapabilityAdded: false,
+          },
+          null,
+          2,
+        )}\n`,
+      );
+      assert.deepEqual(
+        (await currentLayoutDocument(page)).messages.canvases[
+          planningCanvasId
+        ].root,
+        resetAppearance.messages.canvases[planningCanvasId].root,
+        "inspector presentation width mutated Canvas geometry",
       );
       const dragBaseline = await currentLayoutDocument(page);
       await page.evaluate(() => {
@@ -3066,6 +3281,41 @@ async function resizeCanvasBoundaryByPointer(
     { steps: 4 },
   );
   if (completion === "commit") await page.mouse.up();
+}
+
+function createTinyPng() {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1, 0);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const scanline = deflateSync(Buffer.from([0, 30, 90, 180, 255]));
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", scanline),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function pngChunk(type, data) {
+  const name = Buffer.from(type, "ascii");
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(Buffer.concat([name, data])));
+  return Buffer.concat([length, name, data, checksum]);
+}
+
+function crc32(data) {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 async function dragDockContactToCanvas(

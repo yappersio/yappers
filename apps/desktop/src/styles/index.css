@@ -4031,6 +4031,67 @@
   width: 100%;
 }
 
+.messages-background-import > span:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.messages-route {
+  position: relative;
+}
+
+.messages-route,
+.canvas-panel-host {
+  overflow: hidden;
+}
+
+.messages-route > :not(.messages-managed-background, .messages-managed-background-fallback),
+.canvas-panel-host
+  > :not(.messages-managed-background, .messages-managed-background-fallback) {
+  position: relative;
+  z-index: 1;
+}
+
+.messages-managed-background,
+.messages-managed-background-fallback {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+}
+
+.messages-managed-background {
+  background-repeat: no-repeat;
+  filter: blur(var(--messages-background-blur, 0));
+  transform: scale(1.02);
+  pointer-events: none;
+}
+
+.messages-managed-background > span {
+  position: absolute;
+  inset: 0;
+  opacity: var(--messages-background-dim, 0.25);
+  background: var(--hub-surface-scrim);
+}
+
+.messages-managed-background[data-background-tint="light"] > span {
+  background: var(--hub-surface-canvas);
+}
+
+.messages-managed-background[data-background-tint="none"] > span {
+  background: var(--hub-surface-content);
+}
+
+.messages-managed-background-fallback {
+  z-index: var(--hub-layer-sticky);
+  display: flex;
+  align-items: start;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-content-muted);
+}
+
 .messages-route[data-appearance-background="canvas"],
 .canvas-panel-host[data-appearance-background="canvas"] {
   background: var(--hub-surface-canvas);
@@ -4692,9 +4753,21 @@
     background: var(--hub-surface-sticky);
     backdrop-filter: none;
   }
+
+  .messages-managed-background {
+    filter: none;
+  }
+
+  .messages-managed-background > span {
+    opacity: 1;
+  }
 }
 
 @media (forced-colors: active) {
+  .messages-managed-background {
+    display: none;
+  }
+
   .messages-appearance-inspector,
   .messages-conversation > .conversation-panel,
   .canvas-panel-host > .conversation-panel {

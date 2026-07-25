@@ -1,4 +1,4 @@
-import { RotateCcw, Undo2, X } from "lucide-react";
+import { ImagePlus, LoaderCircle, RotateCcw, Undo2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -10,7 +10,10 @@ import {
   type AppearanceOverrides,
   type MessagesAppearanceTarget,
 } from "../../../state/layout/appearanceSchema";
-import { UI_LAYOUT_MAX_RADIUS } from "../../../state/layout/limits";
+import {
+  UI_LAYOUT_MAX_BLUR,
+  UI_LAYOUT_MAX_RADIUS,
+} from "../../../state/layout/limits";
 import type { UiLayoutDocument } from "../../../state/layout/schema";
 import {
   uiLayoutStore,
@@ -22,11 +25,22 @@ import {
   readAppearanceLayer,
   resolveAppearanceTarget,
 } from "./appearanceTarget";
+import {
+  collectManagedBackgroundAssetIds,
+  createManagedImageBackground,
+  deleteManagedBackground,
+  importManagedBackground,
+  type ManagedBackgroundImportError,
+} from "./managedBackgroundAssets";
 
 interface UndoEntry {
   target: MessagesAppearanceTarget;
   appearance: AppearanceConfig | AppearanceOverrides;
 }
+
+type ImportState =
+  | { status: "idle" | "importing" | "ready" }
+  | { status: "error"; error: ManagedBackgroundImportError };
 
 export function MessagesAppearanceInspector({
   document,
@@ -49,6 +63,10 @@ export function MessagesAppearanceInspector({
   const draftRef = useRef(draft);
   const generation = useRef(0);
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const [importState, setImportState] = useState<ImportState>({
+    status: "idle",
+  });
+  const importGeneration = useRef(0);
   const targetKey = appearanceTargetKey(target);
 
   useEffect(() => {
@@ -58,6 +76,8 @@ export function MessagesAppearanceInspector({
     setDraft(next);
     generation.current = 0;
     setUndoEntry(null);
+    setImportState({ status: "idle" });
+    importGeneration.current += 1;
     return () => {
       utilityStore.getState().clearAppearancePreview(sessionId);
     };
@@ -133,6 +153,39 @@ export function MessagesAppearanceInspector({
     draftRef.current = next;
     setDraft(next);
     utilityStore.getState().clearAppearancePreview(sessionId);
+  }
+
+  async function importBackground(file: File) {
+    const requestGeneration = ++importGeneration.current;
+    setImportState({ status: "importing" });
+    const result = await importManagedBackground(target.accountId, file);
+    if (
+      requestGeneration !== importGeneration.current ||
+      !ownsAppearanceSession(sessionId, target)
+    ) {
+      if (result.status !== "rejected") {
+        const current = uiLayoutStore.getState().document;
+        await deleteManagedBackground(
+          target.accountId,
+          result.asset.assetId,
+          current === null
+            ? new Set()
+            : collectManagedBackgroundAssetIds(current),
+        );
+      }
+      return;
+    }
+    if (result.status === "rejected") {
+      setImportState({ status: "error", error: result.error });
+      return;
+    }
+    const next = {
+      ...draftRef.current,
+      background: createManagedImageBackground(result.asset.assetId),
+    };
+    preview(next);
+    await commit(next);
+    setImportState({ status: "ready" });
   }
 
   function select<Key extends keyof AppearanceConfig>(
@@ -215,6 +268,118 @@ export function MessagesAppearanceInspector({
             )
           }
         />
+        <label className="messages-background-import">
+          <span>{messages.messages.appearanceImportBackground}</span>
+          <input
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            disabled={importState.status === "importing"}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = "";
+              if (file !== undefined) void importBackground(file);
+            }}
+          />
+          <span>
+            {importState.status === "importing" ? (
+              <>
+                <LoaderCircle
+                  className="button-spinner"
+                  aria-hidden="true"
+                  size={15}
+                />
+                {messages.messages.appearanceImportingBackground}
+              </>
+            ) : (
+              <>
+                <ImagePlus aria-hidden="true" size={15} />
+                {messages.messages.appearanceChooseBackground}
+              </>
+            )}
+          </span>
+        </label>
+        {importState.status === "error" && (
+          <p className="form-error" role="alert">
+            {messages.messages.appearanceImportError(importState.error)}
+          </p>
+        )}
+        {draft.background.kind === "managed-image" && (
+          <>
+            <SelectField
+              label={messages.messages.appearanceImageFit}
+              value={draft.background.fit}
+              options={[
+                ["cover", messages.messages.appearanceImageCover],
+                ["contain", messages.messages.appearanceImageContain],
+              ]}
+              onChange={(value) =>
+                select("background", {
+                  ...managedBackground(draftRef.current),
+                  fit: value as "cover" | "contain",
+                })
+              }
+            />
+            <RangeField
+              label={messages.messages.appearanceImagePositionX}
+              value={draft.background.positionX}
+              minimum={0}
+              maximum={1}
+              step={0.05}
+              onInput={(value) =>
+                rangeBackground("positionX", value, preview, draftRef)
+              }
+              onCommit={() => void commit(draftRef.current)}
+            />
+            <RangeField
+              label={messages.messages.appearanceImagePositionY}
+              value={draft.background.positionY}
+              minimum={0}
+              maximum={1}
+              step={0.05}
+              onInput={(value) =>
+                rangeBackground("positionY", value, preview, draftRef)
+              }
+              onCommit={() => void commit(draftRef.current)}
+            />
+            <RangeField
+              label={messages.messages.appearanceImageDim}
+              value={draft.background.dim}
+              minimum={0}
+              maximum={1}
+              step={0.05}
+              onInput={(value) =>
+                rangeBackground("dim", value, preview, draftRef)
+              }
+              onCommit={() => void commit(draftRef.current)}
+            />
+            <RangeField
+              label={messages.messages.appearanceImageBlur}
+              value={draft.background.blur}
+              minimum={0}
+              maximum={UI_LAYOUT_MAX_BLUR}
+              step={1}
+              onInput={(value) =>
+                rangeBackground("blur", value, preview, draftRef)
+              }
+              onCommit={() => void commit(draftRef.current)}
+            />
+            <SelectField
+              label={messages.messages.appearanceImageTint}
+              value={draft.background.tint}
+              options={[
+                ["none", messages.messages.appearanceImageTintNone],
+                ["dark", messages.messages.appearanceImageTintDark],
+                ["light", messages.messages.appearanceImageTintLight],
+              ]}
+              onChange={(value) =>
+                select("background", {
+                  ...managedBackground(draftRef.current),
+                  tint: value as "none" | "dark" | "light",
+                })
+              }
+            />
+          </>
+        )}
         <RangeField
           label={messages.messages.appearanceSurfaceOpacity}
           value={draft.surfaceOpacity}
@@ -321,6 +486,28 @@ function ownsAppearanceSession(
     inspector.descriptor.kind === "messages-appearance" &&
     sameMessagesAppearanceTarget(inspector.descriptor.target, target)
   );
+}
+
+function managedBackground(appearance: AppearanceConfig) {
+  if (appearance.background.kind !== "managed-image") {
+    throw new Error("managed_background_missing");
+  }
+  return appearance.background;
+}
+
+function rangeBackground(
+  key: "positionX" | "positionY" | "dim" | "blur",
+  value: number,
+  preview: (appearance: AppearanceConfig) => void,
+  draftRef: { current: AppearanceConfig },
+) {
+  preview({
+    ...draftRef.current,
+    background: {
+      ...managedBackground(draftRef.current),
+      [key]: value,
+    },
+  });
 }
 
 function persistedAppearance(

@@ -95,6 +95,51 @@ export const messagesMessages = {
   appearanceOpenCanvas: "Customize Canvas appearance",
   appearanceOpenClassic: "Customize Classic appearance",
   appearanceOpenPanel: (name: string) => `Customize ${name} panel`,
+  appearanceImportBackground: "Import local background image",
+  appearanceChooseBackground: "Choose JPEG, PNG, or WebP",
+  appearanceImportingBackground: "Processing local image",
+  appearanceImportError: (
+    error:
+      | "unsupported-type"
+      | "source-too-large"
+      | "decode-failed"
+      | "decode-timeout"
+      | "dimensions-too-large"
+      | "output-too-large"
+      | "storage-failed",
+  ) => {
+    switch (error) {
+      case "unsupported-type":
+        return "Choose a JPEG, PNG, or WebP image.";
+      case "source-too-large":
+        return "The selected image is too large.";
+      case "decode-timeout":
+        return "The selected image took too long to decode.";
+      case "dimensions-too-large":
+        return "The selected image dimensions are too large.";
+      case "output-too-large":
+        return "The optimized image is still too large.";
+      case "storage-failed":
+        return "The processed image could not be stored on this device.";
+      case "decode-failed":
+        return "The selected image could not be decoded.";
+    }
+  },
+  appearanceImageFit: "Image fit",
+  appearanceImageCover: "Cover",
+  appearanceImageContain: "Contain",
+  appearanceImagePositionX: "Horizontal position",
+  appearanceImagePositionY: "Vertical position",
+  appearanceImageDim: "Readability dim",
+  appearanceImageBlur: "Background blur",
+  appearanceImageTint: "Readability tint",
+  appearanceImageTintNone: "None",
+  appearanceImageTintDark: "Dark",
+  appearanceImageTintLight: "Light",
+  appearanceBackgroundLoading: "Loading managed background",
+  appearanceBackgroundUnavailable:
+    "This managed background is missing or could not be read.",
+  appearanceRemoveBackground: "Remove unavailable background",
   deleteCanvasTitle: "Delete this Canvas?",
   deleteCanvasDetail:
     "This removes the Canvas layout and its local presentation settings.",

@@ -27,6 +27,7 @@ import { conversationEligibility } from "./messagesModel";
 import { resolveAppearance } from "./appearance/appearanceResolver";
 import { appearancePresentation } from "./appearance/appearancePresentation";
 import { previewAppearanceFor } from "./appearance/appearanceTarget";
+import { ManagedBackgroundLayer } from "./appearance/ManagedBackgroundLayer";
 import type {
   AppearanceConfig,
   MessagesAppearanceTarget,
@@ -56,6 +57,9 @@ export function MessagesRoute({
   );
   const rememberClassicAccount = useUiLayoutStore(
     (state) => state.rememberClassicAccount,
+  );
+  const commitAppearance = useUiLayoutStore(
+    (state) => state.commitAppearance,
   );
   const headingRef = useRef<HTMLHeadingElement>(null);
   const openInspector = useUtilityStore((state) => state.openInspector);
@@ -148,13 +152,12 @@ export function MessagesRoute({
       accountId,
       canvasId,
     };
-    const appearance = appearancePresentation(
-      previewAppearanceFor(
-        appearancePreview,
-        appearanceTarget,
-        resolveAppearance(canvas.appearance),
-      ),
+    const canvasAppearance = previewAppearanceFor(
+      appearancePreview,
+      appearanceTarget,
+      resolveAppearance(canvas.appearance),
     );
+    const appearance = appearancePresentation(canvasAppearance);
     return (
       <div className="messages-workspace">
         <MessagesViewRail
@@ -166,6 +169,16 @@ export function MessagesRoute({
           aria-labelledby="messages-heading"
           {...appearanceData(appearance)}
         >
+          <ManagedBackgroundLayer
+            accountId={accountId}
+            background={canvasAppearance.background}
+            onRemove={() =>
+              void commitAppearance(appearanceTarget, {
+                ...canvas.appearance,
+                background: { kind: "none" },
+              })
+            }
+          />
           <header className="messages-route-header">
             <LayoutPanelTop aria-hidden="true" size={22} />
             <div>
@@ -233,6 +246,16 @@ export function MessagesRoute({
           aria-labelledby="messages-heading"
           {...appearanceData(appearancePresentation(classicAppearance))}
         >
+          <ManagedBackgroundLayer
+            accountId={accountId}
+            background={classicAppearance.background}
+            onRemove={() =>
+              void commitAppearance(classicTarget, {
+                ...classicAppearance,
+                background: { kind: "none" },
+              })
+            }
+          />
           <header className="messages-route-header">
             <div>
               <span>{messages.messages.classicTitle}</span>
@@ -293,6 +316,12 @@ export function MessagesRoute({
               origin: "messages-appearance-trigger",
             })
           }
+          onRemoveBackground={() =>
+            void commitAppearance(classicTarget, {
+              ...classicAppearance,
+              background: { kind: "none" },
+            })
+          }
         />
       )}
     </div>
@@ -308,6 +337,7 @@ function ClassicConversation({
   onOpenProfile,
   appearance,
   onOpenAppearance,
+  onRemoveBackground,
 }: {
   accountId: string;
   canonicalRevision: number;
@@ -317,6 +347,7 @@ function ClassicConversation({
   onOpenProfile(): void;
   appearance: AppearanceConfig;
   onOpenAppearance(): void;
+  onRemoveBackground(): void;
 }) {
   const { messages } = useI18n();
   const name = contact.profile?.displayName ?? shortId(contact.accountId);
@@ -327,6 +358,11 @@ function ClassicConversation({
       data-peer-account-id={contact.accountId}
       {...appearanceData(appearancePresentation(appearance))}
     >
+      <ManagedBackgroundLayer
+        accountId={accountId}
+        background={appearance.background}
+        onRemove={onRemoveBackground}
+      />
       <header className="messages-route-header">
         <UserRound aria-hidden="true" size={22} />
         <div>
