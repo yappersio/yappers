@@ -94,6 +94,9 @@ async function proveOnlineRequestAcceptRestart() {
     "pending",
     "receiver did not commit the incoming request",
   );
+  await receiver.page
+    .getByRole("tab", { name: /^Pending\b/u })
+    .click();
   await receiver.page.screenshot({
     path: path.join(artifacts, "pending-before-commit.png"),
   });
