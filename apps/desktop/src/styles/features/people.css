@@ -219,6 +219,7 @@
 }
 
 .people-tabs button {
+  flex: 0 0 auto;
   min-height: var(--hub-control-default);
   display: inline-flex;
   align-items: center;
@@ -229,6 +230,7 @@
   color: var(--hub-text-muted);
   background: transparent;
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 

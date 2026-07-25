@@ -419,7 +419,6 @@
 
 @keyframes inspector-settle {
   from {
-    opacity: 0;
     transform: translateX(var(--hub-space-3));
   }
 }

@@ -385,7 +385,16 @@
   }
 
   .identity-constellation-spatial {
-    min-height: 280px;
+    min-height: 232px;
+  }
+
+  .identity-constellation-copy h2 {
+    display: -webkit-box;
+    overflow: hidden;
+    font-size: var(--hub-type-panel-size);
+    line-height: var(--hub-type-panel-line);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
   }
 
   .identity-device-list {

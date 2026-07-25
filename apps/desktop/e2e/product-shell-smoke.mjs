@@ -276,9 +276,26 @@ try {
   await page.getByRole("link", { name: "Home", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await assertTruthfulHome(page);
+  assert.ok(
+    await page.locator("#home-identity-title").evaluate((heading) => {
+      const style = getComputedStyle(heading);
+      const lineHeight = Number.parseFloat(style.lineHeight);
+      return heading.getBoundingClientRect().height <= lineHeight * 2.1;
+    }),
+    "compact Home identity exceeded two lines",
+  );
   await page.screenshot({ path: path.join(artifacts, "home-390.png"), fullPage: true });
   await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  assert.equal(
+    await page
+      .getByRole("tab")
+      .evaluateAll((tabs) =>
+        tabs.every((tab) => getComputedStyle(tab).whiteSpace === "nowrap"),
+      ),
+    true,
+    "compact People tabs wrapped their labels",
+  );
   await page.screenshot({ path: path.join(artifacts, "people-390.png"), fullPage: true });
 
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1405,6 +1422,13 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
   ).intervals;
   await page.getByRole("button", { name: "Open activity" }).click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
+  assert.equal(
+    await page.locator(".activity-sidebar").evaluate(
+      (sidebar) => getComputedStyle(sidebar).opacity,
+    ),
+    "1",
+    "Activity overlay faded its backing surface",
+  );
 
   const deliveryRows = page.locator(
     ".activity-scroll > .activity-list > li.activity-item",
@@ -4629,6 +4653,11 @@ async function exerciseMessageControls(browser) {
     exact: true,
   });
   await profileDrawer.waitFor();
+  assert.equal(
+    await profileDrawer.evaluate((drawer) => getComputedStyle(drawer).opacity),
+    "1",
+    "profile drawer faded its backing surface",
+  );
   await profileDrawer
     .getByText("Status (not presence)", { exact: true })
     .waitFor();
@@ -4922,6 +4951,13 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
   await page.keyboard.press("Control+K");
   const lens = page.getByRole("dialog", { name: "Command Lens" });
   await lens.waitFor();
+  assert.equal(
+    await page.locator(".command-lens").evaluate(
+      (surface) => getComputedStyle(surface).opacity,
+    ),
+    "1",
+    "Command Lens faded its backing surface",
+  );
   const query = page.getByRole("combobox", { name: "Command Lens" });
   await query.waitFor();
   focusTrace.push(await page.evaluate(() => document.activeElement?.getAttribute("role")));
