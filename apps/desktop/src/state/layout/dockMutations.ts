@@ -57,6 +57,36 @@ export function moveDockEntity(
     : commitDock(document, { ...document.dock, order });
 }
 
+export function reorderDockEntity(
+  document: UiLayoutDocument,
+  source: PersistedEntityRef,
+  target: PersistedEntityRef,
+): UiLayoutDocument {
+  if (sameEntityRef(source, target)) return document;
+  const pinned = reorderBefore(document.dock.pinned, source, target);
+  if (pinned !== null) {
+    return commitDock(document, { ...document.dock, pinned });
+  }
+  const sourceIndex = document.dock.order.findIndex(
+    (candidate) =>
+      candidate.kind !== "folder" && sameEntityRef(candidate, source),
+  );
+  const targetIndex = document.dock.order.findIndex(
+    (candidate) =>
+      candidate.kind !== "folder" && sameEntityRef(candidate, target),
+  );
+  if (sourceIndex < 0 || targetIndex < 0) return document;
+  const order = [...document.dock.order];
+  const [item] = order.splice(sourceIndex, 1);
+  const insertion = order.findIndex(
+    (candidate) =>
+      candidate.kind !== "folder" && sameEntityRef(candidate, target),
+  );
+  if (item === undefined || insertion < 0) return document;
+  order.splice(insertion, 0, item);
+  return commitDock(document, { ...document.dock, order });
+}
+
 export function createDockFolder(
   document: UiLayoutDocument,
   folderId: string,
@@ -152,6 +182,22 @@ function swap<T>(
   if (target < 0 || target >= items.length) return null;
   const next = [...items];
   [next[index], next[target]] = [next[target], next[index]];
+  return next;
+}
+
+function reorderBefore(
+  items: readonly PersistedEntityRef[],
+  source: PersistedEntityRef,
+  target: PersistedEntityRef,
+): PersistedEntityRef[] | null {
+  const sourceIndex = items.findIndex((item) => sameEntityRef(item, source));
+  const targetIndex = items.findIndex((item) => sameEntityRef(item, target));
+  if (sourceIndex < 0 || targetIndex < 0) return null;
+  const next = [...items];
+  const [item] = next.splice(sourceIndex, 1);
+  const insertion = next.findIndex((candidate) => sameEntityRef(candidate, target));
+  if (item === undefined || insertion < 0) return null;
+  next.splice(insertion, 0, item);
   return next;
 }
 

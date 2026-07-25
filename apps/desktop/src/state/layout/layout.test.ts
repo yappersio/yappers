@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { migrateUiLayout } from "./migrations";
+import { reorderDockEntity } from "./dockMutations";
 import {
   commitMessagesCanvas,
   createMessagesCanvas,
@@ -22,6 +23,18 @@ const device: PersistedEntityRef = {
   deviceId: "device-a",
   deviceGeneration: 2,
 };
+
+describe("Dock committed reorder", () => {
+  it("reorders only within one canonical lane and increments once", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.dock.pinned = [ayse, deniz];
+    document.dock.order = [device];
+    const reordered = reorderDockEntity(document, deniz, ayse);
+    expect(reordered.dock.pinned).toEqual([deniz, ayse]);
+    expect(reordered.layoutRevision).toBe(1);
+    expect(reorderDockEntity(reordered, deniz, device)).toBe(reordered);
+  });
+});
 
 describe("UI layout schema", () => {
   it("accepts only account-bound stable entity refs", () => {

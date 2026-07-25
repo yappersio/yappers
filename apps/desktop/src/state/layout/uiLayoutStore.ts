@@ -5,6 +5,7 @@ import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import {
   createDockFolder,
   moveDockEntity,
+  reorderDockEntity,
   moveDockEntityToFolder,
   pinDockEntity,
   removeDockEntityFromFolder,
@@ -52,6 +53,7 @@ export interface UiLayoutState {
   pin(ref: PersistedEntityRef): Promise<void>;
   unpin(ref: PersistedEntityRef): Promise<void>;
   move(ref: PersistedEntityRef, direction: DockMoveDirection): Promise<void>;
+  reorder(source: PersistedEntityRef, target: PersistedEntityRef): Promise<void>;
   createFolder(folderId: string, label: string): Promise<void>;
   moveToFolder(ref: PersistedEntityRef, folderId: string): Promise<void>;
   removeFromFolder(ref: PersistedEntityRef): Promise<void>;
@@ -202,6 +204,8 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
       unpin: (ref) => commit((document) => unpinDockEntity(document, ref)),
       move: (ref, direction) =>
         commit((document) => moveDockEntity(document, ref, direction)),
+      reorder: (source, target) =>
+        commit((document) => reorderDockEntity(document, source, target)),
       createFolder: (folderId, label) =>
         commit((document) => createDockFolder(document, folderId, label)),
       moveToFolder: (ref, folderId) =>

@@ -17,7 +17,13 @@
   display: grid;
   grid-template-rows: 52px minmax(0, 1fr);
   color: var(--hub-text-primary);
-  background: var(--hub-surface-shell);
+  background:
+    radial-gradient(
+      circle at 18% 12%,
+      var(--hub-surface-accent-muted),
+      transparent 34%
+    ),
+    var(--hub-surface-shell);
 }
 
 .product-shell.utility-inspector-open {
@@ -101,9 +107,14 @@
   flex-direction: column;
   align-items: center;
   gap: var(--hub-space-2);
+  margin: var(--hub-space-2) 0 var(--hub-space-2) var(--hub-space-2);
   padding: var(--hub-space-3) var(--hub-space-2);
-  border-right: 1px solid var(--hub-border-quiet);
-  background: var(--hub-surface-sidebar);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-raised);
+  backdrop-filter: var(--hub-material-filter-soft);
+  -webkit-backdrop-filter: var(--hub-material-filter-soft);
   z-index: var(--hub-layer-dock);
 }
 
@@ -128,6 +139,7 @@
 .dock-settings,
 .dock-folder > details > summary,
 .dock-overflow > summary {
+  --dock-proximity: 0;
   width: var(--hub-control-large);
   height: var(--hub-control-large);
   position: relative;
@@ -138,6 +150,15 @@
   background: transparent;
   cursor: pointer;
   text-decoration: none;
+  transform: scale(calc(1 + var(--dock-proximity) * 0.12));
+  transition:
+    transform var(--hub-motion-control) var(--hub-ease-settle),
+    border-color var(--hub-motion-micro) var(--hub-ease-standard),
+    background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+[data-dock-proximity-target]:focus-visible {
+  --dock-proximity: 1 !important;
 }
 
 .dock-system a.active,
@@ -176,6 +197,18 @@
   position: relative;
 }
 
+.dock-entity[data-dragging="true"] {
+  z-index: var(--hub-layer-drag);
+  opacity: 0.72;
+}
+
+.dock-entity[data-dragging="true"] .dock-target {
+  border-color: var(--hub-border-focus);
+  background: var(--hub-material-floating-fill);
+  box-shadow: var(--hub-depth-floating);
+  transform: scale(1.08);
+}
+
 .dock-target,
 .dock-folder > details > summary,
 .dock-overflow > summary {
@@ -198,6 +231,7 @@
   box-shadow: var(--hub-depth-raised);
   transform: translateY(-50%);
   z-index: var(--hub-layer-popover);
+  animation: dock-label-settle var(--hub-motion-micro) var(--hub-ease-settle);
 }
 
 .dock-target .dock-label {
@@ -357,6 +391,32 @@
   min-height: 0;
   overflow: auto;
   background: var(--hub-surface-content);
+}
+
+.utility-inspector-host {
+  position: relative;
+  z-index: var(--hub-layer-inspector);
+}
+
+.activity-sidebar,
+.device-inspector,
+.conversation-profile-drawer,
+.messages-appearance-inspector {
+  animation: inspector-settle var(--hub-motion-utility) var(--hub-ease-settle);
+}
+
+@keyframes dock-label-settle {
+  from {
+    opacity: 0;
+    transform: translate(var(--hub-space-1), -50%);
+  }
+}
+
+@keyframes inspector-settle {
+  from {
+    opacity: 0;
+    transform: translateX(var(--hub-space-3));
+  }
 }
 
 .route-not-found {

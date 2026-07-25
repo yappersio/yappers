@@ -7,6 +7,7 @@
   place-items: start center;
   padding: min(14vh, 112px) 24px 24px;
   background: var(--hub-surface-scrim);
+  animation: command-scrim-open var(--hub-motion-utility) var(--hub-ease-standard);
 }
 
 .command-lens {
@@ -15,6 +16,8 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  transform-origin: 50% 0;
+  animation: command-object-open var(--hub-motion-utility) var(--hub-ease-settle);
 }
 
 .command-query {
@@ -73,6 +76,10 @@
   color: inherit;
   background: transparent;
   text-align: left;
+  transition:
+    background var(--hub-motion-micro) var(--hub-ease-standard),
+    border-color var(--hub-motion-micro) var(--hub-ease-standard),
+    transform var(--hub-motion-micro) var(--hub-ease-settle);
 }
 
 .command-result > span {
@@ -95,6 +102,7 @@
 .command-result[aria-selected="true"] {
   border-color: var(--hub-border-accent-muted);
   background: var(--hub-surface-accent-muted);
+  transform: translateX(var(--hub-space-1));
 }
 
 .command-result:focus-visible {
@@ -112,6 +120,19 @@
 .command-lens footer {
   padding: 10px 18px;
   border-top: 1px solid var(--hub-border-quiet);
+}
+
+@keyframes command-scrim-open {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes command-object-open {
+  from {
+    opacity: 0;
+    transform: translateY(calc(var(--hub-space-3) * -1)) scale(0.98);
+  }
 }
 
 @media (max-width: 640px) {

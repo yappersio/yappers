@@ -81,6 +81,7 @@ export async function exerciseUtilityLayer({
   trace.push("retarget:device-detail:generation-2");
 
   const compactSession = await host.getAttribute("data-utility-session");
+  await page.waitForTimeout(320);
   await page.screenshot({
     path: path.join(artifacts, "utility-wide.png"),
   });
@@ -91,6 +92,7 @@ export async function exerciseUtilityLayer({
     compactSession,
     "responsive adaptation changed utility session",
   );
+  await page.waitForTimeout(320);
   await page.screenshot({
     path: path.join(artifacts, "utility-compact.png"),
     fullPage: true,

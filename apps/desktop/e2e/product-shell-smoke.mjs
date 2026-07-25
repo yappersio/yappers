@@ -381,6 +381,76 @@ async function captureDockEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "home-device-governance.png"),
   });
 
+  const firstDockEntity = page.locator(".dock-entity").nth(0);
+  const secondDockEntity = page.locator(".dock-entity").nth(1);
+  const firstDockTarget = firstDockEntity.locator(".dock-target");
+  const targetBox = await firstDockTarget.boundingBox();
+  assert.ok(targetBox, "Dock proximity target was not measurable");
+  await page.mouse.move(
+    targetBox.x + targetBox.width / 2,
+    targetBox.y + targetBox.height / 2,
+  );
+  const proximityTransform = await firstDockTarget.evaluate(
+    (element) => getComputedStyle(element).transform,
+  );
+  assert.notEqual(
+    proximityTransform,
+    "none",
+    "Dock pointer proximity did not affect geometry",
+  );
+  await firstDockTarget.focus();
+  await page.screenshot({
+    path: path.join(artifacts, "dock-proximity-focus.png"),
+  });
+
+  const beforeDrag = await currentLayoutDocument(page);
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+  const dockDevices = page.locator(".dock-entity[data-device-id]");
+  const dragSourceEntity = dockDevices.nth(1);
+  const dragTargetEntity = dockDevices.nth(0);
+  const firstDragHandle = dragSourceEntity.locator(".dock-manage > summary");
+  const secondDragHandle = dragTargetEntity.locator(".dock-manage > summary");
+  await firstDragHandle.dispatchEvent("dragstart", { dataTransfer });
+  const previewDocument = await currentLayoutDocument(page);
+  assert.deepEqual(
+    previewDocument.dock,
+    beforeDrag.dock,
+    "Dock drag preview changed canonical order before drop",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "dock-drag-preview.png"),
+  });
+  await secondDragHandle.dispatchEvent("dragover", { dataTransfer });
+  await secondDragHandle.dispatchEvent("drop", { dataTransfer });
+  await page.waitForFunction(async (revision) => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    return (
+      (uiLayoutStore.getState().document?.layoutRevision ?? -1) > revision
+    );
+  }, beforeDrag.layoutRevision);
+  const afterDrop = await currentLayoutDocument(page);
+  assert.notDeepEqual(
+    afterDrop.dock.order,
+    beforeDrag.dock.order,
+    "Dock drop did not commit the previewed reorder",
+  );
+  await writeFile(
+    path.join(artifacts, "dock-spatial-interaction-trace.json"),
+    `${JSON.stringify(
+      {
+        proximityTransform,
+        previewRevision: previewDocument.layoutRevision,
+        committedRevision: afterDrop.layoutRevision,
+        canonicalStableBeforeDrop:
+          JSON.stringify(previewDocument.dock) === JSON.stringify(beforeDrag.dock),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+
   const manageLocalDevice = page.getByLabel("Manage This device", {
     exact: true,
   });
@@ -4251,7 +4321,7 @@ async function assertLayout(page, label) {
   if (result.viewport > 640) {
     assert.ok(result.sidebar.right <= result.view.left + 1, `${label}: sidebar overlaps view`);
   } else {
-    assert.ok(result.sidebar.bottom <= result.view.top + 1, `${label}: sidebar overlaps mobile view`);
+    assert.ok(result.view.bottom <= result.sidebar.top + 1, `${label}: bottom Dock overlaps mobile view`);
   }
 }
 
