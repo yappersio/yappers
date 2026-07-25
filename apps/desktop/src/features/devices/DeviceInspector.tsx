@@ -37,7 +37,9 @@ export function DeviceInspector({
   const { messages } = useI18n();
   const openModal = useUtilityStore((state) => state.openModal);
   const requests = useRef(createTargetRequestCoordinator());
-  const [copied, setCopied] = useState<"device" | "endpoint" | null>(null);
+  const [copied, setCopied] = useState<
+    "device" | "endpoint" | "manifest" | null
+  >(null);
   const device = findProjectedDevice(projection, target);
   const targetKey = deviceTargetKey(target);
 
@@ -51,7 +53,7 @@ export function DeviceInspector({
   }, [target.deviceGeneration, target.deviceId]);
 
   async function copyValue(
-    kind: "device" | "endpoint",
+    kind: "device" | "endpoint" | "manifest",
     value: string,
   ) {
     const requestTarget = {
@@ -155,12 +157,15 @@ export function DeviceInspector({
           <details className="device-technical-details">
             <summary>{messages.devices.technicalDetails}</summary>
             <dl>
-              <div>
-                <dt>{messages.devices.manifestId}</dt>
-                <dd>
-                  <code>{projection.manifestId}</code>
-                </dd>
-              </div>
+              <DetailRow
+                label={messages.devices.manifestId}
+                value={projection.manifestId}
+                copied={copied === "manifest"}
+                copyLabel={messages.devices.copyManifestId}
+                onCopy={() =>
+                  void copyValue("manifest", projection.manifestId)
+                }
+              />
             </dl>
           </details>
 

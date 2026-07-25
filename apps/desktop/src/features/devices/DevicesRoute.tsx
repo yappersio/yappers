@@ -1,6 +1,7 @@
 import {
   Fingerprint,
   KeyRound,
+  Laptop,
   Link2,
   ShieldCheck,
 } from "lucide-react";
@@ -59,6 +60,15 @@ export function DevicesRoute({
               <code>{shortId(projection.accountId)}</code>
             </dd>
           </div>
+          {local !== undefined && (
+            <div>
+              <dt>
+                <Laptop aria-hidden="true" size={15} />
+                {messages.devices.localGeneration}
+              </dt>
+              <dd>{local.deviceGeneration}</dd>
+            </div>
+          )}
           <div>
             <dt>
               <KeyRound aria-hidden="true" size={15} />
@@ -108,7 +118,7 @@ export function DevicesRoute({
         </dl>
       </header>
 
-      <div className="devices-state-summary" role="status">
+      <div className="hub-visually-hidden" role="status">
         <span>{messages.devices.activeCount(counts.active)}</span>
         <span>{messages.devices.inactiveCount(counts.inactive)}</span>
         <span>{messages.devices.conflictCount(counts.conflict)}</span>
@@ -131,7 +141,11 @@ export function DevicesRoute({
 
       <section className="devices-security-notes">
         <h2>{messages.devices.securityNotesTitle}</h2>
-        <p>{messages.devices.securityNotesDescription}</p>
+        <ul>
+          <li>{messages.devices.rootSeedNote}</li>
+          <li>{messages.devices.pairingNote}</li>
+          <li>{messages.devices.revocationNote}</li>
+        </ul>
       </section>
     </main>
   );

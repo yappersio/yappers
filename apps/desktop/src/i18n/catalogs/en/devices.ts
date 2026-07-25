@@ -9,6 +9,7 @@ export const deviceMessages = {
   adminState: "Admin controls",
   adminAvailable: "Available on this device",
   adminUnavailable: "Root seed required",
+  localGeneration: "Local generation",
   fieldTitle: "Device field",
   fieldDescription: "A spatial view of the same canonical device ledger.",
   moreDevices: (count: number) => `+${count} more`,
@@ -23,6 +24,12 @@ export const deviceMessages = {
   securityNotesTitle: "Authority notes",
   securityNotesDescription:
     "The root seed governs account authority. Device state reflects the current manifest; it does not report reachability, synchronization, operating system, or location.",
+  rootSeedNote:
+    "Root seed controls account authority and is never transferred during pairing.",
+  pairingNote:
+    "Pairing authorizes one exact device generation; readiness still requires backend catch-up.",
+  revocationNote:
+    "Revocation freezes the accepted generation head. It cannot erase information already held by that device.",
   emptyTitle: "Device projection unavailable",
   emptyDescription:
     "Hub did not project the local device in the current account snapshot.",
@@ -44,6 +51,9 @@ export const deviceMessages = {
   endpointNotProjected: "Not projected",
   copyDeviceId: "Copy device id",
   copyEndpointId: "Copy endpoint id",
+  copyManifestId: "Copy manifest id",
+  manifestCopied: "Manifest id copied.",
+  manifestCopyFailed: "Manifest id could not be copied.",
   technicalDetails: "Technical details",
   manifestId: "Current manifest id",
   governanceTitle: "Governance",
