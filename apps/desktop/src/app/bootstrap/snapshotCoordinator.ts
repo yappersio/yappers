@@ -32,6 +32,7 @@ export function createSnapshotCoordinator(
   let running = false;
   let unlisten: Unlisten | null = null;
   let refreshPromise: Promise<void> | null = null;
+  let startupPromise: Promise<void> | null = null;
   let requiredRevision = -1;
 
   function current(runGeneration: number): boolean {
@@ -118,7 +119,7 @@ export function createSnapshotCoordinator(
     refreshPromise ??= drainInvalidations(runGeneration);
   }
 
-  async function start() {
+  async function runStartup() {
     generation += 1;
     const runGeneration = generation;
     const startingRevision = dependencies.store.getState().revision;
@@ -155,6 +156,21 @@ export function createSnapshotCoordinator(
     }
   }
 
+  function start(): Promise<void> {
+    if (startupPromise !== null) return startupPromise;
+    const pending = runStartup();
+    startupPromise = pending;
+    void pending.then(
+      () => {
+        if (startupPromise === pending) startupPromise = null;
+      },
+      () => {
+        if (startupPromise === pending) startupPromise = null;
+      },
+    );
+    return pending;
+  }
+
   return {
     start,
     retryStartup: start,
@@ -169,6 +185,7 @@ export function createSnapshotCoordinator(
       running = false;
       generation += 1;
       refreshPromise = null;
+      startupPromise = null;
       detachListener();
     },
   };

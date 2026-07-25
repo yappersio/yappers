@@ -208,6 +208,18 @@ describe("snapshot coordinator", () => {
     expect(test.store.getState().revision).toBe(5);
   });
 
+  it("coalesces rapid startup retries into one request", async () => {
+    const request = deferred<AppSnapshot>();
+    const test = harness(() => request.promise);
+    const first = test.coordinator.start();
+    const second = test.coordinator.retryStartup();
+    await settle();
+    expect(test.order).toEqual(["listen", "fetch"]);
+    request.resolve(snapshot(2));
+    await Promise.all([first, second]);
+    expect(test.store.getState().revision).toBe(2);
+  });
+
   it("unlistens and ignores a late startup result after teardown", async () => {
     const request = deferred<AppSnapshot>();
     const test = harness(() => request.promise);

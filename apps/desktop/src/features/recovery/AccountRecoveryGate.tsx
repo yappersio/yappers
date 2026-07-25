@@ -53,6 +53,8 @@ export function AccountRecoveryGate({
     <section
       className="status-panel error-state recovery-gate"
       aria-labelledby="account-recovery-title"
+      role="alert"
+      aria-live="assertive"
     >
       <AlertIcon aria-hidden="true" size={30} />
       <h1 id="account-recovery-title">

@@ -12,6 +12,7 @@ import { HubButton } from "../shared/ui/primitive/HubButton";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
 import type { LoadState } from "../state/canonical/canonicalStore";
 import { coarseNetworkState } from "./shell/GlobalStatusEdge";
+import { safeDiagnosticCode } from "../features/feedback/feedbackModel";
 
 export function AppContent({
   state,
@@ -51,6 +52,7 @@ function LoadingState() {
 
 function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages } = useI18n();
+  const diagnosticCode = safeDiagnosticCode(code);
   return (
     <div className="status-panel error-state">
       <AlertIcon aria-hidden="true" size={28} />
@@ -61,7 +63,7 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
           : messages.app.backendUnavailable}
       </p>
       <p className="diagnostic-code">
-        {messages.app.diagnosticCode(code)}
+        {messages.app.diagnosticCode(diagnosticCode)}
       </p>
       <HubButton type="button" onClick={onRetry}>
         {messages.common.retry}
