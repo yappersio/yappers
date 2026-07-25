@@ -23,6 +23,7 @@ export const messagesMessages = {
   canvasBlankBoundary:
     "Canvas layout is presentation stored on this device. It does not change message history.",
   canvasActions: "Canvas panel actions",
+  manageCanvasPanels: "Manage Canvas panels",
   canvasWorkspace: (name: string) => `${name} Canvas workspace`,
   conversationPanel: "Conversation",
   addPanel: "Add panel",

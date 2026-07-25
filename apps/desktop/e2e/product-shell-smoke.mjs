@@ -2964,6 +2964,21 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         .getByRole("button", { name: "Add panel", exact: true })
         .click();
       await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
+      assert.equal(
+        await page.locator(".canvas-toolbar").count(),
+        0,
+        "Canvas retained its permanent full-width control band",
+      );
+      assert.equal(
+        await page
+          .getByLabel("Manage Canvas panels", { exact: true })
+          .count(),
+        1,
+        "Canvas panel tools were not consolidated into the view rail",
+      );
+      await page
+        .getByLabel("Manage Canvas panels", { exact: true })
+        .click();
       await page.getByRole("combobox").selectOption({
         label: "Lin",
       });

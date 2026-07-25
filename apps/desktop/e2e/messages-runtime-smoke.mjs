@@ -458,6 +458,9 @@ async function exerciseRealCanvas(
   await page.getByRole("combobox").selectOption(receiverAccount.accountId);
   await page.getByRole("button", { name: "Add panel", exact: true }).click();
   await page.locator("[data-canvas-panel-container-id]").waitFor();
+  await page
+    .getByLabel("Manage Canvas panels", { exact: true })
+    .click();
   await page.getByRole("combobox").selectOption(thirdAccount.accountId);
   await page.getByRole("button", { name: "Split right", exact: true }).click();
   const panelSelector = "[data-canvas-panel-container-id]";
