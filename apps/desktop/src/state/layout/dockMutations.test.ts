@@ -9,6 +9,7 @@ import {
   nextDockFolderId,
   pinDockEntity,
   removeDockEntityFromFolder,
+  renameDockFolder,
   unpinDockEntity,
 } from "./dockMutations";
 
@@ -55,8 +56,23 @@ describe("Dock layout intents", () => {
     expect(foldered.dock.folders[folderId].children).toEqual([second]);
     expect(removeDockEntityFromFolder(foldered, second).dock.order).toEqual([
       second,
-      { kind: "folder", folderId },
       first,
     ]);
+  });
+
+  it("renames folders with bounded non-empty labels", () => {
+    const document = createDefaultUiLayout("account-a");
+    const foldered = moveDockEntityToFolder(
+      createDockFolder(document, "close", "Close"),
+      first,
+      "close",
+    );
+    const renamed = renameDockFolder(foldered, "close", "  Friends  ");
+    expect(renamed.dock.folders.close.label).toBe("Friends");
+    expect(renameDockFolder(renamed, "close", "   ")).toBe(renamed);
+    expect(
+      renameDockFolder(renamed, "close", "x".repeat(80)).dock.folders.close
+        .label,
+    ).toHaveLength(64);
   });
 });

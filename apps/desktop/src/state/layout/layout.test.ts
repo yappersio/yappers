@@ -148,11 +148,8 @@ describe("layout eligibility reconciliation", () => {
     document.dock.folders.close = { label: "Close", children: [device] };
     const result = reconcileLayoutEligibility(document, [deniz]);
     expect(result.dock.pinned).toEqual([]);
-    expect(result.dock.order).toEqual([
-      deniz,
-      { kind: "folder", folderId: "close" },
-    ]);
-    expect(result.dock.folders.close.children).toEqual([]);
+    expect(result.dock.order).toEqual([deniz]);
+    expect(result.dock.folders.close).toBeUndefined();
   });
 
   it("adds newly eligible refs to Unpinned deterministically", () => {

@@ -381,9 +381,47 @@
   left: calc(var(--hub-layout-dock-width) - var(--hub-space-2));
 }
 
-.dock-folder-popover > strong {
-  display: block;
-  padding: var(--hub-space-2);
+.dock-folder-heading,
+.dock-folder-rename {
+  min-height: var(--hub-control-compact);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-1);
+}
+
+.dock-folder-heading strong,
+.dock-folder-rename input {
+  min-width: 0;
+  flex: 1;
+}
+
+.dock-folder-heading button,
+.dock-folder-rename button {
+  width: var(--hub-control-compact);
+  height: var(--hub-control-compact);
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  border: 0;
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-secondary);
+  background: transparent;
+}
+
+.dock-folder-heading button:hover,
+.dock-folder-rename button:hover {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-interactive-hover);
+}
+
+.dock-folder-rename input {
+  height: var(--hub-control-compact);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-field);
+  padding-inline: var(--hub-space-2);
 }
 
 .dock-folder-popover li {

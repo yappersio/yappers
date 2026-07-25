@@ -22,10 +22,13 @@ export function reconcileLayoutEligibility(
   const pinned = keepEntities(document.dock.pinned, eligible, claimed);
   const folders: Record<string, DockFolder> = {};
   for (const [folderId, folder] of Object.entries(document.dock.folders)) {
-    folders[folderId] = {
+    const next = {
       label: folder.label,
       children: keepEntities(folder.children, eligible, claimed),
     };
+    if (next.children.length > 0) {
+      folders[folderId] = next;
+    }
   }
 
   const seenFolders = new Set<string>();

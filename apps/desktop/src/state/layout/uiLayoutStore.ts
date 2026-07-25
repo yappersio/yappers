@@ -9,6 +9,7 @@ import {
   moveDockEntityToFolder,
   pinDockEntity,
   removeDockEntityFromFolder,
+  renameDockFolder,
   unpinDockEntity,
   type DockMoveDirection,
 } from "./dockMutations";
@@ -55,6 +56,7 @@ export interface UiLayoutState {
   move(ref: PersistedEntityRef, direction: DockMoveDirection): Promise<void>;
   reorder(source: PersistedEntityRef, target: PersistedEntityRef): Promise<void>;
   createFolder(folderId: string, label: string): Promise<void>;
+  renameFolder(folderId: string, label: string): Promise<void>;
   moveToFolder(ref: PersistedEntityRef, folderId: string): Promise<void>;
   removeFromFolder(ref: PersistedEntityRef): Promise<void>;
   createCanvas(canvasId: string, name: string): Promise<void>;
@@ -208,6 +210,8 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) => reorderDockEntity(document, source, target)),
       createFolder: (folderId, label) =>
         commit((document) => createDockFolder(document, folderId, label)),
+      renameFolder: (folderId, label) =>
+        commit((document) => renameDockFolder(document, folderId, label)),
       moveToFolder: (ref, folderId) =>
         commit((document) => moveDockEntityToFolder(document, ref, folderId)),
       removeFromFolder: (ref) =>

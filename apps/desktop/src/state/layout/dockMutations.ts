@@ -6,6 +6,7 @@ import {
 import type { DockFolder, UiLayoutDocument } from "./schema";
 
 export type DockMoveDirection = "up" | "down";
+export const DOCK_FOLDER_LABEL_MAX = 64;
 
 export function pinDockEntity(
   document: UiLayoutDocument,
@@ -103,6 +104,29 @@ export function createDockFolder(
   });
 }
 
+export function renameDockFolder(
+  document: UiLayoutDocument,
+  folderId: string,
+  label: string,
+): UiLayoutDocument {
+  const folder = document.dock.folders[folderId];
+  const normalized = label.trim().slice(0, DOCK_FOLDER_LABEL_MAX);
+  if (
+    folder === undefined ||
+    normalized.length === 0 ||
+    normalized === folder.label
+  ) {
+    return document;
+  }
+  return commitDock(document, {
+    ...document.dock,
+    folders: {
+      ...document.dock.folders,
+      [folderId]: { ...folder, label: normalized },
+    },
+  });
+}
+
 export function moveDockEntityToFolder(
   document: UiLayoutDocument,
   ref: PersistedEntityRef,
@@ -110,7 +134,7 @@ export function moveDockEntityToFolder(
 ): UiLayoutDocument {
   const target = document.dock.folders[folderId];
   if (target === undefined) return document;
-  const dock = removeEntity(document, ref);
+  const dock = removeEntity(document, ref, folderId);
   return commitDock(document, {
     ...dock,
     folders: {
@@ -149,17 +173,22 @@ export function nextDockFolderId(document: UiLayoutDocument): string {
 function removeEntity(
   document: UiLayoutDocument,
   ref: PersistedEntityRef,
+  preservedFolderId?: string,
 ): UiLayoutDocument["dock"] {
   const key = entityRefKey(ref);
   const folders: Record<string, DockFolder> = {};
   for (const [folderId, folder] of Object.entries(document.dock.folders)) {
-    folders[folderId] = {
+    const next = {
       ...folder,
       children: folder.children.filter(
         (candidate) => entityRefKey(candidate) !== key,
       ),
     };
+    if (next.children.length > 0 || folderId === preservedFolderId) {
+      folders[folderId] = next;
+    }
   }
+  const validFolders = new Set(Object.keys(folders));
   return {
     ...document.dock,
     pinned: document.dock.pinned.filter(
@@ -167,7 +196,9 @@ function removeEntity(
     ),
     order: document.dock.order.filter(
       (candidate) =>
-        candidate.kind === "folder" || entityRefKey(candidate) !== key,
+        candidate.kind === "folder"
+          ? validFolders.has(candidate.folderId)
+          : entityRefKey(candidate) !== key,
     ),
     folders,
   };
