@@ -241,7 +241,7 @@
 
 .settings-preview-panel [data-preview-focus] {
   border-color: var(--hub-border-focus);
-  box-shadow: 0 0 0 var(--hub-focus-width) var(--hub-surface-canvas);
+  box-shadow: var(--hub-depth-focus-inset);
 }
 
 .settings-section-actions {

@@ -11,7 +11,15 @@
   --hub-cyan-200: #addde3;
 
   --hub-font-display: "Monda", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --hub-font-heading: var(--hub-font-display);
   --hub-font-body: "Fira Code", "Cascadia Code", "Segoe UI", ui-monospace, monospace;
+  --hub-font-weight-medium: 600;
+
+  --hub-surface-field: var(--hub-surface-content);
+  --hub-border-subtle: var(--hub-border-quiet);
+  --hub-text-accent: var(--hub-accent-soft);
+  --hub-state-danger-soft: var(--hub-surface-danger-muted);
+  --hub-accent-strong: var(--hub-accent-primary);
 
   --hub-space-1: 4px;
   --hub-space-2: 8px;
@@ -22,6 +30,7 @@
   --hub-space-8: 32px;
   --hub-space-10: 40px;
   --hub-space-12: 48px;
+  --hub-space-14: 56px;
   --hub-space-16: 64px;
   --hub-space-20: 80px;
 
@@ -30,6 +39,7 @@
   --hub-radius-row: 18px;
   --hub-radius-panel: 24px;
   --hub-radius-floating: 30px;
+  --hub-radius-stage: 36px;
   --hub-radius-capsule: 999px;
   --hub-focus-width: 2px;
   --hub-focus-offset: 3px;

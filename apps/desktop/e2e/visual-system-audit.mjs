@@ -36,8 +36,16 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
     [],
     "styles/index.css must remain an import-only composition root",
   );
+  const tokenDefinitions = new Set();
+  for (const file of cssFiles) {
+    const css = await readFile(file, "utf8");
+    for (const match of css.matchAll(/(--hub-[a-z0-9-]+)\s*:/gi)) {
+      tokenDefinitions.add(match[1]);
+    }
+  }
 
   const rawStyleViolations = [];
+  const undefinedTokenUses = [];
   for (const file of cssFiles) {
     const relative = relativePath(sourceRoot, file);
     const css = await readFile(file, "utf8");
@@ -87,11 +95,32 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
       "raw-shadow",
       (value) => value !== "none" && !value.startsWith("var("),
     );
+    collectMatches(
+      rawStyleViolations,
+      relative,
+      css,
+      /z-index:\s*-?\d+\b/gi,
+      "raw-z-index",
+    );
+    for (const match of css.matchAll(/var\((--hub-[a-z0-9-]+)/gi)) {
+      if (tokenDefinitions.has(match[1])) continue;
+      const line = css.slice(0, match.index).split(/\r?\n/).length;
+      undefinedTokenUses.push({
+        file: relative,
+        line,
+        token: match[1],
+      });
+    }
   }
   assert.deepEqual(
     rawStyleViolations,
     [],
     "feature-local visual constants remain",
+  );
+  assert.deepEqual(
+    undefinedTokenUses,
+    [],
+    "undefined Hub visual tokens remain",
   );
 
   const directSemanticIconImports = [];
@@ -141,6 +170,7 @@ export async function runVisualSystemAudit({ desktopDir, artifacts }) {
     indexImportCount: indexLines.length,
     cssFileCount: cssFiles.length,
     rawStyleViolations,
+    undefinedTokenUses,
     directSemanticIconImports,
     realConsumers,
   };

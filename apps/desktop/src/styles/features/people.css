@@ -343,7 +343,7 @@
 
 .connection-row-highlight {
   position: absolute;
-  z-index: -1;
+  z-index: var(--hub-layer-local-behind);
   inset: var(--hub-space-1) 0;
   border: 1px solid var(--hub-border-interactive);
   border-radius: var(--hub-radius-row);
@@ -352,7 +352,7 @@
 
 .contact-row > :not(.connection-row-highlight) {
   position: relative;
-  z-index: 1;
+  z-index: var(--hub-layer-local-raised);
 }
 
 .contact-copy {

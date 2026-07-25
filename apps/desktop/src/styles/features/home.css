@@ -67,7 +67,7 @@
 .identity-constellation-spatial {
   min-height: 240px;
   position: relative;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   display: grid;
   place-items: center;
   overflow: visible;
@@ -262,7 +262,7 @@
 
 .home-flow {
   position: relative;
-  z-index: 1;
+  z-index: var(--hub-layer-local-raised);
   display: flex;
   align-items: stretch;
   border-top: 1px solid var(--hub-border-material);

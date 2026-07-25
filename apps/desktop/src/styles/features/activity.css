@@ -13,7 +13,7 @@
 
 .activity-route-header > :not(.traffic-current) {
   position: relative;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
 }
 
 .activity-route-header h1,
@@ -90,7 +90,7 @@
   width: var(--hub-space-2);
   height: var(--hub-space-2);
   position: absolute;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   top: var(--hub-space-5);
   left: calc(var(--hub-space-1) * -1);
   border: 1px solid var(--hub-border-material);
@@ -228,7 +228,7 @@
 
 .traffic-current {
   position: absolute;
-  z-index: 0;
+  z-index: var(--hub-layer-local-base);
   inset: 0;
   overflow: hidden;
   background:
@@ -254,7 +254,7 @@
   width: var(--hub-space-12);
   height: var(--hub-space-12);
   position: absolute;
-  z-index: 2;
+  z-index: var(--hub-layer-local-overlay);
   top: calc(50% - var(--hub-space-6));
   left: calc(50% - var(--hub-space-6));
   border: 1px solid var(--hub-border-material);

@@ -337,7 +337,7 @@
 }
 
 .message-delivery-queued .message-delivery-orb {
-  box-shadow: 0 0 0 var(--hub-space-1) color-mix(in srgb, currentColor 24%, transparent);
+  box-shadow: var(--hub-depth-current-ring);
 }
 
 .message-delivery-degraded .message-delivery-orb {

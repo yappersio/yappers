@@ -80,6 +80,10 @@
     inset 0 -1px 0 rgb(0 8 10 / 18%),
     0 4px 12px rgb(0 8 10 / 16%);
   --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
+  --hub-depth-focus-inset:
+    0 0 0 var(--hub-focus-width) var(--hub-surface-canvas);
+  --hub-depth-current-ring:
+    0 0 0 var(--hub-space-1) color-mix(in srgb, currentColor 24%, transparent);
   --hub-material-solid-fill: var(--hub-surface-content);
   --hub-material-stage-fill:
     linear-gradient(90deg, rgb(240 238 231 / 12%), transparent 44%, rgb(217 231 228 / 6%)),
@@ -100,6 +104,8 @@
   --hub-material-reduced-fill: #102a30;
   --hub-material-border: rgb(217 231 228 / 32%);
   --hub-material-interactive-border: rgb(173 221 227 / 48%);
+  --hub-material-sheen:
+    linear-gradient(90deg, rgb(240 238 231 / 14%), transparent 44%, rgb(217 231 228 / 8%));
   --hub-atmosphere-cloud: rgb(217 231 228 / 22%);
   --hub-atmosphere-cloud-clear: rgb(217 231 228 / 0%);
   --hub-atmosphere-grain: rgb(240 238 231 / 8%);
@@ -200,6 +206,8 @@
   --hub-material-reduced-fill: #f0eee7;
   --hub-material-border: rgb(9 40 46 / 30%);
   --hub-material-interactive-border: rgb(9 40 46 / 44%);
+  --hub-material-sheen:
+    linear-gradient(90deg, rgb(255 255 255 / 34%), transparent 44%, rgb(255 255 255 / 16%));
   --hub-atmosphere-cloud: rgb(255 255 255 / 28%);
   --hub-atmosphere-cloud-clear: rgb(255 255 255 / 0%);
   --hub-atmosphere-grain: rgb(6 20 23 / 8%);
@@ -302,6 +310,8 @@
     --hub-material-reduced-fill: #f0eee7;
     --hub-material-border: rgb(9 40 46 / 30%);
     --hub-material-interactive-border: rgb(9 40 46 / 44%);
+    --hub-material-sheen:
+      linear-gradient(90deg, rgb(255 255 255 / 34%), transparent 44%, rgb(255 255 255 / 16%));
     --hub-atmosphere-cloud: rgb(255 255 255 / 28%);
     --hub-atmosphere-cloud-clear: rgb(255 255 255 / 0%);
     --hub-atmosphere-grain: rgb(6 20 23 / 8%);

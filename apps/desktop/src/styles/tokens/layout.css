@@ -14,6 +14,11 @@
   --hub-layout-message-timeline-fluid: 60vh;
   --hub-layout-message-timeline-max: 640px;
   --hub-layer-ambient: 0;
+  --hub-layer-local-behind: -1;
+  --hub-layer-local-base: 0;
+  --hub-layer-local-raised: 1;
+  --hub-layer-local-overlay: 2;
+  --hub-layer-local-tooltip: 3;
   --hub-layer-route: 10;
   --hub-layer-sticky: 20;
   --hub-layer-dock: 30;
