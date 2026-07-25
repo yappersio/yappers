@@ -745,6 +745,7 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
   await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
+  await page.getByRole("tab", { name: /^Pending / }).click();
   const pendingSection = page.locator('[data-contact-state="pending"]');
   const pendingText = await pendingSection.innerText();
   assert.equal(
@@ -762,6 +763,7 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
   assert.equal(await page.getByRole("button", { name: "Block Mert" }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Accept Ada" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Ignore Ada" }).count(), 0);
+  await page.getByRole("tab", { name: /^Accepted / }).click();
   assert.equal(await page.getByRole("button", { name: "Block Ada" }).count(), 1);
 
   const fetchesBeforeSearch = await page.evaluate(
@@ -803,17 +805,9 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
     "People search persisted after the route unmounted",
   );
 
-  const ignoredGroup = page.locator(
-    '[data-contact-state="ignored"] summary',
-  );
-  await ignoredGroup.focus();
+  await page.getByRole("tab", { name: /^Ignored / }).focus();
   await page.keyboard.press("Enter");
-  await page.waitForFunction(
-    () =>
-      document
-        .querySelector('[data-contact-state="ignored"] details')
-        ?.hasAttribute("open") === true,
-  );
+  await page.locator('[data-contact-state="ignored"]').waitFor();
   assert.equal(
     await page
       .locator('[data-contact-state="ignored"] .contact-avatar')
@@ -881,6 +875,7 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
     );
     return canonicalStore.getState().revision >= 12;
   });
+  await page.getByRole("tab", { name: /^Accepted / }).click();
   assert.equal(
     await page.locator('[data-contact-state="accepted"] .contact-name code').count(),
     2,
@@ -1065,6 +1060,155 @@ async function captureDevicesEvidence({ browser, url, artifacts }) {
   await page.screenshot({
     path: path.join(artifacts, "devices-forced-colors-reduced-motion.png"),
   });
+  await context.close();
+  await captureDeviceOrbitOverflow({ browser, url, artifacts });
+}
+
+async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
+  const state = mockState();
+  const local = state.snapshot.account.devices.items[0];
+  const statuses = [
+    "active",
+    "inactive",
+    "conflict",
+    "active",
+    "inactive",
+    "active",
+    "conflict",
+  ];
+  state.snapshot.account.devices.items = [
+    local,
+    ...statuses.map((status, index) => ({
+      deviceId: `${index + 1}`.repeat(64),
+      deviceGeneration: index + 2,
+      status,
+      isLocal: false,
+      irohEndpointId: index % 2 === 0 ? `${index + 2}`.repeat(64) : null,
+    })),
+  ];
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+  });
+  await context.addInitScript(installVisibilityTestControl);
+  await context.addInitScript(installTauriMock, state);
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  const orbit = page.locator(".hub-orbit");
+  assert.equal(await orbit.getAttribute("data-orbit-count"), "6");
+  assert.equal(
+    (await page.evaluate(() => window.__HUB_TEST__.resources()))
+      .documentVisibilitychange,
+    1,
+    "device orbit did not own exactly one visibility listener",
+  );
+  await page.evaluate(() => window.__setHubVisualHidden(true));
+  await page.locator('.hub-orbit[data-motion-paused="hidden"]').waitFor();
+  assert.equal(
+    await page
+      .locator(".hub-orbit-track")
+      .evaluate((element) => getComputedStyle(element).animationPlayState),
+    "paused",
+    "device orbit did not pause while document was hidden",
+  );
+  await page.evaluate(() => window.__setHubVisualHidden(false));
+  const more = page.getByRole("button", { name: /\+2 more/ });
+  await orbit.hover({ position: { x: 12, y: 12 } });
+  assert.equal(
+    await page
+      .locator(".hub-orbit-track")
+      .evaluate((element) => getComputedStyle(element).animationPlayState),
+    "paused",
+    "device orbit did not pause on hover",
+  );
+  const firstOrb = page.locator(".device-field-orb").first();
+  await firstOrb.hover();
+  await page.waitForFunction(
+    () =>
+      getComputedStyle(
+        document.querySelector(".device-field-orb .device-field-tooltip"),
+      ).opacity === "1",
+  );
+  assert.equal(
+    await firstOrb
+      .locator(".device-field-tooltip")
+      .evaluate((element) => getComputedStyle(element).opacity),
+    "1",
+    "device orbit hover did not reveal its detail tooltip",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "devices-orbit-tooltip.png"),
+  });
+  await more.focus();
+  assert.equal(
+    await page
+      .locator(".hub-orbit-track")
+      .evaluate((element) => getComputedStyle(element).animationPlayState),
+    "paused",
+    "device orbit did not pause for keyboard focus",
+  );
+  await more.click();
+  const fullListCount = await page
+    .locator("#device-field-all-devices .device-field-node")
+    .count();
+  assert.equal(
+    fullListCount,
+    8,
+    "device overflow did not expose the full canonical list",
+  );
+  assert.equal(
+    await page.locator(".devices-route canvas").count(),
+    0,
+    "device orbit activated an unapproved canvas/GPU path",
+  );
+  await page.mouse.move(1400, 80);
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+  });
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll(".device-field-tooltip")].every(
+      (element) => getComputedStyle(element).opacity === "0",
+    ),
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "devices-orbit-overflow-open.png"),
+    fullPage: true,
+  });
+  await page.locator("#device-field-all-devices").scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(artifacts, "devices-orbit-overflow-list.png"),
+  });
+  await writeFile(
+    path.join(artifacts, "devices-orbit-trace.json"),
+    `${JSON.stringify(
+      {
+        source: "animata-orbiting-items-mit-adaptation",
+        renderingPath: "dom-css",
+        gpuGateActivated: false,
+        orbitItemCap: 6,
+        overflowCount: 2,
+        fullCanonicalListCount: fullListCount,
+        pausesOnHover: true,
+        pausesOnFocus: true,
+        pausesWhenHidden: true,
+        tooltipOnHover: true,
+        visibilityListenerDisposed: true,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  assert.equal(
+    (await page.evaluate(() => window.__HUB_TEST__.resources()))
+      .documentVisibilitychange,
+    0,
+    "device orbit visibility listener survived route unmount",
+  );
   await context.close();
 }
 
@@ -1418,11 +1562,30 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
   });
+  await context.addInitScript(installVisibilityTestControl);
   await context.addInitScript(installTauriMock, state);
   const page = await context.newPage();
   await page.goto(url);
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("button", { name: "Open activity" }).click();
+  await page
+    .getByRole("button", {
+      name: "Network activity, 2 items need attention",
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await page.locator(".activity-attention-badge").innerText(),
+    "2",
+    "Activity badge omitted actionable loaded records",
+  );
+  assert.equal(
+    await page
+      .locator(".activity-attention-badge")
+      .evaluate((element) => getComputedStyle(element).animationIterationCount),
+    "1",
+    "Activity badge repeats autonomously",
+  );
   await page.getByRole("button", { name: "Show all activity" }).click();
   await page.getByRole("heading", { name: "All network activity", exact: true }).waitFor();
   assert.deepEqual(await productRouterState(page), {
@@ -1442,6 +1605,31 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
     "Activity route omitted provider-history boundary",
   );
   assert.equal(await page.locator(".activity-route .provider-activity").count(), 0);
+  assert.equal(
+    await page.locator(".traffic-current-trace").count(),
+    3,
+    "TrafficCurrent did not sample the visible bounded stream",
+  );
+  assert.equal(
+    (await page.evaluate(() => window.__HUB_TEST__.resources()))
+      .documentVisibilitychange,
+    1,
+    "TrafficCurrent did not own exactly one visibility listener",
+  );
+  await page.evaluate(() => window.__setHubVisualHidden(true));
+  await page.locator('.traffic-current[data-motion-paused="hidden"]').waitFor();
+  assert.equal(
+    await page
+      .locator(".traffic-current-trace")
+      .first()
+      .evaluate(
+        (element) =>
+          getComputedStyle(element, "::after").animationPlayState,
+      ),
+    "paused",
+    "TrafficCurrent did not pause while document was hidden",
+  );
+  await page.evaluate(() => window.__setHubVisualHidden(false));
   await page.screenshot({
     path: path.join(artifacts, "activity-route.png"),
   });
@@ -1562,7 +1750,70 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "activity-route-compact.png"),
     fullPage: true,
   });
+  await page.emulateMedia({ forcedColors: "active", reducedMotion: "reduce" });
+  assert.equal(
+    await page
+      .locator(".traffic-current-trace")
+      .first()
+      .evaluate(
+        (element) =>
+          getComputedStyle(element, "::after").animationName,
+      ),
+    "none",
+    "TrafficCurrent kept moving under reduced motion",
+  );
+  assert.equal(
+    await page.locator(".activity-route canvas").count(),
+    0,
+    "TrafficCurrent activated an unapproved canvas/GPU path",
+  );
+  await page.screenshot({
+    path: path.join(
+      artifacts,
+      "activity-route-forced-colors-reduced-motion.png",
+    ),
+    fullPage: true,
+  });
+  await writeFile(
+    path.join(artifacts, "activity-current-trace.json"),
+    `${JSON.stringify(
+      {
+        renderingPath: "dom-css",
+        gpuGateActivated: false,
+        visibleTraceCount: 3,
+        maximumTraceCount: 6,
+        actionableBadgeCount: 2,
+        badgeAnimationIterations: 1,
+        reducedMotionAnimationName: "none",
+        pausesWhenHidden: true,
+        visibilityListenerDisposed: true,
+        canvasCount: 0,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  assert.equal(
+    (await page.evaluate(() => window.__HUB_TEST__.resources()))
+      .documentVisibilitychange,
+    0,
+    "TrafficCurrent visibility listener survived route unmount",
+  );
   await context.close();
+}
+
+function installVisibilityTestControl() {
+  let hidden = false;
+  Object.defineProperty(document, "hidden", {
+    configurable: true,
+    get: () => hidden,
+  });
+  window.__setHubVisualHidden = (next) => {
+    hidden = next;
+    document.dispatchEvent(new Event("visibilitychange"));
+  };
 }
 
 function activityFixture(deliveryId, overrides = {}) {
@@ -1990,7 +2241,9 @@ async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
   await exactError.waitFor();
   assert.match(await exactError.innerText(), /friend_decision_failed/);
 
+  await page.getByRole("tab", { name: /^Pending / }).click();
   await page.getByRole("button", { name: "Ignore Mert" }).click();
+  await page.getByRole("tab", { name: /^Ignored / }).click();
   await page
     .locator('[data-contact-state="ignored"]')
     .getByText("Mert", { exact: true })
@@ -2034,14 +2287,17 @@ async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
     );
     window.__HUB_TEST__.emitStateChanged(9);
   });
+  await page.getByRole("tab", { name: /^Pending / }).click();
   await page.getByRole("button", { name: "Accept Nora" }).waitFor();
   await page.getByRole("button", { name: "Accept Nora" }).click();
+  await page.getByRole("tab", { name: /^Accepted / }).click();
   await page
     .locator('[data-contact-state="accepted"]')
     .getByText("Nora", { exact: true })
     .waitFor();
 
   await page.getByRole("button", { name: "Block Ada" }).click();
+  await page.getByRole("tab", { name: /^Blocked / }).click();
   await page
     .locator('[data-contact-state="blocked"]')
     .getByText("Ada", { exact: true })
@@ -2432,6 +2688,12 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     if (name === "Planning") {
       await page.getByRole("button", { name: "Add panel", exact: true }).focus();
       await page.keyboard.press("Enter");
+      await page
+        .locator(".canvas-empty-picker select")
+        .selectOption({ label: "Ada" });
+      await page
+        .getByRole("button", { name: "Add panel", exact: true })
+        .click();
       await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
       await page.getByRole("combobox").selectOption({
         label: "Lin",
@@ -2659,6 +2921,13 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         appearanceBaseline.layoutRevision + 1,
         "one appearance selection did not create exactly one write",
       );
+      await appearanceInspector
+        .getByRole("button", {
+          name: "Close Messages appearance",
+          exact: true,
+        })
+        .click();
+      await appearanceInspector.waitFor({ state: "detached" });
       await page
         .getByRole("button", {
           name: "Customize Lin panel",
@@ -2668,7 +2937,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       assert.equal(
         await page.locator(".messages-appearance-inspector").count(),
         1,
-        "appearance retarget spawned a second inspector",
+        "appearance reopen spawned a second inspector",
       );
       const secondAppearanceSession = await page
         .locator(".utility-inspector-host")
@@ -2676,7 +2945,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       assert.notEqual(
         secondAppearanceSession,
         firstAppearanceSession,
-        "appearance retarget reused a stale target session",
+        "appearance reopen reused a stale target session",
       );
       const stalePreviewAccepted = await page.evaluate(
         async ({ ownerSessionId, accountId, canvasId, panelId }) => {
@@ -2903,6 +3172,13 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         importedImageLayout,
         "stale import attached after appearance retarget",
       );
+      await appearanceInspector
+        .getByRole("button", {
+          name: "Close Messages appearance",
+          exact: true,
+        })
+        .click();
+      await appearanceInspector.waitFor({ state: "detached" });
       await page
         .getByRole("button", {
           name: "Customize Lin panel",

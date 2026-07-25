@@ -361,7 +361,7 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
     "keyboard Unicode input was not retained",
   );
   await page.getByLabel("About").fill("Building Hub");
-  const profileStatus = page.getByLabel("Profile status");
+  const profileStatus = page.getByLabel("Profile status", { exact: true });
   await profileStatus.fill("1234567890123456");
   await page.getByRole("button", { name: "Save profile" }).click();
   await page

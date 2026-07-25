@@ -744,6 +744,11 @@ export function installTauriMock(initial) {
           record.targetName === "document" &&
           record.type === "pointerdown",
       ).length,
+      documentVisibilitychange: listenerRecords.filter(
+        (record) =>
+          record.targetName === "document" &&
+          record.type === "visibilitychange",
+      ).length,
     }),
     releaseSnapshot: () => startupRelease?.(),
     holdNextSnapshot() {

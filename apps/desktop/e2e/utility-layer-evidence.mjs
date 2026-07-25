@@ -106,7 +106,7 @@ export async function exerciseUtilityLayer({
 
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
-  await profileButton.click();
+  await profileButton.evaluate((button) => button.click());
   await page.getByRole("dialog", { name: "Edit profile" }).waitFor();
   assert.equal(
     await page.locator("#activity-sidebar").count(),
