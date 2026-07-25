@@ -302,6 +302,25 @@
   background: var(--hub-surface-content);
 }
 
+.canvas-panel-host > .conversation-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.canvas-panel-host .message-timeline-shell {
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.canvas-panel-host .message-timeline {
+  height: 100%;
+  min-height: 0;
+}
+
+.canvas-panel-host .message-composer {
+  flex: 0 0 auto;
+}
+
 .message-composer label {
   display: block;
 }

@@ -120,7 +120,12 @@
   overflow: hidden;
 }
 
-.messages-route > :not(.messages-managed-background, .messages-managed-background-fallback),
+.messages-route
+  > :not(
+    .messages-managed-background,
+    .messages-managed-background-fallback,
+    .hub-visually-hidden
+  ),
 .canvas-panel-host
   > :not(.messages-managed-background, .messages-managed-background-fallback) {
   position: relative;
@@ -145,7 +150,7 @@
   position: absolute;
   inset: 0;
   opacity: var(--messages-background-dim, 0.25);
-  background: var(--hub-surface-scrim);
+  background: var(--hub-material-solid-fill);
 }
 
 .messages-managed-background[data-background-tint="light"] > span {

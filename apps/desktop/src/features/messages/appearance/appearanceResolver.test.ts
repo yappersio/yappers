@@ -44,7 +44,7 @@ describe("Messages appearance resolution", () => {
     };
     const guarded = applyReadabilityGuard(image);
     expect(guarded.surfaceOpacity).toBe(0.72);
-    expect(guarded.background).toMatchObject({ dim: 0.25 });
+    expect(guarded.background).toMatchObject({ dim: 0.55 });
     expect(image.surfaceOpacity).toBe(0.1);
     expect(image.background.dim).toBe(0);
 

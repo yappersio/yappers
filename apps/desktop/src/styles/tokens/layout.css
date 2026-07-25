@@ -7,6 +7,8 @@
   --hub-layout-reading-max: 880px;
   --hub-layout-settings-nav: 240px;
   --hub-layout-dock-width: 64px;
+  --hub-layout-topbar-height: 52px;
+  --hub-layout-message-rail-height: 56px;
   --hub-layout-inspector-width: 420px;
   --hub-layout-message-timeline-min: 320px;
   --hub-layout-message-timeline-fluid: 60vh;

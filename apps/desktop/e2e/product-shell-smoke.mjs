@@ -2725,15 +2725,52 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       await page.getByRole("button", { name: "Split right", exact: true }).focus();
       await page.keyboard.press("Enter");
       await page.getByRole("button", { name: "Focus Lin panel" }).waitFor();
-      await page.screenshot({
-        path: path.join(artifacts, "messages-canvas-multi-panel.png"),
-      });
       await page.waitForFunction(
         () =>
           document.querySelectorAll(
             "[data-canvas-panel-container-id] .conversation-panel",
-          ).length === 2,
+           ).length === 2,
       );
+      const canvasPanelGeometry = await page
+        .locator("[data-canvas-panel-container-id]")
+        .evaluateAll((panels) =>
+          panels.map((panel) => {
+            const composer = panel.querySelector(".message-composer");
+            const timeline = panel.querySelector(".message-timeline");
+            const send = panel.querySelector(".message-composer button");
+            if (
+              !(composer instanceof HTMLElement) ||
+              !(timeline instanceof HTMLElement) ||
+              !(send instanceof HTMLElement)
+            ) {
+              return { valid: false };
+            }
+            const panelRect = panel.getBoundingClientRect();
+            const composerRect = composer.getBoundingClientRect();
+            const sendRect = send.getBoundingClientRect();
+            return {
+              valid:
+                composerRect.height > 0 &&
+                timeline.clientHeight > 0 &&
+                composerRect.top >= panelRect.top &&
+                composerRect.bottom <= panelRect.bottom + 1 &&
+                sendRect.bottom <= panelRect.bottom + 1 &&
+                panelRect.bottom <= window.innerHeight + 1,
+              panelBottom: panelRect.bottom,
+              composerBottom: composerRect.bottom,
+              sendBottom: sendRect.bottom,
+              viewportBottom: window.innerHeight,
+            };
+          }),
+        );
+      assert.equal(
+        canvasPanelGeometry.every((panel) => panel.valid),
+        true,
+        `Canvas panel clipped its timeline or composer: ${JSON.stringify(canvasPanelGeometry)}`,
+      );
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-multi-panel.png"),
+      });
       const resizeBaseline = await currentLayoutDocument(page);
       const planningCanvasId =
         resizeBaseline.messages.lastDestination.canvasId;
@@ -4990,6 +5027,9 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
     fullPage: true,
   });
   await page.keyboard.press("Escape");
+  await page
+    .getByRole("dialog", { name: "Command Lens" })
+    .waitFor({ state: "detached" });
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -5006,6 +5046,9 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "command-reduced-motion.png"),
   });
   await page.keyboard.press("Escape");
+  await page
+    .getByRole("dialog", { name: "Command Lens" })
+    .waitFor({ state: "detached" });
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
   await page.keyboard.press("Control+K");

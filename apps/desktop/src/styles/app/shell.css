@@ -16,7 +16,7 @@
   min-height: 480px;
   display: grid;
   grid-template-columns: var(--hub-layout-dock-width) minmax(0, 1fr);
-  grid-template-rows: 52px minmax(0, 1fr);
+  grid-template-rows: var(--hub-layout-topbar-height) minmax(0, 1fr);
   color: var(--hub-text-primary);
   background:
     radial-gradient(

@@ -3,7 +3,7 @@ import type {
   AppearanceOverrides,
 } from "../../../state/layout/appearanceSchema";
 
-const MINIMUM_IMAGE_DIM = 0.25;
+const MINIMUM_IMAGE_DIM = 0.55;
 const MINIMUM_SURFACE_OPACITY = 0.72;
 const MINIMUM_ACCENT_SURFACE_OPACITY = 0.82;
 
