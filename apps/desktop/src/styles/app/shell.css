@@ -72,26 +72,15 @@
 
 .product-topbar-title {
   min-width: 0;
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
   padding: 0 18px;
 }
 
-.product-topbar-title strong,
-.product-topbar-title span {
+.product-topbar-title strong {
+  display: block;
   overflow: hidden;
+  font-size: 14px;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.product-topbar-title strong {
-  font-size: 14px;
-}
-
-.product-topbar-title span {
-  color: var(--hub-text-muted);
-  font-size: 12px;
 }
 
 .product-topbar .topbar-actions {

@@ -1,6 +1,5 @@
 export const messagesMessages = {
   routeTitle: "Messages",
-  routeSummary: "Private conversations stored on this device",
   classicTitle: "Classic",
   views: "Message views",
   canvasTitle: "Canvas",

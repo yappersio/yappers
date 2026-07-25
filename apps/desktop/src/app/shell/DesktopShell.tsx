@@ -79,12 +79,6 @@ function ReadyDesktopShell({
   const reducedMotion = useReducedMotion() ?? false;
   const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
   const locationAccountId = readProductLocationAccount(location.state);
-  const acceptedCount = account.contacts.filter(
-    (contact) => contact.state === "accepted",
-  ).length;
-  const activeDeviceCount = account.devices.items.filter(
-    (device) => device.status === "active",
-  ).length;
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);
@@ -164,21 +158,6 @@ function ReadyDesktopShell({
       : activeRoute?.kind === "people"
         ? messages.app.friends
         : messages.app.destinationUnavailable;
-  const routeSummary =
-    activeRoute?.kind === "home"
-      ? messages.home.introduction
-      : activeRoute?.kind === "settings"
-      ? messages.settings.routeSummary
-      : activeRoute?.kind === "activity"
-      ? messages.activity.deliveryHistory
-      : activeRoute?.kind === "devices"
-      ? messages.app.activeCount(activeDeviceCount)
-      : activeRoute?.kind === "messages"
-      ? messages.messages.routeSummary
-      : activeRoute?.kind === "people"
-        ? messages.app.connectionCount(acceptedCount)
-        : messages.app.destinationUnavailableShort;
-
   return (
     <motion.main
       ref={shellRoot}
@@ -206,7 +185,6 @@ function ReadyDesktopShell({
       >
         <GlobalStatusEdge
           routeTitle={routeTitle}
-          routeSummary={routeSummary}
           activityOpen={activityOpen}
           refreshing={refreshing}
           commandOpen={command.status === "open"}

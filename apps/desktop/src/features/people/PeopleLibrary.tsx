@@ -247,95 +247,85 @@ export function PeopleLibrary({
         }}
       >
         <div className="friends-header">
-          <div>
-            <div className="friends-title-row">
-              <div>
-                <h1 id="people-heading" ref={headingRef} tabIndex={-1}>
-                  {messages.people.title}
-                </h1>
-                <p>
-                  {messages.people.librarySummary(
-                    library.accepted.length,
-                    library.pending.length,
-                  )}
-                </p>
-              </div>
-              <button
-                className="icon-button compact-icon-button"
-                type="button"
-                onClick={() => {
-                  setErrorCode(null);
-                  void openModal({
-                    kind: "friend-request",
-                    target: { accountId },
-                    origin: "add-person-trigger",
-                  });
-                }}
-                aria-label={messages.people.addFriend}
-                title={messages.people.addFriend}
-                disabled={profile === null}
-                data-focus-origin="add-person-trigger"
-              >
-                <Plus aria-hidden="true" size={18} />
-              </button>
-            </div>
-            {profile === null && (
-              <p>{messages.people.profileRequiredForRequest}</p>
-            )}
-          </div>
+          <h1
+            className="hub-visually-hidden"
+            id="people-heading"
+            ref={headingRef}
+            tabIndex={-1}
+          >
+            {messages.people.title}
+          </h1>
+          <button
+            className="icon-button compact-icon-button"
+            type="button"
+            onClick={() => {
+              setErrorCode(null);
+              void openModal({
+                kind: "friend-request",
+                target: { accountId },
+                origin: "add-person-trigger",
+              });
+            }}
+            aria-label={messages.people.addFriend}
+            title={messages.people.addFriend}
+            disabled={profile === null}
+            data-focus-origin="add-person-trigger"
+          >
+            <Plus aria-hidden="true" size={18} />
+          </button>
           <div className="friend-code" aria-label={messages.people.friendCode}>
-            <span>{messages.people.yourFriendCode}</span>
             {friendCode === null ? (
-              <div className="friend-code-value">
-                <button
-                  className="friend-code-publish"
-                  type="button"
-                  onClick={() => void publishCode()}
-                  aria-label={messages.people.publishFriendCode}
-                  disabled={publishingCode}
-                >
-                  <RefreshCw
-                    className={publishingCode ? "button-spinner" : undefined}
-                    aria-hidden="true"
-                    size={14}
-                  />
-                  {messages.people.publishFriendCode}
-                </button>
-              </div>
+              <button
+                className="friend-code-publish"
+                type="button"
+                onClick={() => void publishCode()}
+                aria-label={messages.people.publishFriendCode}
+                disabled={publishingCode}
+              >
+                <RefreshCw
+                  className={publishingCode ? "button-spinner" : undefined}
+                  aria-hidden="true"
+                  size={14}
+                />
+                {messages.people.publishFriendCode}
+              </button>
             ) : (
-              <>
-                <strong>{friendCode}</strong>
-                <div className="friend-code-actions">
-                  <button
-                    type="button"
-                    onClick={() => void copyFriendCode()}
-                    aria-label={messages.people.copyFriendCode}
-                  >
-                    <Copy aria-hidden="true" size={15} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void openModal({
-                        kind: "friend-code-qr",
-                        target: { accountId },
-                        origin: "friend-code-qr-trigger",
-                      })
-                    }
-                    aria-label={messages.people.showFriendCodeQr}
-                    data-focus-origin="friend-code-qr-trigger"
-                  >
-                    <QrCode aria-hidden="true" size={15} />
-                  </button>
-                  <span aria-live="polite">
-                    {copyStatus === "copied"
-                      ? messages.people.friendCodeCopied
-                      : ""}
-                  </span>
-                </div>
-              </>
+              <div className="friend-code-actions">
+                <strong className="hub-visually-hidden">{friendCode}</strong>
+                <button
+                  type="button"
+                  onClick={() => void copyFriendCode()}
+                  aria-label={messages.people.copyFriendCode}
+                  title={messages.people.copyFriendCode}
+                >
+                  <Copy aria-hidden="true" size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void openModal({
+                      kind: "friend-code-qr",
+                      target: { accountId },
+                      origin: "friend-code-qr-trigger",
+                    })
+                  }
+                  aria-label={messages.people.showFriendCodeQr}
+                  title={messages.people.showFriendCodeQr}
+                  data-focus-origin="friend-code-qr-trigger"
+                >
+                  <QrCode aria-hidden="true" size={15} />
+                </button>
+                <span aria-live="polite">
+                  {copyStatus === "copied"
+                    ? messages.people.friendCodeCopied
+                    : ""}
+                </span>
+              </div>
             )}
           </div>
+          {profile === null && (
+            <p>{messages.people.profileRequiredForRequest}</p>
+          )}
         </div>
 
         <label className="people-search">

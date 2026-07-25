@@ -11,6 +11,8 @@
 *.db-lock
 *.lock-wal
 
+.agents/
+.claude/
 # Local environment files
 .env
 .env.*

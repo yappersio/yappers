@@ -21,7 +21,9 @@ export function DeviceLedger({
       <div className="device-section-heading">
         <div>
           <h2 id="device-ledger-title">{messages.devices.ledgerTitle}</h2>
-          <p>{messages.devices.ledgerDescription}</p>
+          <p className="hub-visually-hidden">
+            {messages.devices.ledgerDescription}
+          </p>
         </div>
       </div>
       <ol className="device-ledger-list">

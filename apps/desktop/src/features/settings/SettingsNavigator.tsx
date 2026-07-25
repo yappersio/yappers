@@ -5,17 +5,11 @@ import {
   Info,
   Laptop,
   MonitorCog,
-  Search,
   Settings2,
   Shield,
   type LucideIcon,
 } from "lucide-react";
-import {
-  useMemo,
-  useState,
-  type KeyboardEvent,
-  type ReactNode,
-} from "react";
+import { type KeyboardEvent, type ReactNode } from "react";
 import { NavLink } from "react-router";
 
 import {
@@ -39,12 +33,14 @@ export const settingsSectionIds = [
 
 export type SettingsSectionId = (typeof settingsSectionIds)[number];
 
-type VisibleSettingsSectionId = Exclude<SettingsSectionId, "language">;
+type VisibleSettingsSectionId = Exclude<
+  SettingsSectionId,
+  "general" | "language" | "desktop"
+>;
 
 type SettingsItem = {
   id: VisibleSettingsSectionId;
   label: string;
-  searchText: string;
   icon: LucideIcon;
 };
 
@@ -62,30 +58,20 @@ export function SettingsNavigator({
   activeSection: SettingsSectionId;
 }) {
   const { messages } = useI18n();
-  const [query, setQuery] = useState("");
   const compactDetailsRef = useDismissableDetails();
-  const groups = useMemo<SettingsGroup[]>(
-    () => [
+  const groups: SettingsGroup[] = [
       {
         id: "account",
         label: messages.settings.groupAccount,
         items: [
           item(
-            "general",
-            messages.settings.sectionGeneral,
-            messages.settings.generalDescription,
-            Settings2,
-          ),
-          item(
             "profile",
             messages.settings.sectionProfile,
-            messages.settings.profileDescription,
             CircleUserRound,
           ),
           item(
             "privacy",
             messages.settings.sectionPrivacy,
-            messages.settings.privacyDescription,
             Shield,
           ),
         ],
@@ -97,20 +83,12 @@ export function SettingsNavigator({
           item(
             "appearance",
             messages.settings.sectionAppearance,
-            messages.settings.appearanceDescription,
             Gauge,
           ),
           item(
             "contribution",
             messages.settings.sectionContribution,
-            messages.settings.contributionDescription,
             Gauge,
-          ),
-          item(
-            "desktop",
-            messages.settings.sectionDesktop,
-            messages.settings.desktopDescription,
-            MonitorCog,
           ),
         ],
       },
@@ -121,41 +99,30 @@ export function SettingsNavigator({
           item(
             "devices",
             messages.settings.sectionDevices,
-            messages.settings.devicesDescription,
             Laptop,
           ),
           item(
             "about",
             messages.settings.sectionAbout,
-            messages.settings.aboutDescription,
             Info,
           ),
         ],
       },
-    ],
-    [messages],
-  );
-  const normalizedQuery = query.trim().toLocaleLowerCase();
-  const visibleGroups = groups
-    .map((group) => ({
-      ...group,
-      items: group.items.filter((entry) =>
-        entry.searchText.includes(normalizedQuery),
-      ),
-    }))
-    .filter((group) => group.items.length > 0);
+    ];
   const activeLabel =
     groups
       .flatMap((group) => group.items)
       .find((entry) => entry.id === activeSection)?.label ??
-    messages.settings.languageSectionTitle;
+    (activeSection === "general"
+      ? messages.settings.sectionGeneral
+      : activeSection === "desktop"
+        ? messages.settings.sectionDesktop
+        : messages.settings.languageSectionTitle);
   const panel = (
     <NavigatorPanel
       accountId={accountId}
       activeSection={activeSection}
-      query={query}
-      groups={visibleGroups}
-      onQueryChange={setQuery}
+      groups={groups}
       onActivate={() => {
         if (compactDetailsRef.current !== null) {
           compactDetailsRef.current.open = false;
@@ -197,16 +164,12 @@ export function SettingsNavigator({
 function NavigatorPanel({
   accountId,
   activeSection,
-  query,
   groups,
-  onQueryChange,
   onActivate,
 }: {
   accountId: string;
   activeSection: SettingsSectionId;
-  query: string;
   groups: SettingsGroup[];
-  onQueryChange(value: string): void;
   onActivate(): void;
 }) {
   const { messages } = useI18n();
@@ -215,23 +178,6 @@ function NavigatorPanel({
       className="settings-navigator-panel"
       onKeyDown={moveNavigatorFocus}
     >
-      <label className="settings-navigator-search">
-        <Search aria-hidden="true" size={16} />
-        <span className="hub-visually-hidden">
-          {messages.settings.searchSections}
-        </span>
-        <input
-          type="search"
-          value={query}
-          placeholder={messages.settings.searchSections}
-          onChange={(event) => onQueryChange(event.target.value)}
-        />
-      </label>
-      {groups.length === 0 && (
-        <p className="settings-navigator-empty" role="status">
-          {messages.settings.noSections}
-        </p>
-      )}
       {groups.map((group) => (
         <section
           className="settings-navigator-group"
@@ -285,13 +231,11 @@ function moveNavigatorFocus(event: KeyboardEvent<HTMLDivElement>) {
 function item(
   id: VisibleSettingsSectionId,
   label: string,
-  description: string,
   icon: LucideIcon,
 ): SettingsItem {
   return {
     id,
     label,
-    searchText: `${label} ${description}`.toLocaleLowerCase(),
     icon,
   };
 }

@@ -32,13 +32,13 @@ export function SettingsRoute({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const { section } = useParams();
-  const activeSection = isSettingsSectionId(section) ? section : "general";
+  const activeSection = isSettingsSectionId(section) ? section : "profile";
 
   if (section !== undefined && !isSettingsSectionId(section)) {
     return (
       <Navigate
         replace
-        to={`${productRoutePaths.settings}/general`}
+        to={`${productRoutePaths.settings}/profile`}
         state={productLocationState(account.accountId)}
       />
     );
@@ -46,11 +46,9 @@ export function SettingsRoute({
 
   return (
     <section className="settings-route" aria-labelledby="settings-route-title">
-      <header className="settings-route-header">
-        <span className="route-eyebrow">{messages.settings.scopeDevice}</span>
-        <h1 id="settings-route-title">{messages.settings.routeTitle}</h1>
-        <p>{messages.settings.routeSummary}</p>
-      </header>
+      <h1 className="hub-visually-hidden" id="settings-route-title">
+        {messages.settings.routeTitle}
+      </h1>
       <div className="settings-surface">
         <SettingsNavigator
           accountId={account.accountId}

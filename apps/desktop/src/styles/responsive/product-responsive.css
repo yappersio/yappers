@@ -11,10 +11,6 @@
     padding: var(--hub-space-4);
   }
 
-  .product-topbar-title span {
-    display: none;
-  }
-
   .activity-route {
     padding: var(--hub-space-6);
   }
@@ -108,12 +104,6 @@
     padding-right: 0;
   }
 
-  .home-runtime {
-    width: 100%;
-    position: static;
-    border-top: 1px solid var(--hub-border-quiet);
-    border-left: 0;
-  }
 }
 
 @media (max-width: 640px) {

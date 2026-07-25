@@ -211,19 +211,11 @@ function ContactList({
                   <code>{shortId(contact.accountId)}</code>
                 )}
               </span>
-              <span>{messages.people.contactState(contact.state)}</span>
               {showProfileDetails &&
                 contact.profile?.about !== null &&
                 contact.profile?.about !== undefined && (
                   <span className="contact-about">
                     {contact.profile.about}
-                  </span>
-                )}
-              {showProfileDetails &&
-                contact.profile?.status !== null &&
-                contact.profile?.status !== undefined && (
-                  <span className="contact-profile-status">
-                    {messages.people.profileStatus(contact.profile.status)}
                   </span>
                 )}
             </div>

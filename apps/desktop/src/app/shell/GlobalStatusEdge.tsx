@@ -11,7 +11,6 @@ import { useActivityStore } from "../../features/activity/activityStore";
 
 interface GlobalStatusEdgeProps {
   routeTitle: string;
-  routeSummary: string;
   activityOpen: boolean;
   refreshing: boolean;
   commandOpen: boolean;
@@ -23,7 +22,6 @@ interface GlobalStatusEdgeProps {
 
 export function GlobalStatusEdge({
   routeTitle,
-  routeSummary,
   activityOpen,
   refreshing,
   commandOpen,
@@ -45,7 +43,6 @@ export function GlobalStatusEdge({
     <header className="product-topbar">
       <div className="product-topbar-title">
         <strong>{routeTitle}</strong>
-        <span>{routeSummary}</span>
       </div>
       <div className="topbar-actions">
         <HubTooltip label={messages.command.label}>

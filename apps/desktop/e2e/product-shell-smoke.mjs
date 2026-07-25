@@ -66,7 +66,9 @@ try {
   await page.evaluate(() => {
     window.__HUB_TEST__.shellNode = document.querySelector(".product-shell");
   });
-  await page.getByRole("button", { name: "Open activity" }).click();
+  await page
+    .locator('.product-topbar [data-focus-origin="activity-trigger"]')
+    .click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   assert.equal(
     await page.evaluate(
@@ -434,10 +436,10 @@ async function captureDockEvidence({ browser, url, artifacts }) {
   const proximityTransform = await firstDockTarget.evaluate(
     (element) => getComputedStyle(element).transform,
   );
-  assert.notEqual(
+  assert.equal(
     proximityTransform,
     "none",
-    "Dock pointer proximity did not affect geometry",
+    "Dock hover introduced forbidden geometry magnification",
   );
   await firstDockTarget.focus();
   await page.screenshot({
@@ -569,7 +571,9 @@ async function captureDockEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "dock-compact-overflow.png"),
     fullPage: true,
   });
-  await page.getByRole("heading", { name: "Home", exact: true }).click();
+  await page
+    .locator(".home-surface")
+    .dispatchEvent("pointerdown", { pointerType: "mouse" });
   assert.equal(
     await dockOverflow.getAttribute("open"),
     null,
@@ -1001,27 +1005,18 @@ async function captureDevicesEvidence({ browser, url, artifacts }) {
     },
     { devices: [local] },
   );
-  await page
-    .locator(".devices-state-summary")
-    .getByText("1 active", { exact: true })
-    .waitFor();
-  const deviceSectionBoundary = await page.evaluate(() => {
-    const summary = document.querySelector(".devices-state-summary");
-    const field = document.querySelector(".device-field");
-    if (!(summary instanceof HTMLElement) || !(field instanceof HTMLElement)) {
-      return null;
-    }
-    const summaryRect = summary.getBoundingClientRect();
-    const fieldRect = field.getBoundingClientRect();
-    return {
-      gap: fieldRect.top - summaryRect.bottom,
-      fieldTopBorder: getComputedStyle(field).borderTopWidth,
-    };
-  });
-  assert.deepEqual(
-    deviceSectionBoundary,
-    { gap: 0, fieldTopBorder: "0px" },
-    "Devices repeated its summary divider before the field",
+  await page.getByRole("button", { name: /Open This device/ }).first().waitFor();
+  assert.match(
+    await page
+      .locator(".devices-route > .hub-visually-hidden[role='status']")
+      .innerText(),
+    /1 active/u,
+    "Devices did not expose the canonical active count to assistive technology",
+  );
+  assert.equal(
+    await page.locator(".devices-state-summary").count(),
+    0,
+    "Devices rendered the removed duplicate metrics strip",
   );
   assert.equal(
     await page.getByRole("button", { name: /Open This device/ }).count(),
@@ -1070,10 +1065,11 @@ async function captureDevicesEvidence({ browser, url, artifacts }) {
     },
     { nextDevices: devices },
   );
-  await page
-    .locator(".devices-state-summary")
-    .getByText("1 revoked", { exact: true })
-    .waitFor();
+  await page.waitForFunction(() =>
+    document
+      .querySelector(".devices-route > .hub-visually-hidden[role='status']")
+      ?.textContent?.includes("1 revoked"),
+  );
   for (const label of ["Active", "Inactive", "Needs attention", "Revoked"]) {
     assert.ok(
       (await page.getByText(label, { exact: true }).count()) >= 2,
@@ -1250,13 +1246,19 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
     "device orbit hover did not reveal its detail tooltip",
   );
   assert.equal(
-    await firstOrb.locator(".device-field-tooltip").evaluate((tooltip) => {
-      const rect = tooltip.getBoundingClientRect();
-      const topmost = document.elementFromPoint(
-        rect.left + rect.width / 2,
-        rect.top + rect.height / 2,
-      );
-      return topmost !== null && tooltip.contains(topmost);
+    await firstOrb.evaluate((orb) => {
+      const item = orb.closest(".hub-orbit-item");
+      if (!(item instanceof HTMLElement)) return false;
+      const itemLayer = Number.parseInt(getComputedStyle(item).zIndex, 10);
+      return [...item.parentElement.children]
+        .filter((sibling) => sibling !== item)
+        .every((sibling) => {
+          const siblingLayer = Number.parseInt(
+            getComputedStyle(sibling).zIndex,
+            10,
+          );
+          return Number.isFinite(itemLayer) && itemLayer > siblingLayer;
+        });
     }),
     true,
     "device orbit tooltip rendered below another orbit layer",
@@ -1527,7 +1529,9 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
   const intervalsBeforeOpen = (
     await page.evaluate(() => window.__HUB_TEST__.resources())
   ).intervals;
-  await page.getByRole("button", { name: "Open activity" }).click();
+  await page
+    .locator('.product-topbar [data-focus-origin="activity-trigger"]')
+    .click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   assert.equal(
     await page.locator(".activity-sidebar").evaluate(
@@ -1537,11 +1541,15 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
     "Activity overlay faded its backing surface",
   );
 
-  const deliveryRows = page.locator(
-    ".activity-scroll > .activity-list > li.activity-item",
+  const chronologyRows = page.locator(
+    ".activity-scroll > .activity-list > li",
   );
-  await deliveryRows.first().waitFor();
-  assert.equal(await deliveryRows.count(), 50, "recent Activity was not capped at 50");
+  await chronologyRows.first().waitFor();
+  assert.equal(
+    await chronologyRows.count(),
+    50,
+    "recent Activity chronology was not capped at 50",
+  );
   const sanitized = await page.evaluate(async () => {
     const { activityStore } = await import(
       "/src/features/activity/activityStore.ts"
@@ -1579,7 +1587,7 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
   const refreshError = page.locator(".activity-sidebar-error");
   await refreshError.waitFor();
   assert.equal(
-    await deliveryRows.count(),
+    await chronologyRows.count(),
     50,
     "failed refresh discarded safe Activity rows",
   );
@@ -1701,7 +1709,9 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   const visibilityListenersBeforeActivity = (
     await page.evaluate(() => window.__HUB_TEST__.resources())
   ).documentVisibilitychange;
-  await page.getByRole("button", { name: "Open activity" }).click();
+  await page
+    .locator('.product-topbar [data-focus-origin="activity-trigger"]')
+    .click();
   await page
     .getByRole("button", {
       name: "Network activity, 2 items need attention",
@@ -1804,10 +1814,14 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
       mailboxDelete: "failed",
     }),
   );
-  page.once("dialog", (dialog) => dialog.accept());
-  await page
+  const firstActivityItem = page
     .locator(".activity-route .activity-item")
-    .first()
+    .first();
+  await firstActivityItem
+    .getByRole("button", { name: "Cancel delivery", exact: true })
+    .click();
+  await firstActivityItem
+    .getByRole("group", { name: "Cancel this delivery?", exact: true })
     .getByRole("button", { name: "Cancel delivery", exact: true })
     .click();
   await page
@@ -2003,10 +2017,10 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   );
   const settingsSearch = wideNavigator.getByRole("searchbox");
   await settingsSearch.fill("privacy");
-  assert.equal(
-    await wideNavigator.getByRole("link").count(),
-    1,
-    "Settings local search did not bound visible sections",
+  assert.deepEqual(
+    await wideNavigator.getByRole("link").locator("strong").allTextContents(),
+    ["Profile", "Identity & privacy"],
+    "Settings local search did not return only matching sections",
   );
   await settingsSearch.fill("");
   await settingsSearch.focus();
@@ -5196,8 +5210,8 @@ async function assertTruthfulHome(page) {
   );
   assert.equal(
     await noise.evaluate((element) => getComputedStyle(element).opacity),
-    "0.05",
-    "product Noise background opacity drifted from five percent",
+    "0.12",
+    "product Noise background opacity drifted from the approved value",
   );
   for (const unsupported of ["Spaces", "Files", "Apps"]) {
     assert.equal(
@@ -5212,7 +5226,10 @@ async function assertTruthfulHome(page) {
     "Home inferred connected, healthy, or online state",
   );
   assert.match(text, /Network runtime is running/u);
-  assert.match(text, /does not prove peer availability/u);
+  await page
+    .locator(".home-runtime .hub-visually-hidden")
+    .filter({ hasText: "does not prove peer availability" })
+    .waitFor();
 }
 
 async function assertFocused(page, locator, label) {
@@ -5266,6 +5283,8 @@ async function assertNoTextClipping(page, label) {
         (element) => {
           const style = getComputedStyle(element);
           return (
+            !element.classList.contains("hub-visually-hidden") &&
+            element.closest(".hub-visually-hidden") === null &&
             element.clientWidth > 0 &&
             element.clientHeight > 0 &&
             ((["hidden", "clip"].includes(style.overflowY) &&

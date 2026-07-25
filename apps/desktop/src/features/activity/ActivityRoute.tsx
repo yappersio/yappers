@@ -83,97 +83,103 @@ export function ActivityRoute({
   return (
     <section className="activity-route" aria-labelledby="activity-route-title">
       <header className="activity-route-header">
+        <h1 className="hub-visually-hidden" id="activity-route-title">
+          {messages.activity.allActivity}
+        </h1>
         <TrafficCurrent items={visibleItems} />
-        <div>
-          <span className="route-eyebrow">{messages.activity.deliveryHistory}</span>
-          <h1 id="activity-route-title">{messages.activity.allActivity}</h1>
-          <p>{messages.activity.routeDescription}</p>
-        </div>
         <div className="activity-network-state">
           <Network aria-hidden="true" size={18} />
           <span>{messages.activity.networkState(networkState)}</span>
         </div>
       </header>
 
-      <div className="activity-route-filters" aria-label={messages.activity.filters}>
-        <Filter aria-hidden="true" size={17} />
-        <label>
-          <span>{messages.activity.directionFilter}</span>
-          <select
-            value={filters.direction}
-            onChange={(event) =>
-              setFilters((current) => ({
-                ...current,
-                direction: event.target.value as ActivityDirectionFilter,
-              }))
-            }
-          >
-            <option value="all">{messages.activity.filterAll}</option>
-            <option value="incoming">{messages.activity.filterIncoming}</option>
-            <option value="outgoing">{messages.activity.filterOutgoing}</option>
-          </select>
-        </label>
-        <label>
-          <span>{messages.activity.kindFilter}</span>
-          <select
-            value={filters.kind}
-            onChange={(event) =>
-              setFilters((current) => ({
-                ...current,
-                kind: event.target.value as ActivityKindFilter,
-              }))
-            }
-          >
-            <option value="all">{messages.activity.filterAll}</option>
-            <option value="delivery">{messages.activity.filterDelivery}</option>
-            <option value="friend-control">
-              {messages.activity.filterFriendControl}
-            </option>
-          </select>
-        </label>
-        <label>
-          <span>{messages.activity.stateFilter}</span>
-          <select
-            value={filters.state}
-            onChange={(event) =>
-              setFilters((current) => ({
-                ...current,
-                state: event.target.value as ActivityStateFilter,
-              }))
-            }
-          >
-            <option value="all">{messages.activity.filterAll}</option>
-            {activityStates.map((state) => (
-              <option key={state} value={state}>
-                {messages.activity.state(state)}
+      <details className="activity-filter-disclosure">
+        <summary>
+          <Filter aria-hidden="true" size={17} />
+          {messages.activity.filters}
+        </summary>
+        <div
+          className="activity-route-filters"
+          aria-label={messages.activity.filters}
+        >
+          <label>
+            <span>{messages.activity.directionFilter}</span>
+            <select
+              value={filters.direction}
+              onChange={(event) =>
+                setFilters((current) => ({
+                  ...current,
+                  direction: event.target.value as ActivityDirectionFilter,
+                }))
+              }
+            >
+              <option value="all">{messages.activity.filterAll}</option>
+              <option value="incoming">{messages.activity.filterIncoming}</option>
+              <option value="outgoing">{messages.activity.filterOutgoing}</option>
+            </select>
+          </label>
+          <label>
+            <span>{messages.activity.kindFilter}</span>
+            <select
+              value={filters.kind}
+              onChange={(event) =>
+                setFilters((current) => ({
+                  ...current,
+                  kind: event.target.value as ActivityKindFilter,
+                }))
+              }
+            >
+              <option value="all">{messages.activity.filterAll}</option>
+              <option value="delivery">{messages.activity.filterDelivery}</option>
+              <option value="friend-control">
+                {messages.activity.filterFriendControl}
               </option>
-            ))}
-          </select>
-        </label>
-        <label className="activity-attention-filter">
-          <input
-            type="checkbox"
-            checked={filters.needsAttention}
-            onChange={(event) =>
-              setFilters((current) => ({
-                ...current,
-                needsAttention: event.target.checked,
-              }))
-            }
-          />
-          <span>{messages.activity.needsAttention}</span>
-        </label>
-        {filters !== initialActivityFilters && (
-          <HubButton
-            type="button"
-            variant="quiet"
-            size="compact"
-            onClick={() => setFilters(initialActivityFilters)}
-          >
-            {messages.activity.clearFilters}
-          </HubButton>
-        )}
-      </div>
+            </select>
+          </label>
+          <label>
+            <span>{messages.activity.stateFilter}</span>
+            <select
+              value={filters.state}
+              onChange={(event) =>
+                setFilters((current) => ({
+                  ...current,
+                  state: event.target.value as ActivityStateFilter,
+                }))
+              }
+            >
+              <option value="all">{messages.activity.filterAll}</option>
+              {activityStates.map((state) => (
+                <option key={state} value={state}>
+                  {messages.activity.state(state)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="activity-attention-filter">
+            <input
+              type="checkbox"
+              checked={filters.needsAttention}
+              onChange={(event) =>
+                setFilters((current) => ({
+                  ...current,
+                  needsAttention: event.target.checked,
+                }))
+              }
+            />
+            <span>{messages.activity.needsAttention}</span>
+          </label>
+          {filters !== initialActivityFilters && (
+            <HubButton
+              type="button"
+              variant="quiet"
+              size="compact"
+              onClick={() => setFilters(initialActivityFilters)}
+            >
+              {messages.activity.clearFilters}
+            </HubButton>
+          )}
+        </div>
+      </details>
 
       {page.items !== null && page.items.length > 0 && visibleItems.length === 0 && (
         <p className="activity-filter-empty">

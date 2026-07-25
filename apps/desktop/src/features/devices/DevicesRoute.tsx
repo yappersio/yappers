@@ -1,13 +1,6 @@
-import {
-  Fingerprint,
-  KeyRound,
-  Laptop,
-  Link2,
-  ShieldCheck,
-} from "lucide-react";
+import { KeyRound, Link2 } from "lucide-react";
 
 import { useI18n } from "../../i18n/I18nProvider";
-import { shortId } from "../../shared/format/shortId";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
@@ -42,80 +35,42 @@ export function DevicesRoute({
   return (
     <main className="devices-route" aria-labelledby="devices-heading">
       <header className="devices-authority-header">
-        <div>
-          <span className="devices-eyebrow">
-            <ShieldCheck aria-hidden="true" size={15} />
-            {messages.devices.authorityEyebrow}
-          </span>
-          <h1 id="devices-heading">{messages.devices.title}</h1>
-          <p>{messages.devices.routeDescription}</p>
-        </div>
-        <dl className="devices-authority-summary">
-          <div>
-            <dt>
-              <Fingerprint aria-hidden="true" size={15} />
-              {messages.devices.account}
-            </dt>
-            <dd>
-              <code>{shortId(projection.accountId)}</code>
-            </dd>
-          </div>
-          {local !== undefined && (
-            <div>
-              <dt>
-                <Laptop aria-hidden="true" size={15} />
-                {messages.devices.localGeneration}
-              </dt>
-              <dd>{local.deviceGeneration}</dd>
-            </div>
-          )}
-          <div>
-            <dt>
-              <KeyRound aria-hidden="true" size={15} />
-              {messages.devices.adminState}
-            </dt>
-            <dd>
-              {projection.isAdmin
-                ? messages.devices.adminAvailable
-                : messages.devices.adminUnavailable}
-            </dd>
-          </div>
-          <div className="devices-governance-actions">
-            {projection.isAdmin ? (
-              <HubButton
-                type="button"
-                variant="primary"
-                data-focus-origin="device-pair-trigger"
-                onClick={() =>
-                  void openModal({
-                    kind: "pair-device",
-                    target: { accountId: projection.accountId },
-                    origin: "device-pair-trigger",
-                  })
-                }
-              >
-                <Link2 aria-hidden="true" size={16} />
-                {messages.devices.pairDevice}
-              </HubButton>
-            ) : (
-              <HubButton
-                type="button"
-                variant="primary"
-                data-focus-origin="device-admin-trigger"
-                onClick={() =>
-                  void openModal({
-                    kind: "enable-device-admin",
-                    target: { accountId: projection.accountId },
-                    origin: "device-admin-trigger",
-                  })
-                }
-              >
-                <KeyRound aria-hidden="true" size={16} />
-                {messages.devices.enableAdmin}
-              </HubButton>
-            )}
-          </div>
-        </dl>
+        <h1 className="hub-visually-hidden" id="devices-heading">
+          {messages.devices.title}
+        </h1>
+        {projection.isAdmin ? (
+          <HubButton
+            type="button"
+            variant="primary"
+            data-focus-origin="device-pair-trigger"
+            onClick={() =>
+              void openModal({
+                kind: "pair-device",
+                target: { accountId: projection.accountId },
+                origin: "device-pair-trigger",
+              })
+            }
+          >
+            <Link2 aria-hidden="true" size={16} />
+            {messages.devices.pairDevice}
+          </HubButton>
+        ) : (
+          <HubButton
+            type="button"
+            variant="primary"
+            data-focus-origin="device-admin-trigger"
+            onClick={() =>
+              void openModal({
+                kind: "enable-device-admin",
+                target: { accountId: projection.accountId },
+                origin: "device-admin-trigger",
+              })
+            }
+          >
+            <KeyRound aria-hidden="true" size={16} />
+            {messages.devices.enableAdmin}
+          </HubButton>
+        )}
       </header>
 
       <div className="hub-visually-hidden" role="status">
@@ -139,14 +94,14 @@ export function DevicesRoute({
         </div>
       )}
 
-      <section className="devices-security-notes">
-        <h2>{messages.devices.securityNotesTitle}</h2>
+      <details className="devices-security-notes">
+        <summary>{messages.devices.securityNotesTitle}</summary>
         <ul>
           <li>{messages.devices.rootSeedNote}</li>
           <li>{messages.devices.pairingNote}</li>
           <li>{messages.devices.revocationNote}</li>
         </ul>
-      </section>
+      </details>
     </main>
   );
 }

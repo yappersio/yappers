@@ -248,7 +248,6 @@ export function MessagesRoute({
           />
           <header className="messages-route-header">
             <div>
-              <span>{messages.messages.classicTitle}</span>
               <h1 id="messages-heading" ref={headingRef} tabIndex={-1}>
                 {messages.messages.choosePerson}
               </h1>
@@ -356,11 +355,14 @@ function ClassicConversation({
       <header className="messages-route-header">
         <UserRound aria-hidden="true" size={22} />
         <div>
-          <span>{messages.messages.classicTitle}</span>
-          <h1 id="messages-heading" ref={headingRef} tabIndex={-1}>
-            {messages.messages.conversationWith(name)}
+          <h1
+            id="messages-heading"
+            ref={headingRef}
+            tabIndex={-1}
+            aria-label={messages.messages.conversationWith(name)}
+          >
+            <span aria-hidden="true">{name}</span>
           </h1>
-          <p>{messages.messages.localHistoryNotice}</p>
         </div>
         <HubIconButton
           type="button"
