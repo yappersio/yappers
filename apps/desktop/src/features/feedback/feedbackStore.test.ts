@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { FeedbackNotice } from "./feedbackModel";
 import {
   createFeedbackStore,
+  FEEDBACK_NOTICE_TTL_MS,
   MAX_FEEDBACK_NOTICES,
 } from "../../state/utility/feedbackStore";
 
@@ -66,5 +67,15 @@ describe("feedback store", () => {
       MAX_FEEDBACK_NOTICES,
     );
     expect(store.getState().order[0]).toContain(":2");
+  });
+
+  it("expires notices without retaining stale metadata", () => {
+    const store = createFeedbackStore();
+    const now = Date.now();
+    store.getState().publish(notice, "Saved; refresh pending.");
+    store.getState().pruneExpired(now + FEEDBACK_NOTICE_TTL_MS + 1);
+    expect(store.getState().notices).toEqual({});
+    expect(store.getState().order).toEqual([]);
+    expect(store.getState().expiresAt).toEqual({});
   });
 });
