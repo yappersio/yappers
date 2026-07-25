@@ -354,6 +354,28 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
     true,
     "optional profile did not receive deterministic field focus",
   );
+  const profileGeometry = await page.evaluate(() => {
+    const glass = document.querySelector(".identity-glass");
+    const input = document.querySelector(
+      ".profile-setup input",
+    );
+    if (!(glass instanceof HTMLElement) || !(input instanceof HTMLElement)) {
+      return null;
+    }
+    const glassRect = glass.getBoundingClientRect();
+    const inputRect = input.getBoundingClientRect();
+    return {
+      role: glass.dataset.identityRole,
+      leftInset: inputRect.left - glassRect.left,
+      rightInset: glassRect.right - inputRect.right,
+    };
+  });
+  assert.ok(profileGeometry, "profile geometry was unavailable");
+  assert.equal(profileGeometry.role, "profile");
+  assert.ok(
+    Math.abs(profileGeometry.leftInset - profileGeometry.rightInset) <= 2,
+    `profile field padding is asymmetric: ${JSON.stringify(profileGeometry)}`,
+  );
   await page.screenshot({
     path: path.join(artifacts, "onboarding-profile-desktop.png"),
   });

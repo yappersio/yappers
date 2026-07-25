@@ -604,6 +604,10 @@
   width: min(600px, 100%);
 }
 
+.identity-glass[data-identity-role="profile"] {
+  width: min(560px, 100%);
+}
+
 .identity-glass > .workspace,
 .identity-glass > .status-panel,
 .identity-glass > .profile-setup {
@@ -699,7 +703,7 @@
 
 .onboarding-stage .profile-setup {
   width: 100%;
-  max-width: 520px;
+  max-width: none;
   min-height: 0;
   grid-template-columns: minmax(0, 1fr);
   align-content: center;

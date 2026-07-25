@@ -68,8 +68,10 @@ export function ShellGate({
       stage.kind === "backup_resume" ||
       (stage.kind === "product" && createProfileSessionActive))
   ) {
+    const identityRole =
+      stage.kind === "product" ? "profile" : stage.kind;
     return (
-      <GateFrame refreshDisabled identityRole={stage.kind}>
+      <GateFrame refreshDisabled identityRole={identityRole}>
         <OnboardingRoute
           state={state}
           onSnapshot={onSnapshot}
