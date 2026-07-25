@@ -74,6 +74,23 @@ export const onboardingMessages = {
   pairDeviceHeading: "Pair this device",
   pairDeviceDetail: "Approve this QR code from a device where your account is already open.",
   pairingQrCode: "Device pairing QR code",
+  copyPairingCode: "Copy pairing code",
+  pairingCodeCopied: "Pairing code copied",
+  pairingCodeCopyFailed: "Pairing code could not be copied.",
+  pairingExpiryAnnouncement: (
+    threshold: "one_minute" | "thirty_seconds" | "ten_seconds" | "expired",
+  ): string => {
+    switch (threshold) {
+      case "one_minute":
+        return "Pairing code expires in less than one minute.";
+      case "thirty_seconds":
+        return "Pairing code expires in less than 30 seconds.";
+      case "ten_seconds":
+        return "Pairing code expires in less than 10 seconds.";
+      case "expired":
+        return "Pairing code expired.";
+    }
+  },
   codeExpired: "Code expired",
   waitingForNewState: "Waiting for new status",
   timeRemaining: (countdown: string) => `${countdown} remaining`,

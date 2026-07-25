@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
+import { Copy, RefreshCw } from "lucide-react";
 import { AlertIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { QRCodeCanvas } from "qrcode.react";
 
@@ -7,6 +7,7 @@ import type { JoinerPairingSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import {
   formatPairingCountdown,
+  pairingExpiryAnnouncement,
   pairingFailureCode,
   pairingSecondsLeft,
 } from "./pairing/model";
@@ -82,6 +83,7 @@ export function PairingFlow({
               : messages.onboarding.retrySync
           }
           onAction={onResume}
+          onCancel={onCancel}
           pending={pending}
           diagnosticCode={pairingFailureCode(pairing.reason)}
         />
@@ -96,6 +98,7 @@ export function PairingFlow({
             pending ? messages.onboarding.preparing : messages.common.retry
           }
           onAction={onRetry}
+          onCancel={onCancel}
           pending={pending}
           diagnosticCode={pairingFailureCode(pairing.reason)}
         />
@@ -118,14 +121,48 @@ function WaitingPairing({
 }) {
   const { messages } = useI18n();
   const [now, setNow] = useState(Date.now());
+  const [copyState, setCopyState] = useState<
+    "idle" | "copied" | "failed"
+  >("idle");
   const secondsLeft = pairingSecondsLeft(expiresAtMs, now);
   const expired = secondsLeft === 0;
+  const expiryAnnouncement = pairingExpiryAnnouncement(secondsLeft);
 
   useEffect(() => {
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) window.clearInterval(timer);
+      timer = null;
+    };
+    const start = () => {
+      stop();
+      setNow(Date.now());
+      if (!document.hidden) {
+        timer = window.setInterval(() => setNow(Date.now()), 1000);
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) stop();
+      else start();
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [code, expiresAtMs]);
+
+  useEffect(() => setCopyState("idle"), [code]);
+
+  async function copyCode() {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopyState("copied");
+    } catch {
+      setCopyState("failed");
+    }
+  }
 
   return (
     <div className="onboarding pairing-flow">
@@ -161,7 +198,27 @@ function WaitingPairing({
               formatPairingCountdown(secondsLeft),
             )}
       </p>
+      <p className="hub-visually-hidden" aria-live="polite">
+        {expiryAnnouncement === null
+          ? ""
+          : messages.onboarding.pairingExpiryAnnouncement(
+              expiryAnnouncement,
+            )}
+      </p>
       <div className="pairing-actions">
+        {!expired && (
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={() => void copyCode()}
+            disabled={pending}
+          >
+            <Copy aria-hidden="true" size={18} />
+            {copyState === "copied"
+              ? messages.onboarding.pairingCodeCopied
+              : messages.onboarding.copyPairingCode}
+          </button>
+        )}
         <button
           className="secondary-button"
           type="button"
@@ -172,7 +229,11 @@ function WaitingPairing({
           {pending ? messages.onboarding.cancelling : messages.common.cancel}
         </button>
       </div>
-      {error && <p className="form-error">{error}</p>}
+      {(error || copyState === "failed") && (
+        <p className="form-error">
+          {error ?? messages.onboarding.pairingCodeCopyFailed}
+        </p>
+      )}
     </div>
   );
 }
@@ -229,6 +290,7 @@ function PairingResult({
   error,
   actionLabel,
   onAction,
+  onCancel,
   pending,
   diagnosticCode,
 }: {
@@ -237,6 +299,7 @@ function PairingResult({
   error: string | null;
   actionLabel: string;
   onAction(): void;
+  onCancel(): void;
   pending: boolean;
   diagnosticCode: string;
 }) {
@@ -263,6 +326,15 @@ function PairingResult({
             className={pending ? "button-spinner" : undefined}
           />
           {actionLabel}
+        </button>
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={onCancel}
+          disabled={pending}
+        >
+          <CloseIcon aria-hidden="true" size={18} />
+          {messages.common.cancel}
         </button>
       </div>
     </div>

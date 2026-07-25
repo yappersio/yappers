@@ -563,24 +563,28 @@ async function capturePairingStages(browser, url, artifacts) {
       },
       heading: "Pair this device",
       action: "Cancel",
+      canCancel: true,
     },
     {
       name: "catching-up",
       pairing: { state: "catching_up" },
       heading: "Syncing account",
       action: "Cancel",
+      canCancel: true,
     },
     {
       name: "installing",
       pairing: { state: "installing" },
       heading: "Preparing device",
       action: "Cancel",
+      canCancel: true,
     },
     {
       name: "cancelling",
       pairing: { state: "cancelling" },
       heading: "Cancelling pairing",
       action: null,
+      canCancel: false,
     },
     {
       name: "recovery",
@@ -591,6 +595,7 @@ async function capturePairingStages(browser, url, artifacts) {
       },
       heading: "Resume sync",
       action: "Retry sync",
+      canCancel: true,
       diagnosticCode: "source_unavailable",
     },
     {
@@ -598,6 +603,7 @@ async function capturePairingStages(browser, url, artifacts) {
       pairing: { state: "failed", reason: "interrupted" },
       heading: "Pairing was interrupted",
       action: "Retry",
+      canCancel: true,
       diagnosticCode: "interrupted",
     },
   ];
@@ -631,7 +637,7 @@ async function capturePairingStages(browser, url, artifacts) {
     );
     assert.equal(
       await page.getByRole("button", { name: "Cancel" }).count(),
-      pairingCase.action === "Cancel" ? 1 : 0,
+      pairingCase.canCancel ? 1 : 0,
       `${pairingCase.name} exposed an invalid cancel action`,
     );
     assert.equal(
@@ -659,6 +665,14 @@ async function capturePairingStages(browser, url, artifacts) {
       );
       assert.match(bodyText, /\d+:\d{2} remaining/u);
       assert.equal(await page.locator(".pairing-beam").count(), 1);
+      await page
+        .getByRole("button", { name: "Copy pairing code", exact: true })
+        .click();
+      assert.equal(
+        await page.evaluate(() => window.__HUB_TEST__.clipboardText()),
+        pairingCase.pairing.pairing_code,
+        "copy alternative did not write the bounded pairing payload",
+      );
     }
     if (
       pairingCase.name === "catching-up" ||

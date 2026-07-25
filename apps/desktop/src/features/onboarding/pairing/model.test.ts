@@ -4,6 +4,7 @@ import type { ApprovedPairingResponse } from "../../../bridge/backend";
 import {
   approvedPairingDevice,
   formatPairingCountdown,
+  pairingExpiryAnnouncement,
   pairingFailureCode,
   pairingSecondsLeft,
 } from "./model";
@@ -23,6 +24,14 @@ describe("pairing presentation model", () => {
     );
     expect(pairingFailureCode("interrupted")).toBe("interrupted");
     expect(pairingFailureCode("failed")).toBe("failed");
+  });
+
+  it("announces bounded expiry thresholds without per-second chatter", () => {
+    expect(pairingExpiryAnnouncement(61)).toBeNull();
+    expect(pairingExpiryAnnouncement(60)).toBe("one_minute");
+    expect(pairingExpiryAnnouncement(30)).toBe("thirty_seconds");
+    expect(pairingExpiryAnnouncement(10)).toBe("ten_seconds");
+    expect(pairingExpiryAnnouncement(0)).toBe("expired");
   });
 
   it("uses approved response identity and reconciles it to snapshot", () => {
