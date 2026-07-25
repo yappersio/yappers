@@ -1,15 +1,5 @@
-import {
-  CircleUserRound,
-  Gauge,
-  Info,
-  Laptop,
-  MonitorCog,
-  Search,
-  Settings2,
-  Shield,
-} from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
-import { Navigate, NavLink, useNavigate, useParams } from "react-router";
+import { type ReactNode } from "react";
+import { Navigate, useNavigate, useParams } from "react-router";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import {
@@ -20,22 +10,13 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { ContentContributionSection } from "./ContentContributionSection";
 import { SettingsAppearanceSection } from "./SettingsAppearanceSection";
+import {
+  isSettingsSectionId,
+  SettingsNavigator,
+} from "./SettingsNavigator";
 import { SettingsProfileSection } from "./SettingsProfileSection";
 
 type ReadyAccount = Extract<AppSnapshot["account"], { state: "ready" }>;
-
-const sectionIds = [
-  "general",
-  "profile",
-  "appearance",
-  "language",
-  "privacy",
-  "contribution",
-  "desktop",
-  "devices",
-  "about",
-] as const;
-type SettingsSectionId = (typeof sectionIds)[number];
 
 export function SettingsRoute({
   snapshot,
@@ -51,9 +32,9 @@ export function SettingsRoute({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const { section } = useParams();
-  const activeSection = isSectionId(section) ? section : "general";
+  const activeSection = isSettingsSectionId(section) ? section : "general";
 
-  if (section !== undefined && !isSectionId(section)) {
+  if (section !== undefined && !isSettingsSectionId(section)) {
     return (
       <Navigate
         replace
@@ -186,63 +167,6 @@ export function SettingsRoute({
   );
 }
 
-function SettingsNavigator({
-  accountId,
-  activeSection,
-}: {
-  accountId: string;
-  activeSection: SettingsSectionId;
-}) {
-  const { messages } = useI18n();
-  const [query, setQuery] = useState("");
-  const sections = useMemo(
-    () => [
-      ["general", messages.settings.sectionGeneral, Settings2],
-      ["profile", messages.settings.sectionProfile, CircleUserRound],
-      ["appearance", messages.settings.sectionAppearance, Gauge],
-      ["privacy", messages.settings.sectionPrivacy, Shield],
-      ["contribution", messages.settings.sectionContribution, Gauge],
-      ["desktop", messages.settings.sectionDesktop, MonitorCog],
-      ["devices", messages.settings.sectionDevices, Laptop],
-      ["about", messages.settings.sectionAbout, Info],
-    ] as const,
-    [messages],
-  );
-  const visible = sections.filter(([, label]) =>
-    label.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()),
-  );
-
-  return (
-    <nav className="settings-navigator" aria-label={messages.settings.routeTitle}>
-      <label>
-        <Search aria-hidden="true" size={16} />
-        <span className="hub-visually-hidden">{messages.settings.searchSections}</span>
-        <input
-          type="search"
-          value={query}
-          placeholder={messages.settings.searchSections}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-      {visible.length === 0 && <p>{messages.settings.noSections}</p>}
-      <ul>
-        {visible.map(([id, label, Icon]) => (
-          <li key={id}>
-            <NavLink
-              to={`${productRoutePaths.settings}/${id}`}
-              state={productLocationState(accountId)}
-              aria-current={activeSection === id ? "page" : undefined}
-            >
-              <Icon aria-hidden="true" size={17} />
-              <span>{label}</span>
-            </NavLink>
-          </li>
-        ))}
-      </ul>
-    </nav>
-  );
-}
-
 function InfoSection({
   title,
   description,
@@ -270,8 +194,4 @@ function DiagnosticRow({ label, value }: { label: string; value: string | number
       <dd>{value}</dd>
     </div>
   );
-}
-
-function isSectionId(value: string | undefined): value is SettingsSectionId {
-  return sectionIds.includes(value as SettingsSectionId);
 }

@@ -172,14 +172,50 @@
     border-bottom: 1px solid var(--hub-border-quiet);
   }
 
-  .settings-navigator ul {
-    max-width: 100%;
-    display: flex;
-    overflow-x: auto;
+  .settings-navigator-wide {
+    display: none;
   }
 
-  .settings-navigator a {
-    width: max-content;
+  .settings-navigator-compact {
+    display: block;
+  }
+
+  .settings-navigator-compact > summary {
+    min-height: var(--hub-control-large);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--hub-space-3);
+    padding-inline: var(--hub-space-4);
+    color: var(--hub-text-primary);
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .settings-navigator-compact > summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .settings-navigator-compact > summary > span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--hub-space-2);
+  }
+
+  .settings-navigator-compact[open] > summary > svg {
+    transform: rotate(180deg);
+  }
+
+  .settings-navigator-overlay {
+    position: fixed;
+    z-index: var(--hub-layer-inspector);
+    inset: 2vh;
+    overflow-y: auto;
+    border: 1px solid var(--hub-border-material);
+    border-radius: var(--hub-radius-panel);
+    background: var(--hub-material-floating-fill);
+    box-shadow: var(--hub-depth-inspector);
+    backdrop-filter: var(--hub-material-filter-floating);
   }
 
   .settings-pane {

@@ -1993,6 +1993,44 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Language & region" }).count(), 0);
+  const wideNavigator = page.locator(".settings-navigator-wide");
+  assert.deepEqual(
+    await wideNavigator
+      .locator(".settings-navigator-group > h2")
+      .allTextContents(),
+    ["Account", "Experience", "System"],
+    "Settings navigator lost its command groups",
+  );
+  const settingsSearch = wideNavigator.getByRole("searchbox");
+  await settingsSearch.fill("privacy");
+  assert.equal(
+    await wideNavigator.getByRole("link").count(),
+    1,
+    "Settings local search did not bound visible sections",
+  );
+  await settingsSearch.fill("");
+  await settingsSearch.focus();
+  await page.keyboard.press("ArrowDown");
+  await assertFocused(
+    page,
+    wideNavigator.getByRole("link", { name: "General", exact: true }),
+    "Settings first ArrowDown target",
+  );
+  await page.keyboard.press("ArrowDown");
+  await assertFocused(
+    page,
+    wideNavigator.getByRole("link", { name: "Profile", exact: true }),
+    "Settings second ArrowDown target",
+  );
+  await page.keyboard.press("End");
+  await assertFocused(
+    page,
+    wideNavigator.getByRole("link", {
+      name: "About & diagnostics",
+      exact: true,
+    }),
+    "Settings End target",
+  );
   await navigateProductRouter(page, "/settings/language", {
     state: { accountId: accountA },
   });
@@ -2143,6 +2181,32 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   });
 
   await page.setViewportSize({ width: 390, height: 844 });
+  const compactNavigator = page.locator(".settings-navigator-compact");
+  const compactNavigatorTrigger = compactNavigator.locator("summary");
+  await compactNavigatorTrigger.click();
+  const compactNavigatorOverlay = compactNavigator.locator(
+    ".settings-navigator-overlay",
+  );
+  await compactNavigatorOverlay.waitFor();
+  await compactNavigatorOverlay.getByRole("searchbox").focus();
+  await page.keyboard.press("Escape");
+  assert.equal(
+    await compactNavigator.getAttribute("open"),
+    null,
+    "compact Settings navigator ignored Escape",
+  );
+  await assertFocused(
+    page,
+    compactNavigatorTrigger,
+    "compact Settings navigator trigger",
+  );
+  await compactNavigatorTrigger.click();
+  await page.mouse.click(1, 1);
+  assert.equal(
+    await compactNavigator.getAttribute("open"),
+    null,
+    "compact Settings navigator ignored outside pointer dismissal",
+  );
   const compactWidths = await page.evaluate(() => ({
     scrollWidth: document.documentElement.scrollWidth,
     clientWidth: document.documentElement.clientWidth,
