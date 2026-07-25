@@ -987,15 +987,11 @@ fn validate_checkpoint_candidate_shape(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     candidate: &UntrustedAccountViewEvidence,
 ) -> Result<(), AccountViewCheckpointStoreError> {
+    // Trusted source heads are reducer output over both local source logs and
+    // synchronized account documents. They are bound by the validated
+    // checkpoint's evidence token and the exact source/document CAS guards;
+    // the local source-log rows are not a one-to-one source-head catalog.
     if checkpoint.frontier.governance_heads.as_slice() != candidate.governance_frontier
-        || !checkpoint_sources_match(
-            &checkpoint.frontier.source_heads,
-            candidate.account_id,
-            candidate
-                .sources
-                .iter()
-                .map(|source| (source.selector, source.head)),
-        )
         || checkpoint.frontier.documents.len() != candidate.documents.len()
         || checkpoint
             .frontier
