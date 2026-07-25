@@ -9,6 +9,7 @@ import {
 
 export interface FeedbackState {
   notices: Record<string, FeedbackNotice>;
+  order: string[];
   announcement: {
     owner: FeedbackOwner;
     text: string;
@@ -19,25 +20,39 @@ export interface FeedbackState {
 }
 
 export type FeedbackStore = StoreApi<FeedbackState>;
+export const MAX_FEEDBACK_NOTICES = 5;
 
 export function createFeedbackStore(): FeedbackStore {
   return createStore<FeedbackState>()((set) => ({
     notices: {},
+    order: [],
     announcement: null,
     publish: (notice, announcement) =>
-      set((state) => ({
-        notices: {
-          ...state.notices,
-          [feedbackOwnerKey(notice.owner)]: notice,
-        },
-        announcement: { owner: notice.owner, text: announcement },
-      })),
-    dismiss: (owner) =>
       set((state) => {
-        const notices = { ...state.notices };
-        delete notices[feedbackOwnerKey(owner)];
+        const key = feedbackOwnerKey(notice.owner);
+        const notices = {
+          ...state.notices,
+          [key]: notice,
+        };
+        const order = [...state.order.filter((candidate) => candidate !== key), key];
+        while (order.length > MAX_FEEDBACK_NOTICES) {
+          const evicted = order.shift();
+          if (evicted !== undefined) delete notices[evicted];
+        }
         return {
           notices,
+          order,
+          announcement: { owner: notice.owner, text: announcement },
+        };
+      }),
+    dismiss: (owner) =>
+      set((state) => {
+        const key = feedbackOwnerKey(owner);
+        const notices = { ...state.notices };
+        delete notices[key];
+        return {
+          notices,
+          order: state.order.filter((candidate) => candidate !== key),
           announcement:
             state.announcement !== null &&
             feedbackOwnerKey(state.announcement.owner) ===
@@ -46,7 +61,7 @@ export function createFeedbackStore(): FeedbackStore {
               : state.announcement,
         };
       }),
-    reset: () => set({ notices: {}, announcement: null }),
+    reset: () => set({ notices: {}, order: [], announcement: null }),
   }));
 }
 

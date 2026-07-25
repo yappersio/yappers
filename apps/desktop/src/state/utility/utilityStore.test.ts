@@ -144,6 +144,26 @@ describe("utility slot ownership", () => {
     ).toBe(false);
   });
 
+  it("does not replace an open blocking modal", () => {
+    const store = createUtilityStore();
+    expect(
+      store.getState().openModal({
+        kind: "profile-edit",
+        target: { accountId: "account-a" },
+        origin: "profile-trigger",
+      }),
+    ).toBe(true);
+    const first = store.getState().modal;
+    expect(
+      store.getState().openModal({
+        kind: "friend-request",
+        target: { accountId: "account-a" },
+        origin: "add-person-trigger",
+      }),
+    ).toBe(false);
+    expect(store.getState().modal).toEqual(first);
+  });
+
   it("owns one command slot and dismisses it as a root utility", () => {
     const store = createUtilityStore();
     store.getState().openInspector(activity);

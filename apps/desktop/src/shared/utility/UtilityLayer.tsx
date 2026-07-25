@@ -13,6 +13,7 @@ import { ModalHost } from "./ModalHost";
 
 export function UtilityLayer() {
   const focusReturn = useUtilityStore((state) => state.focusReturn);
+  const modalOpen = useUtilityStore((state) => state.modal.status === "open");
   const clearFocusReturn = useUtilityStore(
     (state) => state.clearFocusReturn,
   );
@@ -39,6 +40,24 @@ export function UtilityLayer() {
     }, 0);
     return () => window.clearTimeout(timeout);
   }, [clearFocusReturn, focusReturn]);
+
+  useEffect(() => {
+    if (!modalOpen) return;
+    const targets = [
+      ...document.querySelectorAll<HTMLElement>(
+        ".product-topbar, .hub-dock, .product-view",
+      ),
+    ];
+    const previous = targets.map((target) => target.inert);
+    targets.forEach((target) => {
+      target.inert = true;
+    });
+    return () => {
+      targets.forEach((target, index) => {
+        target.inert = previous[index] ?? false;
+      });
+    };
+  }, [modalOpen]);
 
   return (
     <>

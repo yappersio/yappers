@@ -278,6 +278,7 @@ export function createUtilityStore(): UtilityStore {
       return true;
     },
     openModal: (descriptor) => {
+      if (get().modal.status === "open") return false;
       set({
         modal: { status: "open", descriptor, sessionId: sessionId() },
         inspector: closed(),

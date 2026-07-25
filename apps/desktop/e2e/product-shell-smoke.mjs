@@ -5067,6 +5067,13 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
   await page.keyboard.press("Enter");
   const modal = page.getByRole("dialog", { name: "Add person" });
   await modal.waitFor();
+  for (const selector of [".product-topbar", ".hub-dock", ".product-view"]) {
+    assert.equal(
+      await page.locator(selector).getAttribute("inert"),
+      "",
+      `${selector} was not inert while a blocking modal was open`,
+    );
+  }
   assert.equal(
     await page.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
     0,

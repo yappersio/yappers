@@ -11,6 +11,7 @@ import { useFeedbackStore } from "../../state/utility/feedbackStore";
 export function FeedbackHost() {
   const { messages } = useI18n();
   const notices = useFeedbackStore((state) => state.notices);
+  const order = useFeedbackStore((state) => state.order);
   const announcement = useFeedbackStore((state) => state.announcement);
   const dismiss = useFeedbackStore((state) => state.dismiss);
   const accountId = useCanonicalStore((state) =>
@@ -19,9 +20,12 @@ export function FeedbackHost() {
       ? state.loadState.snapshot.account.accountId
       : null,
   );
-  const visibleNotices = Object.values(notices).filter(
-    (notice) => notice.owner.accountId === accountId,
-  );
+  const visibleNotices = order
+    .map((key) => notices[key])
+    .filter(
+      (notice): notice is FeedbackNotice =>
+        notice !== undefined && notice.owner.accountId === accountId,
+    );
   const visibleAnnouncement =
     announcement?.owner.accountId === accountId
       ? announcement.text

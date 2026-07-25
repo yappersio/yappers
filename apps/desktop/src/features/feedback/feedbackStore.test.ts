@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import type { FeedbackNotice } from "./feedbackModel";
-import { createFeedbackStore } from "../../state/utility/feedbackStore";
+import {
+  createFeedbackStore,
+  MAX_FEEDBACK_NOTICES,
+} from "../../state/utility/feedbackStore";
 
 const notice: FeedbackNotice = {
   owner: {
@@ -45,5 +48,23 @@ describe("feedback store", () => {
     store.getState().reset();
     expect(store.getState().notices).toEqual({});
     expect(store.getState().announcement).toBeNull();
+  });
+
+  it("evicts the oldest owner when the bounded queue is full", () => {
+    const store = createFeedbackStore();
+    for (let generation = 0; generation < MAX_FEEDBACK_NOTICES + 2; generation += 1) {
+      store.getState().publish(
+        {
+          ...notice,
+          owner: { ...notice.owner, generation },
+        },
+        `Generation ${generation}`,
+      );
+    }
+    expect(store.getState().order).toHaveLength(MAX_FEEDBACK_NOTICES);
+    expect(Object.keys(store.getState().notices)).toHaveLength(
+      MAX_FEEDBACK_NOTICES,
+    );
+    expect(store.getState().order[0]).toContain(":2");
   });
 });
