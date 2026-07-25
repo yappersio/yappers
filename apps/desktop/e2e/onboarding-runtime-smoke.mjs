@@ -22,8 +22,7 @@ const desktopExecutable =
   path.join(repoRoot, "target", "release", "hub-desktop.exe");
 const mailboxExecutable =
   process.env.HUB_MAILBOX_EXE ??
-  path.join(repoRoot, "target", "debug", "hub-mailbox.exe");
-const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
+  path.join(repoRoot, "target", "release", "hub-mailbox.exe");
 const governanceMode = process.env.HUB_GOVERNANCE_RUNTIME === "1";
 const artifacts = path.join(
   repoRoot,
@@ -51,18 +50,10 @@ assert.notEqual(
 );
 await access(desktopExecutable);
 await access(mailboxExecutable);
+await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
 try {
-  await access(vite);
-  launchWebServer();
-  await waitFor(async () => {
-    try {
-      return (await fetch("http://127.0.0.1:1420")).ok;
-    } catch {
-      return false;
-    }
-  }, startupTimeoutMs, "frontend server did not start");
   const mailbox = launchMailbox();
   await waitFor(
     async () => {
@@ -429,26 +420,6 @@ function launchMailbox() {
   return child;
 }
 
-function launchWebServer() {
-  const child = spawn(
-    process.execPath,
-    [
-      vite,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      "1420",
-      "--strictPort",
-    ],
-    {
-      cwd: desktopDir,
-      stdio: "ignore",
-      windowsHide: true,
-    },
-  );
-  running.add(child);
-}
-
 async function startApp(dataDir, label) {
   const port = reservePortSync();
   const env = { ...process.env };
@@ -570,17 +541,29 @@ async function waitForApproval(app) {
 
 async function waitForAccountPairing(page, state, timeoutMs) {
   let result = null;
-  await waitFor(async () => {
-    const current = await snapshot(page);
-    if (
-      current.account.state === "uninitialized" &&
-      current.account.pairing?.state === state
-    ) {
-      result = current;
-      return true;
-    }
-    return false;
-  }, timeoutMs, `pairing did not reach ${state}`);
+  let lastObserved = "unknown";
+  try {
+    await waitFor(async () => {
+      const current = await snapshot(page);
+      lastObserved =
+        current.account.state === "uninitialized"
+          ? current.account.pairing?.state ?? "entry"
+          : current.account.state;
+      if (
+        current.account.state === "uninitialized" &&
+        current.account.pairing?.state === state
+      ) {
+        result = current;
+        return true;
+      }
+      return false;
+    }, timeoutMs, `pairing did not reach ${state}`);
+  } catch (error) {
+    throw new Error(
+      `pairing did not reach ${state}; last state: ${lastObserved}`,
+      { cause: error },
+    );
+  }
   return result;
 }
 

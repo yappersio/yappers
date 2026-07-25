@@ -23,7 +23,6 @@ const desktopExecutable =
 const mailboxExecutable =
   process.env.HUB_MAILBOX_EXE ??
   path.join(repoRoot, "target", "release", "hub-mailbox.exe");
-const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const artifacts = path.join(
   repoRoot,
   "target",
@@ -67,13 +66,10 @@ let failure = null;
 assert.notEqual(path.resolve(senderDataDir), path.resolve(receiverDataDir));
 await access(desktopExecutable);
 await access(mailboxExecutable);
-await access(vite);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
 try {
-  launchWebServer();
-  await waitForServer();
   launchMailbox();
   await waitForMailboxConfig();
 
@@ -451,19 +447,25 @@ async function publishFriendCode(page) {
 }
 
 async function openConversation(page, peerAccountId) {
+  const messagesLink = page.getByRole("link", {
+    name: "Messages",
+    exact: true,
+  });
+  await messagesLink.waitFor({ timeout: startupTimeoutMs });
+  await messagesLink.click();
   await page
-    .getByRole("link", { name: "Messages", exact: true })
-    .waitFor({ timeout: startupTimeoutMs });
-  const current = readyAccount(await snapshot(page));
-  await page.evaluate(
-    async ({ accountId, peerAccountId }) => {
-      const { productRouter } = await import("/src/app/router/router.tsx");
-      await productRouter.navigate(`/messages/${peerAccountId}`, {
-        state: { accountId },
-      });
-    },
-    { accountId: current.accountId, peerAccountId },
+    .getByRole("heading", {
+      name: "Choose an accepted person",
+      exact: true,
+    })
+    .waitFor();
+  const conversationLinks = page.locator(".messages-contact-list a");
+  assert.equal(
+    await conversationLinks.count(),
+    1,
+    "runtime fixture must expose exactly one accepted conversation",
   );
+  await conversationLinks.click();
   await page
     .locator(
       `.messages-conversation[data-peer-account-id="${peerAccountId}"]`,
@@ -472,22 +474,6 @@ async function openConversation(page, peerAccountId) {
 }
 
 async function reloadConversation(page, peerAccountId) {
-  const current = readyAccount(await snapshot(page));
-  await page.evaluate(
-    async ({ accountId }) => {
-      const { productRouter } = await import("/src/app/router/router.tsx");
-      await productRouter.navigate("/messages", {
-        state: { accountId },
-      });
-    },
-    { accountId: current.accountId },
-  );
-  await page
-    .getByRole("heading", {
-      name: "Choose an accepted person",
-      exact: true,
-    })
-    .waitFor();
   await openConversation(page, peerAccountId);
 }
 
@@ -585,15 +571,6 @@ async function invoke(page, command, args = {}) {
   }
 }
 
-function launchWebServer() {
-  const child = spawn(
-    process.execPath,
-    [vite, "--host", "127.0.0.1", "--port", "1420", "--strictPort"],
-    { cwd: desktopDir, stdio: "ignore", windowsHide: true },
-  );
-  running.add(child);
-}
-
 function launchMailbox() {
   const child = spawn(
     mailboxExecutable,
@@ -609,16 +586,6 @@ function launchMailbox() {
     { stdio: "ignore", windowsHide: true },
   );
   running.add(child);
-}
-
-async function waitForServer() {
-  await waitFor(async () => {
-    try {
-      return (await fetch("http://127.0.0.1:1420")).ok;
-    } catch {
-      return false;
-    }
-  }, startupTimeoutMs, "frontend server did not start");
 }
 
 async function waitForMailboxConfig() {

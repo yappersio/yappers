@@ -30,11 +30,9 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   await openAndDismiss(page, "Network activity", "Network activity");
   await openAndDismiss(page, "Edit profile", "Edit profile", "dialog");
 
-  await page.getByRole("link", { name: "Devices", exact: true }).focus();
-  await page.keyboard.press("Enter");
+  await activateLinkWithKeyboard(page, "Devices");
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
-  await page.getByRole("link", { name: "People", exact: true }).focus();
-  await page.keyboard.press("Enter");
+  await activateLinkWithKeyboard(page, "People");
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
   await page.setViewportSize({ width: 560, height: 700 });
@@ -225,6 +223,17 @@ async function openAndDismiss(page, buttonName, headingName, role = "heading") {
   await page.getByRole(role, { name: headingName }).waitFor({
     state: "detached",
   });
+}
+
+async function activateLinkWithKeyboard(page, name) {
+  const link = page.getByRole("link", { name, exact: true });
+  await link.focus();
+  assert.equal(
+    await link.evaluate((element) => document.activeElement === element),
+    true,
+    `${name} link did not receive keyboard focus`,
+  );
+  await link.press("Enter");
 }
 
 async function assertNoPrimaryActionClipping(page, label) {

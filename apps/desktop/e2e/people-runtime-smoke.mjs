@@ -15,8 +15,7 @@ const desktopExecutable =
   path.join(repoRoot, "target", "release", "hub-desktop.exe");
 const mailboxExecutable =
   process.env.HUB_MAILBOX_EXE ??
-  path.join(repoRoot, "target", "debug", "hub-mailbox.exe");
-const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
+  path.join(repoRoot, "target", "release", "hub-mailbox.exe");
 const artifacts = path.join(repoRoot, "target", "desktop-people-runtime-smoke");
 const startupTimeoutMs = 60_000;
 const workflowTimeoutMs = 90_000;
@@ -35,19 +34,10 @@ let failure = null;
 
 await access(desktopExecutable);
 await access(mailboxExecutable);
+await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
 try {
-  await access(vite);
-  launchWebServer();
-  await waitFor(async () => {
-    try {
-      return (await fetch("http://127.0.0.1:1420")).ok;
-    } catch {
-      return false;
-    }
-  }, startupTimeoutMs, "frontend server did not start");
-
   mailbox = launchMailbox();
   await waitForMailboxConfig();
   await proveOnlineRequestAcceptRestart();
@@ -488,22 +478,6 @@ async function stopMailbox() {
   await forceTerminateTree(mailbox, "offline mailbox");
   running.delete(mailbox);
   mailbox = null;
-}
-
-function launchWebServer() {
-  const child = spawn(
-    process.execPath,
-    [
-      vite,
-      "--host",
-      "127.0.0.1",
-      "--port",
-      "1420",
-      "--strictPort",
-    ],
-    { cwd: desktopDir, stdio: "ignore", windowsHide: true },
-  );
-  running.add(child);
 }
 
 async function startApp(dataDir, label) {

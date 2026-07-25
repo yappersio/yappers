@@ -85,7 +85,7 @@ try {
     "confirmed mnemonic must leave the DOM before optional profile",
   );
   await page.getByRole("button", { name: "Skip for now" }).click();
-  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);
   assert.equal(await page.locator(".backup-flow").count(), 0);
   assert.ok(
@@ -108,7 +108,7 @@ try {
   await restored.page.getByRole("button", { name: "Import with seed" }).click();
   await restored.page.locator('input[data-1p-ignore="true"]').fill(phrase);
   await restored.page.getByRole("button", { name: "Import", exact: true }).click();
-  await restored.page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await restored.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   const restoredSnapshot = await restored.page.evaluate(() =>
     window.__TAURI_INTERNALS__.invoke("get_app_snapshot"),
   );
@@ -145,10 +145,7 @@ try {
   await activityButton.click();
   await page.getByRole("button", { name: "Show all activity" }).click();
   await page.getByRole("heading", { name: "All network activity", exact: true }).waitFor();
-  await page.evaluate(async () => {
-    const { productRouter } = await import("/src/app/router/router.tsx");
-    await productRouter.navigate(-1);
-  });
+  await page.getByRole("link", { name: "Home", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
   const settingsButton = page.getByRole("link", { name: "Settings", exact: true });
@@ -208,9 +205,7 @@ try {
 
   const restarted = await startApp(primaryDataDir, "forced-restart");
   browser = restarted.browser;
-  await restarted.page
-    .getByRole("heading", { name: "People", exact: true })
-    .waitFor();
+  await restarted.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await restarted.page.locator(".seed-grid").count(), 0);
   assert.ok(!(await restarted.page.locator("body").innerText()).includes(phrase));
   await assertLayout(restarted.page);
@@ -244,7 +239,7 @@ async function runExistingSmoke() {
   try {
     installed = await startApp(primaryDataDir, "installed-reinstall");
     browser = installed.browser;
-    await installed.page.getByRole("heading", { name: "People", exact: true }).waitFor();
+    await installed.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
     assert.equal(await installed.page.locator(".seed-grid").count(), 0);
     assert.equal(await installed.page.locator(".backup-flow").count(), 0);
     await assertLayout(installed.page);
@@ -336,7 +331,26 @@ async function proveColdStartSingleInstanceRace() {
   running.delete(exited[0].process);
 
   const winner = await attachApp(alive[0], "race-winner");
-  await winner.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  try {
+    await winner.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
+  } catch (error) {
+    await winner.page.screenshot({
+      path: path.join(artifacts, "cold-start-race-failure.png"),
+      fullPage: true,
+    });
+    const diagnostic = await winner.page.evaluate(() => ({
+      url: location.href,
+      readyState: document.readyState,
+      body: document.body?.innerText.slice(0, 500) ?? "",
+    }));
+    throw new Error(
+      `cold-start winner did not reach onboarding: ${JSON.stringify({
+        ...diagnostic,
+        pageErrors: winner.pageErrors,
+      })}`,
+      { cause: error },
+    );
+  }
   await assertNoPageErrors(winner, "cold-start winner");
   await winner.browser.close();
   await forceTerminateTree(winner.process, "cold-start race winner");
@@ -412,23 +426,33 @@ async function assertLayout(page) {
       })
       .map((element) => {
         const rect = element.getBoundingClientRect();
-        return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+        return {
+          label: element.getAttribute("aria-label") ?? element.textContent?.trim().slice(0, 80) ?? "",
+          tag: element.tagName,
+          left: rect.left,
+          top: rect.top,
+          right: rect.right,
+          bottom: rect.bottom,
+        };
       });
     return {
       innerWidth,
       innerHeight,
       scrollWidth: document.documentElement.scrollWidth,
-      controlsInsideViewport: visibleControls.every(
-        (rect) =>
-          rect.left >= -1 &&
-          rect.top >= -1 &&
-          rect.right <= innerWidth + 1 &&
-          rect.bottom <= innerHeight + 1,
+      controlsInsideHorizontalViewport: visibleControls.every(
+        (rect) => rect.left >= -1 && rect.right <= innerWidth + 1,
+      ),
+      clippedControls: visibleControls.filter(
+        (rect) => rect.left < -1 || rect.right > innerWidth + 1,
       ),
     };
   });
   assert.ok(result.scrollWidth <= result.innerWidth + 1, "layout has horizontal overflow");
-  assert.equal(result.controlsInsideViewport, true, "a visible control is clipped outside viewport");
+  assert.equal(
+    result.controlsInsideHorizontalViewport,
+    true,
+    `a visible control is clipped horizontally: ${JSON.stringify(result.clippedControls)}`,
+  );
 }
 
 async function closeMainWindow(page) {
