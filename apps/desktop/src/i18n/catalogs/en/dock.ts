@@ -39,6 +39,6 @@ export const dockMessages = {
   group: (label: string) => `${label} group`,
   more: "More Dock items",
   layoutLoading: "Loading Dock layout",
-  layoutError: "Dock layout could not be saved.",
-  resetLayout: "Reset Dock layout",
+  layoutError: "Local layout could not be saved.",
+  retryLayout: "Retry saving local layout",
 } as const;

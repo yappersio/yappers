@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
 import { migrateUiLayout } from "./migrations";
+import {
+  commitMessagesCanvas,
+  createMessagesCanvas,
+} from "./messagesMutations";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
@@ -150,6 +154,38 @@ describe("layout eligibility reconciliation", () => {
     document.dock.order = [deniz, ayse];
     expect(reconcileLayoutEligibility(document, [ayse, deniz])).toBe(document);
   });
+
+  it("removes ineligible panels from every Canvas and normalizes geometry", () => {
+    let document = createMessagesCanvas(
+      createDefaultUiLayout("account-a"),
+      "canvas-a",
+      "Alpha",
+    );
+    document = commitMessagesCanvas(document, "canvas-a", {
+      ...document.messages.canvases["canvas-a"],
+      focusedPanelId: "panel-deniz",
+      panels: {
+        "panel-ayse": conversationPanel("ayse"),
+        "panel-deniz": conversationPanel("deniz"),
+      },
+      root: {
+        type: "axis",
+        axis: "row",
+        weights: [0.4, 0.6],
+        children: [
+          { type: "panel", instanceId: "panel-ayse" },
+          { type: "panel", instanceId: "panel-deniz" },
+        ],
+      },
+    });
+    const result = reconcileLayoutEligibility(document, [ayse]);
+    expect(result.messages.canvases["canvas-a"]).toMatchObject({
+      focusedPanelId: "panel-ayse",
+      panels: { "panel-ayse": conversationPanel("ayse") },
+      root: { type: "panel", instanceId: "panel-ayse" },
+    });
+    expect(result.layoutRevision).toBe(document.layoutRevision + 1);
+  });
 });
 
 describe("account-scoped layout store", () => {
@@ -190,16 +226,57 @@ describe("account-scoped layout store", () => {
     await store.getState().reset();
     expect(store.getState().document).toEqual(createDefaultUiLayout("account-a"));
   });
+
+  it("keeps committed memory stable after a failed write and retries typed data", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    const committed = store.getState().document;
+    storage.failNextReplacement = true;
+
+    await store.getState().createCanvas("canvas-a", "Alpha");
+    expect(store.getState()).toMatchObject({
+      document: committed,
+      errorCode: "ui_layout_write_failed",
+    });
+    expect(store.getState().document?.messages.canvasOrder).toEqual([]);
+
+    await store.getState().retryWrite();
+    expect(store.getState().errorCode).toBeNull();
+    expect(store.getState().document?.messages.canvasOrder).toEqual([
+      "canvas-a",
+    ]);
+    expect(JSON.parse(storage.values.get("account-a")!)).toEqual(
+      store.getState().document,
+    );
+  });
+
+  it("drops a failed write when the account changes", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    storage.failNextReplacement = true;
+    await store.getState().createCanvas("canvas-a", "Alpha");
+    await store.getState().hydrate("account-b");
+    await store.getState().retryWrite();
+    expect(store.getState().accountId).toBe("account-b");
+    expect(store.getState().document?.messages.canvasOrder).toEqual([]);
+    expect(storage.values.get("account-a")).toBe(
+      JSON.stringify(createDefaultUiLayout("account-a")),
+    );
+  });
 });
 
 function createMemoryStorage(): UiLayoutStorage & {
   values: Map<string, string>;
   replacements: number;
+  failNextReplacement: boolean;
 } {
   const values = new Map<string, string>();
   return {
     values,
     replacements: 0,
+    failNextReplacement: false,
     async read(accountId) {
       const value = values.get(accountId) ?? null;
       return value !== null && new TextEncoder().encode(value).byteLength > UI_LAYOUT_MAX_BYTES
@@ -208,10 +285,22 @@ function createMemoryStorage(): UiLayoutStorage & {
     },
     async replace(accountId, value) {
       this.replacements += 1;
+      if (this.failNextReplacement) {
+        this.failNextReplacement = false;
+        throw new Error("test_write_failed");
+      }
       values.set(accountId, value);
     },
     async remove(accountId) {
       values.delete(accountId);
     },
+  };
+}
+
+function conversationPanel(accountId: string) {
+  return {
+    kind: "private-conversation" as const,
+    source: { type: "contact" as const, accountId },
+    appearanceOverrides: {},
   };
 }

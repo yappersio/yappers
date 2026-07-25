@@ -58,6 +58,11 @@ export const messagesMessages = {
     `Move panel to the Canvas ${edge} edge.`,
   dragCommitted: "Panel move committed.",
   dragCancelled: "Panel move cancelled. The committed layout was restored.",
+  resizePanels: "Resize adjacent Canvas panels",
+  resizeStarted: "Resizing adjacent Canvas panels.",
+  resizeCancelled:
+    "Canvas resize cancelled. The committed proportions were restored.",
+  resizeCommitted: "Canvas panel proportions updated.",
   deleteCanvasTitle: "Delete this Canvas?",
   deleteCanvasDetail:
     "This removes the Canvas layout and its local presentation settings.",

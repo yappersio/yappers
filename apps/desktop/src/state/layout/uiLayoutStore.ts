@@ -59,6 +59,7 @@ export interface UiLayoutState {
   commitCanvas(canvasId: string, canvas: CanvasRecord): Promise<void>;
   setMessagesDestination(destination: MessagesDestination): Promise<void>;
   rememberClassicAccount(accountId: string | null): Promise<void>;
+  retryWrite(): Promise<void>;
   reset(): Promise<void>;
 }
 
@@ -66,6 +67,13 @@ export type UiLayoutStore = StoreApi<UiLayoutState>;
 
 export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
   let hydrationGeneration = 0;
+  let failedWrite:
+    | {
+        accountId: string;
+        baseDocument: UiLayoutDocument;
+        nextDocument: UiLayoutDocument;
+      }
+    | null = null;
   return createStore<UiLayoutState>()((set, get) => {
     let writeQueue = Promise.resolve();
     const commit = (
@@ -82,6 +90,12 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         ) {
           return;
         }
+        if (
+          failedWrite?.accountId === targetAccountId &&
+          failedWrite.baseDocument === current.document
+        ) {
+          return;
+        }
         const next = mutation(current.document);
         if (next === current.document) return;
         try {
@@ -90,10 +104,16 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
             get().accountId === current.accountId &&
             get().document === current.document
           ) {
+            failedWrite = null;
             set({ document: next, errorCode: null });
           }
         } catch {
           if (get().accountId === current.accountId) {
+            failedWrite = {
+              accountId: current.accountId!,
+              baseDocument: current.document,
+              nextDocument: next,
+            };
             set({ errorCode: "ui_layout_write_failed" });
           }
         }
@@ -111,6 +131,7 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           return;
         }
         const generation = ++hydrationGeneration;
+        failedWrite = null;
         set({
           accountId,
           document: null,
@@ -193,6 +214,41 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         ),
       rememberClassicAccount: (accountId) =>
         commit((document) => rememberClassicAccount(document, accountId)),
+      async retryWrite() {
+        const failed = failedWrite;
+        if (failed === null) return;
+        const operation = writeQueue.then(async () => {
+          const current = get();
+          if (
+            failedWrite !== failed ||
+            current.accountId !== failed.accountId ||
+            current.document !== failed.baseDocument ||
+            current.hydration !== "ready"
+          ) {
+            return;
+          }
+          try {
+            await storage.replace(
+              failed.accountId,
+              JSON.stringify(failed.nextDocument),
+            );
+            if (
+              failedWrite === failed &&
+              get().accountId === failed.accountId &&
+              get().document === failed.baseDocument
+            ) {
+              failedWrite = null;
+              set({ document: failed.nextDocument, errorCode: null });
+            }
+          } catch {
+            if (get().accountId === failed.accountId) {
+              set({ errorCode: "ui_layout_write_failed" });
+            }
+          }
+        });
+        writeQueue = operation.catch(() => undefined);
+        await operation;
+      },
       async reset() {
         const accountId = get().accountId;
         if (accountId === null) return;
@@ -201,6 +257,7 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           await storage.remove(accountId);
           await storage.replace(accountId, JSON.stringify(document));
           if (get().accountId === accountId) {
+            failedWrite = null;
             set({
               document,
               hydration: "ready",

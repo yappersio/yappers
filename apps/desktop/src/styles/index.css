@@ -3683,11 +3683,16 @@
 
 .canvas-viewport {
   position: relative;
-  min-width: 0;
+  min-width: var(--canvas-viewport-min-inline-size);
   min-height: var(--canvas-viewport-min-block-size);
   border: 1px solid var(--hub-border-quiet);
   border-radius: var(--hub-radius-panel);
   background: var(--hub-surface-content-muted);
+}
+
+.canvas-viewport-scroll {
+  min-width: 0;
+  overflow: auto;
 }
 
 .canvas-viewport::after {
@@ -3758,6 +3763,57 @@
 
 .canvas-panel-drag-handle:active {
   cursor: grabbing;
+}
+
+.canvas-resize-handle {
+  position: absolute;
+  z-index: var(--hub-layer-drag);
+  inset-inline-start: var(--canvas-resize-inline-start);
+  inset-block-start: var(--canvas-resize-block-start);
+  inline-size: var(--canvas-resize-inline-size);
+  block-size: var(--canvas-resize-block-size);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+}
+
+.canvas-resize-handle[data-resize-axis="row"] {
+  width: var(--hub-space-4);
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+
+.canvas-resize-handle[data-resize-axis="column"] {
+  height: var(--hub-space-4);
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+
+.canvas-resize-handle::after {
+  content: "";
+  position: absolute;
+  background: var(--hub-border-material);
+}
+
+.canvas-resize-handle[data-resize-axis="row"]::after {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+}
+
+.canvas-resize-handle[data-resize-axis="column"]::after {
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 1px;
+}
+
+.canvas-resize-handle:focus-visible::after {
+  background: var(--hub-border-focus);
 }
 
 .canvas-drag-placeholder {
@@ -4277,6 +4333,11 @@
 }
 
 @media (forced-colors: active) {
+  .canvas-resize-handle::after {
+    forced-color-adjust: auto;
+    background: CanvasText;
+  }
+
   .device-field-node,
   .device-ledger-list button,
   .device-inspector-identity,

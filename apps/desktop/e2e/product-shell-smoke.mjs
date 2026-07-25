@@ -2161,6 +2161,151 @@ async function exerciseMessagesCanvasLifecycle(browser) {
             "[data-canvas-panel-container-id] .conversation-panel",
           ).length === 2,
       );
+      const resizeBaseline = await currentLayoutDocument(page);
+      const planningCanvasId =
+        resizeBaseline.messages.lastDestination.canvasId;
+      const resizeRendersBefore = await page
+        .locator("[data-canvas-panel-container-id] .conversation-panel")
+        .evaluateAll((elements) =>
+          elements.map((element) => element.dataset.renderCount),
+        );
+      await resizeCanvasBoundaryByPointer(page, 72, "preview");
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        resizeBaseline,
+        "resize preview wrote persistent layout before release",
+      );
+      assert.deepEqual(
+        await page
+          .locator("[data-canvas-panel-container-id] .conversation-panel")
+          .evaluateAll((elements) =>
+            elements.map((element) => element.dataset.renderCount),
+          ),
+        resizeRendersBefore,
+        "resize pointer frames rerendered conversation content",
+      );
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-resize-preview.png"),
+      });
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        resizeBaseline,
+        "Escape did not restore exact committed resize weights",
+      );
+
+      await resizeCanvasBoundaryByPointer(page, 72, "commit");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        resizeBaseline.layoutRevision + 1,
+      );
+      const pointerResize = await currentLayoutDocument(page);
+      assert.equal(
+        pointerResize.layoutRevision,
+        resizeBaseline.layoutRevision + 1,
+        "pointer resize did not create exactly one layout write",
+      );
+      assert.notDeepEqual(
+        pointerResize.messages.canvases[planningCanvasId].root,
+        resizeBaseline.messages.canvases[planningCanvasId].root,
+        "pointer resize did not commit new normalized weights",
+      );
+
+      const resizeHandle = page
+        .getByRole("separator", {
+          name: "Resize adjacent Canvas panels",
+          exact: true,
+        })
+        .first();
+      await resizeHandle.focus();
+      await page.keyboard.press("ArrowLeft");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        pointerResize.layoutRevision + 1,
+      );
+      const keyboardResize = await currentLayoutDocument(page);
+      assert.equal(
+        keyboardResize.layoutRevision,
+        pointerResize.layoutRevision + 1,
+        "keyboard resize did not use one semantic layout write",
+      );
+
+      const beforeFailedResize = structuredClone(keyboardResize);
+      await page.evaluate(() => {
+        const original = Storage.prototype.setItem;
+        Storage.prototype.setItem = function failOneLayoutWrite(key, value) {
+          Storage.prototype.setItem = original;
+          if (String(key).startsWith("hub.ui-layout.v1.")) {
+            throw new Error("test_layout_write_failed");
+          }
+          return original.call(this, key, value);
+        };
+      });
+      await resizeHandle.focus();
+      await page.keyboard.press("ArrowRight");
+      await page
+        .getByRole("button", {
+          name: "Retry saving local layout",
+          exact: true,
+        })
+        .waitFor();
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        beforeFailedResize,
+        "failed write replaced the last committed in-memory layout",
+      );
+      await page
+        .getByRole("button", {
+          name: "Retry saving local layout",
+          exact: true,
+        })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        beforeFailedResize.layoutRevision + 1,
+      );
+      const retriedResize = await currentLayoutDocument(page);
+
+      const standardTree = structuredClone(
+        retriedResize.messages.canvases[planningCanvasId].root,
+      );
+      await page.setViewportSize({ width: 760, height: 800 });
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-resize-compact.png"),
+        fullPage: true,
+      });
+      assert.deepEqual(
+        (await currentLayoutDocument(page)).messages.canvases[
+          planningCanvasId
+        ].root,
+        standardTree,
+        "compact presentation overwrote committed standard ratios",
+      );
+      await page.setViewportSize({ width: 1280, height: 800 });
+      assert.deepEqual(
+        (await currentLayoutDocument(page)).messages.canvases[
+          planningCanvasId
+        ].root,
+        standardTree,
+        "standard ratios were not restored after compact presentation",
+      );
+
+      const beforeRestart = await currentLayoutDocument(page);
+      await page.reload();
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Messages", exact: true }).click();
+      await page
+        .getByRole("heading", { name: "Planning", exact: true })
+        .waitFor();
+      assert.deepEqual(
+        (await currentLayoutDocument(page)).messages,
+        beforeRestart.messages,
+        "restart did not restore Canvas order, destination, panels, focus, and geometry",
+      );
       const dragBaseline = await currentLayoutDocument(page);
       await page.evaluate(() => {
         window.__HUB_TEST__.canvasPanelNodes = [
@@ -2313,6 +2458,89 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         3,
         "already-open Dock contact drop duplicated the conversation",
       );
+      await page.evaluate(
+        ({ contacts, revision }) => {
+          window.__HUB_TEST__.setContacts(contacts, revision);
+          window.__HUB_TEST__.emitStateChanged(revision);
+        },
+        {
+          contacts: canvasState.snapshot.account.contacts.filter(
+            (contact) => contact.accountId !== "e".repeat(64),
+          ),
+          revision: canvasState.snapshot.revision + 1,
+        },
+      );
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        duplicateDrop.layoutRevision + 1,
+      );
+      const reconciled = await currentLayoutDocument(page);
+      assert.equal(
+        Object.keys(
+          reconciled.messages.canvases[
+            reconciled.messages.lastDestination.canvasId
+          ].panels,
+        ).length,
+        2,
+        "relationship loss did not remove only the invalid Canvas panel",
+      );
+      await page.screenshot({
+        path: path.join(
+          artifacts,
+          "messages-canvas-relationship-reconciled.png",
+        ),
+      });
+
+      const switchedAccountId = "f".repeat(64);
+      await page.evaluate(
+        ({ switchedAccountId, revision }) => {
+          window.__HUB_TEST__.setAccount(switchedAccountId, revision);
+          window.__HUB_TEST__.emitStateChanged(revision);
+        },
+        {
+          switchedAccountId,
+          revision: canvasState.snapshot.revision + 2,
+        },
+      );
+      await page.waitForFunction(
+        async (expectedAccountId) => {
+          const { uiLayoutStore } = await import(
+            "/src/state/layout/uiLayoutStore.ts"
+          );
+          return (
+            uiLayoutStore.getState().accountId === expectedAccountId &&
+            uiLayoutStore.getState().hydration === "ready"
+          );
+        },
+        switchedAccountId,
+      );
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      const switchedLayout = await currentLayoutDocument(page);
+      assert.equal(switchedLayout.accountId, switchedAccountId);
+      assert.deepEqual(
+        switchedLayout.messages.canvasOrder,
+        [],
+        "account switch revealed another account's Canvas",
+      );
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-account-isolated.png"),
+      });
+      await page.evaluate(
+        ({ accountId, revision }) => {
+          window.__HUB_TEST__.setAccount(accountId, revision);
+          window.__HUB_TEST__.emitStateChanged(revision);
+        },
+        {
+          accountId,
+          revision: canvasState.snapshot.revision + 3,
+        },
+      );
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Messages", exact: true }).click();
+      await page
+        .getByRole("heading", { name: "Planning", exact: true })
+        .waitFor();
       await writeFile(
         path.join(artifacts, "canvas-pointer-capture-trace.json"),
         `${JSON.stringify(
@@ -2329,6 +2557,17 @@ async function exerciseMessagesCanvasLifecycle(browser) {
             duplicateContactResult: "focus-existing",
             reducedMotionSemanticParity: true,
             captureReleased: true,
+            resizePreviewWrites: 0,
+            resizeEscapeRestoredExactTree: true,
+            resizePointerWrites: 1,
+            resizeKeyboardWrites: 1,
+            resizeFrameRerenders: 0,
+            compactPreservedStandardWeights: true,
+            restartRestoredGeometry: true,
+            writeFailurePreservedCommittedTruth: true,
+            writeRetryWrites: 1,
+            relationshipLossNormalized: true,
+            accountSwitchIsolated: true,
           },
           null,
           2,
@@ -2518,6 +2757,34 @@ async function dragCanvasPanel(
   }));
   if (completion === "commit") await page.mouse.up();
   return preview;
+}
+
+async function resizeCanvasBoundaryByPointer(
+  page,
+  deltaPixels,
+  completion,
+) {
+  const handle = page
+    .getByRole("separator", {
+      name: "Resize adjacent Canvas panels",
+      exact: true,
+    })
+    .first();
+  const box = await handle.boundingBox();
+  const orientation = await handle.getAttribute("aria-orientation");
+  assert.ok(box, "Canvas resize handle was not measurable");
+  const start = {
+    x: box.x + box.width / 2,
+    y: box.y + box.height / 2,
+  };
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.mouse.move(
+    orientation === "vertical" ? start.x + deltaPixels : start.x,
+    orientation === "horizontal" ? start.y + deltaPixels : start.y,
+    { steps: 4 },
+  );
+  if (completion === "commit") await page.mouse.up();
 }
 
 async function dragDockContactToCanvas(
