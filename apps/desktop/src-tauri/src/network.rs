@@ -141,7 +141,7 @@ pub struct DesktopNetwork {
 }
 
 enum DesktopNetworkOwner {
-    Full(AccountNetworkSupervisor),
+    Full(Box<AccountNetworkSupervisor>),
     Recovery {
         account_id: AccountId,
         runtime: RelationshipPublicationRuntime,
@@ -350,7 +350,7 @@ impl DesktopNetwork {
                             .await?
                     }
                 };
-                self.owner = Some(DesktopNetworkOwner::Full(supervisor));
+                self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
                 Ok(true)
             }
         }
