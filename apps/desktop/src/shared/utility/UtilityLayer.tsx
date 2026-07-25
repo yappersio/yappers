@@ -13,6 +13,9 @@ import { ModalHost } from "./ModalHost";
 
 export function UtilityLayer() {
   const focusReturn = useUtilityStore((state) => state.focusReturn);
+  const focusReturnTarget = useUtilityStore(
+    (state) => state.focusReturnTarget,
+  );
   const modalOpen = useUtilityStore((state) => state.modal.status === "open");
   const clearFocusReturn = useUtilityStore(
     (state) => state.clearFocusReturn,
@@ -34,12 +37,12 @@ export function UtilityLayer() {
   useEffect(() => {
     if (focusReturn === null) return;
     const timeout = window.setTimeout(() => {
-      const target = focusTarget(focusReturn);
+      const target = focusTarget(focusReturn, focusReturnTarget);
       target?.focus();
       clearFocusReturn();
     }, 0);
     return () => window.clearTimeout(timeout);
-  }, [clearFocusReturn, focusReturn]);
+  }, [clearFocusReturn, focusReturn, focusReturnTarget]);
 
   useEffect(() => {
     if (!modalOpen) return;
@@ -74,7 +77,16 @@ function CommandHost() {
   return <CommandSurface />;
 }
 
-function focusTarget(origin: FocusOrigin): HTMLElement | null {
+function focusTarget(
+  origin: FocusOrigin,
+  exactTarget: string | null,
+): HTMLElement | null {
+  if (exactTarget !== null) {
+    const exact = [
+      ...document.querySelectorAll<HTMLElement>("[data-focus-target]"),
+    ].find((candidate) => candidate.dataset.focusTarget === exactTarget);
+    if (exact?.isConnected) return exact;
+  }
   if (origin === "messages-appearance-trigger") {
     const appearanceTrigger = document.querySelector<HTMLElement>(
       '[data-appearance-focus-return="true"]',

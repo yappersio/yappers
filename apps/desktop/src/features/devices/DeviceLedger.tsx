@@ -34,6 +34,7 @@ export function DeviceLedger({
               <button
                 type="button"
                 data-focus-origin="device-trigger"
+                data-focus-target={`device:${device.deviceId}:${device.deviceGeneration}`}
                 onClick={() =>
                   onSelect({
                     deviceId: device.deviceId,

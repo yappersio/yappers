@@ -367,6 +367,7 @@ function ClassicConversation({
           className="message-profile-trigger"
           label={messages.messages.openProfile(name)}
           data-focus-origin="conversation-profile-trigger"
+          data-focus-target={`conversation:${contact.accountId}`}
           onClick={onOpenProfile}
         >
           <UserRound aria-hidden="true" size={18} />

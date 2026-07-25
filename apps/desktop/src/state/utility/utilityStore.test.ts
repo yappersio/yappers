@@ -100,6 +100,20 @@ describe("utility slot ownership", () => {
     }
   });
 
+  it("remembers the exact entity target for focus restoration", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector({
+      kind: "device-detail",
+      target: { deviceId: "device-b", deviceGeneration: 2 },
+      origin: "device-trigger",
+    });
+    store.getState().closeInspector();
+    expect(store.getState().focusReturn).toBe("device-trigger");
+    expect(store.getState().focusReturnTarget).toBe("device:device-b:2");
+    store.getState().clearFocusReturn();
+    expect(store.getState().focusReturnTarget).toBeNull();
+  });
+
   it("replaces a different inspector kind in the same slot", () => {
     const store = createUtilityStore();
     store.getState().openInspector(activity);

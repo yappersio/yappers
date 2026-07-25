@@ -138,6 +138,7 @@ export interface UtilityState {
   command: CommandSlot;
   floating: FloatingSlot;
   focusReturn: FocusOrigin | null;
+  focusReturnTarget: string | null;
   appearancePreview: AppearancePreviewSession | null;
   openInspector(descriptor: InspectorDescriptor): boolean;
   toggleInspector(descriptor: InspectorDescriptor): boolean;
@@ -201,6 +202,7 @@ export function createUtilityStore(): UtilityStore {
     command: closed(),
     floating: closed(),
     focusReturn: null,
+    focusReturnTarget: null,
     appearancePreview: null,
     openInspector: (descriptor) => {
       const state = get();
@@ -216,6 +218,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        focusReturnTarget: null,
         appearancePreview: null,
       });
       return true;
@@ -243,6 +246,9 @@ export function createUtilityStore(): UtilityStore {
         inspector: closed(),
         floating: closed(),
         focusReturn: state.inspector.descriptor.origin,
+        focusReturnTarget: inspectorFocusTarget(
+          state.inspector.descriptor,
+        ),
         appearancePreview: null,
       });
       return true;
@@ -285,6 +291,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        focusReturnTarget: null,
         appearancePreview: null,
       });
       return true;
@@ -301,6 +308,7 @@ export function createUtilityStore(): UtilityStore {
       set({
         modal: closed(),
         focusReturn: state.modal.descriptor.origin,
+        focusReturnTarget: modalFocusTarget(state.modal.descriptor),
       });
       return true;
     },
@@ -318,6 +326,7 @@ export function createUtilityStore(): UtilityStore {
         inspector: closed(),
         floating: closed(),
         focusReturn: null,
+        focusReturnTarget: null,
         appearancePreview: null,
       });
       return true;
@@ -369,6 +378,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        focusReturnTarget: null,
         appearancePreview: null,
       });
       return true;
@@ -388,6 +398,7 @@ export function createUtilityStore(): UtilityStore {
           sessionId: sessionId(),
         },
         focusReturn: null,
+        focusReturnTarget: null,
       });
       return true;
     },
@@ -403,6 +414,7 @@ export function createUtilityStore(): UtilityStore {
       set({
         floating: closed(),
         focusReturn: state.floating.descriptor.origin,
+        focusReturnTarget: null,
       });
       return true;
     },
@@ -426,7 +438,8 @@ export function createUtilityStore(): UtilityStore {
       }
       return null;
     },
-    clearFocusReturn: () => set({ focusReturn: null }),
+    clearFocusReturn: () =>
+      set({ focusReturn: null, focusReturnTarget: null }),
     reset: () =>
       set({
         inspector: closed(),
@@ -434,9 +447,41 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        focusReturnTarget: null,
         appearancePreview: null,
       }),
   }));
+}
+
+function inspectorFocusTarget(
+  descriptor: InspectorDescriptor,
+): string | null {
+  switch (descriptor.kind) {
+    case "device-detail":
+      return `device:${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
+    case "conversation-profile":
+      return `conversation:${descriptor.target.peerAccountId}`;
+    case "network-activity":
+    case "messages-appearance":
+      return null;
+  }
+}
+
+function modalFocusTarget(descriptor: ModalDescriptor): string | null {
+  switch (descriptor.kind) {
+    case "revoke-device":
+      return `device:${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
+    case "clear-conversation":
+      return `conversation:${descriptor.target.peerAccountId}`;
+    case "delete-canvas":
+      return `canvas:${descriptor.target.canvasId}`;
+    case "profile-edit":
+    case "friend-request":
+    case "friend-code-qr":
+    case "pair-device":
+    case "enable-device-admin":
+      return null;
+  }
 }
 
 export const utilityStore = createUtilityStore();
