@@ -3,6 +3,7 @@ import { ShellGate } from "./shell/ShellGate";
 import { OpenIntentGateOwner } from "./open-intents/OpenIntentOwners";
 import { NativeOpenIntentOwner } from "./open-intents/nativeOpenIntents";
 import { CommandSurface } from "./command/CommandSurface";
+import { productRouter } from "./router/router";
 
 export function App() {
   const state = useCanonicalStore((store) => store.loadState);
@@ -13,7 +14,7 @@ export function App() {
       <OpenIntentGateOwner state={state} />
       <NativeOpenIntentOwner />
       <ShellGate state={state} onSnapshot={acceptSnapshot} />
-      <CommandSurface />
+      <CommandSurface navigate={productRouter.navigate} />
     </>
   );
 }

@@ -1,6 +1,6 @@
 import { Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import type { NavigateFunction } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -38,9 +38,12 @@ const groupOrder: readonly CommandGroup[] = [
   "settings",
 ];
 
-export function CommandSurface() {
+export function CommandSurface({
+  navigate,
+}: {
+  navigate: NavigateFunction;
+}) {
   const { messages } = useI18n();
-  const navigate = useNavigate();
   const command = useUtilityStore((state) => state.command);
   const updateQuery = useUtilityStore((state) => state.updateCommandQuery);
   const selectResult = useUtilityStore((state) => state.selectCommandResult);
