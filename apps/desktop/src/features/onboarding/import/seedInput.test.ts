@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   analyzeSeedInput,
+  composeSeedWords,
   eraseSeedRef,
   MAX_SEED_INPUT_BYTES,
+  splitSeedWords,
 } from "./seedInput";
 
 describe("seed import input", () => {
@@ -35,6 +37,15 @@ describe("seed import input", () => {
     expect(analysis.canSubmit).toBe(true);
   });
 
+  it("splits full-phrase paste and recomposes edited cells", () => {
+    expect(splitSeedWords("  Alpha \n BETA  gamma ")).toEqual([
+      "alpha",
+      "beta",
+      "gamma",
+    ]);
+    expect(composeSeedWords(["alpha", "", " beta "])).toBe("alpha beta");
+  });
+
   it("rejects input beyond backend byte bound", () => {
     const oversized = Array.from(
       { length: 12 },
@@ -44,6 +55,14 @@ describe("seed import input", () => {
 
     expect(analysis.supportedWordCount).toBe(true);
     expect(analysis.withinByteLimit).toBe(false);
+    expect(analysis.canSubmit).toBe(false);
+  });
+
+  it("rejects structurally invalid word cells before backend submission", () => {
+    const analysis = analyzeSeedInput(`${words(11)} invalid-word`);
+
+    expect(analysis.structurallyValid).toBe(false);
+    expect(analysis.invalidWordIndexes).toEqual([11]);
     expect(analysis.canSubmit).toBe(false);
   });
 
@@ -66,6 +85,6 @@ describe("seed import input", () => {
 function words(count: number): string {
   return Array.from(
     { length: count },
-    (_, index) => `restore-${String(index + 1).padStart(2, "0")}`,
+    (_, index) => `restore${String.fromCharCode(97 + index)}`,
   ).join(" ");
 }

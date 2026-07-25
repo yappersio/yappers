@@ -775,6 +775,110 @@
   transform: translateX(var(--hub-space-1));
 }
 
+.seed-composer {
+  width: min(100%, 520px);
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  justify-self: center;
+  text-align: left;
+}
+
+.seed-composer legend {
+  padding: 0;
+  color: var(--hub-text-primary);
+  font-weight: var(--hub-font-weight-medium);
+}
+
+.seed-composer > .field-hint {
+  margin: 0;
+}
+
+.seed-composer ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-material-solid-fill);
+  list-style: none;
+}
+
+.seed-composer li {
+  min-width: 0;
+  border-right: 1px solid var(--hub-border-quiet);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+.seed-composer li:nth-child(3n) {
+  border-right: 0;
+}
+
+.seed-composer li:nth-last-child(-n + 3) {
+  border-bottom: 0;
+}
+
+.seed-composer label {
+  display: grid;
+  grid-template-columns: var(--hub-space-6) minmax(0, 1fr);
+  align-items: center;
+}
+
+.seed-composer label > span:first-child {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+  text-align: center;
+}
+
+.seed-composer input {
+  width: 100%;
+  min-width: 0;
+  height: var(--hub-control-compact);
+  padding: var(--hub-space-2);
+  border: 0;
+  border-left: 1px solid var(--hub-border-quiet);
+  border-radius: 0;
+  color: var(--hub-text-primary);
+  background: transparent;
+  font-family: var(--hub-font-body);
+}
+
+.seed-composer input:focus-visible {
+  border-left-color: var(--hub-border-focus);
+  background: var(--hub-surface-interactive-hover);
+}
+
+.seed-composer li[data-invalid] {
+  background: var(--hub-state-danger-soft);
+}
+
+.onboarding-stage .seed-composer-actions {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-self: center;
+}
+
+.onboarding-stage .seed-composer-actions > button {
+  min-height: var(--hub-control-default);
+  justify-content: center;
+  padding-inline: var(--hub-space-3);
+  text-align: center;
+}
+
+.onboarding-stage .import-flow > svg {
+  justify-self: center;
+}
+
+.onboarding-stage .import-flow > .field-hint,
+.onboarding-stage .import-flow > .form-error {
+  width: min(100%, 520px);
+  justify-self: center;
+}
+
 .onboarding-stage .seed-grid {
   gap: 0;
   overflow: hidden;
@@ -919,6 +1023,14 @@
 @media (max-width: 640px) {
   .onboarding-stage .content {
     padding: var(--hub-space-3);
+  }
+
+  .onboarding-stage .seed-composer-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .onboarding-stage .seed-composer-actions > .primary-button {
+    grid-column: 1 / -1;
   }
 
   .identity-glass {

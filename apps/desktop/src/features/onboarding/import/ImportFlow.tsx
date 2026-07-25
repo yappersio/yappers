@@ -9,9 +9,16 @@ import {
 import { useI18n } from "../../../i18n/I18nProvider";
 import {
   analyzeSeedInput,
+  composeSeedWords,
   eraseSeedRef,
   MAX_SEED_INPUT_BYTES,
+  splitSeedWords,
 } from "./seedInput";
+import {
+  emptySeedComposer,
+  SeedComposer,
+  seedComposerWordCount,
+} from "./SeedComposer";
 
 export function ImportFlow({
   onImported,
@@ -21,14 +28,23 @@ export function ImportFlow({
   onBack(): void;
 }) {
   const { messages } = useI18n();
-  const [seed, setSeed] = useState("");
+  const [seedWords, setSeedWords] = useState(() => emptySeedComposer());
+  const [overflowWordCount, setOverflowWordCount] = useState(0);
+  const [pasteWithinByteLimit, setPasteWithinByteLimit] = useState(true);
   const [seedVisible, setSeedVisible] = useState(false);
   const [pending, setPending] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const seedRef = useRef("");
   const requestToken = useRef(0);
   const mounted = useRef(true);
+  const seed = useMemo(() => composeSeedWords(seedWords), [seedWords]);
   const analysis = useMemo(() => analyzeSeedInput(seed), [seed]);
+  const visibleWordCount = analysis.wordCount + overflowWordCount;
+  const invalidComposerIndexes = seedWords.flatMap((word, index) =>
+    word.length > 0 && !/^[a-z]+$/u.test(word) ? [index] : [],
+  );
+  const canSubmit =
+    overflowWordCount === 0 && pasteWithinByteLimit && analysis.canSubmit;
 
   useEffect(() => {
     mounted.current = true;
@@ -39,16 +55,38 @@ export function ImportFlow({
     };
   }, []);
 
-  function updateSeed(value: string) {
-    seedRef.current = value;
-    setSeed(value);
+  function updateSeedWords(words: string[]) {
+    seedRef.current = composeSeedWords(words);
+    setSeedWords(words);
     setErrorCode(null);
+  }
+
+  function pasteSeedPhrase(value: string) {
+    const boundedValue = value.slice(0, MAX_SEED_INPUT_BYTES + 1);
+    const parsed = splitSeedWords(boundedValue);
+    const targetCount = seedComposerWordCount(parsed.length);
+    const displayed = parsed.slice(0, targetCount);
+    setOverflowWordCount(Math.max(0, parsed.length - targetCount));
+    setPasteWithinByteLimit(
+      value.length <= MAX_SEED_INPUT_BYTES &&
+        new TextEncoder().encode(boundedValue).byteLength <=
+          MAX_SEED_INPUT_BYTES,
+    );
+    updateSeedWords([
+      ...displayed,
+      ...Array.from(
+        { length: Math.max(0, targetCount - displayed.length) },
+        () => "",
+      ),
+    ]);
   }
 
   function clearSeed() {
     eraseSeedRef(seedRef);
     if (mounted.current) {
-      setSeed("");
+      setSeedWords(emptySeedComposer());
+      setOverflowWordCount(0);
+      setPasteWithinByteLimit(true);
       setSeedVisible(false);
     }
   }
@@ -62,9 +100,9 @@ export function ImportFlow({
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!analysis.canSubmit) {
+    if (!canSubmit) {
       setErrorCode(
-        analysis.withinByteLimit
+        analysis.withinByteLimit && pasteWithinByteLimit
           ? "invalid_seed_phrase"
           : "seed_input_too_long",
       );
@@ -94,7 +132,7 @@ export function ImportFlow({
   }
 
   return (
-    <form className="onboarding" onSubmit={submit}>
+    <form className="onboarding import-flow" onSubmit={submit}>
       <button
         className="back-button"
         type="button"
@@ -109,58 +147,47 @@ export function ImportFlow({
       <p className="security-note">
         {messages.onboarding.importSecurityNote}
       </p>
-      <label className="field">
-        <span>{messages.onboarding.seedWords}</span>
-        <span className="secret-field">
-          <input
-            type={seedVisible ? "text" : "password"}
-            value={seed}
-            onChange={(event) => updateSeed(event.target.value)}
-            autoComplete="off"
-            autoCapitalize="none"
-            spellCheck={false}
-            data-1p-ignore="true"
-            disabled={pending}
-            required
-            maxLength={MAX_SEED_INPUT_BYTES}
-            aria-describedby="seed-import-hint"
-            autoFocus
-          />
-          <button
-            className="field-icon-button"
-            type="button"
-            onClick={() => setSeedVisible((visible) => !visible)}
-            aria-label={
-              seedVisible
-                ? messages.onboarding.hideSeedWords
-                : messages.onboarding.showSeedWords
-            }
-            title={
-              seedVisible
-                ? messages.onboarding.hide
-                : messages.onboarding.show
-            }
-          >
-            {seedVisible ? (
-              <EyeOff aria-hidden="true" size={18} />
-            ) : (
-              <Eye aria-hidden="true" size={18} />
-            )}
-          </button>
-        </span>
-      </label>
+      <SeedComposer
+        words={seedWords}
+        visible={seedVisible}
+        disabled={pending}
+        invalidWordIndexes={invalidComposerIndexes}
+        onWordsChange={updateSeedWords}
+        onPhrasePaste={pasteSeedPhrase}
+      />
       <p id="seed-import-hint" className="field-hint">
-        {messages.onboarding.seedWordCount(analysis.wordCount)}
+        {messages.onboarding.seedWordCount(visibleWordCount)}
       </p>
-      {!analysis.supportedWordCount && seed.length > 0 && (
+      {(!analysis.supportedWordCount || overflowWordCount > 0) &&
+        seed.length > 0 && (
         <p className="form-error">
           {messages.onboarding.seedWordCountRequirement}
+        </p>
+      )}
+      {!analysis.structurallyValid && seed.length > 0 && (
+        <p className="form-error">
+          {messages.onboarding.seedWordStructureRequirement}
         </p>
       )}
       {errorCode !== null && (
         <p className="form-error">{messages.onboarding.error(errorCode)}</p>
       )}
-      <div className="onboarding-actions">
+      <div className="onboarding-actions seed-composer-actions">
+        <button
+          className="secondary-button"
+          type="button"
+          onClick={() => setSeedVisible((visible) => !visible)}
+          disabled={pending || seed.length === 0}
+        >
+          {seedVisible ? (
+            <EyeOff aria-hidden="true" size={18} />
+          ) : (
+            <Eye aria-hidden="true" size={18} />
+          )}
+          {seedVisible
+            ? messages.onboarding.hideSeedWords
+            : messages.onboarding.showSeedWords}
+        </button>
         <button
           className="secondary-button"
           type="button"
@@ -173,7 +200,7 @@ export function ImportFlow({
         <button
           className="primary-button"
           type="submit"
-          disabled={pending || !analysis.canSubmit}
+          disabled={pending || !canSubmit}
         >
           {pending ? messages.onboarding.importing : messages.onboarding.import}
         </button>

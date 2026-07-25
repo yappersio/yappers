@@ -142,17 +142,26 @@ async function exerciseSecretSafeImport(browser, url, artifacts) {
   page.on("console", (message) => consoleMessages.push(message.text()));
   await page.goto(url);
   await page.getByRole("button", { name: "Import with seed" }).click();
-  const seedInput = page.getByLabel("Seed words", { exact: true });
-  await seedInput.fill("restore-abandon");
+  const seedInput = page.getByLabel("Word 1", { exact: true });
+  await seedInput.fill("restoreabandon");
   await page.getByRole("button", { name: "Back" }).click();
   await page.getByRole("button", { name: "Import with seed" }).click();
   assert.equal(await seedInput.inputValue(), "");
+  await seedInput.fill("restorea");
+  await seedInput.press("Enter");
+  assert.equal(
+    await page.getByLabel("Word 2", { exact: true }).evaluate(
+      (input) => input === document.activeElement,
+    ),
+    true,
+    "SeedComposer Enter navigation did not advance to the next word",
+  );
 
   const elevenWords = Array.from(
     { length: 11 },
-    (_, index) => `restore-${String(index + 1).padStart(2, "0")}`,
+    (_, index) => `restore${String.fromCharCode(97 + index)}`,
   ).join(" ");
-  const twelveWords = `${elevenWords} restore-12`;
+  const twelveWords = `${elevenWords} restorel`;
   await seedInput.fill(elevenWords);
   await page
     .getByText("Enter exactly 12 or 24 English BIP39 words.", {
@@ -166,14 +175,43 @@ async function exerciseSecretSafeImport(browser, url, artifacts) {
   await page.screenshot({
     path: path.join(artifacts, "onboarding-import-invalid-length.png"),
   });
+  await page.getByRole("button", { name: "Clear all", exact: true }).click();
+  assert.equal(
+    await page.locator(".seed-composer input").evaluateAll((inputs) =>
+      inputs.some((input) => input.value !== ""),
+    ),
+    false,
+    "SeedComposer clear-all retained a word",
+  );
 
   await seedInput.fill(twelveWords);
+  assert.equal(
+    await page.locator(".seed-composer input").evaluateAll((inputs) =>
+      inputs.map((input) => input.value).filter(Boolean).join(" "),
+    ),
+    twelveWords,
+    "full phrase paste was not split into indexed word cells",
+  );
+  assert.equal(await seedInput.getAttribute("type"), "password");
+  await page
+    .getByRole("button", { name: "Show seed words", exact: true })
+    .click();
+  assert.equal(await seedInput.getAttribute("type"), "text");
+  await page
+    .getByRole("button", { name: "Hide seed words", exact: true })
+    .click();
+  assert.equal(await seedInput.getAttribute("type"), "password");
   await page.evaluate(() =>
     window.__HUB_TEST__.failNext("import_account", "invalid_seed_phrase"),
   );
   await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByText("Seed words are invalid.", { exact: true }).waitFor();
-  assert.equal(await seedInput.inputValue(), twelveWords);
+  assert.equal(
+    await page.locator(".seed-composer input").evaluateAll((inputs) =>
+      inputs.map((input) => input.value).filter(Boolean).join(" "),
+    ),
+    twelveWords,
+  );
 
   await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
@@ -181,12 +219,12 @@ async function exerciseSecretSafeImport(browser, url, artifacts) {
     .getByRole("heading", { name: "Imported identity", exact: true })
     .waitFor();
   const secretLeak = await page.evaluate(() => ({
-    body: document.body.textContent?.includes("restore-") ?? false,
+    body: document.body.textContent?.includes("restorea") ?? false,
     localStorage: Object.values(localStorage).some((value) =>
-      value.includes("restore-"),
+      value.includes("restorea"),
     ),
     sessionStorage: Object.values(sessionStorage).some((value) =>
-      value.includes("restore-"),
+      value.includes("restorea"),
     ),
   }));
   assert.deepEqual(secretLeak, {
@@ -195,7 +233,7 @@ async function exerciseSecretSafeImport(browser, url, artifacts) {
     sessionStorage: false,
   });
   assert.equal(
-    consoleMessages.some((message) => message.includes("restore-")),
+    consoleMessages.some((message) => message.includes("restorea")),
     false,
     "import words entered the console",
   );

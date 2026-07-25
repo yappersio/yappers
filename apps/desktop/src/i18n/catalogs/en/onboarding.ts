@@ -12,8 +12,12 @@ export const onboardingMessages = {
   importSecurityNote:
     "Import restores identity and root administrator authority on this device. Account history still requires an existing device or backup.",
   seedWords: "Seed words",
+  seedWordLabel: (position: number) => `Word ${position}`,
+  seedPasteHint: "Paste a full phrase, or edit each word.",
   seedWordCount: (count: number) => `${count} of 12 or 24 words`,
   seedWordCountRequirement: "Enter exactly 12 or 24 English BIP39 words.",
+  seedWordStructureRequirement:
+    "Use English words without numbers or punctuation.",
   clearSeedWords: "Clear all",
   hideSeedWords: "Hide seed words",
   showSeedWords: "Show seed words",
