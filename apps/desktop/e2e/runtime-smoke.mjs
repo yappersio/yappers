@@ -107,7 +107,15 @@ try {
   const restored = await startApp(restoredDataDir, "seed-restore");
   await restored.page.getByRole("heading", { name: "Your Hub account" }).waitFor();
   await restored.page.getByRole("button", { name: "Import with seed" }).click();
-  await restored.page.locator('input[data-1p-ignore="true"]').fill(phrase);
+  const seedInputs = restored.page.locator('input[data-1p-ignore="true"]');
+  assert.equal(
+    await seedInputs.count(),
+    seedWords.length,
+    "seed import field count must match the exported mnemonic",
+  );
+  for (let index = 0; index < seedWords.length; index += 1) {
+    await seedInputs.nth(index).fill(seedWords[index]);
+  }
   await restored.page.getByRole("button", { name: "Import", exact: true }).click();
   await restored.page
     .getByRole("button", { name: "Enter Hub", exact: true })
