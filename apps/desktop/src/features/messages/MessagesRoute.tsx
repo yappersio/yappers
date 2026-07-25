@@ -1,5 +1,4 @@
 import {
-  LayoutPanelTop,
   MessageCircle,
   Paintbrush,
   UserRound,
@@ -163,9 +162,17 @@ export function MessagesRoute({
         <MessagesViewRail
           accountId={accountId}
           active={{ type: "canvas", canvasId }}
+          onOpenAppearance={(trigger) => {
+            markAppearanceFocusReturn(trigger);
+            void openInspector({
+              kind: "messages-appearance",
+              target: appearanceTarget,
+              origin: "messages-appearance-trigger",
+            });
+          }}
         />
         <section
-          className="messages-route messages-canvas-empty"
+          className="messages-route messages-canvas-surface"
           aria-labelledby="messages-heading"
           {...appearanceData(appearance)}
         >
@@ -179,31 +186,14 @@ export function MessagesRoute({
               })
             }
           />
-          <header className="messages-route-header">
-            <LayoutPanelTop aria-hidden="true" size={22} />
-            <div>
-              <span>{messages.messages.canvasTitle}</span>
-              <h1 id="messages-heading" ref={headingRef} tabIndex={-1}>
-                {canvas.name}
-              </h1>
-              <p>{messages.messages.canvasBlankDetail}</p>
-            </div>
-            <HubIconButton
-              type="button"
-              label={messages.messages.appearanceOpenCanvas}
-              data-focus-origin="messages-appearance-trigger"
-              onClick={(event) => {
-                markAppearanceFocusReturn(event.currentTarget);
-                void openInspector({
-                  kind: "messages-appearance",
-                  target: appearanceTarget,
-                  origin: "messages-appearance-trigger",
-                });
-              }}
-            >
-              <Paintbrush aria-hidden="true" size={18} />
-            </HubIconButton>
-          </header>
+          <h1
+            id="messages-heading"
+            ref={headingRef}
+            className="hub-visually-hidden"
+            tabIndex={-1}
+          >
+            {canvas.name}
+          </h1>
           <CanvasViewport
             accountId={accountId}
             canvasId={canvasId}

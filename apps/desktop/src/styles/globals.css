@@ -54,8 +54,7 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible,
 [tabindex]:focus-visible {
-  outline: var(--hub-focus-width) solid var(--hub-border-focus);
-  outline-offset: var(--hub-focus-offset);
+  outline: none;
 }
 
 @media (forced-colors: active) {
