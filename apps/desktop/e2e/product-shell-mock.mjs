@@ -1,4 +1,6 @@
 export function installTauriMock(initial) {
+  window.__HUB_TEST_ONBOARDING_HANDOFF__ =
+    initial.handoffMode ?? "skip";
   const nativeSetTimeout = window.setTimeout.bind(window);
   const nativeClearTimeout = window.clearTimeout.bind(window);
   const nativeSetInterval = window.setInterval.bind(window);

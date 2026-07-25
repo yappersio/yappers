@@ -472,3 +472,352 @@
   color: var(--hub-text-muted);
   font-size: 12px;
 }
+
+/* Phase 07 shared atmospheric onboarding stage. */
+.onboarding-stage,
+.onboarding-handoff {
+  width: 100%;
+  min-height: 100dvh;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-canvas);
+}
+
+.onboarding-media-plane,
+.onboarding-handoff-frame,
+.onboarding-handoff-video,
+.onboarding-clouds,
+.onboarding-atmosphere-scrim,
+.onboarding-grain {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.onboarding-media-plane img,
+.onboarding-handoff-frame,
+.onboarding-handoff-video {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  object-position: 52% center;
+}
+
+.onboarding-media-plane {
+  z-index: var(--hub-layer-ambient);
+}
+
+.onboarding-clouds {
+  z-index: calc(var(--hub-layer-ambient) + 1);
+  pointer-events: none;
+}
+
+.onboarding-atmosphere-scrim {
+  z-index: calc(var(--hub-layer-ambient) + 2);
+  background:
+    linear-gradient(
+      90deg,
+      var(--hub-surface-scrim-strong),
+      transparent 52%,
+      var(--hub-surface-scrim)
+    ),
+    linear-gradient(0deg, var(--hub-surface-scrim), transparent 58%);
+  pointer-events: none;
+}
+
+.onboarding-grain {
+  z-index: calc(var(--hub-layer-ambient) + 3);
+  background-image: repeating-radial-gradient(
+    circle,
+    var(--hub-atmosphere-grain) 0 1px,
+    transparent 1px 4px
+  );
+  background-size: var(--hub-space-2) var(--hub-space-2);
+  mix-blend-mode: soft-light;
+  pointer-events: none;
+}
+
+.onboarding-stage-content {
+  min-height: 100dvh;
+  position: relative;
+  z-index: var(--hub-layer-route);
+}
+
+.onboarding-shell-frame {
+  min-height: 100dvh;
+  background: transparent;
+}
+
+.onboarding-stage .topbar {
+  border-color: var(--hub-material-border);
+  background: transparent;
+  backdrop-filter: var(--hub-material-filter-soft);
+  -webkit-backdrop-filter: var(--hub-material-filter-soft);
+}
+
+.onboarding-stage .brand,
+.onboarding-stage .icon-button {
+  color: var(--hub-text-bright);
+  text-shadow: var(--hub-depth-raised);
+}
+
+.onboarding-stage .content {
+  min-height: 0;
+  align-items: center;
+  padding: var(--hub-space-6);
+}
+
+.identity-glass {
+  width: min(760px, 100%);
+  max-height: calc(100dvh - var(--hub-space-20));
+  overflow: auto;
+  border-radius: var(--hub-radius-stage);
+  box-shadow: var(--hub-depth-modal);
+  transition:
+    width var(--hub-motion-route) var(--hub-ease-settle),
+    border-radius var(--hub-motion-route) var(--hub-ease-settle),
+    opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.identity-glass > .workspace,
+.identity-glass > .status-panel,
+.identity-glass > .profile-setup {
+  width: 100%;
+  max-width: none;
+  min-height: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+}
+
+.onboarding-stage .onboarding,
+.onboarding-stage .backup-flow,
+.onboarding-stage .profile-setup {
+  min-height: min(64vh, 620px);
+  padding: var(--hub-space-8);
+}
+
+.onboarding-stage .onboarding-actions {
+  width: min(100%, 520px);
+  gap: var(--hub-space-2);
+}
+
+.onboarding-stage .onboarding-actions > button {
+  min-height: var(--hub-space-14);
+  justify-content: flex-start;
+  padding-inline: var(--hub-space-5);
+  border-radius: var(--hub-radius-row);
+  text-align: left;
+  transition:
+    transform var(--hub-motion-control) var(--hub-ease-settle),
+    border-color var(--hub-motion-micro) var(--hub-ease-standard),
+    background var(--hub-motion-micro) var(--hub-ease-standard);
+}
+
+.onboarding-stage .onboarding-actions > button:hover:not(:disabled),
+.onboarding-stage .onboarding-actions > button:focus-visible {
+  transform: translateX(var(--hub-space-1));
+}
+
+.onboarding-stage .seed-grid {
+  gap: 0;
+  overflow: hidden;
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-material-solid-fill);
+}
+
+.onboarding-stage .seed-grid li {
+  border: 0;
+  border-bottom: 1px solid var(--hub-border-quiet);
+  border-radius: 0;
+  background: transparent;
+}
+
+.onboarding-stage .seed-grid li:nth-last-child(-n + 3) {
+  border-bottom: 0;
+}
+
+.pairing-qr-shell {
+  position: relative;
+  padding: var(--hub-space-2);
+  border-radius: var(--hub-radius-panel);
+  overflow: hidden;
+}
+
+.pairing-beam {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--hub-border-accent-muted);
+  border-radius: inherit;
+  animation: pairing-beam-settle
+    calc(var(--hub-motion-atmosphere) * 3)
+    var(--hub-ease-standard)
+    infinite;
+}
+
+.pairing-orbs {
+  width: var(--hub-space-20);
+  height: var(--hub-space-14);
+  position: relative;
+  display: block;
+}
+
+.pairing-orbs i {
+  width: var(--hub-space-6);
+  height: var(--hub-space-6);
+  position: absolute;
+  top: var(--hub-space-4);
+  border: 1px solid var(--hub-border-accent-muted);
+  border-radius: var(--hub-radius-capsule);
+  background: var(--hub-material-interactive-fill);
+  animation: pairing-orb-settle
+    calc(var(--hub-motion-atmosphere) * 2)
+    var(--hub-ease-settle)
+    infinite;
+}
+
+.pairing-orbs i:nth-child(1) {
+  left: 0;
+}
+
+.pairing-orbs i:nth-child(2) {
+  left: calc(50% - var(--hub-space-3));
+  animation-delay: calc(var(--hub-motion-atmosphere) * -0.4);
+}
+
+.pairing-orbs i:nth-child(3) {
+  right: 0;
+  animation-delay: calc(var(--hub-motion-atmosphere) * -0.8);
+}
+
+.onboarding-handoff {
+  position: fixed;
+  inset: 0;
+  z-index: var(--hub-layer-transition);
+  opacity: 1;
+  transition: opacity var(--hub-motion-handoff-fade) var(--hub-ease-standard);
+  pointer-events: none;
+}
+
+.onboarding-handoff-frame,
+.onboarding-handoff-video {
+  z-index: var(--hub-layer-ambient);
+  opacity: 0;
+}
+
+.onboarding-handoff-video {
+  /* Keep the decoder's first frame paintable while Tokyo remains visually opaque. */
+  opacity: 0.001;
+}
+
+.onboarding-handoff-tokyo {
+  opacity: 1;
+}
+
+.onboarding-handoff[data-handoff-phase="playing"]
+  .onboarding-handoff-tokyo {
+  opacity: 0;
+}
+
+.onboarding-handoff[data-handoff-phase="playing"]
+  .onboarding-handoff-video {
+  opacity: 1;
+}
+
+.onboarding-handoff[data-handoff-phase="istanbul"]
+  .onboarding-handoff-istanbul,
+.onboarding-handoff[data-handoff-phase="fading"]
+  .onboarding-handoff-istanbul {
+  opacity: 1;
+}
+
+.onboarding-handoff[data-handoff-phase="fading"] {
+  opacity: 0;
+}
+
+@keyframes pairing-beam-settle {
+  0%,
+  100% {
+    opacity: 0.35;
+    clip-path: inset(0 72% 72% 0 round var(--hub-radius-panel));
+  }
+
+  50% {
+    opacity: 0.8;
+    clip-path: inset(72% 0 0 72% round var(--hub-radius-panel));
+  }
+}
+
+@keyframes pairing-orb-settle {
+  0%,
+  100% {
+    transform: translateY(0);
+  }
+
+  50% {
+    transform: translateY(calc(var(--hub-space-2) * -1));
+  }
+}
+
+@media (max-width: 640px) {
+  .onboarding-stage .content {
+    padding: var(--hub-space-3);
+  }
+
+  .identity-glass {
+    max-height: calc(100dvh - var(--hub-space-16));
+    border-radius: var(--hub-radius-panel);
+  }
+
+  .onboarding-stage .onboarding,
+  .onboarding-stage .backup-flow,
+  .onboarding-stage .profile-setup {
+    min-height: 0;
+    padding: var(--hub-space-5);
+  }
+
+  .onboarding-stage .seed-grid,
+  .onboarding-stage .verify-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .onboarding-stage .seed-grid li:nth-last-child(-n + 3) {
+    border-bottom: 1px solid var(--hub-border-quiet);
+  }
+
+  .onboarding-stage .seed-grid li:last-child {
+    border-bottom: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pairing-beam,
+  .pairing-orbs i {
+    animation: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .onboarding-media-plane,
+  .onboarding-clouds,
+  .onboarding-grain,
+  .onboarding-handoff-frame,
+  .onboarding-handoff-video {
+    display: none;
+  }
+
+  .onboarding-atmosphere-scrim {
+    background: Canvas;
+  }
+
+  .identity-glass {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+    background: Canvas;
+  }
+}

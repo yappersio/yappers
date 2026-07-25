@@ -74,6 +74,9 @@
   --hub-material-reduced-fill: #102a30;
   --hub-material-border: rgb(217 231 228 / 24%);
   --hub-material-interactive-border: rgb(173 221 227 / 42%);
+  --hub-atmosphere-cloud: rgb(217 231 228 / 22%);
+  --hub-atmosphere-cloud-clear: rgb(217 231 228 / 0%);
+  --hub-atmosphere-grain: rgb(240 238 231 / 8%);
 }
 
 :root[data-hub-theme="light"] {
@@ -145,6 +148,9 @@
   --hub-material-reduced-fill: #f0eee7;
   --hub-material-border: rgb(9 40 46 / 24%);
   --hub-material-interactive-border: rgb(9 40 46 / 38%);
+  --hub-atmosphere-cloud: rgb(255 255 255 / 28%);
+  --hub-atmosphere-cloud-clear: rgb(255 255 255 / 0%);
+  --hub-atmosphere-grain: rgb(6 20 23 / 8%);
 }
 
 @media (prefers-color-scheme: light) {
@@ -218,5 +224,8 @@
     --hub-material-reduced-fill: #f0eee7;
     --hub-material-border: rgb(9 40 46 / 24%);
     --hub-material-interactive-border: rgb(9 40 46 / 38%);
+    --hub-atmosphere-cloud: rgb(255 255 255 / 28%);
+    --hub-atmosphere-cloud-clear: rgb(255 255 255 / 0%);
+    --hub-atmosphere-grain: rgb(6 20 23 / 8%);
   }
 }

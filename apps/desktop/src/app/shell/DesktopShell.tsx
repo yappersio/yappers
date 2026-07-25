@@ -183,7 +183,7 @@ function ReadyDesktopShell({
       data-onboarding-shell-handoff=""
       data-handoff-motion={reducedMotion ? "static" : "bounded"}
       data-handoff-media="static"
-      initial={handoffAnimation.initial}
+      initial={false}
       animate={handoffAnimation.animate}
       transition={
         reducedMotion

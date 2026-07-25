@@ -328,6 +328,7 @@ try {
   await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
   await captureRouteGateEvidence({ browser, url, artifacts });
   await captureRecoveryEvidence({ browser, url, artifacts });
+  await captureOnboardingCinematicEvidence({ browser, url, artifacts });
   await captureLifecycleCleanup({ browser, url, artifacts });
 } finally {
   await browser?.close();
@@ -519,6 +520,217 @@ async function captureDockEvidence({ browser, url, artifacts }) {
     fullPage: true,
   });
   await context.close();
+}
+
+async function captureOnboardingCinematicEvidence({
+  browser,
+  url,
+  artifacts,
+}) {
+  const runs = [];
+  const modeArtifacts = [];
+  for (const requestedMode of ["normal", "reduced", "failure"]) {
+    const state = mockState();
+    state.handoffMode = "normal";
+    const context = await browser.newContext({
+      viewport:
+        requestedMode === "failure"
+          ? { width: 560, height: 700 }
+          : { width: 1600, height: 900 },
+      reducedMotion: requestedMode === "reduced" ? "reduce" : "no-preference",
+    });
+    if (requestedMode === "failure") {
+      await context.addInitScript(() => {
+        Object.defineProperty(HTMLMediaElement.prototype, "play", {
+          configurable: true,
+          value: () => Promise.reject(new Error("media disabled by test")),
+        });
+        Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
+          configurable: true,
+          value: () => null,
+        });
+      });
+    }
+    await context.addInitScript(installTauriMock, state);
+    await context.addInitScript(() => {
+      let hidden = false;
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        get: () => hidden,
+      });
+      window.__HUB_HANDOFF_TRACE__ = [];
+      window.__setHubTestHidden = (next) => {
+        hidden = next;
+        document.dispatchEvent(new Event("visibilitychange"));
+      };
+      window.addEventListener("hub:onboarding-handoff", (event) => {
+        window.__HUB_HANDOFF_TRACE__.push(structuredClone(event.detail));
+      });
+      window.addEventListener("hub:visual-lifecycle", (event) => {
+        window.__HUB_HANDOFF_TRACE__.push(structuredClone(event.detail));
+      });
+    });
+    const page = await context.newPage();
+    await page.goto(url);
+    const handoff = page.locator(".onboarding-handoff");
+    await handoff.waitFor();
+    const shell = page.locator(".product-shell");
+    await shell.waitFor();
+    await shell.evaluate((element) => {
+      window.__HUB_TEST__.handoffShell = element;
+    });
+
+    if (requestedMode === "normal") {
+      try {
+        await page.waitForFunction(
+          () =>
+            document.querySelector(".onboarding-handoff")?.getAttribute(
+              "data-handoff-phase",
+            ) === "playing" &&
+            (document.querySelector(".onboarding-handoff-video")?.currentTime ??
+              0) > 0,
+          undefined,
+          { timeout: 8_000 },
+        );
+      } catch {
+        const diagnostic = await page.evaluate(() => {
+          const video = document.querySelector(".onboarding-handoff-video");
+          return {
+            handoffPhase: document
+              .querySelector(".onboarding-handoff")
+              ?.getAttribute("data-handoff-phase"),
+            trace: window.__HUB_HANDOFF_TRACE__,
+            video: video
+              ? {
+                  currentTime: video.currentTime,
+                  duration: video.duration,
+                  error: video.error?.code ?? null,
+                  networkState: video.networkState,
+                  paused: video.paused,
+                  readyState: video.readyState,
+                }
+              : null,
+          };
+        });
+        assert.fail(
+          `normal onboarding handoff never presented decoded video: ${JSON.stringify(diagnostic)}`,
+        );
+      }
+      modeArtifacts.push(await page.screenshot({
+        path: path.join(artifacts, "onboarding-handoff-normal-warp.png"),
+      }));
+      const framesBeforeHidden = Number(
+        await page.locator(".onboarding-clouds").getAttribute(
+          "data-cloud-frames",
+        ),
+      );
+      await page.evaluate(() => window.__setHubTestHidden(true));
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".onboarding-clouds")?.getAttribute(
+            "data-clouds-status",
+          ) === "paused" &&
+          document.querySelector(".onboarding-handoff-video")?.paused,
+      );
+      const framesWhileHidden = Number(
+        await page.locator(".onboarding-clouds").getAttribute(
+          "data-cloud-frames",
+        ),
+      );
+      await page.evaluate(() => window.__setHubTestHidden(false));
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".onboarding-clouds")?.getAttribute(
+            "data-clouds-status",
+          ) === "running",
+      );
+      assert.ok(
+        framesWhileHidden <= framesBeforeHidden + 2,
+        "hidden onboarding Clouds kept rendering frames",
+      );
+    } else if (requestedMode === "reduced") {
+      assert.equal(
+        await page.locator(".onboarding-handoff-video").count(),
+        0,
+        "reduced handoff mounted video decode",
+      );
+      modeArtifacts.push(await page.screenshot({
+        path: path.join(
+          artifacts,
+          `onboarding-handoff-${requestedMode}-tokyo.png`,
+        ),
+      }));
+    } else {
+      assert.equal(
+        await page.locator(".onboarding-handoff-video").count(),
+        1,
+        "forced media failure did not exercise the production video path",
+      );
+      assert.equal(
+        await page.locator(".onboarding-clouds").getAttribute(
+          "data-clouds-status",
+        ),
+        "fallback",
+        "forced canvas failure did not exercise the static atmosphere path",
+      );
+    }
+
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".onboarding-handoff")?.getAttribute(
+          "data-handoff-phase",
+        ) === "istanbul",
+    );
+    const landingArtifact = await page.screenshot({
+      path: path.join(
+        artifacts,
+        `onboarding-handoff-${requestedMode}-istanbul.png`,
+      ),
+    });
+    if (requestedMode === "failure") modeArtifacts.push(landingArtifact);
+    await handoff.waitFor({ state: "detached" });
+    assert.equal(
+      await page.evaluate(
+        () =>
+          window.__HUB_TEST__.handoffShell ===
+          document.querySelector(".product-shell"),
+      ),
+      true,
+      `${requestedMode} handoff remounted resting shell`,
+    );
+    const trace = await page.evaluate(() =>
+      structuredClone(window.__HUB_HANDOFF_TRACE__),
+    );
+    const istanbul = trace.find((entry) => entry.phase === "istanbul");
+    const fading = trace.find((entry) => entry.phase === "fading");
+    assert.ok(istanbul && fading, `${requestedMode} handoff trace incomplete`);
+    assert.ok(
+      fading.at - istanbul.at >= 450 &&
+        fading.at - istanbul.at <= 900,
+      `${requestedMode} Istanbul hold was outside bounded timing`,
+    );
+    assert.ok(
+      trace.some(
+        (entry) =>
+          entry.owner === "onboarding-handoff" &&
+          entry.state === "disposed",
+      ),
+      `${requestedMode} handoff did not dispose media resources`,
+    );
+    runs.push({ requestedMode, trace });
+    await context.close();
+  }
+
+  assert.ok(
+    !modeArtifacts[0].equals(modeArtifacts[1]) &&
+      !modeArtifacts[0].equals(modeArtifacts[2]) &&
+      !modeArtifacts[1].equals(modeArtifacts[2]),
+    "normal, reduced, and media-failure handoff artifacts were identical",
+  );
+  await writeFile(
+    path.join(artifacts, "onboarding-handoff-lifecycle-trace.json"),
+    `${JSON.stringify(runs, null, 2)}\n`,
+  );
 }
 
 async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
@@ -4483,7 +4695,18 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
   await page.emulateMedia({ reducedMotion: "no-preference" });
 
   await page.keyboard.press("Control+K");
-  await page.getByRole("combobox", { name: "Command Lens" }).fill("Add a person");
+  const protectedQuery = page.getByRole("combobox", {
+    name: "Command Lens",
+  });
+  await protectedQuery.fill("Add a person");
+  const protectedOption = page
+    .getByRole("option")
+    .filter({ hasText: "Add a person" });
+  await protectedOption.waitFor();
+  await page.waitForFunction(
+    (id) => document.getElementById(id)?.getAttribute("aria-selected") === "true",
+    await protectedOption.getAttribute("id"),
+  );
   await page.keyboard.press("Enter");
   const modal = page.getByRole("dialog", { name: "Add person" });
   await modal.waitFor();

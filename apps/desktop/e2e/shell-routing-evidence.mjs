@@ -415,6 +415,10 @@ async function captureOnboardingGate(browser, url, artifacts) {
   await page.screenshot({
     path: path.join(artifacts, "shell-onboarding-desktop.png"),
   });
+  await page.setViewportSize({ width: 1920, height: 800 });
+  await page.screenshot({
+    path: path.join(artifacts, "shell-onboarding-ultrawide.png"),
+  });
   await page.setViewportSize({ width: 560, height: 700 });
   await page.screenshot({
     path: path.join(artifacts, "shell-onboarding-compact.png"),
@@ -436,13 +440,18 @@ async function captureBackupGate(browser, url, artifacts) {
     .getByRole("heading", { name: "Back up your seed words" })
     .waitFor();
   await assertGateCannotNavigate(page, "Back up your seed words");
+  const secretDocument = page.locator(".seed-grid");
   await page.screenshot({
     path: path.join(artifacts, "shell-backup-desktop.png"),
+    mask: [secretDocument],
+    maskColor: "rgba(215, 227, 223, 1)",
   });
   await page.setViewportSize({ width: 560, height: 700 });
   await page.screenshot({
     path: path.join(artifacts, "shell-backup-compact.png"),
     fullPage: true,
+    mask: [secretDocument],
+    maskColor: "rgba(215, 227, 223, 1)",
   });
   await context.close();
 }
@@ -466,6 +475,11 @@ async function captureRecoveryGate(browser, url, artifacts) {
     .getByRole("heading", { name: "Account recovery required" })
     .waitFor();
   await assertGateCannotNavigate(page, "Account recovery required");
+  assert.equal(
+    await page.locator(".onboarding-clouds").getAttribute("data-clouds-status"),
+    "paused",
+    "account recovery kept ambient motion running",
+  );
   await page.screenshot({
     path: path.join(artifacts, "shell-recovery-desktop.png"),
   });
@@ -583,6 +597,26 @@ async function capturePairingStages(browser, url, artifacts) {
         "waiting page rendered reusable pairing payload as text",
       );
       assert.match(bodyText, /\d+:\d{2} remaining/u);
+      assert.equal(await page.locator(".pairing-beam").count(), 1);
+    }
+    if (
+      pairingCase.name === "catching-up" ||
+      pairingCase.name === "installing"
+    ) {
+      assert.equal(await page.locator(".pairing-orbs").count(), 1);
+    }
+    if (
+      pairingCase.name === "recovery" ||
+      pairingCase.name === "failed"
+    ) {
+      assert.equal(await page.locator(".pairing-beam, .pairing-orbs").count(), 0);
+      assert.equal(
+        await page
+          .locator(".onboarding-clouds")
+          .getAttribute("data-clouds-status"),
+        "paused",
+        `${pairingCase.name} kept strong visual motion running`,
+      );
     }
     await page.screenshot({
       path: path.join(

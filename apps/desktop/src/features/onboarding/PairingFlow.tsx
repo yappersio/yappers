@@ -43,6 +43,7 @@ export function PairingFlow({
         <PairingProgress
           title={messages.onboarding.accountSyncing}
           detail={messages.onboarding.accountSyncingDetail}
+          visual="catching-up"
           pending={pending}
           onCancel={onCancel}
         />
@@ -52,6 +53,7 @@ export function PairingFlow({
         <PairingProgress
           title={messages.onboarding.devicePreparing}
           detail={messages.onboarding.devicePreparingDetail}
+          visual="installing"
           pending={pending}
           onCancel={onCancel}
         />
@@ -61,6 +63,7 @@ export function PairingFlow({
         <PairingProgress
           title={messages.onboarding.pairingCancelling}
           detail={messages.onboarding.pairingCancellingDetail}
+          visual="static"
         />
       );
     case "recovery":
@@ -129,19 +132,22 @@ function WaitingPairing({
       <h1>{messages.onboarding.pairDeviceHeading}</h1>
       <p className="pairing-detail">{messages.onboarding.pairDeviceDetail}</p>
       {!expired ? (
-        <div
-          className="pairing-qr"
-          role="img"
-          aria-label={messages.onboarding.pairingQrCode}
-        >
-          <QRCodeCanvas
-            value={code}
-            size={224}
-            level="Q"
-            marginSize={4}
-            bgColor="#ffffff"
-            fgColor="#111312"
-          />
+        <div className="pairing-qr-shell" data-pairing-effect="beam">
+          <span className="pairing-beam" aria-hidden="true" />
+          <div
+            className="pairing-qr"
+            role="img"
+            aria-label={messages.onboarding.pairingQrCode}
+          >
+            <QRCodeCanvas
+              value={code}
+              size={224}
+              level="Q"
+              marginSize={4}
+              bgColor="#ffffff"
+              fgColor="#111312"
+            />
+          </div>
         </div>
       ) : (
         <div className="pairing-qr-expired" role="status">
@@ -176,16 +182,30 @@ function PairingProgress({
   detail,
   pending = false,
   onCancel,
+  visual,
 }: {
   title: string;
   detail: string;
   pending?: boolean;
   onCancel?: () => void;
+  visual: "catching-up" | "installing" | "static";
 }) {
   const { messages } = useI18n();
   return (
     <div className="onboarding pairing-flow" role="status">
-      <span className="spinner" aria-hidden="true" />
+      {visual === "static" ? (
+        <span className="spinner" aria-hidden="true" />
+      ) : (
+        <span
+          className="pairing-orbs"
+          data-pairing-effect={visual}
+          aria-hidden="true"
+        >
+          <i />
+          <i />
+          <i />
+        </span>
+      )}
       <h1>{title}</h1>
       <p className="pairing-detail">{detail}</p>
       {onCancel && (

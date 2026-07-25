@@ -1,9 +1,17 @@
 import { RefreshCw } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { RouterProvider } from "react-router/dom";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
+import {
+  OnboardingHandoff,
+  shouldSkipOnboardingHandoff,
+} from "../../features/onboarding/visual/OnboardingHandoff";
+import {
+  IdentityGlass,
+  OnboardingStage,
+} from "../../features/onboarding/visual/OnboardingStage";
 import {
   deriveOnboardingStage,
   isUninitializedOnboardingStage,
@@ -38,7 +46,7 @@ export function ShellGate({
       (stage.kind === "product" && createProfileSessionActive))
   ) {
     return (
-      <GateFrame refreshDisabled>
+      <GateFrame refreshDisabled identityRole={stage.kind}>
         <OnboardingRoute
           state={state}
           onSnapshot={onSnapshot}
@@ -53,7 +61,10 @@ export function ShellGate({
   }
 
   return (
-    <GateFrame refreshDisabled={state.kind !== "ready"}>
+    <GateFrame
+      refreshDisabled={state.kind !== "ready"}
+      identityRole={stage.kind}
+    >
       <AppContent
         state={state}
         onboardingStage={stage}
@@ -67,6 +78,9 @@ export function ShellGate({
 function ProductRouterGate({ accountId }: { accountId: string }) {
   const { messages } = useI18n();
   const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
+  const [handoffComplete, setHandoffComplete] = useState(() =>
+    shouldSkipOnboardingHandoff(),
+  );
 
   useEffect(() => {
     let current = true;
@@ -78,6 +92,15 @@ function ProductRouterGate({ accountId }: { accountId: string }) {
       current = false;
     };
   }, [accountId]);
+
+  const completeHandoff = useCallback(() => {
+    setHandoffComplete(true);
+    window.setTimeout(() => {
+      document
+        .querySelector<HTMLElement>("[data-route-focus-fallback]")
+        ?.focus({ preventScroll: true });
+    }, 0);
+  }, []);
 
   if (activeAccountId !== accountId) {
     return (
@@ -92,38 +115,49 @@ function ProductRouterGate({ accountId }: { accountId: string }) {
     );
   }
 
-  return <RouterProvider router={productRouter} />;
+  return (
+    <>
+      <RouterProvider router={productRouter} />
+      {!handoffComplete && (
+        <OnboardingHandoff onComplete={completeHandoff} />
+      )}
+    </>
+  );
 }
 
 function GateFrame({
   children,
   refreshDisabled = false,
+  identityRole,
 }: {
   children: ReactNode;
   refreshDisabled?: boolean;
+  identityRole: string;
 }) {
   const { messages } = useI18n();
   const coordinator = useSnapshotCoordinator();
   return (
-    <main className="shell">
-      <header className="topbar">
-        <strong className="brand">{messages.common.appName}</strong>
-        <div className="topbar-actions">
-          <button
-            className="icon-button"
-            type="button"
-            onClick={() => void coordinator.refresh()}
-            aria-label={messages.app.refreshStatus}
-            title={messages.app.refreshStatus}
-            disabled={refreshDisabled}
-          >
-            <RefreshCw aria-hidden="true" size={18} />
-          </button>
-        </div>
-      </header>
-      <section className="content" aria-live="polite">
-        {children}
-      </section>
-    </main>
+    <OnboardingStage role={identityRole}>
+      <main className="shell onboarding-shell-frame">
+        <header className="topbar">
+          <strong className="brand">{messages.common.appName}</strong>
+          <div className="topbar-actions">
+            <button
+              className="icon-button"
+              type="button"
+              onClick={() => void coordinator.refresh()}
+              aria-label={messages.app.refreshStatus}
+              title={messages.app.refreshStatus}
+              disabled={refreshDisabled}
+            >
+              <RefreshCw aria-hidden="true" size={18} />
+            </button>
+          </div>
+        </header>
+        <section className="content" aria-live="polite">
+          <IdentityGlass role={identityRole}>{children}</IdentityGlass>
+        </section>
+      </main>
+    </OnboardingStage>
   );
 }
