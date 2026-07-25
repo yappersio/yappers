@@ -6,21 +6,26 @@
 }
 
 .hub-glass-surface {
+  position: relative;
+  isolation: isolate;
   color: var(--hub-text-primary);
   border: 1px solid var(--hub-material-border);
   border-radius: var(--hub-radius-floating);
+  background-clip: padding-box;
 }
 
 .hub-glass-soft {
   background: var(--hub-material-soft-fill);
   box-shadow: var(--hub-depth-raised);
   backdrop-filter: var(--hub-material-filter-soft);
+  -webkit-backdrop-filter: var(--hub-material-filter-soft);
 }
 
 .hub-glass-floating {
   background: var(--hub-material-floating-fill);
   box-shadow: var(--hub-depth-floating);
   backdrop-filter: var(--hub-material-filter-floating);
+  -webkit-backdrop-filter: var(--hub-material-filter-floating);
 }
 
 .hub-glass-interactive {
@@ -28,22 +33,53 @@
   background: var(--hub-material-interactive-fill);
   box-shadow: var(--hub-depth-floating);
   backdrop-filter: var(--hub-material-filter-floating);
+  -webkit-backdrop-filter: var(--hub-material-filter-floating);
 }
 
 :root[data-hub-reduced-transparency="true"] .hub-glass-surface {
   background: var(--hub-material-reduced-fill);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-hub-reduced-transparency="true"] {
+  --hub-material-filter-soft: none;
+  --hub-material-filter-floating: none;
+  --hub-material-stage-fill: var(--hub-material-reduced-fill);
+  --hub-material-soft-fill: var(--hub-material-reduced-fill);
+  --hub-material-floating-fill: var(--hub-material-reduced-fill);
+  --hub-material-interactive-fill: var(--hub-surface-interactive);
 }
 
 :root[data-hub-material="clear"] .hub-glass-surface {
   background: var(--hub-surface-content-muted);
   backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+:root[data-hub-material="clear"] {
+  --hub-material-filter-soft: none;
+  --hub-material-filter-floating: none;
+  --hub-material-stage-fill: var(--hub-surface-content-muted);
+  --hub-material-soft-fill: var(--hub-surface-content-muted);
+  --hub-material-floating-fill: var(--hub-surface-content);
+  --hub-material-interactive-fill: var(--hub-surface-interactive);
 }
 
 @media (prefers-reduced-transparency: reduce) {
+  :root {
+    --hub-material-filter-soft: none;
+    --hub-material-filter-floating: none;
+    --hub-material-stage-fill: var(--hub-material-reduced-fill);
+    --hub-material-soft-fill: var(--hub-material-reduced-fill);
+    --hub-material-floating-fill: var(--hub-material-reduced-fill);
+    --hub-material-interactive-fill: var(--hub-surface-interactive);
+  }
+
   .hub-glass-surface {
     background: var(--hub-material-reduced-fill);
     backdrop-filter: none;
+    -webkit-backdrop-filter: none;
   }
 }
 
@@ -55,6 +91,7 @@
     border-color: CanvasText;
     box-shadow: none;
     backdrop-filter: none;
+    -webkit-backdrop-filter: none;
     forced-color-adjust: auto;
   }
 }

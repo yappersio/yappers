@@ -34,8 +34,11 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  border-bottom: 1px solid var(--hub-border-quiet);
-  background: var(--hub-surface-sticky);
+  border-bottom: 1px solid var(--hub-material-border);
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-raised);
+  backdrop-filter: var(--hub-material-filter-soft);
+  -webkit-backdrop-filter: var(--hub-material-filter-soft);
 }
 
 .product-topbar-title {
@@ -112,12 +115,12 @@
   margin: 0;
   padding: var(--hub-space-3) var(--hub-space-2);
   border: 0;
-  border-right: 1px solid var(--hub-border-quiet);
+  border-right: 1px solid var(--hub-material-border);
   border-radius: 0;
-  background: var(--hub-surface-sidebar);
-  box-shadow: none;
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-raised);
+  backdrop-filter: var(--hub-material-filter-soft);
+  -webkit-backdrop-filter: var(--hub-material-filter-soft);
   z-index: var(--hub-layer-dock);
 }
 

@@ -5,10 +5,12 @@
   justify-content: center;
   gap: var(--hub-space-2);
   padding-inline: var(--hub-space-4);
-  border: 1px solid var(--hub-border-interactive);
+  border: 1px solid var(--hub-material-interactive-border);
   border-radius: var(--hub-radius-control);
   color: var(--hub-text-primary);
-  background: var(--hub-surface-interactive);
+  background: var(--hub-material-interactive-fill);
+  box-shadow: var(--hub-depth-control);
+  background-clip: padding-box;
   font-family: var(--hub-font-body);
   font-size: var(--hub-type-control-size);
   line-height: var(--hub-type-control-line);
@@ -32,6 +34,7 @@
   color: var(--hub-text-on-accent);
   background: var(--hub-accent-primary);
   border-color: var(--hub-accent-primary);
+  box-shadow: var(--hub-depth-control);
 }
 
 .hub-button-primary:hover:not(:disabled) {
@@ -42,6 +45,7 @@
   color: var(--hub-text-secondary);
   background: transparent;
   border-color: transparent;
+  box-shadow: none;
 }
 
 .hub-button-danger {
@@ -70,16 +74,18 @@
   display: inline-grid;
   place-items: center;
   padding: 0;
-  border: 1px solid transparent;
+  border: 1px solid var(--hub-material-border);
   border-radius: var(--hub-radius-control);
   color: var(--hub-text-secondary);
-  background: transparent;
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-control);
   cursor: pointer;
 }
 
 .hub-icon-button:hover:not(:disabled) {
   color: var(--hub-text-bright);
-  background: var(--hub-surface-interactive-hover);
+  border-color: var(--hub-material-interactive-border);
+  background: var(--hub-material-interactive-fill);
 }
 
 .hub-icon-button-compact {
