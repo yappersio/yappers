@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 import { enCatalog } from "./catalogs/en";
+import { resolveLocale } from "./locale";
 import type { Locale, MessageCatalog } from "./types";
 
 const catalogs: Record<Locale, MessageCatalog> = {
@@ -26,13 +27,14 @@ export function I18nProvider({
   locale: Locale;
   children: ReactNode;
 }) {
+  const resolvedLocale = resolveLocale(locale);
   const value = useMemo<I18nContextValue>(
     () => ({
-      locale,
-      localeTag: localeTags[locale],
-      messages: catalogs[locale],
+      locale: resolvedLocale,
+      localeTag: localeTags[resolvedLocale],
+      messages: catalogs[resolvedLocale],
     }),
-    [locale],
+    [resolvedLocale],
   );
 
   return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>;
