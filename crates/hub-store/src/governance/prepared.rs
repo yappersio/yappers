@@ -461,10 +461,10 @@ fn prepare_in_read(
             .get(key.as_slice())
             .map_err(StoreError::from)?
             .map(|value| value.value().to_vec());
-        if let Some(existing) = &expected {
-            if existing != &encoded {
-                return Err(GovernanceDeltaPrepareError::CurrentConflict);
-            }
+        if let Some(existing) = &expected
+            && existing != &encoded
+        {
+            return Err(GovernanceDeltaPrepareError::CurrentConflict);
         }
         if incoming_by_id.contains_key(&operation_id) {
             operation_rows.push(RawGuard {

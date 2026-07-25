@@ -15,7 +15,7 @@ use hub_store::{
     ManifestRepository, ManifestStoreError, Store, StoreError,
 };
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
-use redb::{ReadableTable, TableDefinition};
+use redb::TableDefinition;
 
 const MANIFESTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifests");
 const MANIFEST_STATE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("manifest_state");
@@ -630,14 +630,8 @@ fn manifest_state_value(records: u64, stored_bytes: u64) -> Vec<u8> {
 }
 
 fn candidate_state(store: &Store) -> (u64, u64, u64) {
-    let read = store.database().begin_read().unwrap();
-    let table = read.open_table(MANIFEST_CANDIDATE_STATE).unwrap();
-    let value = table.get(b"global".as_slice()).unwrap().unwrap();
-    (
-        u64::from_be_bytes(value.value()[2..10].try_into().unwrap()),
-        u64::from_be_bytes(value.value()[10..18].try_into().unwrap()),
-        u64::from_be_bytes(value.value()[18..26].try_into().unwrap()),
-    )
+    let usage = store.manifests().candidate_usage().unwrap();
+    (usage.revision, usage.records, usage.stored_bytes)
 }
 
 fn candidate_state_value(revision: u64, records: u64, stored_bytes: u64) -> Vec<u8> {

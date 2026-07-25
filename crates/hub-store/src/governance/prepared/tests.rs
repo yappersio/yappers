@@ -8,7 +8,7 @@ use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, 
 use hub_viewbase::GovernanceAuthoritySnapshot;
 use std::collections::BTreeSet;
 
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
 
 use super::*;
 use crate::{Store, StoreError, schema};

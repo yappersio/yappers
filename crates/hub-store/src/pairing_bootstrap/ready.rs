@@ -86,6 +86,7 @@ impl PreparedWriterManifestTransition {
         self.target_manifest_id
     }
 
+    #[allow(dead_code)]
     pub(crate) const fn outcome(&self) -> PairingWriterManifestOutcome {
         self.outcome
     }

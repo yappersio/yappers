@@ -753,11 +753,6 @@ impl PreparedHubCardBatch {
             _ => None,
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn corrupt_digest_for_test(&mut self) {
-        self.digest[0] ^= 1;
-    }
 }
 
 pub(crate) struct CheckedHubCardBatch<'prepared, 'write> {
@@ -1591,27 +1586,6 @@ fn detached_authority(
     })
 }
 
-pub(crate) fn prepare_accepted_contact_in_read(
-    read: &redb::ReadTransaction,
-    local_account: AccountId,
-    validated_manifest: &ValidatedManifest,
-    verified_card: &CryptographicallyVerifiedHubCard,
-    governance: &[RootGovernanceEnvelope],
-) -> Result<PreparedHubCardMutation, HubCardStoreError> {
-    let card = verified_card.card();
-    if card.unsigned.inline_manifest_proof.is_some()
-        || validated_manifest.manifest() != verified_card.resolved_manifest()
-        || card.unsigned.account_id != validated_manifest.manifest().id_body.account_id
-    {
-        return Err(HubCardStoreError::AuthorityMismatch);
-    }
-    verify_hub_card(card, validated_manifest.manifest())?;
-    let authority = detached_authority(local_account, validated_manifest.manifest(), governance)?;
-    let canonical = encode_canonical_body(card)?;
-    let encoded = encode_detached_value(&canonical, &authority)?;
-    prepare_cross_account(read, card, &authority, &canonical, &encoded)
-}
-
 pub(crate) fn prepare_pairing_contact_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
@@ -1751,8 +1725,7 @@ fn prepare_cross_account(
         let table = read
             .open_table(schema::HUB_CARDS)
             .map_err(StoreError::from)?;
-        let audit = audit_table(&table)?;
-        audit
+        audit_table(&table)?
     };
     let proposal = propose_cross_account(&audit, card, authority, canonical, encoded)?;
     prepare_hub_card_batch_rows(read, &audit, vec![proposal])

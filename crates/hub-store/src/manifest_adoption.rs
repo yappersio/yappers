@@ -32,8 +32,7 @@ use crate::{
         check_prepared_trusted_in_write, prepare_trusted_in_read, trusted_snapshot_in_read,
     },
     pairing_bootstrap::{
-        CheckedWriterManifestTransition, PreparedWriterManifestTransition,
-        apply_checked_writer_manifest_transition_in_write,
+        PreparedWriterManifestTransition, apply_checked_writer_manifest_transition_in_write,
         check_prepared_writer_manifest_transition_in_write,
         prepare_writer_manifest_transition_in_read,
     },
@@ -69,8 +68,8 @@ struct PreparedSameAccountManifestAdoption {
 struct PreparedSameAccountManifestAdoptionSeal;
 
 enum PreparedAdoptionRoute {
-    Install(PreparedLocalRouteMutation),
-    Remove(PreparedLocalRouteRemoval),
+    Install(Box<PreparedLocalRouteMutation>),
+    Remove(Box<PreparedLocalRouteRemoval>),
 }
 
 impl PreparedAdoptionRoute {
@@ -293,16 +292,16 @@ fn prepare_adoption_route_in_read(
             &refresh.envelopes,
             now_ms,
         ) {
-            Ok(route) => Ok(PreparedAdoptionRoute::Install(route)),
+            Ok(route) => Ok(PreparedAdoptionRoute::Install(Box::new(route))),
             Err(error) if is_nonfatal_route_conflict(&error) => Ok(PreparedAdoptionRoute::Remove(
-                prepare_removal_in_read(read, account_id)?,
+                Box::new(prepare_removal_in_read(read, account_id)?),
             )),
             Err(error) => Err(error.into()),
         }
     } else {
-        Ok(PreparedAdoptionRoute::Remove(prepare_removal_in_read(
-            read, account_id,
-        )?))
+        Ok(PreparedAdoptionRoute::Remove(Box::new(
+            prepare_removal_in_read(read, account_id)?,
+        )))
     }
 }
 
@@ -361,7 +360,6 @@ fn apply_prepared_same_account_manifest_adoption(
     if inject_fault {
         return Err(SameAccountManifestAdoptionError::InjectedWriteFault);
     }
-    drop(applied_governance);
     write.commit().map_err(StoreError::from)?;
 
     Ok(SameAccountManifestAdoption {

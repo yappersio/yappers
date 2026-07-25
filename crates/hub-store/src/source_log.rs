@@ -754,19 +754,6 @@ pub(crate) fn account_snapshot_in_read(
     account_snapshot_from_tables(account_id, &heads, &log)
 }
 
-pub(crate) fn account_snapshot_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-) -> Result<Vec<SourceChainReadSnapshot>, SourceStoreError> {
-    let heads = write
-        .open_table(schema::LOCAL_SOURCE_HEADS)
-        .map_err(StoreError::from)?;
-    let log = write
-        .open_table(schema::LOCAL_SOURCE_LOG)
-        .map_err(StoreError::from)?;
-    account_snapshot_from_tables(account_id, &heads, &log)
-}
-
 fn account_snapshot_from_tables<H, L>(
     account_id: AccountId,
     heads: &H,

@@ -19,7 +19,7 @@ use hub_core::{
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::ManifestCatalog;
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableDatabase;
 
 use super::super::bootstrap_snapshot_in_read;
 use super::*;

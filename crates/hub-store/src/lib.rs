@@ -127,8 +127,8 @@ pub use inbox::{
 pub use manifest::{
     MAX_MANIFEST_BYTES_PER_ACCOUNT, MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT,
     MAX_MANIFEST_CANDIDATES_PER_ACCOUNT, MAX_MANIFEST_PAGE_RECORDS, MAX_MANIFESTS_PER_ACCOUNT,
-    ManifestPage, ManifestPutOutcome, ManifestRepository, ManifestStoreError,
-    TrustedManifestUsageSnapshot,
+    ManifestCandidateUsageSnapshot, ManifestPage, ManifestPutOutcome, ManifestRepository,
+    ManifestStoreError, TrustedManifestUsageSnapshot,
 };
 pub use manifest_adoption::{
     SameAccountManifestAdoption, SameAccountManifestAdoptionError, SameAccountRouteOutcome,

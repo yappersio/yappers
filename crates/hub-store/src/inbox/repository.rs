@@ -278,6 +278,7 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn receive_text_message<F>(
         &self,
         verified: &VerifiedPacket,
@@ -426,6 +427,7 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn receive_content_provider_claim<F>(
         &self,
         verified: &VerifiedPacket,

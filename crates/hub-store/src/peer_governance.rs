@@ -707,61 +707,6 @@ fn load_frontier_in_write(
         .map_err(|_| PeerGovernanceStoreError::Corrupt)
 }
 
-fn read_account_usage(
-    write: &WriteTransaction,
-    local_account: AccountId,
-) -> Result<repository_usage::PeerGovernanceUsage, PeerGovernanceStoreError> {
-    let usage = write
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?
-        .get(local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-        .map(|value| repository_usage::decode_peer_governance_usage(value.value()))
-        .transpose()?
-        .unwrap_or_else(|| repository_usage::PeerGovernanceUsage::zero(local_account));
-    if usage.local_account != local_account {
-        return Err(PeerGovernanceStoreError::Corrupt);
-    }
-    Ok(usage)
-}
-
-fn read_directory_usage(
-    write: &WriteTransaction,
-) -> Result<repository_usage::PeerGovernanceDirectoryUsage, PeerGovernanceStoreError> {
-    write
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
-        .get(repository_usage::DIRECTORY_USAGE_KEY.as_slice())
-        .map_err(StoreError::from)?
-        .map(|value| repository_usage::decode_peer_governance_directory_usage(value.value()))
-        .transpose()?
-        .ok_or(PeerGovernanceStoreError::Corrupt)
-}
-
-fn persist_usage(
-    write: &WriteTransaction,
-    account: &repository_usage::PeerGovernanceUsage,
-    directory: &repository_usage::PeerGovernanceDirectoryUsage,
-) -> Result<(), PeerGovernanceStoreError> {
-    write
-        .open_table(schema::PEER_GOVERNANCE_USAGE)
-        .map_err(StoreError::from)?
-        .insert(
-            account.local_account.as_bytes().as_slice(),
-            repository_usage::encode_peer_governance_usage(account)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    write
-        .open_table(schema::PEER_GOVERNANCE_DIRECTORY_USAGE)
-        .map_err(StoreError::from)?
-        .insert(
-            repository_usage::DIRECTORY_USAGE_KEY.as_slice(),
-            repository_usage::encode_peer_governance_directory_usage(directory)?.as_slice(),
-        )
-        .map_err(StoreError::from)?;
-    Ok(())
-}
-
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     audit_inner(database).map_err(|error| match error {
         PeerGovernanceStoreError::Store(error) => error,

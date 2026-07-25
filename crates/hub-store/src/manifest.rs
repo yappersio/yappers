@@ -42,6 +42,13 @@ pub struct TrustedManifestUsageSnapshot {
     pub stored_bytes: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ManifestCandidateUsageSnapshot {
+    pub revision: u64,
+    pub records: u64,
+    pub stored_bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PreparedTrustedManifestInsert {
     account_id: AccountId,
@@ -202,6 +209,23 @@ impl<'store> ManifestRepository<'store> {
             .map_err(StoreError::from)?;
         let usage = scan_account_usage(&trusted, account_id, StorageClass::Trusted)?;
         Ok(TrustedManifestUsageSnapshot {
+            records: usage.records,
+            stored_bytes: usage.stored_bytes,
+        })
+    }
+
+    pub fn candidate_usage(&self) -> Result<ManifestCandidateUsageSnapshot, ManifestStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let state = read
+            .open_table(schema::MANIFEST_CANDIDATE_STATE)
+            .map_err(StoreError::from)?;
+        let (_, usage) = candidate_state::read_guard(&state)?;
+        Ok(ManifestCandidateUsageSnapshot {
+            revision: usage.revision,
             records: usage.records,
             stored_bytes: usage.stored_bytes,
         })
@@ -1098,17 +1122,6 @@ fn trusted_manifest_guard_digest(prepared: &PreparedTrustedManifestGuard) -> [u8
     digest_manifest_part(&mut hasher, &prepared.account_state)
         .expect("bounded manifest state guard");
     *hasher.finalize().as_bytes()
-}
-
-pub(crate) fn trusted_manifest_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    manifest_id: ManifestId,
-) -> Result<Option<DeviceManifest>, ManifestStoreError> {
-    let table = write
-        .open_table(schema::MANIFESTS)
-        .map_err(StoreError::from)?;
-    trusted_manifest_from_table(&table, account_id, manifest_id)
 }
 
 fn trusted_manifest_from_table<T>(

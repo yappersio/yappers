@@ -38,13 +38,13 @@ mod ready;
 pub(crate) mod state;
 mod value;
 
+pub use ready::{PairingReadyState, PairingWriterAuthority, PairingWriterManifestOutcome};
 pub(crate) use ready::{
-    CheckedWriterManifestTransition, PairingWriterSelector, PreparedWriterManifestTransition,
+    PairingWriterSelector, PreparedWriterManifestTransition,
     apply_checked_writer_manifest_transition_in_write,
     check_prepared_writer_manifest_transition_in_write, enforce_writer_in_write,
     enforce_writer_selector_in_write, prepare_writer_manifest_transition_in_read, target_device,
 };
-pub use ready::{PairingReadyState, PairingWriterAuthority, PairingWriterManifestOutcome};
 pub(crate) use value::encode_value as encode_bootstrap_value;
 use value::{decode_value, encode_value};
 

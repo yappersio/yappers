@@ -193,34 +193,6 @@ pub(crate) fn apply_checked_in_write(
     Ok(())
 }
 
-pub(super) fn replace_exact_in_write(
-    write: &redb::WriteTransaction,
-    account_id: AccountId,
-    expected_row: &[u8],
-    proposed_row: Vec<u8>,
-) -> Result<(), PairingBootstrapStoreError> {
-    if proposed_row.len() > MAX_PAIRING_BOOTSTRAP_VALUE_BYTES {
-        return Err(PairingBootstrapStoreError::InstallQuotaExceeded);
-    }
-    let expected_state = bounded_state_in_write(write)?;
-    let mut state = decode_state(&expected_state)?;
-    require_row_parity(&state, account_id, Some(expected_row))?;
-    update_state_entry(&mut state, account_id, Some(&proposed_row))?;
-    let proposed_state = encode_state(&state)?;
-    let mut prepared = PreparedBootstrapMutation {
-        account_id,
-        expected_row: Some(expected_row.to_vec()),
-        proposed_row: Some(proposed_row),
-        expected_state,
-        proposed_state,
-        digest: [0; 32],
-        _seal: Seal,
-    };
-    prepared.digest = derive_prepared_digest(&prepared);
-    let checked = check_prepared_in_write(write, &prepared)?;
-    apply_checked_in_write(checked)
-}
-
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let table = read.open_table(schema::PAIRING_BOOTSTRAPS)?;
@@ -521,20 +493,6 @@ fn bounded_state_in_read(
     read: &redb::ReadTransaction,
 ) -> Result<Vec<u8>, PairingBootstrapStoreError> {
     let table = read
-        .open_table(schema::PAIRING_BOOTSTRAP_STATE)
-        .map_err(StoreError::from)?;
-    if table.len().map_err(StoreError::from)? != 1 {
-        return Err(PairingBootstrapStoreError::Corrupt(
-            "pairing bootstrap state row is missing",
-        ));
-    }
-    bounded_state_value(table.get(STATE_KEY).map_err(StoreError::from)?)
-}
-
-fn bounded_state_in_write(
-    write: &redb::WriteTransaction,
-) -> Result<Vec<u8>, PairingBootstrapStoreError> {
-    let table = write
         .open_table(schema::PAIRING_BOOTSTRAP_STATE)
         .map_err(StoreError::from)?;
     if table.len().map_err(StoreError::from)? != 1 {

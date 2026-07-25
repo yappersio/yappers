@@ -105,10 +105,13 @@ pub(crate) fn raw_in_read(
 }
 
 #[cfg(test)]
+type DecodedAccountState = (u64, u64, u64, [u8; 32]);
+
+#[cfg(test)]
 pub(super) fn decoded_in_read(
     read: &redb::ReadTransaction,
     account_id: AccountId,
-) -> Result<Option<(u64, u64, u64, [u8; 32])>, DocumentStoreError> {
+) -> Result<Option<DecodedAccountState>, DocumentStoreError> {
     raw_in_read(read, account_id)?
         .as_deref()
         .map(|encoded| {
