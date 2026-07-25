@@ -174,7 +174,6 @@
 .dock-settings,
 .dock-folder > details > summary,
 .dock-overflow > summary {
-  --dock-proximity: 0;
   width: var(--hub-control-large);
   height: var(--hub-control-large);
   position: relative;
@@ -185,15 +184,9 @@
   background: transparent;
   cursor: pointer;
   text-decoration: none;
-  transform: scale(calc(1 + var(--dock-proximity) * 0.12));
   transition:
-    transform var(--hub-motion-control) var(--hub-ease-settle),
     border-color var(--hub-motion-micro) var(--hub-ease-standard),
     background var(--hub-motion-micro) var(--hub-ease-standard);
-}
-
-[data-dock-proximity-target]:focus-visible {
-  --dock-proximity: 1 !important;
 }
 
 .dock-system a.active,
