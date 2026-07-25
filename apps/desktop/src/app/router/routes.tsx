@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useNavigate } from "react-router";
 
 import { DevicesRoute as DevicesSurface } from "../../features/devices/DevicesRoute";
@@ -163,7 +163,7 @@ export function ProductNotFoundRoute() {
 
   return (
     <section className="route-not-found" aria-labelledby="route-not-found-title">
-      <CircleAlert aria-hidden="true" size={28} />
+      <AlertIcon aria-hidden="true" size={28} />
       <h1 id="route-not-found-title">{messages.app.destinationUnavailable}</h1>
       <p>{messages.app.destinationUnavailableDetail}</p>
       {accountId !== null && (

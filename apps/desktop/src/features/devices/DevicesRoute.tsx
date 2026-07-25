@@ -8,6 +8,7 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import type { DevicesProjection, DeviceTarget } from "./deviceModel";
 import { deviceStateCounts } from "./deviceModel";
@@ -115,10 +116,12 @@ export function DevicesRoute({
       </div>
 
       {local === undefined || projection.devices.length === 0 ? (
-        <section className="devices-empty" role="status">
-          <h2>{messages.devices.emptyTitle}</h2>
-          <p>{messages.devices.emptyDescription}</p>
-        </section>
+        <HubEmptyState
+          className="devices-empty"
+          title={messages.devices.emptyTitle}
+          description={messages.devices.emptyDescription}
+          role="status"
+        />
       ) : (
         <div className="devices-route-grid">
           <DeviceField devices={projection.devices} onSelect={inspect} />

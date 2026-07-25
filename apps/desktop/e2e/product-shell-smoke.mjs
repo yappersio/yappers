@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { chromium } from "playwright-core";
 import { capturePrimitiveEvidence } from "./primitive-foundation-evidence.mjs";
+import { runVisualSystemAudit } from "./visual-system-audit.mjs";
 import { installTauriMock, mockState } from "./product-shell-mock.mjs";
 import {
   captureRouteGateEvidence,
@@ -38,6 +39,7 @@ try {
   await waitForServer(url);
   await rm(artifacts, { recursive: true, force: true });
   await mkdir(artifacts, { recursive: true });
+  await runVisualSystemAudit({ desktopDir, artifacts });
   browser = await launchBrowser();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   await context.addInitScript(installTauriMock, mockState());

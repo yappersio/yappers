@@ -7,6 +7,7 @@ import {
   type AppSnapshot,
 } from "../../../bridge/backend";
 import { useI18n } from "../../../i18n/I18nProvider";
+import { HubCombobox } from "../../../shared/ui/primitive/HubCombobox";
 import { canonicalStore } from "../../../state/canonical/canonicalStore";
 import {
   analyzeProfileDraft,
@@ -148,14 +149,14 @@ export function ProfileSetup({
       </label>
       <label className="field">
         <span>{messages.onboarding.profileStatus}</span>
-        <input
+        <HubCombobox
           value={status}
           onChange={(event) => {
             setStatus(event.target.value);
             setErrorCode(null);
           }}
           disabled={pending}
-          list="profile-status-options"
+          options={messages.onboarding.profileStatusTemplates}
           aria-invalid={
             visibleErrorCode === "invalid_profile_status" ||
             visibleErrorCode === "profile_status_too_long"
@@ -170,11 +171,6 @@ export function ProfileSetup({
           }
         />
       </label>
-      <datalist id="profile-status-options">
-        {messages.onboarding.profileStatusTemplates.map((template) => (
-          <option key={template} value={template} />
-        ))}
-      </datalist>
       {statusIsCustom && (
         <p id="profile-status-count" className="field-hint">
           {messages.onboarding.profileStatusCount(

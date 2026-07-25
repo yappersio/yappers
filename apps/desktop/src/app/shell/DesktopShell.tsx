@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useRef, useState } from "react";
 import { Navigate, Outlet, useLocation } from "react-router";
@@ -243,19 +243,19 @@ function ReadyDesktopShell({
               <div className="product-notices" role="status">
                 {refreshError && (
                   <span className="product-refresh-error" role="alert">
-                    <CircleAlert aria-hidden="true" size={15} />
+                    <AlertIcon aria-hidden="true" size={15} />
                     {messages.app.refreshFailed}
                   </span>
                 )}
                 {backend.prereleaseDataArchived && (
                   <span>
-                    <CircleAlert aria-hidden="true" size={15} />
+                    <AlertIcon aria-hidden="true" size={15} />
                     {messages.app.prereleaseDataArchived}
                   </span>
                 )}
                 {backend.contentStorageDegraded && (
                   <span>
-                    <CircleAlert aria-hidden="true" size={15} />
+                    <AlertIcon aria-hidden="true" size={15} />
                     {messages.app.contentStorageDegraded}
                   </span>
                 )}

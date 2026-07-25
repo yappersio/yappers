@@ -1,4 +1,5 @@
-import { LoaderCircle, Send } from "lucide-react";
+import { Send } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -123,7 +124,7 @@ export function MessageComposer({
           disabled={pending || encoded.kind === "invalid"}
         >
           {pending ? (
-            <LoaderCircle
+            <BusyIcon
               className="button-spinner"
               aria-hidden="true"
               size={16}

@@ -1,4 +1,5 @@
-import { ImagePlus, LoaderCircle, RotateCcw, Undo2, X } from "lucide-react";
+import { ImagePlus, RotateCcw, Undo2 } from "lucide-react";
+import { BusyIcon, CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../../i18n/I18nProvider";
@@ -222,7 +223,7 @@ export function MessagesAppearanceInspector({
           label={messages.messages.appearanceClose}
           onClick={onClose}
         >
-          <X aria-hidden="true" size={18} />
+          <CloseIcon aria-hidden="true" size={18} />
         </HubIconButton>
       </header>
       <div className="messages-appearance-controls">
@@ -283,7 +284,7 @@ export function MessagesAppearanceInspector({
           <span>
             {importState.status === "importing" ? (
               <>
-                <LoaderCircle
+                <BusyIcon
                   className="button-spinner"
                   aria-hidden="true"
                   size={15}

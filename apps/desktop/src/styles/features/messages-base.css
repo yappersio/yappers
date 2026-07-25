@@ -1,0 +1,440 @@
+.messages-route {
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-6);
+  width: min(100%, var(--hub-layout-route-max));
+  min-height: 100%;
+  margin: 0 auto;
+  padding: var(--hub-space-8);
+}
+
+.messages-workspace {
+  min-width: 0;
+  min-height: 100%;
+}
+
+.messages-view-rail {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  min-width: 0;
+  padding: var(--hub-space-2) var(--hub-space-4);
+  border-bottom: 1px solid var(--hub-border-quiet);
+  background: var(--hub-surface-content);
+}
+
+.messages-view-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.messages-view-tab {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-secondary);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.messages-view-tab[aria-selected="true"] {
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-interactive-strong);
+}
+
+.messages-view-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-1);
+  margin-left: auto;
+}
+
+.messages-view-overflow {
+  position: static;
+  flex: 0 0 auto;
+}
+
+.messages-view-overflow summary {
+  display: grid;
+  place-items: center;
+  min-width: var(--hub-control-compact);
+  min-height: var(--hub-control-compact);
+  cursor: pointer;
+  list-style: none;
+}
+
+.messages-view-overflow summary::-webkit-details-marker {
+  display: none;
+}
+
+.messages-view-overflow-popover {
+  position: absolute;
+  z-index: var(--hub-layer-popover);
+  top: calc(100% + var(--hub-space-2));
+  right: 0;
+  width: min(18rem, calc(100vw - var(--hub-space-8)));
+  display: grid;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content-muted);
+  box-shadow: var(--hub-depth-floating);
+}
+
+.messages-view-overflow-popover label {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+}
+
+.messages-view-overflow-popover input {
+  min-width: 0;
+  flex: 1;
+}
+
+.messages-view-overflow-popover a {
+  padding: var(--hub-space-2);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  text-decoration: none;
+}
+
+.messages-view-overflow-popover p {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.messages-view-form {
+  position: absolute;
+  z-index: var(--hub-layer-popover);
+  top: calc(100% + var(--hub-space-2));
+  left: var(--hub-space-4);
+  display: flex;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-3);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content-muted);
+  box-shadow: var(--hub-depth-floating);
+}
+
+.messages-view-form input,
+.messages-view-form button {
+  min-height: var(--hub-control-compact);
+}
+
+.messages-canvas-blank {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-10);
+  border: 1px dashed var(--hub-border-quiet);
+  border-radius: var(--hub-radius-panel);
+  text-align: center;
+}
+
+.messages-canvas-blank h2,
+.messages-canvas-blank p {
+  margin: 0;
+}
+
+.messages-canvas-blank p {
+  max-width: var(--hub-layout-reading-max);
+  color: var(--hub-text-secondary);
+}
+
+.canvas-functional {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.canvas-toolbar {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+.canvas-toolbar label {
+  display: grid;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-caption-size);
+}
+
+.canvas-toolbar select,
+.canvas-toolbar button,
+.canvas-panel-menu button {
+  min-height: var(--hub-control-compact);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-interactive);
+}
+
+.canvas-toolbar p {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.canvas-viewport {
+  position: relative;
+  min-width: var(--canvas-viewport-min-inline-size);
+  min-height: var(--canvas-viewport-min-block-size);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content-muted);
+}
+
+.canvas-viewport-scroll {
+  min-width: 0;
+  overflow: auto;
+}
+
+.canvas-viewport::after {
+  content: "";
+  position: absolute;
+  z-index: var(--hub-layer-drag);
+  pointer-events: none;
+  opacity: var(--canvas-seam-progress, 0);
+  background: var(--hub-accent-primary);
+}
+
+.canvas-viewport[data-drag-edge="left"]::after,
+.canvas-viewport[data-drag-edge="right"]::after {
+  top: 0;
+  bottom: 0;
+  width: var(--hub-space-1);
+}
+
+.canvas-viewport[data-drag-edge="left"]::after {
+  left: 0;
+}
+
+.canvas-viewport[data-drag-edge="right"]::after {
+  right: 0;
+}
+
+.canvas-viewport[data-drag-edge="above"]::after,
+.canvas-viewport[data-drag-edge="below"]::after {
+  right: 0;
+  left: 0;
+  height: var(--hub-space-1);
+}
+
+.canvas-viewport[data-drag-edge="above"]::after {
+  top: 0;
+}
+
+.canvas-viewport[data-drag-edge="below"]::after {
+  bottom: 0;
+}
+
+.canvas-viewport > .messages-canvas-blank {
+  margin: var(--hub-space-4);
+}
+
+.canvas-panel-host {
+  position: absolute;
+  inset-inline-start: var(--canvas-inline-start);
+  inset-block-start: var(--canvas-block-start);
+  inline-size: var(--canvas-inline-size);
+  block-size: var(--canvas-block-size);
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: var(--hub-space-1);
+  transition:
+    inset-inline-start var(--hub-motion-control) var(--hub-ease-settle),
+    inset-block-start var(--hub-motion-control) var(--hub-ease-settle),
+    inline-size var(--hub-motion-control) var(--hub-ease-settle),
+    block-size var(--hub-motion-control) var(--hub-ease-settle);
+}
+
+.canvas-panel-drag-handle {
+  touch-action: none;
+  cursor: grab;
+}
+
+.canvas-panel-drag-handle:active {
+  cursor: grabbing;
+}
+
+.canvas-resize-handle {
+  position: absolute;
+  z-index: var(--hub-layer-drag);
+  inset-inline-start: var(--canvas-resize-inline-start);
+  inset-block-start: var(--canvas-resize-block-start);
+  inline-size: var(--canvas-resize-inline-size);
+  block-size: var(--canvas-resize-block-size);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  touch-action: none;
+}
+
+.canvas-resize-handle[data-resize-axis="row"] {
+  width: var(--hub-space-4);
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+
+.canvas-resize-handle[data-resize-axis="column"] {
+  height: var(--hub-space-4);
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+
+.canvas-resize-handle::after {
+  content: "";
+  position: absolute;
+  background: var(--hub-border-material);
+}
+
+.canvas-resize-handle[data-resize-axis="row"]::after {
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+}
+
+.canvas-resize-handle[data-resize-axis="column"]::after {
+  top: 50%;
+  right: 0;
+  left: 0;
+  height: 1px;
+}
+
+.canvas-resize-handle:focus-visible::after {
+  background: var(--hub-border-focus);
+}
+
+.canvas-drag-placeholder {
+  position: absolute;
+  z-index: var(--hub-layer-drag);
+  inset-inline-start: var(--canvas-inline-start);
+  inset-block-start: var(--canvas-block-start);
+  inline-size: var(--canvas-inline-size);
+  block-size: var(--canvas-block-size);
+  border: 1px dashed var(--hub-border-focus);
+  border-radius: var(--hub-radius-panel);
+  pointer-events: none;
+}
+
+.canvas-drag-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.canvas-panel-host > header {
+  position: relative;
+  z-index: var(--hub-layer-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-border-material);
+  border-bottom: 0;
+  border-radius: var(--hub-radius-panel) var(--hub-radius-panel) 0 0;
+  background: var(--hub-surface-sticky);
+}
+
+.canvas-panel-host[data-focused="true"] > header {
+  border-color: var(--hub-border-focus);
+}
+
+.canvas-panel-host > header > button,
+.canvas-panel-host summary {
+  min-height: var(--hub-control-compact);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  border: 0;
+  color: var(--hub-text-primary);
+  background: transparent;
+}
+
+.canvas-panel-host > header > button {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-panel-host details {
+  position: relative;
+}
+
+.canvas-panel-host summary {
+  justify-content: center;
+  min-width: var(--hub-control-compact);
+  cursor: pointer;
+  list-style: none;
+}
+
+.canvas-panel-host summary::-webkit-details-marker {
+  display: none;
+}
+
+.canvas-panel-menu {
+  position: absolute;
+  z-index: var(--hub-layer-popover);
+  top: calc(100% + var(--hub-space-2));
+  right: 0;
+  width: max-content;
+  max-width: min(18rem, calc(100vw - var(--hub-space-8)));
+  display: grid;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content);
+  box-shadow: var(--hub-depth-floating);
+}
+
+.canvas-panel-menu button {
+  width: 100%;
+  justify-content: start;
+}
+
+.canvas-panel-host > .conversation-panel,
+.canvas-panel-host > .message-history-loading,
+.canvas-panel-host > .message-history-error {
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--hub-border-material);
+  border-radius: 0 0 var(--hub-radius-panel) var(--hub-radius-panel);
+  background: var(--hub-surface-content);
+}
+
+@media (max-width: 640px) {
+  .canvas-toolbar {
+    align-items: stretch;
+  }
+
+  .canvas-toolbar label,
+  .canvas-toolbar select {
+    width: 100%;
+  }
+}

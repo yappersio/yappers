@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { AlertIcon } from "../shared/ui/icons/HubIcons";
 
 import type {
   AppSnapshot,
@@ -53,7 +53,7 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
   const { messages } = useI18n();
   return (
     <div className="status-panel error-state">
-      <CircleAlert aria-hidden="true" size={28} />
+      <AlertIcon aria-hidden="true" size={28} />
       <h1>{messages.app.appOpenFailed}</h1>
       <p>
         {code === "store_unavailable"
@@ -100,13 +100,13 @@ function ReadyState({
           )}
           {snapshot.backend.prereleaseDataArchived && (
             <span className="health-warning" role="status">
-              <CircleAlert aria-hidden="true" size={15} />
+              <AlertIcon aria-hidden="true" size={15} />
               {messages.app.prereleaseDataArchived}
             </span>
           )}
           {snapshot.backend.contentStorageDegraded && (
             <span className="health-warning" role="status">
-              <CircleAlert aria-hidden="true" size={15} />
+              <AlertIcon aria-hidden="true" size={15} />
               {messages.app.contentStorageDegraded}
             </span>
           )}
@@ -138,7 +138,7 @@ function ConnectionStatus({
       return (
         <HubStatus
           variant="danger"
-          icon={<CircleAlert aria-hidden="true" size={16} />}
+          icon={<AlertIcon aria-hidden="true" size={16} />}
         >
           {messages.app.pairingFailed}
         </HubStatus>
@@ -147,7 +147,7 @@ function ConnectionStatus({
     if (pairing.state === "recovery") {
       return (
         <span className="health-pending">
-          <CircleAlert aria-hidden="true" size={16} />
+          <AlertIcon aria-hidden="true" size={16} />
           {messages.app.syncWaiting}
         </span>
       );
@@ -178,7 +178,7 @@ function ConnectionStatus({
       }
       icon={
         descriptor.tone === "unavailable" ? (
-          <CircleAlert aria-hidden="true" size={16} />
+          <AlertIcon aria-hidden="true" size={16} />
         ) : undefined
       }
     >

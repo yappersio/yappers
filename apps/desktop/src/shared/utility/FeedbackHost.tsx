@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck, X } from "lucide-react";
+import { AlertIcon, CloseIcon, SuccessIcon } from "../ui/icons/HubIcons";
 
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
@@ -48,9 +48,9 @@ export function FeedbackHost() {
           role={notice.tone === "danger" ? "alert" : "status"}
         >
           {notice.tone === "success" ? (
-            <CircleCheck aria-hidden="true" size={18} />
+            <SuccessIcon aria-hidden="true" size={18} />
           ) : (
-            <CircleAlert aria-hidden="true" size={18} />
+            <AlertIcon aria-hidden="true" size={18} />
           )}
           <div>
             <strong>{noticeMessage(notice, messages.feedback)}</strong>
@@ -64,7 +64,7 @@ export function FeedbackHost() {
             onClick={() => dismiss(notice.owner)}
             aria-label={messages.feedback.close}
           >
-            <X aria-hidden="true" size={16} />
+            <CloseIcon aria-hidden="true" size={16} />
           </button>
         </article>
       ))}

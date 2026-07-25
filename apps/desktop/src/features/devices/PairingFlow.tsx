@@ -1,4 +1,5 @@
-import { Link2, LoaderCircle } from "lucide-react";
+import { Link2 } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef, useState, type FormEvent } from "react";
 
 import {
@@ -103,7 +104,7 @@ export function PairDeviceModal({
             disabled={payload.trim() === ""}
           >
             {busy ? (
-              <LoaderCircle
+              <BusyIcon
                 className="button-spinner"
                 aria-hidden="true"
                 size={17}

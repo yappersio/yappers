@@ -2,7 +2,6 @@ import {
   Ban,
   Check,
   EyeOff,
-  LoaderCircle,
   MessageCircle,
   UserRound,
 } from "lucide-react";
@@ -16,6 +15,10 @@ import type {
   RelationshipMutationSession,
 } from "./peopleSessionStore";
 import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
+import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { HubRow } from "../../shared/ui/primitive/HubRow";
 
 export function ContactSection({
   state,
@@ -108,7 +111,13 @@ function ContactList({
 }) {
   const { messages } = useI18n();
   if (contacts.length === 0) {
-    return <p className="empty-list">{empty}</p>;
+    return (
+      <HubEmptyState
+        className="empty-list"
+        description={empty ?? ""}
+        role="status"
+      />
+    );
   }
   return (
     <ul className="contact-list">
@@ -120,14 +129,19 @@ function ContactList({
           (relationship.phase === "pending" ||
             relationship.phase === "awaiting_canonical");
         return (
-          <li key={contact.accountId} aria-busy={busy || undefined}>
-            <div
+          <HubRow
+            as="li"
+            key={contact.accountId}
+            aria-busy={busy || undefined}
+          >
+            <HubAvatar
               className="contact-avatar"
-              data-avatar-source="neutral"
+              label={displayName}
+              fallback={displayName}
+              icon={<UserRound size={18} />}
               aria-hidden="true"
-            >
-              <UserRound size={18} />
-            </div>
+              data-avatar-source="neutral"
+            />
             <div className="contact-copy">
               <span className="contact-name">
                 <strong>{displayName}</strong>
@@ -171,7 +185,7 @@ function ContactList({
                   disabled={busy}
                 >
                   {busy && relationship.action === "accept" ? (
-                    <LoaderCircle
+                    <BusyIcon
                       className="button-spinner"
                       aria-hidden="true"
                       size={16}
@@ -191,7 +205,7 @@ function ContactList({
                   disabled={busy}
                 >
                   {busy && relationship.action === "ignore" ? (
-                    <LoaderCircle
+                    <BusyIcon
                       className="button-spinner"
                       aria-hidden="true"
                       size={16}
@@ -211,7 +225,7 @@ function ContactList({
                   disabled={busy}
                 >
                   {busy && relationship.action === "block" ? (
-                    <LoaderCircle
+                    <BusyIcon
                       className="button-spinner"
                       aria-hidden="true"
                       size={16}
@@ -222,7 +236,7 @@ function ContactList({
                 </button>
               )}
             </div>
-          </li>
+          </HubRow>
         );
       })}
     </ul>

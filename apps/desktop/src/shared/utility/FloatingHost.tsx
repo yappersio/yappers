@@ -1,4 +1,4 @@
-import { X } from "lucide-react";
+import { CloseIcon } from "../ui/icons/HubIcons";
 import { useRef } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -51,7 +51,7 @@ export function FloatingHost() {
             label={messages.app.closeUtilityHelp}
             autoFocus
           >
-            <X aria-hidden="true" size={18} />
+            <CloseIcon aria-hidden="true" size={18} />
           </HubIconButton>
         </div>
         <p>{copy}</p>

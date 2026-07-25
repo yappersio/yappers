@@ -1,4 +1,5 @@
-import { CircleAlert, Filter, Network } from "lucide-react";
+import { Filter, Network } from "lucide-react";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import type {
@@ -174,7 +175,7 @@ export function ActivityRoute({
 
       {page.items !== null && page.items.length > 0 && visibleItems.length === 0 && (
         <p className="activity-filter-empty">
-          <CircleAlert aria-hidden="true" size={17} />
+          <AlertIcon aria-hidden="true" size={17} />
           {messages.activity.noFilterMatches}
         </p>
       )}

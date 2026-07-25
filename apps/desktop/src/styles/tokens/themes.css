@@ -57,6 +57,10 @@
     --hub-depth-active-edge: inset 3px 0 Highlight;
     --hub-material-soft-fill: Canvas;
     --hub-material-floating-fill: Canvas;
+    --hub-material-interactive-fill: Canvas;
+    --hub-material-reduced-fill: Canvas;
+    --hub-material-solid-fill: Canvas;
     --hub-material-border: CanvasText;
+    --hub-material-interactive-border: ButtonText;
   }
 }

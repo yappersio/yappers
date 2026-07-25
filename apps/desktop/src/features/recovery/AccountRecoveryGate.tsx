@@ -1,4 +1,5 @@
-import { CircleAlert, RefreshCw } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import type { AccountSnapshot } from "../../bridge/backend";
@@ -53,7 +54,7 @@ export function AccountRecoveryGate({
       className="status-panel error-state recovery-gate"
       aria-labelledby="account-recovery-title"
     >
-      <CircleAlert aria-hidden="true" size={30} />
+      <AlertIcon aria-hidden="true" size={30} />
       <h1 id="account-recovery-title">
         {messages.recovery.accountRequired}
       </h1>

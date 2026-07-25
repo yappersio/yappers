@@ -1,10 +1,5 @@
-import {
-  CircleAlert,
-  CircleHelp,
-  History,
-  LoaderCircle,
-  X,
-} from "lucide-react";
+import { CircleHelp, History } from "lucide-react";
+import { AlertIcon, BusyIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import {
@@ -92,7 +87,7 @@ export function ActivitySidebar({
             title={messages.common.close}
             autoFocus
           >
-            <X aria-hidden="true" size={18} />
+            <CloseIcon aria-hidden="true" size={18} />
           </button>
         </div>
       </header>
@@ -225,7 +220,7 @@ export function ActivityBody({
       )}
       {errorCode !== null && (
         <div className="activity-sidebar-error" role="alert">
-          <CircleAlert aria-hidden="true" size={17} />
+          <AlertIcon aria-hidden="true" size={17} />
           <span>{messages.activity.error(errorCode)}</span>
           <HubButton
             type="button"

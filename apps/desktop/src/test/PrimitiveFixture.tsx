@@ -1,9 +1,13 @@
-import { CircleAlert, CircleDashed, Info, Search, X } from "lucide-react";
+import { CircleDashed, Info, Search } from "lucide-react";
+import { AlertIcon, CloseIcon } from "../shared/ui/icons/HubIcons";
 import { useRef, useState } from "react";
 
 import { GlassSurface, SolidSurface } from "../shared/ui/material/Surfaces";
 import { HubMotionReveal } from "../shared/ui/motion/HubMotionReveal";
+import { HubAvatar } from "../shared/ui/primitive/HubAvatar";
 import { HubButton, HubIconButton } from "../shared/ui/primitive/HubButton";
+import { HubCombobox } from "../shared/ui/primitive/HubCombobox";
+import { HubEmptyState } from "../shared/ui/primitive/HubEmptyState";
 import { HubField } from "../shared/ui/primitive/HubField";
 import {
   HubContextMenu,
@@ -11,6 +15,8 @@ import {
   type HubMenuItem,
 } from "../shared/ui/primitive/HubMenu";
 import { HubPortal } from "../shared/ui/primitive/HubPortal";
+import { HubRibbon } from "../shared/ui/primitive/HubRibbon";
+import { HubRow } from "../shared/ui/primitive/HubRow";
 import { HubSkeleton } from "../shared/ui/primitive/HubSkeleton";
 import { HubStatus } from "../shared/ui/primitive/HubStatus";
 import { HubTooltip } from "../shared/ui/primitive/HubTooltip";
@@ -60,7 +66,13 @@ export function PrimitiveFixture() {
           <h2>{copy.surfaces}</h2>
           <p>{copy.solidSurface}</p>
           <GlassSurface material="soft" className="primitive-fixture-glass">
-            {copy.glassSurface}
+            {copy.softGlassSurface}
+          </GlassSurface>
+          <GlassSurface
+            material="interactive"
+            className="primitive-fixture-glass"
+          >
+            {copy.interactiveGlassSurface}
           </GlassSurface>
         </SolidSurface>
 
@@ -79,6 +91,12 @@ export function PrimitiveFixture() {
           </div>
           <HubField label={copy.fieldLabel} hint={copy.fieldHint}>
             <input placeholder={copy.fieldPlaceholder} />
+          </HubField>
+          <HubField label={copy.comboboxLabel}>
+            <HubCombobox
+              options={copy.comboboxOptions}
+              defaultValue={copy.comboboxOptions[0]}
+            />
           </HubField>
           <HubContextMenu
             label={copy.contextLabel}
@@ -108,10 +126,17 @@ export function PrimitiveFixture() {
           </HubStatus>
           <HubStatus
             variant="warning"
-            icon={<CircleAlert aria-hidden="true" size={16} />}
+            icon={<AlertIcon aria-hidden="true" size={16} />}
           >
             {copy.warningSample}
           </HubStatus>
+          <HubRibbon
+            title={copy.ribbonTitle}
+            tone="warning"
+            icon={<AlertIcon aria-hidden="true" size={16} />}
+          >
+            <p>{copy.ribbonDetail}</p>
+          </HubRibbon>
           <HubButton type="button" onClick={() => setModalOpen(true)}>
             <Info aria-hidden="true" size={16} />
             {copy.modalTrigger}
@@ -128,6 +153,25 @@ export function PrimitiveFixture() {
           </HubMotionReveal>
         </SolidSurface>
       </div>
+
+      <SolidSurface as="section" className="primitive-content-matrix">
+        <div className="primitive-type-sample">
+          <h2>{copy.typeTitle}</h2>
+          <p>{copy.typeEnglish}</p>
+          <p lang="tr">{copy.typeTurkish}</p>
+        </div>
+        <HubRow>
+          <HubAvatar label={copy.avatarLabel} fallback={copy.avatarFallback} />
+          <div>
+            <strong>{copy.rowTitle}</strong>
+            <p>{copy.rowDetail}</p>
+          </div>
+        </HubRow>
+        <HubEmptyState
+          title={copy.emptyTitle}
+          description={copy.emptyDetail}
+        />
+      </SolidSurface>
 
       {modalOpen && <FixtureModal onClose={() => setModalOpen(false)} />}
     </main>
@@ -169,7 +213,7 @@ function FixtureModal({ onClose }: { onClose(): void }) {
               onClick={onClose}
               autoFocus
             >
-              <X aria-hidden="true" size={18} />
+              <CloseIcon aria-hidden="true" size={18} />
             </HubIconButton>
           </div>
           <p>{copy.modalDetail}</p>

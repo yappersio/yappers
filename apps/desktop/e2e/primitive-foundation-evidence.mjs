@@ -129,6 +129,7 @@ export async function capturePrimitiveEvidence({
   );
   await context.close();
   await captureReducedMotionEvidence({ browser, url, artifacts });
+  await captureVisualMatrix({ browser, url, artifacts });
 }
 
 async function captureReducedMotionEvidence({ browser, url, artifacts }) {
@@ -169,6 +170,119 @@ async function captureReducedMotionEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "motion-reduced-trace.zip"),
   });
   await context.close();
+}
+
+async function captureVisualMatrix({ browser, url, artifacts }) {
+  const variants = [
+    {
+      name: "dark",
+      context: { colorScheme: "dark" },
+      dataset: { hubTheme: "dark" },
+    },
+    {
+      name: "light",
+      context: { colorScheme: "light" },
+      dataset: { hubTheme: "light" },
+    },
+    {
+      name: "system",
+      context: { colorScheme: "light" },
+      dataset: { hubTheme: "system" },
+    },
+    {
+      name: "reduced-transparency",
+      context: { colorScheme: "dark" },
+      dataset: { hubTheme: "dark", hubReducedTransparency: "true" },
+    },
+  ];
+  for (const variant of variants) {
+    const context = await browser.newContext({
+      viewport: { width: 1280, height: 920 },
+      ...variant.context,
+    });
+    await context.addInitScript((dataset) => {
+      for (const [name, value] of Object.entries(dataset)) {
+        document.documentElement.dataset[name] = value;
+      }
+    }, variant.dataset);
+    const page = await context.newPage();
+    await page.goto(new URL("/e2e/primitive-fixture.html", url).href);
+    await page.evaluate((dataset) => {
+      for (const [name, value] of Object.entries(dataset)) {
+        document.documentElement.dataset[name] = value;
+      }
+    }, variant.dataset);
+    await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
+    await assertDocumentWidth(page, `primitive ${variant.name}`);
+    await assertTypographyFits(page, variant.name);
+    if (variant.name === "reduced-transparency") {
+      assert.equal(
+        await page
+          .locator(".hub-glass-surface")
+          .first()
+          .evaluate((element) => getComputedStyle(element).backdropFilter),
+        "none",
+        "reduced transparency matrix retained blur",
+      );
+    }
+    await page.screenshot({
+      path: path.join(artifacts, `primitives-${variant.name}.png`),
+      fullPage: true,
+    });
+    await context.close();
+  }
+
+  const forcedContext = await browser.newContext({
+    viewport: { width: 1280, height: 920 },
+    forcedColors: "active",
+  });
+  const forcedPage = await forcedContext.newPage();
+  await forcedPage.goto(new URL("/e2e/primitive-fixture.html", url).href);
+  await forcedPage.getByRole("heading", { name: "Foundation primitives" }).waitFor();
+  await assertDocumentWidth(forcedPage, "primitive forced colors");
+  await forcedPage.screenshot({
+    path: path.join(artifacts, "primitives-forced-colors.png"),
+    fullPage: true,
+  });
+  await forcedContext.close();
+
+  const fallbackContext = await browser.newContext({
+    viewport: { width: 1280, height: 920 },
+    colorScheme: "dark",
+  });
+  await fallbackContext.route("**/*.woff2", (route) => route.abort());
+  const fallbackPage = await fallbackContext.newPage();
+  await fallbackPage.goto(new URL("/e2e/primitive-fixture.html", url).href);
+  await fallbackPage.getByRole("heading", { name: "Foundation primitives" }).waitFor();
+  await fallbackPage.evaluate(() => document.fonts.ready);
+  assert.equal(
+    await fallbackPage.evaluate(() => document.fonts.check('16px "Monda"')),
+    false,
+    "font-failure fixture unexpectedly loaded Monda",
+  );
+  assert.equal(
+    await fallbackPage.evaluate(() => document.fonts.check('16px "Fira Code"')),
+    false,
+    "font-failure fixture unexpectedly loaded Fira Code",
+  );
+  await assertDocumentWidth(fallbackPage, "primitive font fallback");
+  await assertTypographyFits(fallbackPage, "font fallback");
+  await fallbackPage.screenshot({
+    path: path.join(artifacts, "primitives-font-fallback.png"),
+    fullPage: true,
+  });
+  await fallbackContext.close();
+}
+
+async function assertTypographyFits(page, label) {
+  const result = await page.locator(".primitive-type-sample").evaluate((element) => ({
+    width: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+    height: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+  }));
+  assert.ok(result.scrollWidth <= result.width + 1, `${label}: typography clipped inline`);
+  assert.ok(result.scrollHeight <= result.height + 1, `${label}: typography clipped block`);
 }
 
 async function assertLayerOrder(page) {

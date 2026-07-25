@@ -4,6 +4,7 @@ import { useNavigate } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
 import { useI18n } from "../../i18n/I18nProvider";
+import { GlassSurface } from "../../shared/ui/material/Surfaces";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   utilityStore,
@@ -186,7 +187,9 @@ export function CommandSurface() {
 
   return (
     <div className="command-backdrop" data-command-open="">
-      <section
+      <GlassSurface
+        as="section"
+        material="floating"
         className="command-lens"
         role="dialog"
         aria-modal="true"
@@ -296,7 +299,7 @@ export function CommandSurface() {
           )}
         </div>
         <footer>{messages.command.closeHint}</footer>
-      </section>
+      </GlassSurface>
     </div>
   );
 }

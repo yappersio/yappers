@@ -1,4 +1,5 @@
-import { Check, LoaderCircle, X } from "lucide-react";
+import { Check } from "lucide-react";
+import { BusyIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef, useState, type FormEvent } from "react";
 
 import type { ProfileSnapshot } from "../../bridge/backend";
@@ -65,7 +66,7 @@ export function ProfileDialog({
               label={messages.common.close}
               disabled={busy}
             >
-              <X aria-hidden="true" size={18} />
+              <CloseIcon aria-hidden="true" size={18} />
             </HubIconButton>
           </div>
           <form onSubmit={submit}>
@@ -106,7 +107,7 @@ export function ProfileDialog({
               disabled={displayName.trim() === ""}
             >
               {busy ? (
-                <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
+                <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
               ) : (
                 <Check aria-hidden="true" size={17} />
               )}

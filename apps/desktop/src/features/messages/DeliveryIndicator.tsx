@@ -1,12 +1,10 @@
 import {
-  CircleAlert,
-  CircleCheck,
   CircleX,
   Clock3,
   Inbox,
-  LoaderCircle,
   RotateCcw,
 } from "lucide-react";
+import { AlertIcon, BusyIcon, SuccessIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -79,7 +77,7 @@ export function DeliveryIndicator({
           disabled={retryState.kind === "pending"}
         >
           {retryState.kind === "pending" ? (
-            <LoaderCircle
+            <BusyIcon
               className="button-spinner"
               aria-hidden="true"
               size={13}
@@ -115,10 +113,10 @@ function DeliveryIcon({
     case "queued":
       return <Inbox aria-hidden="true" size={13} />;
     case "verified":
-      return <CircleCheck aria-hidden="true" size={13} />;
+      return <SuccessIcon aria-hidden="true" size={13} />;
     case "failed":
       return <CircleX aria-hidden="true" size={13} />;
     case "degraded":
-      return <CircleAlert aria-hidden="true" size={13} />;
+      return <AlertIcon aria-hidden="true" size={13} />;
   }
 }

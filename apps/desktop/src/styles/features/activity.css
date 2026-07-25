@@ -1,0 +1,201 @@
+.activity-route-header {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: var(--hub-space-5);
+  padding-bottom: var(--hub-space-5);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+.activity-route-header h1,
+.activity-route-header p {
+  margin: 0;
+}
+
+.activity-route-header p {
+  max-width: 68ch;
+  margin-top: var(--hub-space-2);
+  color: var(--hub-text-muted);
+}
+
+.activity-network-state,
+.activity-filter-empty {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-muted);
+}
+
+.activity-network-state {
+  flex: 0 0 auto;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 1px solid var(--hub-border-quiet);
+}
+
+.activity-route-filters {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--hub-space-3);
+}
+
+.activity-route-filters label {
+  display: grid;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-muted);
+  font-size: 12px;
+}
+
+.activity-route-filters select {
+  min-height: 34px;
+  padding-inline: var(--hub-space-3);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-surface-canvas);
+  color: var(--hub-text-primary);
+  font: inherit;
+}
+
+.activity-route-filters .activity-attention-filter {
+  min-height: 34px;
+  display: flex;
+  grid-auto-flow: column;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-3);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-control);
+}
+
+.activity-route-stream {
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--hub-border-quiet);
+  background: var(--hub-surface-canvas);
+}
+
+.activity-route-stream .activity-scroll {
+  max-height: 100%;
+}
+
+.activity-route-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-4);
+}
+
+.activity-action-result {
+  margin: 0 var(--hub-space-4) var(--hub-space-3);
+  padding: var(--hub-space-3);
+  border-inline-start: 2px solid currentColor;
+}
+
+.activity-action-pending {
+  color: var(--hub-text-muted);
+}
+
+.activity-action-success {
+  color: var(--hub-accent-primary);
+}
+
+.activity-action-warning {
+  color: var(--hub-state-warning);
+}
+
+.activity-action-error {
+  color: var(--hub-state-danger-text);
+}
+
+.activity-item {
+  border-bottom: 1px solid var(--hub-surface-interactive-hover);
+}
+
+.activity-item summary {
+  min-width: 0;
+  min-height: 68px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.activity-item summary::-webkit-details-marker {
+  display: none;
+}
+
+.activity-item summary:hover {
+  background: var(--hub-surface-interactive);
+}
+
+.activity-direction {
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--hub-state-info);
+}
+
+.activity-summary-copy {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.activity-summary-copy strong,
+.activity-summary-copy span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-summary-copy strong {
+  font-size: 13px;
+}
+
+.activity-summary-copy span,
+.activity-item time {
+  color: var(--hub-text-muted);
+  font-size: 11px;
+}
+
+.provider-activity {
+  border-top: 1px solid var(--hub-border-material);
+}
+
+.provider-activity h3 {
+  margin: 0;
+  padding: 14px;
+  color: var(--hub-text-subtle-4);
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.provider-activity-item {
+  min-height: 64px;
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--hub-surface-interactive-hover);
+}
+
+.provider-activity-item time {
+  grid-column: 2;
+  color: var(--hub-text-muted);
+  font-size: 11px;
+}
+
+.provider-outcome-accepted .activity-direction {
+  color: var(--hub-accent-soft);
+}
+
+.provider-outcome-rejected .activity-direction,
+.provider-outcome-transport_error .activity-direction,
+.provider-outcome-timed_out .activity-direction {
+  color: var(--hub-state-danger);
+}

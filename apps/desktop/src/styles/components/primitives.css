@@ -101,7 +101,8 @@
 
 .hub-field > input,
 .hub-field > textarea,
-.hub-field > select {
+.hub-field > select,
+.hub-combobox {
   width: 100%;
   min-height: var(--hub-control-default);
   padding: var(--hub-space-2) var(--hub-space-3);
@@ -124,6 +125,124 @@
 
 .hub-field-error {
   color: var(--hub-state-danger-text);
+}
+
+.hub-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  border: 1px solid transparent;
+  border-radius: var(--hub-radius-row);
+  background: transparent;
+  transition:
+    background var(--hub-motion-control) var(--hub-ease-standard),
+    border-color var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.hub-row:hover,
+.hub-row:focus-within,
+.hub-row-active {
+  border-color: var(--hub-border-quiet);
+  background: var(--hub-surface-interactive);
+}
+
+.hub-avatar {
+  width: var(--hub-control-default);
+  height: var(--hub-control-default);
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  overflow: hidden;
+  border: 1px solid var(--hub-border-accent-muted);
+  border-radius: 46% 54% 50% 50%;
+  color: var(--hub-accent-on-muted);
+  background: var(--hub-surface-accent-muted);
+  font-family: var(--hub-font-display);
+  font-size: var(--hub-type-panel-size);
+  line-height: 1;
+}
+
+.hub-avatar-compact {
+  width: var(--hub-control-compact);
+  height: var(--hub-control-compact);
+  font-size: var(--hub-type-control-size);
+}
+
+.hub-avatar-large {
+  width: var(--hub-control-large);
+  height: var(--hub-control-large);
+}
+
+.hub-empty-state {
+  min-width: 0;
+  display: grid;
+  justify-items: start;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-5);
+  border: 1px dashed var(--hub-border-quiet);
+  border-radius: var(--hub-radius-panel);
+  color: var(--hub-text-muted);
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-empty-state > strong,
+.hub-empty-state > p {
+  margin: 0;
+}
+
+.hub-empty-state > strong {
+  color: var(--hub-text-primary);
+  font-family: var(--hub-font-display);
+  font-size: var(--hub-type-panel-size);
+}
+
+.hub-empty-icon {
+  display: inline-grid;
+  place-items: center;
+  color: var(--hub-text-secondary);
+}
+
+.hub-ribbon {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-4);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-state-info);
+  background: var(--hub-surface-content-muted);
+}
+
+.hub-ribbon > div {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-ribbon strong,
+.hub-ribbon p {
+  margin: 0;
+}
+
+.hub-ribbon-pending {
+  color: var(--hub-state-pending);
+}
+
+.hub-ribbon-success {
+  color: var(--hub-state-success);
+}
+
+.hub-ribbon-warning {
+  color: var(--hub-state-warning);
+}
+
+.hub-ribbon-danger {
+  color: var(--hub-state-danger-text);
+  border-color: var(--hub-state-danger);
+  background: var(--hub-surface-danger-muted);
 }
 
 .hub-menu-anchor,
@@ -321,9 +440,14 @@
   .hub-field > input,
   .hub-field > textarea,
   .hub-field > select,
+  .hub-combobox,
   .hub-menu [role="menuitem"],
   .hub-tooltip,
-  .hub-skeleton {
+  .hub-skeleton,
+  .hub-row,
+  .hub-avatar,
+  .hub-empty-state,
+  .hub-ribbon {
     forced-color-adjust: auto;
   }
 

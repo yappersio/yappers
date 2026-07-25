@@ -1,4 +1,5 @@
-import { CircleAlert, LoaderCircle, Save } from "lucide-react";
+import { Save } from "lucide-react";
+import { AlertIcon, BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import {
@@ -107,13 +108,13 @@ export function ContentContributionSection() {
       </p>
       {loading && settings === null && (
         <p role="status">
-          <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
+          <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
           {messages.common.loading}
         </p>
       )}
       {errorCode !== null && (
         <p className="settings-result settings-result-error" role="alert">
-          <CircleAlert aria-hidden="true" size={17} />
+          <AlertIcon aria-hidden="true" size={17} />
           {messages.settings.error(errorCode)}
         </p>
       )}
@@ -197,7 +198,7 @@ export function ContentContributionSection() {
           <footer className="settings-section-actions">
             <HubButton variant="primary" type="submit" busy={saving}>
               {saving ? (
-                <LoaderCircle className="button-spinner" aria-hidden="true" size={16} />
+                <BusyIcon className="button-spinner" aria-hidden="true" size={16} />
               ) : (
                 <Save aria-hidden="true" size={16} />
               )}

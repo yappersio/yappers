@@ -1,0 +1,296 @@
+.home-heading {
+  max-width: var(--hub-layout-reading-max);
+  margin-bottom: var(--hub-space-8);
+}
+
+.home-heading p,
+.home-heading h1,
+.home-heading span,
+.identity-constellation-copy p,
+.identity-constellation-copy h2,
+.home-runtime p,
+.home-runtime h2,
+.home-runtime span,
+.home-section-heading h2 {
+  margin: 0;
+}
+
+.home-heading p,
+.identity-constellation-copy p,
+.home-runtime p {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.home-heading h1 {
+  margin-top: var(--hub-space-2);
+  font-size: var(--hub-type-page-size);
+}
+
+.home-heading span {
+  display: block;
+  margin-top: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  line-height: var(--hub-type-body-line);
+}
+
+.home-composition {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: var(--hub-space-5);
+}
+
+.identity-constellation,
+.home-runtime,
+.home-attention,
+.home-continue {
+  border-top: 1px solid var(--hub-border-quiet);
+}
+
+.identity-constellation {
+  min-height: calc(var(--hub-space-20) * 3);
+  display: grid;
+  grid-template-columns:
+    minmax(calc(var(--hub-space-20) * 2), 1fr)
+    minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-5);
+  padding: var(--hub-space-6) 0;
+}
+
+.identity-constellation-spatial {
+  min-height: calc(var(--hub-space-20) * 2 + var(--hub-space-5));
+  display: grid;
+  place-items: center;
+  position: relative;
+}
+
+.identity-account-node {
+  width: var(--hub-space-16);
+  height: var(--hub-space-16);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  color: var(--hub-accent-on-muted);
+  background: var(--hub-surface-accent-muted);
+}
+
+.identity-device-orbit {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  align-content: space-between;
+  justify-items: center;
+  pointer-events: none;
+}
+
+.identity-device-orbit span {
+  min-width: var(--hub-control-default);
+  min-height: var(--hub-control-default);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-1);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-secondary);
+  background: var(--hub-surface-content);
+}
+
+.identity-device-orbit span.local {
+  border-color: var(--hub-border-focus);
+}
+
+.identity-device-orbit span[data-device-state="revoked"] {
+  border-style: dashed;
+}
+
+.identity-device-orbit span[data-device-state="conflict"] {
+  border-style: double;
+}
+
+.identity-device-orbit span[data-device-state="inactive"] {
+  border-color: var(--hub-border-quiet);
+  color: var(--hub-text-muted);
+}
+
+.identity-constellation-copy h2 {
+  margin-top: var(--hub-space-1);
+  overflow-wrap: anywhere;
+  font-size: var(--hub-type-section-size);
+}
+
+.identity-constellation-copy code {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-control-size);
+}
+
+.identity-constellation-copy > span {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  margin-top: var(--hub-space-3);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-caption-size);
+}
+
+.identity-device-list {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.identity-device-list a {
+  min-height: var(--hub-control-default);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-primary);
+  text-decoration: none;
+}
+
+.identity-device-list a > span {
+  min-width: 0;
+  display: grid;
+}
+
+.identity-device-list small {
+  overflow: hidden;
+  color: var(--hub-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.identity-device-list em {
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-caption-size);
+  font-style: normal;
+}
+
+.identity-device-list em[data-device-state="revoked"] {
+  text-decoration: line-through;
+}
+
+.home-runtime {
+  min-height: calc(var(--hub-space-20) * 3);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-content: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-6) 0;
+}
+
+.home-runtime > svg {
+  color: var(--hub-accent-soft);
+}
+
+.home-runtime h2 {
+  margin-top: var(--hub-space-1);
+  font-size: var(--hub-type-panel-size);
+  line-height: var(--hub-type-panel-line);
+}
+
+.home-runtime span {
+  display: block;
+  margin-top: var(--hub-space-3);
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-control-size);
+  line-height: var(--hub-type-control-line);
+}
+
+.home-attention,
+.home-continue {
+  padding: var(--hub-space-5) 0;
+}
+
+.home-section-heading {
+  min-height: var(--hub-control-default);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+}
+
+.home-section-heading > svg {
+  color: var(--hub-state-warning);
+}
+
+.home-section-heading h2 {
+  flex: 1;
+  font-size: var(--hub-type-panel-size);
+}
+
+.home-attention ul,
+.home-continue nav {
+  margin: var(--hub-space-3) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.home-attention ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+.home-continue nav {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.home-continue a {
+  min-height: var(--hub-space-16);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3);
+  border: 1px solid transparent;
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-primary);
+  text-decoration: none;
+}
+
+.home-continue a:hover {
+  border-color: var(--hub-border-interactive);
+  background: var(--hub-surface-interactive-hover);
+}
+
+.home-continue a span {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.home-continue a small {
+  color: var(--hub-text-muted);
+}
+
+.product-notices {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  min-height: 34px;
+  padding: 6px 18px;
+  border-bottom: 1px solid var(--hub-border-quiet);
+  color: var(--hub-state-pending);
+  background: var(--hub-surface-content-muted);
+  font-size: 12px;
+}
+
+.product-notices span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}

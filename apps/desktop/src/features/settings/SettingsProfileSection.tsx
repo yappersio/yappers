@@ -1,4 +1,5 @@
-import { Check, LoaderCircle, RotateCcw } from "lucide-react";
+import { Check, RotateCcw } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useState, type FormEvent } from "react";
 
 import {
@@ -177,7 +178,7 @@ export function SettingsProfileSection({
             disabled={stale || displayName.trim() === ""}
           >
             {busy ? (
-              <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
+              <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
             ) : (
               <Check aria-hidden="true" size={17} />
             )}

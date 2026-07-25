@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { CircleAlert, RefreshCw, X } from "lucide-react";
+import { RefreshCw } from "lucide-react";
+import { AlertIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { QRCodeCanvas } from "qrcode.react";
 
 import type { JoinerPairingSnapshot } from "../../bridge/backend";
@@ -161,7 +162,7 @@ function WaitingPairing({
           onClick={onCancel}
           disabled={pending}
         >
-          <X aria-hidden="true" size={18} />
+          <CloseIcon aria-hidden="true" size={18} />
           {pending ? messages.onboarding.cancelling : messages.common.cancel}
         </button>
       </div>
@@ -194,7 +195,7 @@ function PairingProgress({
           onClick={onCancel}
           disabled={pending}
         >
-          <X aria-hidden="true" size={18} />
+          <CloseIcon aria-hidden="true" size={18} />
           {pending ? messages.onboarding.cancelling : messages.common.cancel}
         </button>
       )}
@@ -222,7 +223,7 @@ function PairingResult({
   const { messages } = useI18n();
   return (
     <div className="onboarding pairing-flow">
-      <CircleAlert aria-hidden="true" size={30} />
+      <AlertIcon aria-hidden="true" size={30} />
       <h1>{title}</h1>
       <p className="pairing-detail">{detail}</p>
       <p className="diagnostic-code">

@@ -1,0 +1,417 @@
+.friends-header {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 280px);
+  align-items: flex-start;
+  gap: 24px;
+  padding-bottom: 22px;
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+.friends-header h1,
+.friends-header p {
+  margin: 0;
+}
+
+.friends-title-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.friends-header h1 {
+  font-size: 22px;
+}
+
+.friends-header p {
+  margin-top: 4px;
+  color: var(--hub-text-muted);
+  font-size: 13px;
+}
+
+.friend-code {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+  text-align: right;
+}
+
+.friend-code span {
+  color: var(--hub-text-muted);
+  font-size: 12px;
+}
+
+.friend-code strong {
+  overflow-wrap: anywhere;
+  font-family: var(--hub-font-body);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.friend-code-value {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.friend-code-publish,
+.friend-code-actions button {
+  min-height: var(--hub-control-compact);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--hub-space-2);
+  border: 0;
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-subtle-4);
+  background: transparent;
+  cursor: pointer;
+}
+
+.friend-code-publish {
+  padding: 0 var(--hub-space-3);
+}
+
+.friend-code-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hub-space-1);
+}
+
+.friend-code-actions button {
+  width: var(--hub-control-compact);
+}
+
+.friend-code-actions span {
+  min-width: var(--hub-space-12);
+  color: var(--hub-accent-primary);
+  font-size: var(--hub-type-caption-size);
+}
+
+.friend-code-publish:hover:not(:disabled),
+.friend-code-actions button:hover:not(:disabled) {
+  color: var(--hub-text-bright);
+  background: var(--hub-surface-interactive-strong);
+}
+
+.friend-code-publish:disabled,
+.friend-code-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.friend-code-qr {
+  width: min(100%, calc(var(--hub-space-20) * 4));
+  padding: var(--hub-space-5);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-content);
+  box-shadow: var(--hub-depth-floating);
+}
+
+.friend-code-qr-canvas {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--hub-radius-control);
+}
+
+.friend-code-qr p {
+  margin: var(--hub-space-4) 0 0;
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.friend-request-outcome {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: var(--hub-space-3);
+  margin-top: var(--hub-space-4);
+  padding: var(--hub-space-3) var(--hub-space-4);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-row);
+  color: var(--hub-text-secondary);
+}
+
+.friend-request-outcome.direct_verified {
+  border-color: var(--hub-accent-primary);
+  color: var(--hub-accent-primary);
+}
+
+.friend-request-outcome.mailbox_submitted,
+.friend-request-outcome.deferred,
+.friend-request-outcome.pending {
+  border-color: var(--hub-state-pending);
+}
+
+.friend-request-outcome.degraded {
+  border-color: var(--hub-state-warning);
+  color: var(--hub-state-warning);
+}
+
+.friend-request-outcome strong,
+.friend-request-outcome p {
+  margin: 0;
+}
+
+.friend-request-outcome p,
+.friend-request-outcome ul {
+  margin-top: var(--hub-space-1);
+  font-size: var(--hub-type-caption-size);
+}
+
+.friend-request-outcome ul {
+  padding-left: var(--hub-space-5);
+}
+
+.people-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 360px);
+  align-items: center;
+  gap: var(--hub-space-2) var(--hub-space-4);
+  padding: var(--hub-space-5) 0 var(--hub-space-2);
+}
+
+.people-search > span {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-control-size);
+  font-weight: 650;
+}
+
+.people-search input {
+  min-height: var(--hub-control-default);
+  padding: 0 var(--hub-space-3);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-canvas);
+}
+
+.people-search small {
+  grid-column: 2;
+  color: var(--hub-text-muted);
+}
+
+.people-profile-status-note {
+  margin: var(--hub-space-1) 0 0;
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.contact-section {
+  padding-top: 22px;
+}
+
+.contact-section-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  color: var(--hub-text-subtle-6);
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.contact-section summary.contact-section-heading {
+  width: max-content;
+  cursor: pointer;
+}
+
+.contact-section-heading span:last-child {
+  color: var(--hub-text-quiet);
+}
+
+.contact-section details[open] > summary {
+  color: var(--hub-text-primary);
+}
+
+.contact-list {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.contact-list li {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 52px;
+  padding: 7px 8px;
+  border-radius: var(--hub-radius-technical);
+}
+
+.contact-copy {
+  min-width: 0;
+}
+
+.contact-name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--hub-space-2);
+}
+
+.contact-name code {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.contact-about,
+.contact-profile-status {
+  color: var(--hub-text-muted);
+}
+
+.contact-profile-status {
+  font-style: italic;
+}
+
+.contact-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.contact-action {
+  width: 36px;
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-subtle-8);
+  background: transparent;
+  cursor: pointer;
+}
+
+.contact-action:hover:not(:disabled) {
+  color: var(--hub-text-bright);
+  background: var(--hub-surface-interactive-strong);
+}
+
+.contact-action.danger:hover:not(:disabled) {
+  color: var(--hub-state-danger-text);
+  background: var(--hub-surface-danger-muted);
+}
+
+.contact-action:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.friends-error {
+  margin: 14px 0 0;
+  color: var(--hub-state-danger-text);
+  font-size: 13px;
+}
+
+.dialog-backdrop {
+  position: fixed;
+  z-index: var(--hub-layer-modal);
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: var(--hub-surface-scrim);
+}
+
+.friend-dialog {
+  width: min(100%, 420px);
+  padding: 20px;
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-technical);
+  background: var(--hub-surface-content);
+  box-shadow: var(--hub-depth-floating);
+}
+
+.dialog-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.dialog-title-row h2 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.dialog-title-row > div {
+  min-width: 0;
+}
+
+.dialog-title-row > div span {
+  display: block;
+  margin-top: 4px;
+  color: var(--hub-text-muted);
+  font-size: 12px;
+}
+
+.friend-dialog form {
+  display: grid;
+  gap: 16px;
+}
+
+.friend-dialog .field {
+  width: 100%;
+}
+
+.friend-dialog .primary-button,
+.friend-dialog .hub-button-primary {
+  justify-self: end;
+}
+
+.packet-dialog textarea {
+  width: 100%;
+  min-height: 132px;
+  resize: vertical;
+  padding: 11px 12px;
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-canvas);
+  line-height: 1.45;
+}
+
+.profile-dialog textarea {
+  width: 100%;
+  min-height: 96px;
+  resize: vertical;
+  padding: 11px 12px;
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-canvas);
+  line-height: 1.45;
+}
+
+.pairing-dialog textarea {
+  min-height: 112px;
+  resize: vertical;
+}
+
+.button-spinner {
+  animation: spin var(--hub-motion-spinner) linear infinite;
+}
+
+.contact-list li:hover {
+  background: var(--hub-surface-interactive-hover);
+}
+
+.contact-avatar {
+  width: 34px;
+  height: 34px;
+}
+
+.contact-list strong {
+  font-size: 14px;
+}

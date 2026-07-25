@@ -1,4 +1,4 @@
-import { LoaderCircle, X } from "lucide-react";
+import { BusyIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { QRCodeCanvas } from "qrcode.react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
@@ -125,7 +125,7 @@ export function FriendCodeQrDialog({
             onClick={onClose}
             aria-label={messages.common.close}
           >
-            <X aria-hidden="true" size={18} />
+            <CloseIcon aria-hidden="true" size={18} />
           </button>
         </div>
         <div
@@ -209,7 +209,7 @@ export function AddFriendDialog({
           )}
           <button className="primary-button" type="submit" disabled={busy || code.trim() === ""}>
             {busy && (
-              <LoaderCircle className="button-spinner" aria-hidden="true" size={17} />
+              <BusyIcon className="button-spinner" aria-hidden="true" size={17} />
             )}
             {messages.people.sendRequest}
           </button>
@@ -247,7 +247,7 @@ function DialogHeader({
         title={messages.common.close}
         disabled={busy}
       >
-        <X aria-hidden="true" size={18} />
+        <CloseIcon aria-hidden="true" size={18} />
       </button>
     </div>
   );

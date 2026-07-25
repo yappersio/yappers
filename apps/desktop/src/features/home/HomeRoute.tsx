@@ -1,10 +1,10 @@
 import {
   Activity,
-  CircleAlert,
   Laptop,
   Network,
   UsersRound,
 } from "lucide-react";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { Link } from "react-router";
 
 import {
@@ -93,7 +93,7 @@ export function HomeRoute({
             aria-labelledby="home-attention-title"
           >
             <div className="home-section-heading">
-              <CircleAlert aria-hidden="true" size={18} />
+              <AlertIcon aria-hidden="true" size={18} />
               <h2 id="home-attention-title">{messages.home.attention}</h2>
             </div>
             <ul>

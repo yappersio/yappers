@@ -2,17 +2,16 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Ban,
-  CircleCheck,
   CircleHelp,
   CircleX,
   Clock3,
   EyeOff,
   HardDriveUpload,
-  LoaderCircle,
   RefreshCw,
   TimerOff,
   Trash2,
 } from "lucide-react";
+import { BusyIcon, SuccessIcon } from "../../shared/ui/icons/HubIcons";
 
 import type {
   ActivityItemSnapshot,
@@ -150,7 +149,7 @@ export function ActivityItem({
           <div className="activity-actions">
             <button type="button" onClick={onRetry} disabled={actionsDisabled}>
               {actionPending ? (
-                <LoaderCircle className="button-spinner" aria-hidden="true" size={15} />
+                <BusyIcon className="button-spinner" aria-hidden="true" size={15} />
               ) : (
                 <RefreshCw aria-hidden="true" size={15} />
               )}
@@ -176,7 +175,7 @@ function StateIcon({ state }: { state: ActivityItemSnapshot["state"] }) {
   switch (state) {
     case "sent":
     case "received":
-      return <CircleCheck aria-hidden="true" size={16} />;
+      return <SuccessIcon aria-hidden="true" size={16} />;
     case "pending":
       return <Clock3 aria-hidden="true" size={16} />;
     case "retrying":

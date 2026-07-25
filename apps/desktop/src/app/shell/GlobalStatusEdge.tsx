@@ -1,9 +1,5 @@
-import {
-  Activity,
-  LoaderCircle,
-  RefreshCw,
-  UserRound,
-} from "lucide-react";
+import { Activity, RefreshCw, UserRound } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 
 import type { AppSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -64,7 +60,7 @@ export function GlobalStatusEdge({
             disabled={refreshing}
           >
             {refreshing ? (
-              <LoaderCircle
+              <BusyIcon
                 className="button-spinner"
                 aria-hidden="true"
                 size={18}

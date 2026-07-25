@@ -1,4 +1,5 @@
-import { Eraser, LoaderCircle } from "lucide-react";
+import { Eraser } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef, useState } from "react";
 
 import {
@@ -81,7 +82,7 @@ export function ClearConversationModal({
           onClick={() => void confirm()}
         >
           {busy ? (
-            <LoaderCircle
+            <BusyIcon
               className="button-spinner"
               aria-hidden="true"
               size={17}

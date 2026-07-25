@@ -1,4 +1,5 @@
-import { KeyRound, LoaderCircle } from "lucide-react";
+import { KeyRound } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useRef, useState, type FormEvent } from "react";
 
 import {
@@ -93,7 +94,7 @@ export function AdminEnableModal({
           disabled={words.trim() === ""}
         >
           {busy ? (
-            <LoaderCircle
+            <BusyIcon
               className="button-spinner"
               aria-hidden="true"
               size={17}

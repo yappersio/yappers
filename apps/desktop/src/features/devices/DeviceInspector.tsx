@@ -3,8 +3,8 @@ import {
   Copy,
   Laptop,
   ShieldAlert,
-  X,
 } from "lucide-react";
+import { CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -88,7 +88,7 @@ export function DeviceInspector({
           onClick={onClose}
           autoFocus
         >
-          <X aria-hidden="true" size={18} />
+          <CloseIcon aria-hidden="true" size={18} />
         </HubIconButton>
       </header>
 

@@ -1,10 +1,5 @@
-import {
-  Ban,
-  Eraser,
-  LoaderCircle,
-  UserRound,
-  X,
-} from "lucide-react";
+import { Ban, Eraser, UserRound } from "lucide-react";
+import { BusyIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -77,7 +72,7 @@ export function ConversationProfileDrawer({
             onClick={onClose}
             autoFocus
           >
-            <X aria-hidden="true" size={18} />
+            <CloseIcon aria-hidden="true" size={18} />
           </HubIconButton>
         </header>
       </aside>
@@ -136,7 +131,7 @@ export function ConversationProfileDrawer({
           onClick={onClose}
           autoFocus
         >
-          <X aria-hidden="true" size={18} />
+          <CloseIcon aria-hidden="true" size={18} />
         </HubIconButton>
       </header>
       <div className="conversation-profile-body">
@@ -195,7 +190,7 @@ export function ConversationProfileDrawer({
               onClick={() => void block()}
             >
               {blocking ? (
-                <LoaderCircle
+                <BusyIcon
                   className="button-spinner"
                   aria-hidden="true"
                   size={17}

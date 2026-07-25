@@ -1,4 +1,4 @@
-import { CircleAlert } from "lucide-react";
+import { AlertIcon } from "../../shared/ui/icons/HubIcons";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import {
@@ -278,7 +278,7 @@ export function OnboardingRoute({
           </>
         ) : (
           <>
-            <CircleAlert aria-hidden="true" size={28} />
+            <AlertIcon aria-hidden="true" size={28} />
             <h1>{messages.app.backupOpenFailed}</h1>
             <p>{messages.onboarding.error(resumeErrorCode)}</p>
             <p className="diagnostic-code">

@@ -1,0 +1,114 @@
+.activity-summary-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--hub-text-subtle-4);
+  font-size: 11px;
+}
+
+.activity-item time {
+  grid-column: 2 / 4;
+  margin-top: -8px;
+}
+
+.activity-state-received .activity-summary-state,
+.activity-state-sent .activity-summary-state {
+  color: var(--hub-accent-soft);
+}
+
+.activity-state-pending .activity-summary-state,
+.activity-state-retrying .activity-summary-state {
+  color: var(--hub-state-pending);
+}
+
+.activity-state-failed .activity-summary-state,
+.activity-state-expired .activity-summary-state,
+.activity-state-blocked .activity-summary-state {
+  color: var(--hub-state-danger);
+}
+
+.activity-metadata {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 4px 16px 16px 51px;
+}
+
+.activity-metadata > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.activity-metadata dt {
+  color: var(--hub-text-subtle-2);
+  font-size: 11px;
+}
+
+.activity-metadata dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--hub-text-subtle-8);
+  font-family: var(--hub-font-body);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.activity-actions {
+  padding: 0 16px 16px 51px;
+}
+
+.activity-actions button {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-technical);
+  background: var(--hub-surface-interactive);
+  color: var(--hub-text-subtle-10);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.activity-actions button {
+  padding: 6px 10px;
+}
+
+.activity-actions button:hover {
+  background: var(--hub-surface-interactive-hover);
+}
+
+.activity-actions .danger-action {
+  color: var(--hub-state-danger-text);
+}
+
+.activity-actions button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.empty-list {
+  margin: 0;
+  padding: 18px 8px;
+  color: var(--hub-text-muted);
+  font-size: 13px;
+}
+
+.spinner {
+  width: 24px;
+  height: 24px;
+  border: 2px solid var(--hub-border-interactive);
+  border-top-color: var(--hub-accent-primary);
+  border-radius: 50%;
+  animation: spin var(--hub-motion-spinner) linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}

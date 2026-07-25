@@ -1,6 +1,6 @@
 .hub-solid-surface {
   color: var(--hub-text-primary);
-  background: var(--hub-surface-content);
+  background: var(--hub-material-solid-fill);
   border: 1px solid var(--hub-border-quiet);
   border-radius: var(--hub-radius-panel);
 }
@@ -14,29 +14,24 @@
 .hub-glass-soft {
   background: var(--hub-material-soft-fill);
   box-shadow: var(--hub-depth-raised);
-  backdrop-filter:
-    blur(var(--hub-material-blur-soft))
-    saturate(138%);
+  backdrop-filter: var(--hub-material-filter-soft);
 }
 
 .hub-glass-floating {
   background: var(--hub-material-floating-fill);
   box-shadow: var(--hub-depth-floating);
-  backdrop-filter:
-    blur(var(--hub-material-blur-floating))
-    saturate(128%);
+  backdrop-filter: var(--hub-material-filter-floating);
 }
 
 .hub-glass-interactive {
-  background: var(--hub-material-soft-fill);
-  box-shadow: var(--hub-depth-raised);
-  backdrop-filter:
-    blur(var(--hub-material-blur-soft))
-    saturate(138%);
+  border-color: var(--hub-material-interactive-border);
+  background: var(--hub-material-interactive-fill);
+  box-shadow: var(--hub-depth-floating);
+  backdrop-filter: var(--hub-material-filter-floating);
 }
 
 :root[data-hub-reduced-transparency="true"] .hub-glass-surface {
-  background: var(--hub-surface-content);
+  background: var(--hub-material-reduced-fill);
   backdrop-filter: none;
 }
 
@@ -47,7 +42,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .hub-glass-surface {
-    background: var(--hub-surface-content);
+    background: var(--hub-material-reduced-fill);
     backdrop-filter: none;
   }
 }

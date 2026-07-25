@@ -25,18 +25,26 @@
   --hub-space-16: 64px;
   --hub-space-20: 80px;
 
-  --hub-radius-technical: 8px;
-  --hub-radius-control: 12px;
-  --hub-radius-row: 16px;
-  --hub-radius-panel: 22px;
-  --hub-radius-floating: 28px;
+  --hub-radius-technical: 9px;
+  --hub-radius-control: 14px;
+  --hub-radius-row: 18px;
+  --hub-radius-panel: 24px;
+  --hub-radius-floating: 30px;
   --hub-radius-capsule: 999px;
+  --hub-focus-width: 2px;
+  --hub-focus-offset: 3px;
 
   --hub-control-compact: 36px;
   --hub-control-default: 44px;
   --hub-control-large: 48px;
   --hub-material-blur-soft: 14px;
   --hub-material-blur-floating: 18px;
+  --hub-material-filter-soft:
+    blur(var(--hub-material-blur-soft))
+    saturate(138%);
+  --hub-material-filter-floating:
+    blur(var(--hub-material-blur-floating))
+    saturate(128%);
 
   --hub-type-display-size: 42px;
   --hub-type-display-line: 48px;
