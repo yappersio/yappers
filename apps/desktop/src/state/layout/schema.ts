@@ -1,12 +1,38 @@
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
+import {
+  countGraphemes,
+  encodedByteLength,
+  UI_LAYOUT_MAX_BYTES,
+  UI_LAYOUT_MAX_ENTITY_REFS,
+  UI_LAYOUT_MAX_FOLDER_LABEL_BYTES,
+  UI_LAYOUT_MAX_FOLDER_LABEL_GRAPHEMES,
+  UI_LAYOUT_MAX_FOLDERS,
+  UI_LAYOUT_MAX_ID_BYTES,
+  UI_LAYOUT_PREVIOUS_SCHEMA_VERSION,
+  UI_LAYOUT_SCHEMA_VERSION,
+} from "./limits";
+import {
+  createDefaultMessagesLayout,
+  parseMessagesLayout,
+  type MessagesLayout,
+} from "./messagesSchema";
 
-export const UI_LAYOUT_SCHEMA_VERSION = 1;
-export const UI_LAYOUT_MAX_BYTES = 128 * 1024;
-export const UI_LAYOUT_MAX_ENTITIES = 512;
-export const UI_LAYOUT_MAX_FOLDERS = 64;
-
-const MAX_ID_LENGTH = 256;
-const MAX_FOLDER_LABEL_LENGTH = 64;
+export {
+  UI_LAYOUT_MAX_BYTES,
+  UI_LAYOUT_MAX_ENTITY_REFS as UI_LAYOUT_MAX_ENTITIES,
+  UI_LAYOUT_MAX_FOLDERS,
+  UI_LAYOUT_SCHEMA_VERSION,
+} from "./limits";
+export type {
+  AppearanceBackground,
+  AppearanceConfig,
+  AppearanceOverrides,
+  CanvasLayoutNode,
+  CanvasPanelInstance,
+  CanvasRecord,
+  MessagesDestination,
+  MessagesLayout,
+} from "./messagesSchema";
 
 export interface DockFolderRef {
   kind: "folder";
@@ -30,11 +56,19 @@ export interface DockLayout {
   };
 }
 
+export interface UiLayoutDocumentV1 {
+  schemaVersion: typeof UI_LAYOUT_PREVIOUS_SCHEMA_VERSION;
+  accountId: string;
+  layoutRevision: number;
+  dock: DockLayout;
+}
+
 export interface UiLayoutDocument {
   schemaVersion: typeof UI_LAYOUT_SCHEMA_VERSION;
   accountId: string;
   layoutRevision: number;
   dock: DockLayout;
+  messages: MessagesLayout;
 }
 
 export function createDefaultUiLayout(accountId: string): UiLayoutDocument {
@@ -42,15 +76,8 @@ export function createDefaultUiLayout(accountId: string): UiLayoutDocument {
     schemaVersion: UI_LAYOUT_SCHEMA_VERSION,
     accountId,
     layoutRevision: 0,
-    dock: {
-      pinned: [],
-      order: [],
-      folders: {},
-      preferences: {
-        placement: "left",
-        density: "comfortable",
-      },
-    },
+    dock: createDefaultDockLayout(),
+    messages: createDefaultMessagesLayout(),
   };
 }
 
@@ -58,30 +85,80 @@ export function parseUiLayoutDocument(
   input: unknown,
   expectedAccountId: string,
 ): UiLayoutDocument | null {
-  if (!isRecord(input)) return null;
-  if (input.schemaVersion !== UI_LAYOUT_SCHEMA_VERSION) return null;
-  if (input.accountId !== expectedAccountId || !isBoundedId(input.accountId)) {
-    return null;
-  }
   if (
-    typeof input.layoutRevision !== "number" ||
-    !Number.isSafeInteger(input.layoutRevision) ||
-    input.layoutRevision < 0
+    !hasOnlyKeys(input, [
+      "schemaVersion",
+      "accountId",
+      "layoutRevision",
+      "dock",
+      "messages",
+    ]) ||
+    input.schemaVersion !== UI_LAYOUT_SCHEMA_VERSION ||
+    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
+    input.accountId !== expectedAccountId ||
+    !isBoundedStableId(input.accountId) ||
+    !isLayoutRevision(input.layoutRevision)
   ) {
     return null;
   }
   const dock = parseDockLayout(input.dock);
-  if (dock === null) return null;
+  const messages = parseMessagesLayout(input.messages, isBoundedStableId);
+  if (dock === null || messages === null) return null;
   return {
     schemaVersion: UI_LAYOUT_SCHEMA_VERSION,
     accountId: input.accountId,
     layoutRevision: input.layoutRevision,
     dock,
+    messages,
+  };
+}
+
+export function parseUiLayoutDocumentV1(
+  input: unknown,
+  expectedAccountId: string,
+): UiLayoutDocumentV1 | null {
+  if (
+    !hasOnlyKeys(input, [
+      "schemaVersion",
+      "accountId",
+      "layoutRevision",
+      "dock",
+    ]) ||
+    input.schemaVersion !== UI_LAYOUT_PREVIOUS_SCHEMA_VERSION ||
+    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
+    input.accountId !== expectedAccountId ||
+    !isBoundedStableId(input.accountId) ||
+    !isLayoutRevision(input.layoutRevision)
+  ) {
+    return null;
+  }
+  const dock = parseDockLayout(input.dock);
+  return dock === null
+    ? null
+    : {
+        schemaVersion: UI_LAYOUT_PREVIOUS_SCHEMA_VERSION,
+        accountId: input.accountId,
+        layoutRevision: input.layoutRevision,
+        dock,
+      };
+}
+
+function createDefaultDockLayout(): DockLayout {
+  return {
+    pinned: [],
+    order: [],
+    folders: {},
+    preferences: {
+      placement: "left",
+      density: "comfortable",
+    },
   };
 }
 
 function parseDockLayout(input: unknown): DockLayout | null {
-  if (!isRecord(input)) return null;
+  if (!hasOnlyKeys(input, ["pinned", "order", "folders", "preferences"])) {
+    return null;
+  }
   const pinned = parseEntityArray(input.pinned);
   const order = parseOrderArray(input.order);
   const folders = parseFolders(input.folders);
@@ -98,7 +175,7 @@ function parseDockLayout(input: unknown): DockLayout | null {
 }
 
 function parseEntityArray(input: unknown): PersistedEntityRef[] | null {
-  if (!Array.isArray(input) || input.length > UI_LAYOUT_MAX_ENTITIES) {
+  if (!Array.isArray(input) || input.length > UI_LAYOUT_MAX_ENTITY_REFS) {
     return null;
   }
   const result: PersistedEntityRef[] = [];
@@ -111,13 +188,13 @@ function parseEntityArray(input: unknown): PersistedEntityRef[] | null {
 }
 
 function parseOrderArray(input: unknown): DockOrderRef[] | null {
-  if (!Array.isArray(input) || input.length > UI_LAYOUT_MAX_ENTITIES) {
+  if (!Array.isArray(input) || input.length > UI_LAYOUT_MAX_ENTITY_REFS) {
     return null;
   }
   const result: DockOrderRef[] = [];
   for (const item of input) {
-    if (isRecord(item) && item.kind === "folder") {
-      if (!isBoundedId(item.folderId)) return null;
+    if (hasOnlyKeys(item, ["kind", "folderId"]) && item.kind === "folder") {
+      if (!isBoundedStableId(item.folderId)) return null;
       result.push({ kind: "folder", folderId: item.folderId });
       continue;
     }
@@ -134,11 +211,10 @@ function parseFolders(input: unknown): Record<string, DockFolder> | null {
   if (entries.length > UI_LAYOUT_MAX_FOLDERS) return null;
   const folders: Record<string, DockFolder> = {};
   for (const [folderId, value] of entries) {
-    if (!isBoundedId(folderId) || !isRecord(value)) return null;
     if (
-      typeof value.label !== "string" ||
-      value.label.length === 0 ||
-      value.label.length > MAX_FOLDER_LABEL_LENGTH
+      !isBoundedStableId(folderId) ||
+      !hasOnlyKeys(value, ["label", "children"]) ||
+      !isBoundedFolderLabel(value.label)
     ) {
       return null;
     }
@@ -152,8 +228,11 @@ function parseFolders(input: unknown): Record<string, DockFolder> | null {
 function parsePreferences(
   input: unknown,
 ): DockLayout["preferences"] | null {
-  if (!isRecord(input) || input.placement !== "left") return null;
-  if (input.density !== "comfortable" && input.density !== "compact") {
+  if (
+    !hasOnlyKeys(input, ["placement", "density"]) ||
+    input.placement !== "left" ||
+    (input.density !== "comfortable" && input.density !== "compact")
+  ) {
     return null;
   }
   return {
@@ -163,13 +242,17 @@ function parsePreferences(
 }
 
 function parseEntityRef(input: unknown): PersistedEntityRef | null {
-  if (!isRecord(input)) return null;
-  if (input.kind === "contact" && isBoundedId(input.accountId)) {
+  if (
+    hasOnlyKeys(input, ["kind", "accountId"]) &&
+    input.kind === "contact" &&
+    isBoundedStableId(input.accountId)
+  ) {
     return { kind: "contact", accountId: input.accountId };
   }
   if (
+    hasOnlyKeys(input, ["kind", "deviceId", "deviceGeneration"]) &&
     input.kind === "device" &&
-    isBoundedId(input.deviceId) &&
+    isBoundedStableId(input.deviceId) &&
     typeof input.deviceGeneration === "number" &&
     Number.isSafeInteger(input.deviceGeneration) &&
     input.deviceGeneration >= 0
@@ -183,14 +266,51 @@ function parseEntityRef(input: unknown): PersistedEntityRef | null {
   return null;
 }
 
-function isRecord(input: unknown): input is Record<string, unknown> {
-  return typeof input === "object" && input !== null && !Array.isArray(input);
-}
-
-function isBoundedId(input: unknown): input is string {
+export function isBoundedStableId(input: unknown): input is string {
   return (
     typeof input === "string" &&
     input.length > 0 &&
-    input.length <= MAX_ID_LENGTH
+    encodedByteLength(input) <= UI_LAYOUT_MAX_ID_BYTES &&
+    !/[\u0000-\u001f\u007f/\\]/u.test(input)
   );
+}
+
+function isBoundedFolderLabel(input: unknown): input is string {
+  return (
+    typeof input === "string" &&
+    input.trim().length > 0 &&
+    countGraphemes(input) <= UI_LAYOUT_MAX_FOLDER_LABEL_GRAPHEMES &&
+    encodedByteLength(input) <= UI_LAYOUT_MAX_FOLDER_LABEL_BYTES &&
+    !/[\u0000-\u001f\u007f]/u.test(input)
+  );
+}
+
+function isLayoutRevision(input: unknown): input is number {
+  return (
+    typeof input === "number" &&
+    Number.isSafeInteger(input) &&
+    input >= 0
+  );
+}
+
+function encodedJsonByteLength(input: unknown): number {
+  try {
+    return encodedByteLength(JSON.stringify(input));
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
+function hasOnlyKeys<const Key extends string>(
+  input: unknown,
+  keys: readonly Key[],
+): input is Record<Key, unknown> {
+  return (
+    isRecord(input) &&
+    Object.keys(input).every((key) => (keys as readonly string[]).includes(key))
+  );
+}
+
+function isRecord(input: unknown): input is Record<string, unknown> {
+  return typeof input === "object" && input !== null && !Array.isArray(input);
 }

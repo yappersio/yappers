@@ -39,7 +39,7 @@ describe("UI layout schema", () => {
     ).toBeNull();
   });
 
-  it("migrates the bounded v0 dock shape into schema v1", () => {
+  it("migrates the bounded v0 dock shape into schema v2", () => {
     const migrated = migrateUiLayout(
       {
         schemaVersion: 0,
@@ -54,10 +54,56 @@ describe("UI layout schema", () => {
       "account-a",
     );
     expect(migrated).toMatchObject({
+      migrated: true,
+      document: {
+        schemaVersion: 2,
+        accountId: "account-a",
+        layoutRevision: 1,
+        messages: {
+          lastDestination: { type: "classic" },
+          canvasOrder: [],
+          canvases: {},
+        },
+      },
+    });
+  });
+
+  it("preserves schema v1 Dock semantics and writes one v2 replacement", async () => {
+    const v1 = {
       schemaVersion: 1,
       accountId: "account-a",
-      layoutRevision: 0,
+      layoutRevision: 18,
+      dock: {
+        pinned: [ayse],
+        order: [{ kind: "folder", folderId: "close" }, device],
+        folders: {
+          close: { label: "Close circle", children: [deniz] },
+        },
+        preferences: { placement: "left", density: "compact" },
+      },
+    } as const;
+    const storage = createMemoryStorage();
+    storage.values.set("account-a", JSON.stringify(v1));
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    expect(store.getState().document).toMatchObject({
+      schemaVersion: 2,
+      layoutRevision: 19,
+      dock: v1.dock,
+      messages: {
+        lastDestination: { type: "classic" },
+        classic: { lastAccountId: null },
+        canvasOrder: [],
+        canvases: {},
+      },
     });
+    expect(storage.replacements).toBe(1);
+    expect(JSON.parse(storage.values.get("account-a")!)).toEqual(
+      store.getState().document,
+    );
+    expect(
+      migrateUiLayout(store.getState().document, "account-a"),
+    ).toMatchObject({ migrated: false });
   });
 
   it("rejects invalid and oversized persisted data", async () => {
@@ -148,10 +194,12 @@ describe("account-scoped layout store", () => {
 
 function createMemoryStorage(): UiLayoutStorage & {
   values: Map<string, string>;
+  replacements: number;
 } {
   const values = new Map<string, string>();
   return {
     values,
+    replacements: 0,
     async read(accountId) {
       const value = values.get(accountId) ?? null;
       return value !== null && new TextEncoder().encode(value).byteLength > UI_LAYOUT_MAX_BYTES
@@ -159,6 +207,7 @@ function createMemoryStorage(): UiLayoutStorage & {
         : value;
     },
     async replace(accountId, value) {
+      this.replacements += 1;
       values.set(accountId, value);
     },
     async remove(accountId) {

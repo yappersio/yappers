@@ -104,18 +104,21 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
             return;
           }
           let parsed: UiLayoutDocument | null = null;
+          let migrated = false;
           if (serialized !== null) {
             try {
-              parsed = migrateUiLayout(
+              const result = migrateUiLayout(
                 JSON.parse(serialized) as unknown,
                 accountId,
               );
+              parsed = result?.document ?? null;
+              migrated = result?.migrated ?? false;
             } catch {
               parsed = null;
             }
           }
           const document = parsed ?? createDefaultUiLayout(accountId);
-          if (parsed === null) {
+          if (parsed === null || migrated) {
             await storage.replace(accountId, JSON.stringify(document));
           }
           if (
