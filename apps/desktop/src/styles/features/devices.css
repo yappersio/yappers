@@ -105,7 +105,7 @@
   width: min(100%, var(--hub-layout-canvas-max));
   min-width: 0;
   display: grid;
-  gap: var(--hub-space-5);
+  gap: 0;
   margin: 0 auto;
   padding: var(--hub-space-6);
 }
@@ -214,12 +214,15 @@
   gap: var(--hub-space-5);
 }
 
-.device-field,
-.device-ledger,
-.devices-security-notes,
-.devices-empty {
+.devices-security-notes {
   min-width: 0;
   border-top: 1px solid var(--hub-border-quiet);
+}
+
+.device-field,
+.device-ledger,
+.devices-empty {
+  min-width: 0;
 }
 
 .device-section-heading {

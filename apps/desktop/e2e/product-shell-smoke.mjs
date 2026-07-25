@@ -1005,6 +1005,24 @@ async function captureDevicesEvidence({ browser, url, artifacts }) {
     .locator(".devices-state-summary")
     .getByText("1 active", { exact: true })
     .waitFor();
+  const deviceSectionBoundary = await page.evaluate(() => {
+    const summary = document.querySelector(".devices-state-summary");
+    const field = document.querySelector(".device-field");
+    if (!(summary instanceof HTMLElement) || !(field instanceof HTMLElement)) {
+      return null;
+    }
+    const summaryRect = summary.getBoundingClientRect();
+    const fieldRect = field.getBoundingClientRect();
+    return {
+      gap: fieldRect.top - summaryRect.bottom,
+      fieldTopBorder: getComputedStyle(field).borderTopWidth,
+    };
+  });
+  assert.deepEqual(
+    deviceSectionBoundary,
+    { gap: 0, fieldTopBorder: "0px" },
+    "Devices repeated its summary divider before the field",
+  );
   assert.equal(
     await page.getByRole("button", { name: /Open This device/ }).count(),
     2,
@@ -1230,6 +1248,18 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
       .evaluate((element) => getComputedStyle(element).opacity),
     "1",
     "device orbit hover did not reveal its detail tooltip",
+  );
+  assert.equal(
+    await firstOrb.locator(".device-field-tooltip").evaluate((tooltip) => {
+      const rect = tooltip.getBoundingClientRect();
+      const topmost = document.elementFromPoint(
+        rect.left + rect.width / 2,
+        rect.top + rect.height / 2,
+      );
+      return topmost !== null && tooltip.contains(topmost);
+    }),
+    true,
+    "device orbit tooltip rendered below another orbit layer",
   );
   await page.screenshot({
     path: path.join(artifacts, "devices-orbit-tooltip.png"),
