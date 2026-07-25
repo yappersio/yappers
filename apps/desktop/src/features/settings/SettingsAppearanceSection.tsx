@@ -1,3 +1,4 @@
+import { House, MessageCircle } from "lucide-react";
 import { useEffect } from "react";
 
 import { useI18n } from "../../i18n/I18nProvider";
@@ -7,6 +8,8 @@ import {
   usePreferencesStore,
 } from "../../state/preferences/preferencesStore";
 import type {
+  AmbientEffects,
+  AppBackgroundPreset,
   AppMaterial,
   AppMotion,
   AppTheme,
@@ -85,6 +88,21 @@ export function SettingsAppearanceSection() {
           }
         />
         <PreferenceSelect
+          label={messages.settings.ambientEffects}
+          value={effective.ambientEffects}
+          disabled={hydration === "loading"}
+          options={[
+            ["on", messages.settings.ambientOn],
+            ["low", messages.settings.ambientLow],
+            ["off", messages.settings.ambientOff],
+          ]}
+          onChange={(ambientEffects) =>
+            preferencesStore.getState().previewPatch({
+              ambientEffects: ambientEffects as AmbientEffects,
+            })
+          }
+        />
+        <PreferenceSelect
           label={messages.settings.density}
           value={effective.density}
           disabled={hydration === "loading"}
@@ -98,14 +116,53 @@ export function SettingsAppearanceSection() {
               .previewPatch({ density: density as UiDensity })
           }
         />
+        <PreferenceSelect
+          label={messages.settings.backgroundPreset}
+          value={effective.backgroundPreset ?? "none"}
+          disabled={hydration === "loading"}
+          options={[
+            ["none", messages.settings.backgroundNone],
+            ["mist", messages.settings.backgroundMist],
+            ["depth", messages.settings.backgroundDepth],
+          ]}
+          onChange={(backgroundPreset) =>
+            preferencesStore.getState().previewPatch({
+              backgroundPreset:
+                backgroundPreset === "none"
+                  ? null
+                  : (backgroundPreset as AppBackgroundPreset),
+            })
+          }
+        />
       </div>
-      <div className="settings-appearance-preview" aria-live="polite">
-        <span>{previewActive ? messages.settings.previewActive : messages.settings.scopeDevice}</span>
+      <div
+        className="settings-appearance-preview"
+        aria-label={messages.settings.previewSurface}
+        aria-live="polite"
+      >
+        <div className="settings-preview-dock" aria-hidden="true">
+          <span className="settings-preview-dock-item">
+            <House size={16} />
+          </span>
+        </div>
+        <div className="settings-preview-panel">
+          <span>
+            {previewActive
+              ? messages.settings.previewActive
+              : messages.settings.scopeDevice}
+          </span>
         <strong>
           {themeOptions.find(([value]) => value === effective.theme)?.[1]} ·{" "}
           {materialOptions.find(([value]) => value === effective.material)?.[1]}
         </strong>
-        <button type="button">{messages.settings.previewControl}</button>
+          <p className="settings-preview-bubble">
+            <MessageCircle aria-hidden="true" size={15} />
+            {messages.settings.previewMessage}
+          </p>
+          <HubButton type="button" size="compact" data-preview-focus="">
+            {messages.settings.previewControl}
+          </HubButton>
+        </div>
       </div>
       {errorCode !== null && (
         <p className="settings-result settings-result-error" role="alert">

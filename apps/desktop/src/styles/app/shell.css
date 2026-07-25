@@ -27,6 +27,35 @@
     var(--hub-surface-shell);
 }
 
+:root[data-hub-background="mist"] .product-shell {
+  background:
+    radial-gradient(
+      circle at 18% 12%,
+      var(--hub-atmosphere-cloud),
+      var(--hub-atmosphere-cloud-clear) 38%
+    ),
+    radial-gradient(
+      circle at 82% 78%,
+      var(--hub-surface-accent-muted),
+      transparent 42%
+    ),
+    var(--hub-surface-shell);
+}
+
+:root[data-hub-background="depth"] .product-shell {
+  background:
+    linear-gradient(
+      145deg,
+      var(--hub-surface-shell),
+      var(--hub-surface-canvas)
+    ),
+    var(--hub-surface-shell);
+}
+
+:root[data-hub-ambient="off"] .noise-overlay {
+  display: none;
+}
+
 .product-topbar {
   grid-column: 2;
   grid-row: 1;

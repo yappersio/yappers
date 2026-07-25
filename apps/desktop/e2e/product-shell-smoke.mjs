@@ -2065,6 +2065,42 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   });
   await page.getByRole("combobox", { name: /^Theme/ }).selectOption("light");
   assert.equal(
+    await page.locator(".settings-preview-dock-item").count(),
+    1,
+    "appearance preview omitted the Dock edge",
+  );
+  assert.equal(
+    await page.locator(".settings-preview-bubble").count(),
+    1,
+    "appearance preview omitted the message surface",
+  );
+  assert.equal(
+    await page.locator(".settings-preview-panel [data-preview-focus]").count(),
+    1,
+    "appearance preview omitted the focused control",
+  );
+  await page
+    .getByRole("combobox", { name: /^Ambient effects/ })
+    .selectOption("off");
+  assert.equal(
+    await page
+      .locator("[data-app-background-noise]")
+      .evaluate((element) => getComputedStyle(element).display),
+    "none",
+    "ambient off retained product Noise",
+  );
+  await page
+    .getByRole("combobox", { name: /^Ambient effects/ })
+    .selectOption("low");
+  await page
+    .getByRole("combobox", { name: /^App background/ })
+    .selectOption("mist");
+  assert.equal(
+    await page.evaluate(() => document.documentElement.dataset.hubBackground),
+    "mist",
+    "background preset did not preview through typed root state",
+  );
+  assert.equal(
     await page.evaluate(() => document.documentElement.dataset.hubTheme),
     "light",
   );
@@ -2082,6 +2118,11 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
     await page.evaluate(() => document.documentElement.dataset.hubTheme),
     "system",
     "route exit did not roll back appearance preview",
+  );
+  assert.equal(
+    await page.evaluate(() => document.documentElement.dataset.hubBackground),
+    "none",
+    "route exit did not roll back background preview",
   );
 
   await page.getByRole("link", { name: "Settings", exact: true }).click();
