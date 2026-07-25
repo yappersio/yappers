@@ -40,6 +40,14 @@ import {
   type RelationshipAction,
 } from "./peopleSessionStore";
 
+type PeopleCollection = "accepted" | "pending" | "ignored" | "blocked";
+const PEOPLE_COLLECTIONS: readonly PeopleCollection[] = [
+  "accepted",
+  "pending",
+  "ignored",
+  "blocked",
+];
+
 export function PeopleLibrary({
   accountId,
   profile,
@@ -60,6 +68,8 @@ export function PeopleLibrary({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [publishingCode, setPublishingCode] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied">("idle");
+  const [collection, setCollection] =
+    useState<PeopleCollection>("accepted");
   const [highlightedContactId, setHighlightedContactId] = useState<
     string | null
   >(null);
@@ -288,23 +298,17 @@ export function PeopleLibrary({
         </div>
 
         <label className="people-search">
-          <span>
-            <Search aria-hidden="true" size={16} />
-            {messages.people.search}
-          </span>
+          <Search aria-hidden="true" size={18} />
           <input
             type="search"
             aria-label={messages.people.search}
+            placeholder={messages.people.search}
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             autoComplete="off"
             spellCheck={false}
           />
-          <small>{messages.people.searchPrivacy}</small>
         </label>
-        <p className="people-profile-status-note">
-          {messages.people.profileStatusMeaning}
-        </p>
 
         {errorCode !== null && (
           <p className="friends-error">{messages.people.error(errorCode)}</p>
@@ -323,61 +327,118 @@ export function PeopleLibrary({
 
         <LayoutGroup id={`people-library-${accountId}`}>
           <div className="people-collections">
-            <ContactSection
-              state="pending"
-              title={messages.people.pending}
-              icon={<Clock3 aria-hidden="true" size={16} />}
-              contacts={library.pending}
-              duplicateNameAccountIds={library.duplicateNameAccountIds}
-              empty={
-                library.queryActive
-                  ? messages.people.noSearchResults
-                  : messages.people.noPending
-              }
-              showProfileDetails={false}
-              relationship={relationship}
-              highlightedContactId={highlightedContactId}
-              onHighlightChange={setHighlightedContactId}
-              onAction={(contact, action) =>
-                void runRelationshipAction(contact, action)
-              }
-            />
-            <ContactSection
-              state="accepted"
-              title={messages.people.accepted}
-              icon={<UsersRound aria-hidden="true" size={16} />}
-              contacts={library.accepted}
-              duplicateNameAccountIds={library.duplicateNameAccountIds}
-              empty={
-                library.queryActive
-                  ? messages.people.noSearchResults
-                  : messages.people.noAccepted
-              }
-              relationship={relationship}
-              highlightedContactId={highlightedContactId}
-              onHighlightChange={setHighlightedContactId}
-              messageOwnerAccountId={accountId}
-              onAction={(contact, action) =>
-                void runRelationshipAction(contact, action)
-              }
-              onMessage={(contact) =>
-                void executeMessagesContactIntent(
-                  accountId,
-                  contact.accountId,
-                  navigate,
-                )
-              }
-            />
-            {!library.queryActive && (
-              <>
+            <div className="people-tabs" role="tablist">
+              {(
+                [
+                  ["accepted", messages.people.accepted, library.accepted.length],
+                  ["pending", messages.people.pending, library.pending.length],
+                  ["ignored", messages.people.ignored, library.ignored.length],
+                  ["blocked", messages.people.blocked, library.blocked.length],
+                ] as const
+              ).map(([value, label, count]) => (
+                <button
+                  key={value}
+                  id={`people-tab-${value}`}
+                  type="button"
+                  role="tab"
+                  aria-selected={collection === value}
+                  aria-controls="people-collection-panel"
+                  tabIndex={collection === value ? 0 : -1}
+                  onClick={() => setCollection(value)}
+                  onKeyDown={(event) => {
+                    const current = PEOPLE_COLLECTIONS.indexOf(value);
+                    const next =
+                      event.key === "ArrowRight"
+                        ? (current + 1) % PEOPLE_COLLECTIONS.length
+                        : event.key === "ArrowLeft"
+                          ? (current - 1 + PEOPLE_COLLECTIONS.length) %
+                            PEOPLE_COLLECTIONS.length
+                          : event.key === "Home"
+                            ? 0
+                            : event.key === "End"
+                              ? PEOPLE_COLLECTIONS.length - 1
+                              : null;
+                    if (next === null) return;
+                    event.preventDefault();
+                    const nextCollection = PEOPLE_COLLECTIONS[next];
+                    setCollection(nextCollection);
+                    window.requestAnimationFrame(() =>
+                      document
+                        .getElementById(`people-tab-${nextCollection}`)
+                        ?.focus(),
+                    );
+                  }}
+                >
+                  <span>{label}</span>
+                  <small>{count}</small>
+                </button>
+              ))}
+            </div>
+            <div
+              id="people-collection-panel"
+              className="people-tab-panel"
+              role="tabpanel"
+              aria-labelledby={`people-tab-${collection}`}
+            >
+              {collection === "accepted" ? (
+                <ContactSection
+                  state="accepted"
+                  title={messages.people.accepted}
+                  icon={<UsersRound aria-hidden="true" size={16} />}
+                  contacts={library.accepted}
+                  duplicateNameAccountIds={library.duplicateNameAccountIds}
+                  empty={
+                    library.queryActive
+                      ? messages.people.noSearchResults
+                      : messages.people.noAccepted
+                  }
+                  relationship={relationship}
+                  highlightedContactId={highlightedContactId}
+                  onHighlightChange={setHighlightedContactId}
+                  messageOwnerAccountId={accountId}
+                  onAction={(contact, action) =>
+                    void runRelationshipAction(contact, action)
+                  }
+                  onMessage={(contact) =>
+                    void executeMessagesContactIntent(
+                      accountId,
+                      contact.accountId,
+                      navigate,
+                    )
+                  }
+                />
+              ) : collection === "pending" ? (
+                <ContactSection
+                  state="pending"
+                  title={messages.people.pending}
+                  icon={<Clock3 aria-hidden="true" size={16} />}
+                  contacts={library.pending}
+                  duplicateNameAccountIds={library.duplicateNameAccountIds}
+                  empty={
+                    library.queryActive
+                      ? messages.people.noSearchResults
+                      : messages.people.noPending
+                  }
+                  showProfileDetails={false}
+                  relationship={relationship}
+                  highlightedContactId={highlightedContactId}
+                  onHighlightChange={setHighlightedContactId}
+                  onAction={(contact, action) =>
+                    void runRelationshipAction(contact, action)
+                  }
+                />
+              ) : collection === "ignored" ? (
                 <ContactSection
                   state="ignored"
                   title={messages.people.ignored}
                   icon={<EyeOff aria-hidden="true" size={16} />}
                   contacts={library.ignored}
                   duplicateNameAccountIds={library.duplicateNameAccountIds}
-                  empty={messages.people.noIgnored}
-                  collapsed
+                  empty={
+                    library.queryActive
+                      ? messages.people.noSearchResults
+                      : messages.people.noIgnored
+                  }
                   relationship={relationship}
                   highlightedContactId={highlightedContactId}
                   onHighlightChange={setHighlightedContactId}
@@ -385,14 +446,18 @@ export function PeopleLibrary({
                     void runRelationshipAction(contact, action)
                   }
                 />
+              ) : (
                 <ContactSection
                   state="blocked"
                   title={messages.people.blocked}
                   icon={<Ban aria-hidden="true" size={16} />}
                   contacts={library.blocked}
                   duplicateNameAccountIds={library.duplicateNameAccountIds}
-                  empty={messages.people.noBlocked}
-                  collapsed
+                  empty={
+                    library.queryActive
+                      ? messages.people.noSearchResults
+                      : messages.people.noBlocked
+                  }
                   relationship={relationship}
                   highlightedContactId={highlightedContactId}
                   onHighlightChange={setHighlightedContactId}
@@ -400,8 +465,8 @@ export function PeopleLibrary({
                     void runRelationshipAction(contact, action)
                   }
                 />
-              </>
-            )}
+              )}
+            </div>
           </div>
         </LayoutGroup>
       </section>
