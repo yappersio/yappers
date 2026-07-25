@@ -1,4 +1,4 @@
-import { ImagePlus, RotateCcw, Undo2 } from "lucide-react";
+import { ChevronDown, ImagePlus, RotateCcw, Undo2 } from "lucide-react";
 import { BusyIcon, CloseIcon } from "../../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
@@ -272,6 +272,7 @@ export function MessagesAppearanceInspector({
         <label className="messages-background-import">
           <span>{messages.messages.appearanceImportBackground}</span>
           <input
+            className="messages-background-file-input"
             type="file"
             accept="image/jpeg,image/png,image/webp"
             disabled={importState.status === "importing"}
@@ -581,17 +582,20 @@ function SelectField({
   return (
     <label>
       <span>{label}</span>
-      <select
-        aria-label={label}
-        value={value}
-        onChange={(event) => onChange(event.currentTarget.value)}
-      >
-        {options.map(([option, text]) => (
-          <option key={option} value={option}>
-            {text}
-          </option>
-        ))}
-      </select>
+      <span className="messages-appearance-select">
+        <select
+          aria-label={label}
+          value={value}
+          onChange={(event) => onChange(event.currentTarget.value)}
+        >
+          {options.map(([option, text]) => (
+            <option key={option} value={option}>
+              {text}
+            </option>
+          ))}
+        </select>
+        <ChevronDown aria-hidden="true" size={15} />
+      </span>
     </label>
   );
 }

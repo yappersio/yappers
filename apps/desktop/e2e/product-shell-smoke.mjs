@@ -2983,16 +2983,24 @@ async function exerciseMessagesCanvasLifecycle(browser) {
             const composer = panel.querySelector(".message-composer");
             const timeline = panel.querySelector(".message-timeline");
             const send = panel.querySelector(".message-composer button");
+            const header = panel.querySelector(":scope > header");
+            const conversation = panel.querySelector(
+              ":scope > .conversation-panel",
+            );
             if (
               !(composer instanceof HTMLElement) ||
               !(timeline instanceof HTMLElement) ||
-              !(send instanceof HTMLElement)
+              !(send instanceof HTMLElement) ||
+              !(header instanceof HTMLElement) ||
+              !(conversation instanceof HTMLElement)
             ) {
               return { valid: false };
             }
             const panelRect = panel.getBoundingClientRect();
             const composerRect = composer.getBoundingClientRect();
             const sendRect = send.getBoundingClientRect();
+            const headerRect = header.getBoundingClientRect();
+            const conversationRect = conversation.getBoundingClientRect();
             return {
               valid:
                 composerRect.height > 0 &&
@@ -3000,7 +3008,10 @@ async function exerciseMessagesCanvasLifecycle(browser) {
                 composerRect.top >= panelRect.top &&
                 composerRect.bottom <= panelRect.bottom + 1 &&
                 sendRect.bottom <= panelRect.bottom + 1 &&
-                panelRect.bottom <= window.innerHeight + 1,
+                panelRect.bottom <= window.innerHeight + 1 &&
+                Math.abs(headerRect.bottom - conversationRect.top) <= 1 &&
+                getComputedStyle(conversation).borderTopWidth === "0px" &&
+                getComputedStyle(header).borderLeftWidth === "0px",
               panelBottom: panelRect.bottom,
               composerBottom: composerRect.bottom,
               sendBottom: sendRect.bottom,

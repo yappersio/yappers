@@ -105,6 +105,84 @@
   width: 100%;
 }
 
+.messages-appearance-select {
+  position: relative;
+  display: grid;
+  align-items: center;
+}
+
+.messages-appearance-select select {
+  min-height: var(--hub-control-default);
+  padding: 0 var(--hub-control-default) 0 var(--hub-space-3);
+  appearance: none;
+  border: 1px solid var(--hub-material-interactive-border);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-material-interactive-fill);
+  font: inherit;
+  box-shadow: var(--hub-depth-control);
+}
+
+.messages-appearance-select > svg {
+  position: absolute;
+  right: var(--hub-space-3);
+  color: var(--hub-text-muted);
+  pointer-events: none;
+}
+
+.messages-appearance-controls input[type="range"] {
+  height: var(--hub-space-5);
+  appearance: none;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.messages-appearance-controls input[type="range"]::-webkit-slider-runnable-track {
+  height: var(--hub-space-2);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-capsule);
+  background: var(--hub-surface-interactive);
+}
+
+.messages-appearance-controls input[type="range"]::-webkit-slider-thumb {
+  width: var(--hub-space-5);
+  height: var(--hub-space-5);
+  margin-top: calc(var(--hub-space-2) * -0.75);
+  appearance: none;
+  border: 1px solid var(--hub-border-focus);
+  border-radius: var(--hub-radius-capsule);
+  background: var(--hub-accent-primary);
+  box-shadow: var(--hub-depth-control);
+}
+
+.messages-appearance-controls output {
+  color: var(--hub-accent-soft);
+  font-variant-numeric: tabular-nums;
+}
+
+.messages-background-import {
+  position: relative;
+  padding: var(--hub-space-3);
+  border: 1px dashed var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-material-interactive-fill);
+  cursor: pointer;
+}
+
+.messages-background-file-input {
+  width: var(--hub-focus-width) !important;
+  height: var(--hub-focus-width);
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.messages-background-import:focus-within {
+  border-color: var(--hub-border-focus);
+  box-shadow: 0 0 0 var(--hub-focus-width) var(--hub-surface-canvas);
+}
+
 .messages-background-import > span:last-child {
   display: inline-flex;
   align-items: center;
@@ -221,14 +299,20 @@
 }
 
 .canvas-panel-host > .conversation-panel,
+.canvas-panel-host > .message-history-loading,
+.canvas-panel-host > .message-history-error {
+  border-radius:
+    0 0 var(--messages-panel-radius, var(--hub-radius-panel))
+    var(--messages-panel-radius, var(--hub-radius-panel));
+}
+
 .messages-conversation > .conversation-panel {
   border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
 }
 
 .messages-conversation[data-appearance-frame-tint="neutral"]
   > .conversation-panel,
-.canvas-panel-host[data-appearance-frame-tint="neutral"]
-  > .conversation-panel {
+.canvas-panel-host[data-appearance-frame-tint="neutral"] {
   border-color: color-mix(
     in srgb,
     var(--hub-border-material)
@@ -239,8 +323,7 @@
 
 .messages-conversation[data-appearance-frame-tint="accent"]
   > .conversation-panel,
-.canvas-panel-host[data-appearance-frame-tint="accent"]
-  > .conversation-panel {
+.canvas-panel-host[data-appearance-frame-tint="accent"] {
   border-color: color-mix(
     in srgb,
     var(--hub-border-focus)
@@ -324,7 +407,7 @@
 
   .messages-appearance-inspector,
   .messages-conversation > .conversation-panel,
-  .canvas-panel-host > .conversation-panel {
+  .canvas-panel-host {
     forced-color-adjust: auto;
     border-color: CanvasText;
     background: Canvas;
