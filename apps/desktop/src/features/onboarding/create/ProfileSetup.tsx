@@ -155,8 +155,13 @@ export function ProfileSetup({
             setStatus(event.target.value);
             setErrorCode(null);
           }}
+          onValueChange={(value) => {
+            setStatus(value);
+            setErrorCode(null);
+          }}
           disabled={pending}
           options={messages.onboarding.profileStatusTemplates}
+          triggerLabel={messages.onboarding.profileStatus}
           aria-invalid={
             visibleErrorCode === "invalid_profile_status" ||
             visibleErrorCode === "profile_status_too_long"

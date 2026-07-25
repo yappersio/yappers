@@ -277,6 +277,11 @@
   background: var(--hub-surface-interactive-strong);
 }
 
+.primary-button:focus-visible,
+.secondary-button:focus-visible {
+  border-color: var(--hub-border-focus);
+}
+
 .primary-button:disabled,
 .secondary-button:disabled {
   opacity: 0.5;
@@ -529,6 +534,10 @@
   pointer-events: none;
 }
 
+.onboarding-stage .onboarding-atmosphere-scrim {
+  opacity: 0.34;
+}
+
 .onboarding-grain {
   z-index: calc(var(--hub-layer-ambient) + 3);
   background-image: repeating-radial-gradient(
@@ -568,19 +577,28 @@
 .onboarding-stage .content {
   min-height: 0;
   align-items: center;
-  padding: var(--hub-space-6);
+  padding: var(--hub-space-4);
 }
 
 .identity-glass {
-  width: min(760px, 100%);
-  max-height: calc(100dvh - var(--hub-space-20));
-  overflow: auto;
+  width: min(640px, 100%);
+  max-height: calc(100dvh - var(--hub-space-16) - var(--hub-space-4));
+  overflow: visible;
   border-radius: var(--hub-radius-stage);
+  background: var(--hub-material-stage-fill);
   box-shadow: var(--hub-depth-modal);
   transition:
     width var(--hub-motion-route) var(--hub-ease-settle),
     border-radius var(--hub-motion-route) var(--hub-ease-settle),
     opacity var(--hub-motion-control) var(--hub-ease-standard);
+}
+
+.identity-glass[data-identity-role="entry"] {
+  width: min(880px, 100%);
+}
+
+.identity-glass[data-identity-role="product"] {
+  width: min(600px, 100%);
 }
 
 .identity-glass > .workspace,
@@ -597,8 +615,142 @@
 .onboarding-stage .onboarding,
 .onboarding-stage .backup-flow,
 .onboarding-stage .profile-setup {
-  min-height: min(64vh, 620px);
-  padding: var(--hub-space-8);
+  min-height: min(52vh, 460px);
+  padding: var(--hub-space-6);
+}
+
+.onboarding-stage .onboarding {
+  width: 100%;
+  min-height: min(48vh, 420px);
+  align-content: center;
+  justify-items: stretch;
+}
+
+.onboarding-gate-heading {
+  display: grid;
+  justify-items: center;
+  gap: var(--hub-space-2);
+}
+
+.onboarding-gate-heading > svg {
+  color: var(--hub-accent-soft);
+}
+
+.onboarding-gate-heading h1 {
+  margin: 0;
+}
+
+.onboarding-choice-surface {
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr);
+  align-items: stretch;
+  gap: var(--hub-space-5);
+}
+
+.onboarding-choice-card {
+  min-width: 0;
+  display: grid;
+  align-content: space-between;
+  gap: var(--hub-space-5);
+  padding: var(--hub-space-5);
+  border: 1px solid var(--hub-material-border);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-raised);
+  text-align: left;
+  backdrop-filter: var(--hub-material-filter-soft);
+  -webkit-backdrop-filter: var(--hub-material-filter-soft);
+}
+
+.onboarding-choice-copy {
+  display: grid;
+  gap: var(--hub-space-3);
+}
+
+.onboarding-choice-copy > svg {
+  color: var(--hub-accent-soft);
+}
+
+.onboarding-choice-copy strong {
+  font-family: var(--hub-font-display);
+  font-size: var(--hub-type-panel-size);
+}
+
+.onboarding-choice-divider {
+  width: 1px;
+  height: 72%;
+  align-self: center;
+  background: var(--hub-material-border);
+}
+
+.onboarding-choice-card > button,
+.onboarding-choice-secondary-actions > button {
+  width: 100%;
+}
+
+.onboarding-choice-secondary-actions {
+  display: grid;
+  gap: var(--hub-space-2);
+}
+
+.onboarding-stage .profile-setup {
+  width: 100%;
+  max-width: 520px;
+  min-height: 0;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  justify-items: stretch;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-5) var(--hub-space-6);
+}
+
+.onboarding-stage .profile-setup > svg {
+  width: var(--hub-space-6);
+  height: var(--hub-space-6);
+  justify-self: center;
+}
+
+.onboarding-stage .profile-setup h1 {
+  font-size: var(--hub-type-section-size);
+}
+
+.onboarding-stage .profile-setup .security-note {
+  font-size: var(--hub-type-control-size);
+}
+
+.onboarding-stage .profile-setup .identity-preview {
+  width: 100%;
+  min-height: var(--hub-space-16);
+  padding: var(--hub-space-3);
+  border-radius: var(--hub-radius-row);
+  background: var(--hub-material-interactive-fill);
+}
+
+.onboarding-stage .profile-setup .field {
+  width: 100%;
+  gap: var(--hub-space-1);
+}
+
+.onboarding-stage .profile-setup .field input,
+.onboarding-stage .profile-setup .hub-combobox,
+.onboarding-stage .profile-setup .hub-combobox-trigger {
+  height: var(--hub-control-compact);
+  min-height: var(--hub-control-compact);
+}
+
+.onboarding-stage .profile-setup .profile-privacy {
+  width: 100%;
+  line-height: var(--hub-type-caption-line);
+}
+
+.onboarding-stage .profile-setup .field-hint,
+.onboarding-stage .profile-setup .profile-actions {
+  width: 100%;
+}
+
+.onboarding-stage .profile-setup .profile-actions button {
+  min-height: var(--hub-control-compact);
 }
 
 .onboarding-stage .onboarding-actions {
@@ -779,6 +931,22 @@
   .onboarding-stage .profile-setup {
     min-height: 0;
     padding: var(--hub-space-5);
+  }
+
+  .onboarding-choice-surface {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--hub-space-3);
+  }
+
+  .onboarding-choice-divider {
+    width: 72%;
+    height: 1px;
+    justify-self: center;
+  }
+
+  .onboarding-choice-card {
+    gap: var(--hub-space-3);
+    padding: var(--hub-space-4);
   }
 
   .onboarding-stage .seed-grid,

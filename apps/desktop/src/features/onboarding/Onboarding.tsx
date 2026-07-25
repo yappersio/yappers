@@ -151,36 +151,56 @@ export function Onboarding({
 
   return (
     <div className="onboarding">
-      <KeyRound aria-hidden="true" size={30} />
-      <h1>{messages.onboarding.account}</h1>
-      <div className="onboarding-actions">
-        <button
-          className="primary-button"
-          type="button"
-          onClick={() => void create()}
-          disabled={pending}
-        >
-          <Plus aria-hidden="true" size={18} />
-          {pending ? messages.onboarding.preparing : messages.onboarding.createAccount}
-        </button>
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={onSelectImport}
-          disabled={pending}
-        >
-          <KeyRound aria-hidden="true" size={18} />
-          {messages.onboarding.importWithSeed}
-        </button>
-        <button
-          className="secondary-button"
-          type="button"
-          onClick={() => void startPairing()}
-          disabled={pending}
-        >
-          <Link2 aria-hidden="true" size={18} />
-          {pending ? messages.onboarding.preparing : messages.onboarding.pairThisDevice}
-        </button>
+      <header className="onboarding-gate-heading">
+        <KeyRound aria-hidden="true" size={28} />
+        <h1>{messages.onboarding.account}</h1>
+      </header>
+      <div className="onboarding-choice-surface">
+        <section className="onboarding-choice-card onboarding-choice-create">
+          <div className="onboarding-choice-copy">
+            <Plus aria-hidden="true" size={24} />
+            <strong>{messages.onboarding.startFresh}</strong>
+          </div>
+          <button
+            className="primary-button"
+            type="button"
+            onClick={() => void create()}
+            disabled={pending}
+          >
+            {pending
+              ? messages.onboarding.preparing
+              : messages.onboarding.createAccount}
+          </button>
+        </section>
+        <span className="onboarding-choice-divider" aria-hidden="true" />
+        <section className="onboarding-choice-card onboarding-choice-existing">
+          <div className="onboarding-choice-copy">
+            <KeyRound aria-hidden="true" size={24} />
+            <strong>{messages.onboarding.useExistingAccount}</strong>
+          </div>
+          <div className="onboarding-choice-secondary-actions">
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={onSelectImport}
+              disabled={pending}
+            >
+              <KeyRound aria-hidden="true" size={18} />
+              {messages.onboarding.importWithSeed}
+            </button>
+            <button
+              className="secondary-button"
+              type="button"
+              onClick={() => void startPairing()}
+              disabled={pending}
+            >
+              <Link2 aria-hidden="true" size={18} />
+              {pending
+                ? messages.onboarding.preparing
+                : messages.onboarding.pairThisDevice}
+            </button>
+          </div>
+        </section>
       </div>
       {error && <p className="form-error">{error}</p>}
     </div>

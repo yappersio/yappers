@@ -62,6 +62,9 @@
   --hub-depth-modal: 0 26px 70px rgb(0 8 10 / 52%);
   --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
   --hub-material-solid-fill: var(--hub-surface-content);
+  --hub-material-stage-fill:
+    linear-gradient(135deg, rgb(217 231 228 / 12%), rgb(217 231 228 / 2%)),
+    rgb(6 20 23 / 48%);
   --hub-material-soft-fill:
     linear-gradient(135deg, rgb(217 231 228 / 14%), rgb(217 231 228 / 3%)),
     rgb(11 34 39 / 72%);
@@ -136,6 +139,9 @@
   --hub-depth-modal: 0 20px 60px rgb(6 20 23 / 22%);
   --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
   --hub-material-solid-fill: var(--hub-surface-content);
+  --hub-material-stage-fill:
+    linear-gradient(135deg, rgb(255 255 255 / 58%), rgb(237 244 240 / 34%)),
+    rgb(217 231 228 / 62%);
   --hub-material-soft-fill:
     linear-gradient(135deg, rgb(255 255 255 / 72%), rgb(237 244 240 / 58%)),
     rgb(217 231 228 / 84%);
@@ -212,6 +218,9 @@
     --hub-depth-modal: 0 20px 60px rgb(6 20 23 / 22%);
     --hub-depth-active-edge: inset 2px 0 var(--hub-accent-primary);
     --hub-material-solid-fill: var(--hub-surface-content);
+    --hub-material-stage-fill:
+      linear-gradient(135deg, rgb(255 255 255 / 58%), rgb(237 244 240 / 34%)),
+      rgb(217 231 228 / 62%);
     --hub-material-soft-fill:
       linear-gradient(135deg, rgb(255 255 255 / 72%), rgb(237 244 240 / 58%)),
       rgb(217 231 228 / 84%);

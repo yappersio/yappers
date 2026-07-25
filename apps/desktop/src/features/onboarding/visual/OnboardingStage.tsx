@@ -44,7 +44,7 @@ export function IdentityGlass({
   return (
     <GlassSurface
       as="div"
-      material="floating"
+      material="soft"
       className="identity-glass"
       data-identity-role={role}
     >

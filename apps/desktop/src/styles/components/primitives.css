@@ -23,6 +23,11 @@
   background: var(--hub-surface-interactive-hover);
 }
 
+.hub-button:focus-visible,
+.hub-icon-button:focus-visible {
+  border-color: var(--hub-border-focus);
+}
+
 .hub-button-primary {
   color: var(--hub-text-on-accent);
   background: var(--hub-accent-primary);
@@ -112,9 +117,88 @@
   background: var(--hub-surface-canvas);
 }
 
+.hub-combobox-root {
+  position: relative;
+}
+
+.hub-combobox {
+  padding-right: var(--hub-control-default);
+}
+
+.hub-combobox-trigger {
+  width: var(--hub-control-default);
+  height: var(--hub-control-default);
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: grid;
+  place-items: center;
+  border: 0;
+  color: var(--hub-text-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.hub-combobox-trigger[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.hub-combobox-popup {
+  width: 100%;
+  max-height: calc(var(--hub-control-default) * 5);
+  position: absolute;
+  z-index: var(--hub-layer-popover);
+  top: calc(100% + var(--hub-space-2));
+  left: 0;
+  overflow-y: auto;
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-material-border);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-material-floating-fill);
+  box-shadow: var(--hub-depth-floating);
+  backdrop-filter: var(--hub-material-filter-floating);
+}
+
+.hub-combobox-option {
+  width: 100%;
+  min-height: var(--hub-control-compact);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 0;
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-primary);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.hub-combobox-option svg {
+  opacity: 0;
+}
+
+.hub-combobox-option[aria-selected="true"] svg {
+  opacity: 1;
+}
+
+.hub-combobox-option[data-active],
+.hub-combobox-option:hover {
+  background: var(--hub-surface-interactive-hover);
+}
+
 .hub-field > textarea {
   min-height: calc(var(--hub-control-default) * 2);
   resize: vertical;
+}
+
+.hub-field > input:focus-visible,
+.hub-field > textarea:focus-visible,
+.hub-field > select:focus-visible,
+.hub-combobox:focus-visible {
+  border-color: var(--hub-border-focus);
 }
 
 .hub-field-detail {

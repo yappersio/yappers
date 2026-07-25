@@ -2,6 +2,8 @@ import type { PairingFailure } from "../../../bridge/backend";
 
 export const onboardingMessages = {
   account: "Your Hub account",
+  startFresh: "Start with a new identity",
+  useExistingAccount: "Bring an existing identity",
   createAccount: "Create new account",
   preparing: "Preparing",
   importWithSeed: "Import with seed",
