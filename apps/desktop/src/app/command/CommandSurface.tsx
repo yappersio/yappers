@@ -94,6 +94,9 @@ export function CommandSurface() {
 
   useEffect(() => {
     if (command.status !== "open") return;
+    if (document.activeElement instanceof HTMLElement) {
+      returnFocusRef.current = document.activeElement;
+    }
     inputRef.current?.focus({ preventScroll: true });
   }, [command.status, command.status === "open" ? command.sessionId : 0]);
 
@@ -189,6 +192,7 @@ export function CommandSurface() {
     <div className="command-backdrop" data-command-open="">
       <GlassSurface
         as="section"
+        id="command-lens"
         material="floating"
         className="command-lens"
         role="dialog"

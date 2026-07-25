@@ -72,6 +72,16 @@ export function HomeRoute({
             profile={profile}
             devices={devices}
             isAdmin={isAdmin}
+            onSelectDevice={(device) =>
+              void openInspector({
+                kind: "device-detail",
+                target: {
+                  deviceId: device.deviceId,
+                  deviceGeneration: device.deviceGeneration,
+                },
+                origin: "device-trigger",
+              })
+            }
           />
 
           <section

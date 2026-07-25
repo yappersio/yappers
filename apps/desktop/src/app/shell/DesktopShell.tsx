@@ -66,6 +66,9 @@ function ReadyDesktopShell({
   const inspector = useUtilityStore((state) => state.inspector);
   const toggleInspector = useUtilityStore((state) => state.toggleInspector);
   const openModal = useUtilityStore((state) => state.openModal);
+  const command = useUtilityStore((state) => state.command);
+  const openCommand = useUtilityStore((state) => state.openCommand);
+  const closeCommand = useUtilityStore((state) => state.closeCommand);
   const activityOpen =
     inspector.status === "open" &&
     inspector.descriptor.kind === "network-activity";
@@ -206,6 +209,18 @@ function ReadyDesktopShell({
           routeSummary={routeSummary}
           activityOpen={activityOpen}
           refreshing={refreshing}
+          commandOpen={command.status === "open"}
+          onToggleCommand={() => {
+            if (command.status === "open") {
+              closeCommand(command.sessionId);
+              return;
+            }
+            void openCommand({
+              kind: "command",
+              target: { scope: "global" },
+              origin: "command-shortcut",
+            });
+          }}
           onToggleActivity={() =>
             void toggleInspector({
               kind: "network-activity",

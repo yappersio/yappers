@@ -1,4 +1,4 @@
-import { Activity, RefreshCw, UserRound } from "lucide-react";
+import { Activity, RefreshCw, Search, UserRound } from "lucide-react";
 import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 
 import type { AppSnapshot } from "../../bridge/backend";
@@ -14,7 +14,9 @@ interface GlobalStatusEdgeProps {
   routeSummary: string;
   activityOpen: boolean;
   refreshing: boolean;
+  commandOpen: boolean;
   onToggleActivity(): void;
+  onToggleCommand(): void;
   onRefresh(): void;
   onEditProfile(): void;
 }
@@ -24,7 +26,9 @@ export function GlobalStatusEdge({
   routeSummary,
   activityOpen,
   refreshing,
+  commandOpen,
   onToggleActivity,
+  onToggleCommand,
   onRefresh,
   onEditProfile,
 }: GlobalStatusEdgeProps) {
@@ -44,6 +48,18 @@ export function GlobalStatusEdge({
         <span>{routeSummary}</span>
       </div>
       <div className="topbar-actions">
+        <HubTooltip label={messages.command.label}>
+          <HubIconButton
+            type="button"
+            onClick={onToggleCommand}
+            label={messages.command.label}
+            aria-expanded={commandOpen}
+            aria-controls="command-lens"
+            data-focus-origin="command-shortcut"
+          >
+            <Search aria-hidden="true" size={18} />
+          </HubIconButton>
+        </HubTooltip>
         <HubTooltip label={activityLabel}>
           <HubIconButton
             type="button"
