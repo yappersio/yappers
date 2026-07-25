@@ -3891,6 +3891,19 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-many.png"),
   });
+  const activeCanvasTab = page.getByRole("tab", {
+    name: "Archive",
+    exact: true,
+  });
+  await activeCanvasTab.focus();
+  await page.keyboard.press("Home");
+  await assertFocused(
+    page,
+    page.getByRole("tab", { name: "Classic", exact: true }),
+    "Messages first view tab",
+  );
+  await page.keyboard.press("End");
+  await assertFocused(page, activeCanvasTab, "Messages last view tab");
 
   await page.getByRole("button", { name: "Rename Canvas", exact: true }).click();
   const renameInput = page.getByLabel("Canvas name", { exact: true });
