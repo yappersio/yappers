@@ -6,7 +6,6 @@ import {
   type FocusOrigin,
 } from "../../state/utility/utilityStore";
 import { FeedbackHost } from "./FeedbackHost";
-import { CommandSurface } from "../../app/command/CommandSurface";
 import { FloatingHost } from "./FloatingHost";
 import { InspectorHost } from "./InspectorHost";
 import { ModalHost } from "./ModalHost";
@@ -65,16 +64,11 @@ export function UtilityLayer() {
   return (
     <>
       <InspectorHost />
-      <CommandHost />
       <FloatingHost />
       <ModalHost />
       <FeedbackHost />
     </>
   );
-}
-
-function CommandHost() {
-  return <CommandSurface />;
 }
 
 function focusTarget(

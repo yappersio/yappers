@@ -11,6 +11,7 @@ import type {
   CommandProviderContext,
   CommandResult,
 } from "./types";
+import { isFriendCode } from "../open-intents/parseOpenIntent";
 
 export const commandProviders: readonly CommandProvider[] = [
   placesProvider,
@@ -62,6 +63,26 @@ export function buildCommandRegistry(
       provider.collect(context, copy).slice(0, provider.maxResults),
     ),
   ].slice(0, MAX_REGISTRY_RESULTS);
+}
+
+export function buildCommandQueryProposals(
+  context: CommandProviderContext,
+  copy: CommandCopy,
+  query: string,
+): CommandResult[] {
+  const code = query.trim();
+  if (context.mode !== "ready" || !isFriendCode(code)) return [];
+  return [
+    {
+      id: "action:add-person-code",
+      group: "actions",
+      ...textParts(copy.actions.addPersonCode),
+      icon: "add-person",
+      intent: { kind: "add-person", code },
+      sourceRevision: context.sourceRevision,
+      safeRecentDestination: false,
+    },
+  ];
 }
 
 function recoveryResult(

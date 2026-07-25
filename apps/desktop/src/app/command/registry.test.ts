@@ -12,7 +12,11 @@ import {
   readCommandRecents,
   recordCommandRecent,
 } from "./recents";
-import { buildCommandRegistry, commandProviders } from "./registry";
+import {
+  buildCommandQueryProposals,
+  buildCommandRegistry,
+  commandProviders,
+} from "./registry";
 import type {
   CommandCopy,
   CommandProviderContext,
@@ -87,6 +91,29 @@ describe("bounded command registry", () => {
     ]);
     expect(JSON.stringify(activity)).not.toContain("message body secret");
     expect(JSON.stringify(activity)).not.toContain("packet payload secret");
+  });
+
+  it("recognizes only strict friend codes as memory-only proposals", () => {
+    const code = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
+    expect(
+      buildCommandQueryProposals(readyContext(), copy, code),
+    ).toEqual([
+      expect.objectContaining({
+        id: "action:add-person-code",
+        intent: { kind: "add-person", code },
+        safeRecentDestination: false,
+      }),
+    ]);
+    expect(
+      buildCommandQueryProposals(readyContext(), copy, "hub1-secret"),
+    ).toEqual([]);
+    expect(
+      buildCommandQueryProposals(
+        { ...readyContext(), mode: "recovery" },
+        copy,
+        code,
+      ),
+    ).toEqual([]);
   });
 });
 
@@ -263,6 +290,7 @@ function fixtureCopy(): CommandCopy {
     ) as CommandCopy["settings"],
     actions: {
       addPerson: tuple("Add a person"),
+      addPersonCode: tuple("Add using code"),
       resumeBackup: tuple("Resume backup"),
       recovery: tuple("Recovery"),
     },

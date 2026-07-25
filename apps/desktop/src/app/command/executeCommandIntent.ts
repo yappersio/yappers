@@ -11,6 +11,7 @@ import type {
 } from "../../state/utility/utilityStore";
 import type { CommandIntent } from "./types";
 import { executeMessagesContactIntent } from "../targets/messagesContactHandoff";
+import { setFriendRequestPrefill } from "../open-intents/friendRequestPrefill";
 
 export function executeCommandIntent(
   intent: CommandIntent,
@@ -55,6 +56,9 @@ export function executeCommandIntent(
       void navigate(buildProductRoute({ kind: "activity" }), { state });
       return;
     case "add-person":
+      if (intent.code !== null) {
+        setFriendRequestPrefill(accountId, intent.code);
+      }
       void navigate(buildProductRoute({ kind: "people" }), { state });
       void openModal({
         kind: "friend-request",

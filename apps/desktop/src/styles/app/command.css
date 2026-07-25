@@ -117,8 +117,24 @@
 }
 
 .command-lens footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
   padding: 10px 18px;
   border-top: 1px solid var(--hub-border-quiet);
+}
+
+.command-lens footer button {
+  border: 0;
+  color: var(--hub-text-secondary);
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
+}
+
+.command-lens footer button:hover {
+  color: var(--hub-text-primary);
 }
 
 @keyframes command-scrim-open {

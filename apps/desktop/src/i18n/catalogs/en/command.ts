@@ -9,6 +9,7 @@ export const commandMessages = {
   placeholder: "Find places, people, and local activity",
   shortcut: "Ctrl+K",
   closeHint: "Esc closes",
+  clearRecents: "Clear recent places",
   empty: (query: string) => `Nothing in your Hub matches “${query}”.`,
   emptyQuery: "Local destinations and recent places",
   groups: {
@@ -40,6 +41,12 @@ export const commandMessages = {
   },
   actions: {
     addPerson: ["Add a person", "Open Add Person for explicit review", "friend"] as const,
+    addPersonCode: [
+      "Add using this friend code",
+      "Review the code before sending a request",
+      "friend",
+      "code",
+    ] as const,
     resumeBackup: ["Resume backup", "Return to required backup confirmation", "backup"] as const,
     recovery: ["Recovery", "Return to account recovery", "restore"] as const,
   },

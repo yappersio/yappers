@@ -40,7 +40,7 @@ export type CommandIntent =
       deviceGeneration: number;
     }
   | { kind: "open-activity"; deliveryId: string | null }
-  | { kind: "add-person"; code: null }
+  | { kind: "add-person"; code: string | null }
   | { kind: "resume-backup" }
   | { kind: "open-recovery" };
 
@@ -90,6 +90,11 @@ export interface CommandCopy {
   >;
   actions: {
     addPerson: readonly [title: string, subtitle: string, ...keywords: string[]];
+    addPersonCode: readonly [
+      title: string,
+      subtitle: string,
+      ...keywords: string[],
+    ];
     resumeBackup: readonly [
       title: string,
       subtitle: string,

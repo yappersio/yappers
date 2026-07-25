@@ -1,5 +1,5 @@
 import { Search } from "lucide-react";
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { useActivityStore } from "../../features/activity/activityStore";
@@ -12,11 +12,15 @@ import {
 } from "../../state/utility/utilityStore";
 import { CommandResultIcon } from "./CommandResultIcon";
 import { executeCommandIntent } from "./executeCommandIntent";
-import { buildCommandRegistry } from "./registry";
+import {
+  buildCommandQueryProposals,
+  buildCommandRegistry,
+} from "./registry";
 import { rankCommandResults } from "./rank";
 import {
   readCommandRecents,
   recordCommandRecent,
+  clearCommandRecents,
 } from "./recents";
 import type {
   CommandCopy,
@@ -50,6 +54,7 @@ export function CommandSurface() {
   );
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const [recentsRevision, setRecentsRevision] = useState(0);
 
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
@@ -105,36 +110,48 @@ export function CommandSurface() {
       ? loadState.snapshot.account
       : null;
   const copy: CommandCopy = messages.command;
+  const providerContext = useMemo(
+    () => ({
+      mode:
+        account === null
+          ? ("recovery" as const)
+          : account.backupPending
+            ? ("backup-pending" as const)
+            : ("ready" as const),
+      sourceRevision:
+        loadState.kind === "ready" ? loadState.snapshot.revision : -1,
+      accountId: account?.accountId ?? null,
+      contacts: account?.contacts ?? [],
+      devices: account?.devices.items ?? [],
+      recentActivity: recentActivity ?? [],
+      providerActivity: providerActivity ?? [],
+    }),
+    [account, loadState, providerActivity, recentActivity],
+  );
   const registry = useMemo(
-    () =>
-      buildCommandRegistry(
-        {
-          mode:
-            account === null
-              ? "recovery"
-              : account.backupPending
-                ? "backup-pending"
-                : "ready",
-          sourceRevision:
-            loadState.kind === "ready" ? loadState.snapshot.revision : -1,
-          accountId: account?.accountId ?? null,
-          contacts: account?.contacts ?? [],
-          devices: account?.devices.items ?? [],
-          recentActivity: recentActivity ?? [],
-          providerActivity: providerActivity ?? [],
-        },
-        copy,
-      ),
-    [account, copy, loadState, providerActivity, recentActivity],
+    () => buildCommandRegistry(providerContext, copy),
+    [copy, providerContext],
   );
   const query = command.status === "open" ? command.query : "";
-  const recents =
-    account === null
-      ? []
-      : readCommandRecents(window.localStorage, account.accountId);
+  const recents = useMemo(
+    () =>
+      account === null
+        ? []
+        : readCommandRecents(window.localStorage, account.accountId),
+    [account, recentsRevision],
+  );
+  const queryProposals = useMemo(
+    () => buildCommandQueryProposals(providerContext, copy, query),
+    [copy, providerContext, query],
+  );
   const results = useMemo(
-    () => rankCommandResults(registry, query, recents),
-    [query, recents, registry],
+    () =>
+      rankCommandResults(
+        [...queryProposals, ...registry],
+        query,
+        recents,
+      ),
+    [query, queryProposals, recents, registry],
   );
   const selectedId =
     command.status === "open" &&
@@ -151,7 +168,7 @@ export function CommandSurface() {
     }
   }, [command, selectResult, selectedId]);
 
-  if (command.status !== "open" || account === null) return null;
+  if (command.status !== "open") return null;
   const sessionId = command.sessionId;
   const currentAccount = account;
 
@@ -171,6 +188,10 @@ export function CommandSurface() {
   }
 
   function run(result: CommandResult) {
+    if (currentAccount === null) {
+      close();
+      return;
+    }
     if (result.safeRecentDestination) {
       recordCommandRecent(
         window.localStorage,
@@ -276,6 +297,12 @@ export function CommandSurface() {
                       className="command-result"
                       role="option"
                       aria-selected={result.id === selectedId}
+                      aria-posinset={
+                        results.findIndex(
+                          (candidate) => candidate.id === result.id,
+                        ) + 1
+                      }
+                      aria-setsize={results.length}
                       type="button"
                       key={result.id}
                       onPointerMove={() =>
@@ -302,7 +329,23 @@ export function CommandSurface() {
             })
           )}
         </div>
-        <footer>{messages.command.closeHint}</footer>
+        <footer>
+          <span>{messages.command.closeHint}</span>
+          {currentAccount !== null && recents.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                clearCommandRecents(
+                  window.localStorage,
+                  currentAccount.accountId,
+                );
+                setRecentsRevision((revision) => revision + 1);
+              }}
+            >
+              {messages.command.clearRecents}
+            </button>
+          )}
+        </footer>
       </GlassSurface>
     </div>
   );
