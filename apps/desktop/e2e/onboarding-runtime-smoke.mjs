@@ -156,6 +156,9 @@ try {
   );
   traceState(readySnapshot, "joiner-restarted");
   await joiner.page
+    .getByRole("button", { name: "Enter Hub", exact: true })
+    .click();
+  await joiner.page
     .getByRole("heading", { name: "Home", exact: true })
     .waitFor();
   await joiner.page.screenshot({
@@ -271,6 +274,7 @@ async function createReadyAccount(page) {
     .getByRole("heading", { name: "Set up your profile", exact: true })
     .waitFor();
   await page.getByRole("button", { name: "Skip for now", exact: true }).click();
+  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   return rootSeed;
 }

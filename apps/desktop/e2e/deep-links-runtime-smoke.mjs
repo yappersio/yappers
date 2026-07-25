@@ -286,6 +286,7 @@ async function prepareReadyAccount(page) {
   await page.getByRole("button", { name: "Verify and continue" }).click();
   await page.getByRole("heading", { name: "Set up your profile" }).waitFor();
   await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
   await page.getByRole("link", { name: "People", exact: true }).waitFor();
   await page.getByRole("link", { name: "People", exact: true }).click();
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();

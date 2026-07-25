@@ -85,6 +85,7 @@ try {
     "confirmed mnemonic must leave the DOM before optional profile",
   );
   await page.getByRole("button", { name: "Skip for now" }).click();
+  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   assert.equal(await page.locator(".seed-grid").count(), 0);
   assert.equal(await page.locator(".backup-flow").count(), 0);
@@ -108,6 +109,9 @@ try {
   await restored.page.getByRole("button", { name: "Import with seed" }).click();
   await restored.page.locator('input[data-1p-ignore="true"]').fill(phrase);
   await restored.page.getByRole("button", { name: "Import", exact: true }).click();
+  await restored.page
+    .getByRole("button", { name: "Enter Hub", exact: true })
+    .click();
   await restored.page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   const restoredSnapshot = await restored.page.evaluate(() =>
     window.__TAURI_INTERNALS__.invoke("get_app_snapshot"),

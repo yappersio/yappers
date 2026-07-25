@@ -546,11 +546,29 @@ async function captureOnboardingCinematicEvidence({
   url,
   artifacts,
 }) {
+  const readyState = mockState();
+  readyState.handoffMode = "normal";
+  const readyContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await readyContext.addInitScript(installTauriMock, readyState);
+  const readyPage = await readyContext.newPage();
+  await readyPage.goto(url);
+  await readyPage.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  assert.equal(
+    await readyPage.locator(".onboarding-handoff").count(),
+    0,
+    "an existing ready account replayed the onboarding teleport",
+  );
+  await readyContext.close();
+
   const runs = [];
   const modeArtifacts = [];
   for (const requestedMode of ["normal", "reduced", "failure"]) {
     const state = mockState();
     state.handoffMode = "normal";
+    state.snapshot.account = { state: "uninitialized", pairing: null };
+    state.snapshot.backend.network.state = "waiting_for_account";
     const context = await browser.newContext({
       viewport:
         requestedMode === "failure"
@@ -591,6 +609,24 @@ async function captureOnboardingCinematicEvidence({
     });
     const page = await context.newPage();
     await page.goto(url);
+    await page.getByRole("button", { name: "Import with seed" }).click();
+    await page
+      .getByLabel("Word 1", { exact: true })
+      .fill(
+        "restorea restoreb restorec restored restoree restoref restoreg restoreh restorei restorej restorek restorel",
+      );
+    await page.getByRole("button", { name: "Import", exact: true }).click();
+    await page
+      .getByRole("heading", { name: "Your Hub is ready", exact: true })
+      .waitFor();
+    await assertNoTextClipping(page, `onboarding finalization ${requestedMode}`);
+    await page.screenshot({
+      path: path.join(
+        artifacts,
+        `onboarding-finalization-${requestedMode}.png`,
+      ),
+    });
+    await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
     const handoff = page.locator(".onboarding-handoff");
     await handoff.waitFor();
     const shell = page.locator(".product-shell");

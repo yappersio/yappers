@@ -1,8 +1,15 @@
 import { RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { RouterProvider } from "react-router/dom";
 
 import type { AppSnapshot } from "../../bridge/backend";
+import { FinalizationStatus } from "../../features/onboarding/FinalizationStatus";
 import { OnboardingRoute } from "../../features/onboarding/OnboardingRoute";
 import {
   OnboardingHandoff,
@@ -34,10 +41,26 @@ export function ShellGate({
   const coordinator = useSnapshotCoordinator();
   const [createProfileSessionActive, setCreateProfileSessionActive] =
     useState(false);
+  const onboardingJourneyActive = useRef(false);
   const stage = deriveOnboardingStage(state, {
     entrySubstep: "entry",
     backupSessionAccountId: null,
   });
+  const settleOnboardingJourney = useCallback(() => {
+    onboardingJourneyActive.current = false;
+  }, []);
+
+  useEffect(() => {
+    if (
+      state.kind === "ready" &&
+      (isUninitializedOnboardingStage(stage) ||
+        stage.kind === "backup_resume" ||
+        stage.kind === "backup_reveal" ||
+        createProfileSessionActive)
+    ) {
+      onboardingJourneyActive.current = true;
+    }
+  }, [createProfileSessionActive, stage, state.kind]);
 
   if (
     state.kind === "ready" &&
@@ -56,8 +79,16 @@ export function ShellGate({
     );
   }
 
-  if (stage.kind === "product") {
-    return <ProductRouterGate accountId={stage.accountId} />;
+  if (stage.kind === "product" && state.kind === "ready") {
+    return (
+      <ProductRouterGate
+        key={stage.accountId}
+        accountId={stage.accountId}
+        snapshot={state.snapshot}
+        playHandoff={onboardingJourneyActive.current}
+        onJourneySettled={settleOnboardingJourney}
+      />
+    );
   }
 
   return (
@@ -75,11 +106,25 @@ export function ShellGate({
   );
 }
 
-function ProductRouterGate({ accountId }: { accountId: string }) {
+function ProductRouterGate({
+  accountId,
+  snapshot,
+  playHandoff,
+  onJourneySettled,
+}: {
+  accountId: string;
+  snapshot: AppSnapshot;
+  playHandoff: boolean;
+  onJourneySettled(): void;
+}) {
   const { messages } = useI18n();
   const [activeAccountId, setActiveAccountId] = useState<string | null>(null);
-  const [handoffComplete, setHandoffComplete] = useState(() =>
-    shouldSkipOnboardingHandoff(),
+  const skipHandoff = shouldSkipOnboardingHandoff();
+  const [handoffComplete, setHandoffComplete] = useState(
+    () => !playHandoff || skipHandoff,
+  );
+  const [finalizationConfirmed, setFinalizationConfirmed] = useState(
+    () => !playHandoff || skipHandoff,
   );
 
   useEffect(() => {
@@ -95,12 +140,25 @@ function ProductRouterGate({ accountId }: { accountId: string }) {
 
   const completeHandoff = useCallback(() => {
     setHandoffComplete(true);
+    onJourneySettled();
     window.setTimeout(() => {
       document
         .querySelector<HTMLElement>("[data-route-focus-fallback]")
         ?.focus({ preventScroll: true });
     }, 0);
-  }, []);
+  }, [onJourneySettled]);
+
+  if (playHandoff && !finalizationConfirmed) {
+    return (
+      <GateFrame refreshDisabled identityRole="finalization">
+        <FinalizationStatus
+          snapshot={snapshot}
+          onContinue={() => setFinalizationConfirmed(true)}
+          continueDisabled={activeAccountId !== accountId}
+        />
+      </GateFrame>
+    );
+  }
 
   if (activeAccountId !== accountId) {
     return (

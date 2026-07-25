@@ -902,6 +902,95 @@
   border-bottom: 0;
 }
 
+.finalization-status {
+  width: min(100%, 560px);
+  display: grid;
+  gap: var(--hub-space-5);
+  text-align: left;
+}
+
+.finalization-status > header {
+  display: grid;
+  gap: var(--hub-space-2);
+  text-align: center;
+}
+
+.finalization-status > header h1,
+.finalization-status > header p {
+  margin: 0;
+}
+
+.finalization-status-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hub-space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.finalization-status-list li {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3);
+  border: 1px solid var(--hub-material-border);
+  border-radius: var(--hub-radius-control);
+  background: var(--hub-material-soft-fill);
+  box-shadow: var(--hub-depth-control);
+}
+
+.finalization-status-list li > span:last-child {
+  min-width: 0;
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.finalization-status-list strong,
+.finalization-status-list small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.finalization-status-list small {
+  color: var(--hub-text-secondary);
+}
+
+.finalization-status-icon {
+  width: 36px;
+  height: 36px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--hub-material-interactive-border);
+  border-radius: 50%;
+  color: var(--hub-accent-strong);
+  background: var(--hub-material-interactive-fill);
+}
+
+.finalization-status-list li[data-tone="attention"]
+  .finalization-status-icon {
+  color: var(--hub-state-warning-strong);
+}
+
+.finalization-status-list li[data-tone="neutral"]
+  .finalization-status-icon {
+  color: var(--hub-text-secondary);
+}
+
+.finalization-network-note {
+  margin: 0;
+  color: var(--hub-text-secondary);
+  text-align: center;
+}
+
+.finalization-continue {
+  min-width: 180px;
+  justify-self: center;
+}
+
 .pairing-qr-shell {
   position: relative;
   padding: var(--hub-space-2);
@@ -1081,6 +1170,10 @@
 
   .onboarding-stage .seed-grid li:last-child {
     border-bottom: 0;
+  }
+
+  .finalization-status-list {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
