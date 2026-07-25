@@ -705,6 +705,7 @@ impl PairingClient {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn confirm_with_authority_pages(
         &self,
         endpoint: &IrohEndpoint,
@@ -1134,7 +1135,7 @@ mod tests {
         wire::{Ed25519Signature, PairingCarrierKind, WireVersion},
     };
     use hub_crypto::PairingExporterSecret;
-    use std::{future::Future, sync::Mutex, time::Duration};
+    use std::{sync::Mutex, time::Duration};
 
     fn pairing_body(kind: PairingCarrierKind) -> PairingBody {
         PairingBody {
@@ -1188,18 +1189,17 @@ mod tests {
         type Pending = ();
         type PreAuthorizationAdmission = ();
 
-        fn admit_pre_authorization(
+        async fn admit_pre_authorization(
             &self,
             _: AuthenticatedTransportPeer,
             _: &PairingPreAuthorizationTranscript,
-        ) -> impl Future<Output = Result<Self::PreAuthorizationAdmission, PairingServiceError>> + Send
-        {
-            async { Err(PairingServiceError::Rejected) }
+        ) -> Result<Self::PreAuthorizationAdmission, PairingServiceError> {
+            Err(PairingServiceError::Rejected)
         }
 
         fn abort_pre_authorization(&self, _: Self::PreAuthorizationAdmission) {}
 
-        fn prepare(
+        async fn prepare(
             &self,
             _: Self::PreAuthorizationAdmission,
             _: AuthenticatedTransportPeer,
@@ -1207,10 +1207,8 @@ mod tests {
             _: Vec<ManifestAuthorityPage>,
             _: PairingExporterSecret,
             _: PairingConfirmation,
-        ) -> impl Future<
-            Output = Result<super::PreparedPairingResponse<Self::Pending>, PairingServiceError>,
-        > + Send {
-            async { Err(PairingServiceError::Rejected) }
+        ) -> Result<super::PreparedPairingResponse<Self::Pending>, PairingServiceError> {
+            Err(PairingServiceError::Rejected)
         }
 
         fn finalize(
@@ -1222,13 +1220,12 @@ mod tests {
             Ok(())
         }
 
-        fn authorization_proposal(
+        async fn authorization_proposal(
             &self,
             _: AuthenticatedTransportPeer,
             _: PairingAuthorizationRequest,
-        ) -> impl Future<Output = Result<PairingAuthorizationProposal, PairingServiceError>> + Send
-        {
-            async { Err(PairingServiceError::Rejected) }
+        ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
+            Err(PairingServiceError::Rejected)
         }
     }
 

@@ -465,6 +465,7 @@ impl ProtocolLimits {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     const fn authority_transfer_with_hard_max(
         max_connections: usize,
         max_inbound_connections_per_endpoint: usize,

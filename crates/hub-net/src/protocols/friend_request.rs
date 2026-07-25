@@ -572,7 +572,7 @@ mod authority_page_tests {
                 .unwrap(),
             evidence_set_hash: derive_manifest_authority_evidence_set_hash(
                 ACCOUNT,
-                &[envelope.clone()],
+                std::slice::from_ref(&envelope),
             )
             .unwrap(),
             operation_count: 1,

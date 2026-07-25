@@ -786,9 +786,8 @@ mod tests {
             ),
             Err(ManifestRefreshServiceError::ResponseTooLarge)
         ));
-        assert!(
-            MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES > MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES
-        );
+        let framed_response_bytes = MAX_MANIFEST_REFRESH_FRAMED_RESPONSE_BYTES;
+        assert!(framed_response_bytes > MAX_MANIFEST_REFRESH_RESPONSE_BODY_BYTES);
     }
 
     #[test]
