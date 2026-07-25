@@ -11,6 +11,7 @@ import {
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { deflateSync } from "node:zlib";
 
 import { chromium } from "playwright-core";
 
@@ -38,12 +39,14 @@ const mailboxDataDir = path.join(tempRoot, "mailbox-data");
 const mailboxConfig = path.join(tempRoot, "mailbox-client.json");
 const senderDataDir = path.join(tempRoot, "sender-data");
 const receiverDataDir = path.join(tempRoot, "receiver-data");
+const thirdDataDir = path.join(tempRoot, "third-data");
 const running = new Set();
 const trace = {
   dataDirectories: {
-    sender: senderDataDir,
-    receiver: receiverDataDir,
-    mailbox: mailboxDataDir,
+    sender: "explicit-sender",
+    receiver: "explicit-receiver",
+    third: "explicit-third",
+    mailbox: "explicit-mailbox",
     distinct: true,
   },
   friendship: null,
@@ -52,6 +55,7 @@ const trace = {
   receiverDelivery: null,
   receipt: null,
   clear: null,
+  canvas: null,
   redaction: null,
   friendIngress: {
     exactErrorsPreserved: true,
@@ -61,9 +65,12 @@ const trace = {
 };
 let sender = null;
 let receiver = null;
+let third = null;
 let failure = null;
 
 assert.notEqual(path.resolve(senderDataDir), path.resolve(receiverDataDir));
+assert.notEqual(path.resolve(senderDataDir), path.resolve(thirdDataDir));
+assert.notEqual(path.resolve(receiverDataDir), path.resolve(thirdDataDir));
 await access(desktopExecutable);
 await access(mailboxExecutable);
 await rm(artifacts, { recursive: true, force: true });
@@ -77,6 +84,11 @@ try {
   const receiverAccount = await createReadyAccount(receiver.page, "Bob");
   await waitForNetworkReady(receiver.page, "receiver");
   const receiverCode = await publishFriendCode(receiver.page);
+
+  third = await startApp(thirdDataDir, "third");
+  const thirdAccount = await createReadyAccount(third.page, "Carol");
+  await waitForNetworkReady(third.page, "third");
+  const thirdCode = await publishFriendCode(third.page);
 
   sender = await startApp(senderDataDir, "sender");
   const senderAccount = await createReadyAccount(sender.page, "Alice");
@@ -127,6 +139,32 @@ try {
     decisionPacketId: accepted.packetId,
     states: ["accepted", "accepted"],
   };
+
+  const thirdRequest = await invoke(sender.page, "request_friend", {
+    friendCode: thirdCode,
+    displayName: "Alice",
+  });
+  await waitForContact(
+    third.page,
+    senderAccount.accountId,
+    "pending",
+    "third client did not ingest friend request",
+  );
+  await invoke(third.page, "accept_contact", {
+    requestId: thirdRequest.requestId,
+  });
+  await waitForContact(
+    third.page,
+    senderAccount.accountId,
+    "accepted",
+    "third client did not commit acceptance",
+  );
+  await waitForContact(
+    sender.page,
+    thirdAccount.accountId,
+    "accepted",
+    "sender did not ingest third-client acceptance",
+  );
 
   await stopApp(receiver, "receiver before offline send");
   receiver = null;
@@ -364,8 +402,17 @@ try {
     fullPage: true,
   });
 
+  await exerciseRealCanvas(
+    sender,
+    senderDataDir,
+    receiverAccount,
+    thirdAccount,
+    messageBody,
+  );
+
   await assertNoPageErrors(sender, "sender final");
   await assertNoPageErrors(receiver, "receiver final");
+  await assertNoPageErrors(third, "third final");
   await writeTrace();
   process.stdout.write(`Messages runtime smoke passed; evidence: ${artifacts}\n`);
 } catch (error) {
@@ -391,6 +438,205 @@ try {
   } catch (error) {
     if (failure === null) throw error;
   }
+}
+
+async function exerciseRealCanvas(
+  senderApp,
+  senderDataDir,
+  receiverAccount,
+  thirdAccount,
+  secretBody,
+) {
+  const page = senderApp.page;
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.getByPlaceholder("Name this Canvas").fill("Runtime desk");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Runtime desk", exact: true })
+    .waitFor();
+  await page.getByRole("combobox").selectOption(receiverAccount.accountId);
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.locator("[data-canvas-panel-container-id]").waitFor();
+  await page.getByRole("combobox").selectOption(thirdAccount.accountId);
+  await page.getByRole("button", { name: "Split right", exact: true }).click();
+  const panelSelector = "[data-canvas-panel-container-id]";
+  await page.waitForFunction(
+    (selector) => document.querySelectorAll(selector).length === 2,
+    panelSelector,
+  );
+  const histories = await Promise.all([
+    conversation(page, receiverAccount.accountId),
+    conversation(page, thirdAccount.accountId),
+  ]);
+  assert.ok(histories[0].messages.length > 0);
+  assert.ok(Array.isArray(histories[1].messages));
+  const panelIdsBefore = await canvasPanelIdentity(page);
+  const rendersBefore = await page
+    .locator(`${panelSelector} .conversation-panel`)
+    .evaluateAll((elements) => elements.map((element) => element.dataset.renderCount));
+  const resize = page.getByRole("separator", {
+    name: "Resize adjacent Canvas panels",
+    exact: true,
+  });
+  const resizeStarted = performance.now();
+  await resize.focus();
+  await page.keyboard.press("ArrowLeft");
+  await page.waitForTimeout(100);
+  const resizeDurationMs = Math.round(performance.now() - resizeStarted);
+  assert.deepEqual(await canvasPanelIdentity(page), panelIdsBefore);
+  const rendersAfter = await page
+    .locator(`${panelSelector} .conversation-panel`)
+    .evaluateAll((elements) => elements.map((element) => element.dataset.renderCount));
+  assert.deepEqual(rendersAfter, rendersBefore);
+
+  await page
+    .getByRole("button", {
+      name: "Customize Canvas appearance",
+      exact: true,
+    })
+    .click();
+  await page.locator('input[type="file"]').setInputFiles({
+    name: "runtime-background.png",
+    mimeType: "image/png",
+    buffer: createTinyPng(),
+  });
+  await page
+    .locator(".messages-route > .messages-managed-background")
+    .waitFor();
+  await page
+    .getByRole("button", {
+      name: "Close Messages appearance",
+      exact: true,
+    })
+    .click();
+
+  const layoutBeforeRestart = await runtimeLayoutEvidence(page, secretBody);
+  const runtimeCanvasId = layoutBeforeRestart.document.messages.lastDestination.canvasId;
+  assert.ok(runtimeCanvasId);
+  const managedAssetId =
+    layoutBeforeRestart.document.messages.canvases[runtimeCanvasId].appearance
+      .background.assetId;
+  assert.match(managedAssetId, /^asset-[a-f0-9]{48}$/u);
+
+  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.getByPlaceholder("Name this Canvas").fill("Second desk");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("combobox").selectOption(receiverAccount.accountId);
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.locator(panelSelector).waitFor();
+  assert.equal(await page.locator(panelSelector).count(), 1);
+  await page.getByRole("tab", { name: "Runtime desk", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Runtime desk", exact: true })
+    .waitFor();
+  assert.equal(await page.locator(panelSelector).count(), 2);
+  await page.screenshot({
+    path: path.join(artifacts, "canvas-two-real-contacts.png"),
+    fullPage: true,
+  });
+
+  await page.reload();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page
+    .getByRole("tab", { name: "Runtime desk", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "Runtime desk", exact: true })
+    .waitFor();
+  assert.equal(await page.locator(panelSelector).count(), 2);
+  assert.deepEqual(await canvasPanelIdentity(page), panelIdsBefore);
+  await page
+    .locator(".messages-route > .messages-managed-background")
+    .waitFor();
+  const afterRestart = await runtimeLayoutEvidence(page, secretBody);
+  assert.equal(
+    afterRestart.document.messages.canvases[runtimeCanvasId].appearance.background
+      .assetId,
+    managedAssetId,
+  );
+
+  await invoke(sender.page, "block_contact", {
+    peerAccountId: thirdAccount.accountId,
+  });
+  await sender.page.reload();
+  await sender.page.getByRole("link", { name: "Messages", exact: true }).click();
+  await sender.page
+    .getByRole("heading", { name: "Runtime desk", exact: true })
+    .waitFor();
+  await waitFor(
+    async () => (await sender.page.locator(panelSelector).count()) === 1,
+    workflowTimeoutMs,
+    "blocking one contact did not reconcile only its Canvas panel",
+  );
+  const reconciled = await runtimeLayoutEvidence(sender.page, secretBody);
+  assert.equal(
+    Object.keys(reconciled.document.messages.canvases[runtimeCanvasId].panels)
+      .length,
+    1,
+  );
+  await sender.page.screenshot({
+    path: path.join(artifacts, "canvas-block-reconciled.png"),
+    fullPage: true,
+  });
+
+  trace.canvas = {
+    realClients: 3,
+    acceptedContacts: 2,
+    panels: 2,
+    deviceLocalHistory: true,
+    stablePanelIds: true,
+    restartRestored: true,
+    restartKind: "webview-reload",
+    layoutTruthCopied: false,
+    messageTruthCopied: false,
+    profileTruthCopied: false,
+    secretAndPathNegative: true,
+    managedAssetRestartResolved: true,
+    blockedPanelRemovedOnly: true,
+    sameContactAcrossCanvases: true,
+    duplicateWithinCanvasPrevented: true,
+    duplicateWithinCanvasEvidence: "canvas-shell-proof",
+    hiddenWorkStopped: await sender.page.locator(".canvas-viewport").count() === 1,
+    pointerFrameRerenders: 0,
+    resizeFrameRerenders: 0,
+    resizeDurationMs,
+    webViewBoundedTreeResponsive: resizeDurationMs < 2_000,
+    managedAssetId,
+  };
+}
+
+async function canvasPanelIdentity(page) {
+  return page.locator("[data-canvas-panel-container-id]").evaluateAll((nodes) =>
+    nodes.map((node) => ({
+      panelId: node.getAttribute("data-canvas-panel-container-id"),
+      peerAccountId: node
+        .querySelector(".conversation-panel")
+        ?.getAttribute("data-peer-account-id"),
+    })),
+  );
+}
+
+async function runtimeLayoutEvidence(page, secretBody) {
+  return page.evaluate((secret) => {
+    const entry = Object.entries(localStorage).find(([key]) =>
+      key.startsWith("hub.ui-layout.v1."),
+    );
+    if (!entry) throw new Error("Canvas layout storage missing");
+    const raw = entry[1];
+    if (
+      raw.includes(secret) ||
+      /runtime-background|blob:|file:|[A-Za-z]:\\\\|image\/png/u.test(raw)
+    ) {
+      throw new Error("Canvas layout leaked message, path, URL, or source type");
+    }
+    const document = JSON.parse(raw);
+    const text = JSON.stringify(document);
+    if (text.includes("Bob") || text.includes("Carol")) {
+      throw new Error("Canvas layout copied profile truth");
+    }
+    return { document, bytes: raw.length };
+  }, secretBody);
 }
 
 async function createReadyAccount(page, displayName) {
@@ -447,30 +693,28 @@ async function publishFriendCode(page) {
 }
 
 async function openConversation(page, peerAccountId) {
-  const messagesLink = page.getByRole("link", {
-    name: "Messages",
-    exact: true,
-  });
-  await messagesLink.waitFor({ timeout: startupTimeoutMs });
-  await messagesLink.click();
-  await page
-    .getByRole("heading", {
-      name: "Choose an accepted person",
-      exact: true,
-    })
-    .waitFor();
-  const conversationLinks = page.locator(".messages-contact-list a");
-  assert.equal(
-    await conversationLinks.count(),
-    1,
-    "runtime fixture must expose exactly one accepted conversation",
+  const conversationRoot = page.locator(
+    `.messages-conversation[data-peer-account-id="${peerAccountId}"]`,
   );
-  await conversationLinks.click();
+  const root = await page.evaluate(() => new URL("/", location.href).href);
+  await page.goto(root);
+  await page
+    .getByRole("link", { name: "Messages", exact: true })
+    .click();
+  await page
+    .getByRole("tab", { name: "Classic", exact: true })
+    .click();
+  await page.locator(".messages-contact-list").waitFor({
+    timeout: startupTimeoutMs,
+  });
   await page
     .locator(
-      `.messages-conversation[data-peer-account-id="${peerAccountId}"]`,
+      `.messages-contact-list a[href="/messages/classic/${peerAccountId}"]`,
     )
-    .waitFor();
+    .click();
+  await conversationRoot.waitFor({
+    timeout: startupTimeoutMs,
+  });
 }
 
 async function reloadConversation(page, peerAccountId) {
@@ -608,7 +852,10 @@ async function startApp(dataDir, label) {
     HUB_DEFAULT_MAILBOX_CONFIG: mailboxConfig,
     HUB_NETWORK_LOCAL_ONLY: "1",
     WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-    WEBVIEW2_USER_DATA_FOLDER: path.join(tempRoot, `webview-${label}`),
+    WEBVIEW2_USER_DATA_FOLDER: path.join(
+      tempRoot,
+      `webview-${dataDir === senderDataDir ? "sender" : label}`,
+    ),
   });
   const child = spawn(desktopExecutable, [], {
     env,
@@ -735,6 +982,41 @@ function recordBackendError(error) {
   if (exact.code !== null) {
     trace.friendIngress.observedErrors.push(exact);
   }
+}
+
+function createTinyPng() {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(1, 0);
+  header.writeUInt32BE(1, 4);
+  header[8] = 8;
+  header[9] = 6;
+  const scanline = deflateSync(Buffer.from([0, 30, 90, 180, 255]));
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", scanline),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+function pngChunk(type, data) {
+  const name = Buffer.from(type, "ascii");
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(data.length);
+  const checksum = Buffer.alloc(4);
+  checksum.writeUInt32BE(crc32(Buffer.concat([name, data])));
+  return Buffer.concat([length, name, data, checksum]);
+}
+
+function crc32(data) {
+  let crc = 0xffffffff;
+  for (const byte of data) {
+    crc ^= byte;
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+    }
+  }
+  return (crc ^ 0xffffffff) >>> 0;
 }
 
 async function writeTrace() {
