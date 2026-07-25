@@ -8,6 +8,7 @@ import { createUtilityStore } from "../../state/utility/utilityStore";
 import { createTargetRequestCoordinator } from "../feedback/targetRequestCoordinator";
 import {
   deviceStateCounts,
+  deviceOrbitProjection,
   findProjectedDevice,
   orderedDevices,
   projectReadyDevices,
@@ -65,6 +66,28 @@ describe("Devices projection", () => {
       conflict: 1,
       revoked: 1,
     });
+  });
+
+  it("caps the orbit at six items and replaces overflow with one summary", () => {
+    const sixRemote = [
+      device("a", 1, "active", true),
+      ...["b", "c", "d", "e", "f", "g"].map((id, index) =>
+        device(id, index + 2, "active", false),
+      ),
+    ];
+    expect(deviceOrbitProjection(sixRemote)).toMatchObject({
+      hiddenCount: 0,
+      orbitDevices: expect.arrayContaining([
+        expect.objectContaining({ deviceId: "g" }),
+      ]),
+    });
+    const sevenRemote = [
+      ...sixRemote,
+      device("h", 8, "active", false),
+    ];
+    const projection = deviceOrbitProjection(sevenRemote);
+    expect(projection.orbitDevices).toHaveLength(5);
+    expect(projection.hiddenCount).toBe(2);
   });
 
   it("uses device id and generation together as identity", () => {

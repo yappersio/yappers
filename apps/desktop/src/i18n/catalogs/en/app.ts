@@ -27,6 +27,8 @@ export const appMessages = {
   connectionCount: (count: number) => `${count} accepted`,
   activeCount: (count: number) => `${count} active`,
   networkActivity: "Network activity",
+  networkActivityAttention: (count: number) =>
+    `Network activity, ${count} item${count === 1 ? "" : "s"} need attention`,
   editProfile: "Edit profile",
   primarySections: "Primary sections",
   myAccount: "My account",

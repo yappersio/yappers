@@ -85,3 +85,21 @@ export function deviceStateCounts(
     { active: 0, inactive: 0, conflict: 0, revoked: 0 },
   );
 }
+
+export function deviceOrbitProjection(
+  devices: readonly DeviceSnapshot[],
+  maxOrbitItems = 6,
+): {
+  orbitDevices: DeviceSnapshot[];
+  hiddenCount: number;
+} {
+  const remote = orderedDevices(devices).filter((device) => !device.isLocal);
+  if (remote.length <= maxOrbitItems) {
+    return { orbitDevices: remote, hiddenCount: 0 };
+  }
+  const visibleDeviceCount = Math.max(0, maxOrbitItems - 1);
+  return {
+    orbitDevices: remote.slice(0, visibleDeviceCount),
+    hiddenCount: remote.length - visibleDeviceCount,
+  };
+}

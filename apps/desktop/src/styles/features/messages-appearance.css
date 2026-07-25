@@ -33,15 +33,21 @@
 .messages-appearance-inspector {
   position: fixed;
   z-index: var(--hub-layer-inspector);
-  top: 52px;
-  right: 0;
-  bottom: 0;
-  width: min(var(--hub-layout-inspector-width), 100vw);
+  top: 2vh;
+  right: 2vh;
+  bottom: 2vh;
+  width: min(
+    calc(var(--hub-layout-inspector-width) - var(--hub-space-12)),
+    calc(100vw - 4vh)
+  );
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
-  border-left: 1px solid var(--hub-border-material);
-  background: var(--hub-surface-content);
+  overflow: hidden;
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-material-floating-fill);
   box-shadow: var(--hub-depth-inspector);
+  backdrop-filter: var(--hub-material-filter-floating);
 }
 
 .messages-appearance-inspector > header,

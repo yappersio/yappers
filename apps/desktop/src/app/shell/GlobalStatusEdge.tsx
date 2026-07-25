@@ -6,6 +6,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 import { HubStatus } from "../../shared/ui/primitive/HubStatus";
 import { HubTooltip } from "../../shared/ui/primitive/HubTooltip";
+import { activityNeedsAttention } from "../../features/activity/activityFilters";
+import { useActivityStore } from "../../features/activity/activityStore";
 
 interface GlobalStatusEdgeProps {
   routeTitle: string;
@@ -27,29 +29,40 @@ export function GlobalStatusEdge({
   onEditProfile,
 }: GlobalStatusEdgeProps) {
   const { messages } = useI18n();
+  const activityAttentionCount = useActivityStore(
+    (state) =>
+      state.recent.items?.filter(activityNeedsAttention).length ?? 0,
+  );
+  const activityLabel =
+    activityAttentionCount > 0
+      ? messages.app.networkActivityAttention(activityAttentionCount)
+      : messages.app.networkActivity;
   return (
     <header className="product-topbar">
-      <div className="brand-lockup" aria-label={messages.common.appName}>
-        <span className="brand-mark" aria-hidden="true">
-          {messages.common.appMark}
-        </span>
-        <strong>{messages.common.appName}</strong>
-      </div>
       <div className="product-topbar-title">
         <strong>{routeTitle}</strong>
         <span>{routeSummary}</span>
       </div>
       <div className="topbar-actions">
-        <HubTooltip label={messages.app.networkActivity}>
+        <HubTooltip label={activityLabel}>
           <HubIconButton
             type="button"
             onClick={onToggleActivity}
-            label={messages.app.networkActivity}
+            label={activityLabel}
             aria-expanded={activityOpen}
             aria-controls="activity-sidebar"
             data-focus-origin="activity-trigger"
           >
             <Activity aria-hidden="true" size={18} />
+            {activityAttentionCount > 0 && (
+              <span
+                className="activity-attention-badge"
+                key={activityAttentionCount}
+                aria-hidden="true"
+              >
+                {Math.min(activityAttentionCount, 99)}
+              </span>
+            )}
           </HubIconButton>
         </HubTooltip>
         <HubTooltip label={messages.app.refreshStatus}>

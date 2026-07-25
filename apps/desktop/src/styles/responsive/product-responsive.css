@@ -1,10 +1,6 @@
 @media (max-width: 760px) {
   .product-topbar {
-    grid-template-columns: var(--hub-layout-dock-width) minmax(0, 1fr) auto;
-  }
-
-  .product-workspace {
-    grid-template-columns: var(--hub-layout-dock-width) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 
   .product-view > .friends-main {
@@ -42,20 +38,27 @@
 }
 
 @media (min-width: 641px) and (max-height: 700px) {
-  .product-workspace {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto;
+  .product-shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 52px minmax(0, 1fr) var(--hub-layout-dock-width);
+  }
+
+  .product-topbar {
+    grid-column: 1;
+    grid-row: 1;
   }
 
   .hub-dock {
-    grid-row: 2;
+    grid-column: 1;
+    grid-row: 3;
     min-height: var(--hub-layout-dock-width);
     flex-direction: row;
     align-items: center;
     gap: var(--hub-space-1);
-    margin: 0 var(--hub-space-2) var(--hub-space-2);
+    margin: 0;
     padding: var(--hub-space-1);
-    border: 1px solid var(--hub-border-material);
+    border: 0;
+    border-top: 1px solid var(--hub-border-quiet);
   }
 
   .dock-system,
@@ -85,15 +88,12 @@
   }
 
   .product-view {
-    grid-row: 1;
+    grid-column: 1;
+    grid-row: 2;
   }
 }
 
 @media (max-width: 900px) {
-  .product-shell.utility-inspector-open {
-    padding-right: 0;
-  }
-
   .devices-authority-header,
   .devices-route-grid {
     grid-template-columns: minmax(0, 1fr);
@@ -133,12 +133,12 @@
   .device-inspector,
   .conversation-profile-drawer,
   .messages-appearance-inspector {
-    top: auto;
-    right: var(--hub-space-2);
-    bottom: calc(var(--hub-layout-dock-width) + var(--hub-space-4));
-    left: var(--hub-space-2);
-    width: auto;
-    max-height: 78vh;
+    top: 2vh;
+    right: 2vh;
+    bottom: 2vh;
+    left: auto;
+    width: calc(100vw - 4vh);
+    max-height: none;
     border: 1px solid var(--hub-border-material);
     border-radius: var(--hub-radius-panel);
     background: var(--hub-material-solid-fill);
@@ -233,37 +233,33 @@
   }
 
   .product-shell {
-    height: auto;
+    height: 100vh;
     min-height: 100vh;
-    grid-template-rows: 52px auto;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 52px minmax(0, 1fr) var(--hub-layout-dock-width);
   }
 
   .product-topbar {
+    grid-column: 1;
+    grid-row: 1;
     grid-template-columns: minmax(0, 1fr) auto;
-  }
-
-  .brand-lockup {
-    border-right: 0;
   }
 
   .product-topbar-title {
     display: none;
   }
 
-  .product-workspace {
-    grid-template-columns: 1fr;
-    grid-template-rows: minmax(0, 1fr) auto;
-  }
-
   .hub-dock {
-    grid-row: 2;
+    grid-column: 1;
+    grid-row: 3;
     min-height: var(--hub-layout-dock-width);
     flex-direction: row;
     align-items: center;
     gap: var(--hub-space-1);
-    margin: 0 var(--hub-space-2) var(--hub-space-2);
+    margin: 0;
     padding: var(--hub-space-1);
-    border: 1px solid var(--hub-border-material);
+    border: 0;
+    border-top: 1px solid var(--hub-border-quiet);
   }
 
   .dock-system,
@@ -293,8 +289,9 @@
   }
 
   .product-view {
-    grid-row: 1;
-    overflow: visible;
+    grid-column: 1;
+    grid-row: 2;
+    overflow: auto;
   }
 
   .product-view > .friends-main {
@@ -313,8 +310,20 @@
     min-height: 0;
   }
 
+  .hub-orbit {
+    width: min(100%, 400px);
+  }
+
   .device-ledger-list button {
     grid-template-columns: auto minmax(0, 1fr) auto auto;
+  }
+
+  .device-field-all {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .device-field-archive {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .device-ledger-endpoint {

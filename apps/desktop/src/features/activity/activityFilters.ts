@@ -43,13 +43,19 @@ export function filterLoadedActivity(
     }
     if (
       filters.needsAttention &&
-      item.state !== "pending" &&
-      item.state !== "retrying" &&
-      item.state !== "failed" &&
-      item.state !== "unavailable"
+      !activityNeedsAttention(item)
     ) {
       return false;
     }
     return true;
   });
+}
+
+export function activityNeedsAttention(item: ActivityItemSnapshot): boolean {
+  return (
+    item.state === "pending" ||
+    item.state === "retrying" ||
+    item.state === "failed" ||
+    item.state === "unavailable"
+  );
 }

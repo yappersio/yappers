@@ -19,6 +19,7 @@ import {
   type ActivityStateFilter,
 } from "./activityFilters";
 import { useActivityStore } from "./activityStore";
+import { TrafficCurrent } from "./TrafficCurrent";
 
 export function ActivityRoute({
   revision,
@@ -82,6 +83,7 @@ export function ActivityRoute({
   return (
     <section className="activity-route" aria-labelledby="activity-route-title">
       <header className="activity-route-header">
+        <TrafficCurrent items={visibleItems} />
         <div>
           <span className="route-eyebrow">{messages.activity.deliveryHistory}</span>
           <h1 id="activity-route-title">{messages.activity.allActivity}</h1>
