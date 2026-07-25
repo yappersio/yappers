@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { parseOpenIntent } from "./parseOpenIntent";
+import { isFriendCode, parseOpenIntent } from "./parseOpenIntent";
 
 const accountId = "a".repeat(64);
 const friendCode = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
@@ -82,5 +82,11 @@ describe("validated app-open intents", () => {
     expect(JSON.stringify(parsed)).not.toContain("seed");
     expect(JSON.stringify(parsed)).not.toContain("messageBody");
     expect(JSON.stringify(parsed)).not.toContain("filesystemPath");
+  });
+
+  it("shares the strict friend-code recognizer with local proposals", () => {
+    expect(isFriendCode(friendCode)).toBe(true);
+    expect(isFriendCode(friendCode.toUpperCase())).toBe(false);
+    expect(isFriendCode("hub1-secret")).toBe(false);
   });
 });

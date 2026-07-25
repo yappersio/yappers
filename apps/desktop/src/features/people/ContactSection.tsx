@@ -39,6 +39,7 @@ export function ContactSection({
   messageOwnerAccountId,
   onAction,
   onMessage,
+  searchResult = false,
 }: {
   state: ContactSnapshot["state"];
   title: string;
@@ -54,6 +55,7 @@ export function ContactSection({
   messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
   onMessage?(contact: ContactSnapshot): void;
+  searchResult?: boolean;
 }) {
   const heading = (
     <>
@@ -76,6 +78,7 @@ export function ContactSection({
       messageOwnerAccountId={messageOwnerAccountId}
       onAction={onAction}
       onMessage={onMessage}
+      searchResult={searchResult}
     />
   );
 
@@ -111,6 +114,7 @@ function ContactList({
   messageOwnerAccountId,
   onAction,
   onMessage,
+  searchResult,
 }: {
   contacts: ContactSnapshot[];
   duplicateNameAccountIds: Set<string>;
@@ -122,6 +126,7 @@ function ContactList({
   messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
   onMessage?(contact: ContactSnapshot): void;
+  searchResult: boolean;
 }) {
   const { messages } = useI18n();
   if (contacts.length === 0) {
@@ -153,6 +158,19 @@ function ContactList({
             transition={hubMotionTransitions.utility}
             aria-busy={busy || undefined}
             data-contact-account-id={contact.accountId}
+            data-people-search-result={searchResult ? "" : undefined}
+            tabIndex={searchResult ? 0 : undefined}
+            onKeyDown={(event) => {
+              if (
+                event.target === event.currentTarget &&
+                event.key === "Enter" &&
+                contact.state === "accepted" &&
+                onMessage !== undefined
+              ) {
+                event.preventDefault();
+                onMessage(contact);
+              }
+            }}
             onPointerEnter={() => onHighlightChange(contact.accountId)}
             onPointerLeave={(event) => {
               if (!event.currentTarget.contains(document.activeElement)) {

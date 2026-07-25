@@ -15,6 +15,11 @@ export const peopleMessages = {
   friendCodeQrDetail:
     "Share this QR only with the person you want to connect with.",
   search: "Search people",
+  searchResults: "People search results",
+  searchResultCount: (count: number) =>
+    `${count} ${count === 1 ? "result" : "results"}`,
+  actions: "Actions",
+  addUsingFriendCode: "Add using this friend code",
   searchPrivacy: "Search stays in memory and uses only loaded profile data.",
   profileStatusMeaning: "Profile status is profile text, not live presence.",
   profileStatus: (status: string) => `Profile status: ${status}`,

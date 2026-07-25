@@ -98,6 +98,10 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
   return routeIntent(url.hostname, segments, query.entries);
 }
 
+export function isFriendCode(value: string): boolean {
+  return FRIEND_CODE.test(value);
+}
+
 function routeIntent(
   host: string,
   path: readonly string[],

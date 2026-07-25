@@ -14,6 +14,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
 import { productLocationState } from "../../app/router/routeDescriptors";
+import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPrefill";
+import { isFriendCode } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   acceptContact,
@@ -64,6 +66,7 @@ export function PeopleLibrary({
   const { messages } = useI18n();
   const navigate = useNavigate();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const libraryRef = useRef<HTMLElement>(null);
   const [query, setQuery] = useState("");
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [publishingCode, setPublishingCode] = useState(false);
@@ -85,6 +88,10 @@ export function PeopleLibrary({
     () => buildPeopleLibrary(contacts, query),
     [contacts, query],
   );
+  const searchResultCount =
+    library.accepted.length + library.pending.length;
+  const friendCodeProposal = isFriendCode(query.trim());
+  const friendCodeActionAvailable = friendCodeProposal && profile !== null;
 
   useEffect(() => {
     peopleSessionStore.getState().activate(accountId);
@@ -201,9 +208,43 @@ export function PeopleLibrary({
   return (
     <>
       <section
+        ref={libraryRef}
         className="friends-main"
         aria-labelledby="people-heading"
         data-space-surface="gated"
+        onKeyDown={(event) => {
+          if (
+            !library.queryActive ||
+            (event.key !== "ArrowDown" && event.key !== "ArrowUp")
+          ) {
+            return;
+          }
+          const target = event.target;
+          if (
+            !(target instanceof HTMLElement) ||
+            (!target.matches(".people-search input") &&
+              !target.matches("[data-people-search-result]"))
+          ) {
+            return;
+          }
+          const results = [
+            ...(libraryRef.current?.querySelectorAll<HTMLElement>(
+              "[data-people-search-result]",
+            ) ?? []),
+          ];
+          if (results.length === 0) return;
+          event.preventDefault();
+          const current = results.indexOf(target);
+          const next =
+            event.key === "ArrowDown"
+              ? current < 0
+                ? 0
+                : (current + 1) % results.length
+              : current <= 0
+                ? results.length - 1
+                : current - 1;
+          results[next]?.focus();
+        }}
       >
         <div className="friends-header">
           <div>
@@ -310,6 +351,14 @@ export function PeopleLibrary({
           />
         </label>
 
+        <span className="hub-visually-hidden" role="status" aria-live="polite">
+          {library.queryActive
+            ? messages.people.searchResultCount(
+                searchResultCount + (friendCodeActionAvailable ? 1 : 0),
+              )
+            : ""}
+        </span>
+
         {errorCode !== null && (
           <p className="friends-error">{messages.people.error(errorCode)}</p>
         )}
@@ -326,6 +375,78 @@ export function PeopleLibrary({
         <FriendRequestOutcomePanel session={requestSession} />
 
         <LayoutGroup id={`people-library-${accountId}`}>
+          {library.queryActive ? (
+            <div className="people-search-groups" aria-label={messages.people.searchResults}>
+              {library.accepted.length > 0 && (
+                <ContactSection
+                  state="accepted"
+                  title={messages.people.accepted}
+                  icon={<UsersRound aria-hidden="true" size={16} />}
+                  contacts={library.accepted}
+                  duplicateNameAccountIds={library.duplicateNameAccountIds}
+                  relationship={relationship}
+                  highlightedContactId={highlightedContactId}
+                  onHighlightChange={setHighlightedContactId}
+                  messageOwnerAccountId={accountId}
+                  onAction={(contact, action) =>
+                    void runRelationshipAction(contact, action)
+                  }
+                  onMessage={(contact) =>
+                    void executeMessagesContactIntent(
+                      accountId,
+                      contact.accountId,
+                      navigate,
+                    )
+                  }
+                  searchResult
+                />
+              )}
+              {library.pending.length > 0 && (
+                <ContactSection
+                  state="pending"
+                  title={messages.people.pending}
+                  icon={<Clock3 aria-hidden="true" size={16} />}
+                  contacts={library.pending}
+                  duplicateNameAccountIds={library.duplicateNameAccountIds}
+                  showProfileDetails={false}
+                  relationship={relationship}
+                  highlightedContactId={highlightedContactId}
+                  onHighlightChange={setHighlightedContactId}
+                  onAction={(contact, action) =>
+                    void runRelationshipAction(contact, action)
+                  }
+                  searchResult
+                />
+              )}
+              {friendCodeActionAvailable && (
+                <section className="people-search-actions" aria-labelledby="people-search-actions-title">
+                  <h2 id="people-search-actions-title">
+                    {messages.people.actions}
+                  </h2>
+                  <button
+                    type="button"
+                    data-people-search-result=""
+                    onClick={() => {
+                      setFriendRequestPrefill(accountId, query.trim());
+                      void openModal({
+                        kind: "friend-request",
+                        target: { accountId },
+                        origin: "add-person-trigger",
+                      });
+                    }}
+                  >
+                    <Plus aria-hidden="true" size={16} />
+                    {messages.people.addUsingFriendCode}
+                  </button>
+                </section>
+              )}
+              {searchResultCount === 0 && !friendCodeActionAvailable && (
+                <p className="people-search-empty" role="status">
+                  {messages.people.noSearchResults}
+                </p>
+              )}
+            </div>
+          ) : (
           <div className="people-collections">
             <div className="people-tabs" role="tablist">
               {(
@@ -468,6 +589,7 @@ export function PeopleLibrary({
               )}
             </div>
           </div>
+          )}
         </LayoutGroup>
       </section>
 

@@ -251,6 +251,47 @@
   display: none;
 }
 
+.people-search-groups {
+  display: grid;
+  gap: var(--hub-space-4);
+  margin-top: var(--hub-space-4);
+}
+
+.people-search-actions {
+  display: grid;
+  gap: var(--hub-space-2);
+  padding-top: var(--hub-space-2);
+  border-top: 1px solid var(--hub-border-quiet);
+}
+
+.people-search-actions h2 {
+  margin: 0;
+  color: var(--hub-text-subtle-6);
+  font-size: var(--hub-type-control-size);
+}
+
+.people-search-actions button {
+  width: max-content;
+  max-width: 100%;
+  min-height: var(--hub-control-compact);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-3);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-interactive);
+  white-space: nowrap;
+}
+
+.people-search-empty {
+  margin: 0;
+  padding-block: var(--hub-space-6);
+  color: var(--hub-text-muted);
+  text-align: center;
+}
+
 .contact-section {
   position: relative;
   padding-top: var(--hub-space-2);
