@@ -99,13 +99,20 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .home-composition {
-    grid-template-columns: minmax(0, 1fr);
+  .home-identity-zone {
+    min-height: 0;
+    flex-direction: column;
   }
 
-  .identity-constellation,
+  .identity-constellation {
+    padding-right: 0;
+  }
+
   .home-runtime {
-    min-height: 0;
+    width: 100%;
+    position: static;
+    border-top: 1px solid var(--hub-border-quiet);
+    border-left: 0;
   }
 }
 
@@ -314,20 +321,30 @@
     display: none;
   }
 
-  .home-composition {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .identity-constellation,
-  .home-runtime {
-    min-height: 0;
-  }
-
   .identity-constellation {
     grid-template-columns: minmax(0, 1fr);
+    padding-block: var(--hub-space-5);
+  }
+
+  .identity-constellation-spatial {
+    min-height: 320px;
   }
 
   .identity-device-list {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-flow {
+    flex-direction: column;
+  }
+
+  .home-attention {
+    width: 100%;
+    margin-right: 0;
+    border-bottom: 1px solid var(--hub-border-quiet);
+  }
+
+  .home-continue nav {
     grid-template-columns: minmax(0, 1fr);
   }
 

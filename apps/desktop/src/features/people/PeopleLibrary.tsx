@@ -9,6 +9,7 @@ import {
   Search,
   UsersRound,
 } from "lucide-react";
+import { LayoutGroup } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
@@ -59,6 +60,9 @@ export function PeopleLibrary({
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [publishingCode, setPublishingCode] = useState(false);
   const [copyStatus, setCopyStatus] = useState<"idle" | "copied">("idle");
+  const [highlightedContactId, setHighlightedContactId] = useState<
+    string | null
+  >(null);
   const sessionAccountId = usePeopleSessionStore((state) => state.accountId);
   const storedRequestSession = usePeopleSessionStore((state) => state.request);
   const relationship = usePeopleSessionStore((state) => state.relationship);
@@ -186,7 +190,11 @@ export function PeopleLibrary({
 
   return (
     <>
-      <section className="friends-main" aria-labelledby="people-heading">
+      <section
+        className="friends-main"
+        aria-labelledby="people-heading"
+        data-space-surface="gated"
+      >
         <div className="friends-header">
           <div>
             <div className="friends-title-row">
@@ -313,77 +321,89 @@ export function PeopleLibrary({
           )}
         <FriendRequestOutcomePanel session={requestSession} />
 
-        <ContactSection
-          state="pending"
-          title={messages.people.pending}
-          icon={<Clock3 aria-hidden="true" size={16} />}
-          contacts={library.pending}
-          duplicateNameAccountIds={library.duplicateNameAccountIds}
-          empty={
-            library.queryActive
-              ? messages.people.noSearchResults
-              : messages.people.noPending
-          }
-          showProfileDetails={false}
-          relationship={relationship}
-          onAction={(contact, action) =>
-            void runRelationshipAction(contact, action)
-          }
-        />
-        <ContactSection
-          state="accepted"
-          title={messages.people.accepted}
-          icon={<UsersRound aria-hidden="true" size={16} />}
-          contacts={library.accepted}
-          duplicateNameAccountIds={library.duplicateNameAccountIds}
-          empty={
-            library.queryActive
-              ? messages.people.noSearchResults
-              : messages.people.noAccepted
-          }
-          relationship={relationship}
-          messageOwnerAccountId={accountId}
-          onAction={(contact, action) =>
-            void runRelationshipAction(contact, action)
-          }
-          onMessage={(contact) =>
-            void executeMessagesContactIntent(
-              accountId,
-              contact.accountId,
-              navigate,
-            )
-          }
-        />
-        {!library.queryActive && (
-          <>
+        <LayoutGroup id={`people-library-${accountId}`}>
+          <div className="people-collections">
             <ContactSection
-              state="ignored"
-              title={messages.people.ignored}
-              icon={<EyeOff aria-hidden="true" size={16} />}
-              contacts={library.ignored}
+              state="pending"
+              title={messages.people.pending}
+              icon={<Clock3 aria-hidden="true" size={16} />}
+              contacts={library.pending}
               duplicateNameAccountIds={library.duplicateNameAccountIds}
-              empty={messages.people.noIgnored}
-              collapsed
+              empty={
+                library.queryActive
+                  ? messages.people.noSearchResults
+                  : messages.people.noPending
+              }
+              showProfileDetails={false}
               relationship={relationship}
+              highlightedContactId={highlightedContactId}
+              onHighlightChange={setHighlightedContactId}
               onAction={(contact, action) =>
                 void runRelationshipAction(contact, action)
               }
             />
             <ContactSection
-              state="blocked"
-              title={messages.people.blocked}
-              icon={<Ban aria-hidden="true" size={16} />}
-              contacts={library.blocked}
+              state="accepted"
+              title={messages.people.accepted}
+              icon={<UsersRound aria-hidden="true" size={16} />}
+              contacts={library.accepted}
               duplicateNameAccountIds={library.duplicateNameAccountIds}
-              empty={messages.people.noBlocked}
-              collapsed
+              empty={
+                library.queryActive
+                  ? messages.people.noSearchResults
+                  : messages.people.noAccepted
+              }
               relationship={relationship}
+              highlightedContactId={highlightedContactId}
+              onHighlightChange={setHighlightedContactId}
+              messageOwnerAccountId={accountId}
               onAction={(contact, action) =>
                 void runRelationshipAction(contact, action)
               }
+              onMessage={(contact) =>
+                void executeMessagesContactIntent(
+                  accountId,
+                  contact.accountId,
+                  navigate,
+                )
+              }
             />
-          </>
-        )}
+            {!library.queryActive && (
+              <>
+                <ContactSection
+                  state="ignored"
+                  title={messages.people.ignored}
+                  icon={<EyeOff aria-hidden="true" size={16} />}
+                  contacts={library.ignored}
+                  duplicateNameAccountIds={library.duplicateNameAccountIds}
+                  empty={messages.people.noIgnored}
+                  collapsed
+                  relationship={relationship}
+                  highlightedContactId={highlightedContactId}
+                  onHighlightChange={setHighlightedContactId}
+                  onAction={(contact, action) =>
+                    void runRelationshipAction(contact, action)
+                  }
+                />
+                <ContactSection
+                  state="blocked"
+                  title={messages.people.blocked}
+                  icon={<Ban aria-hidden="true" size={16} />}
+                  contacts={library.blocked}
+                  duplicateNameAccountIds={library.duplicateNameAccountIds}
+                  empty={messages.people.noBlocked}
+                  collapsed
+                  relationship={relationship}
+                  highlightedContactId={highlightedContactId}
+                  onHighlightChange={setHighlightedContactId}
+                  onAction={(contact, action) =>
+                    void runRelationshipAction(contact, action)
+                  }
+                />
+              </>
+            )}
+          </div>
+        </LayoutGroup>
       </section>
 
     </>

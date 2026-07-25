@@ -54,6 +54,7 @@ export function ModalHost() {
         initialCode={readFriendRequestPrefill(
           targetAccountId,
         )}
+        origin={modal.descriptor.origin}
         onSnapshot={acceptSnapshot}
         onClose={() => {
           clearFriendRequestPrefill(targetAccountId);
@@ -75,6 +76,7 @@ export function ModalHost() {
       <FriendCodeQrDialog
         key={modal.sessionId}
         friendCode={friendCode}
+        origin={modal.descriptor.origin}
         onClose={() => void closeModal(modal.sessionId)}
       />
     );

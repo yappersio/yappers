@@ -126,6 +126,8 @@ export function installTauriMock(initial) {
   let nextPacketOutcome = null;
   let nextFriendRequestGate = null;
   let releaseNextFriendRequest = null;
+  let nextRelationshipGate = null;
+  let releaseNextRelationship = null;
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: {
@@ -587,6 +589,9 @@ export function installTauriMock(initial) {
         }
         case "accept_contact": {
           relationshipCalls.push(command);
+          const gate = nextRelationshipGate;
+          nextRelationshipGate = null;
+          if (gate !== null) await gate;
           const contact = snapshot.account.contacts.find(
             (candidate) => candidate.requestId === args.requestId,
           );
@@ -799,6 +804,15 @@ export function installTauriMock(initial) {
     releaseNextFriendRequest() {
       releaseNextFriendRequest?.();
       releaseNextFriendRequest = null;
+    },
+    holdNextRelationship() {
+      nextRelationshipGate = new Promise((resolve) => {
+        releaseNextRelationship = resolve;
+      });
+    },
+    releaseNextRelationship() {
+      releaseNextRelationship?.();
+      releaseNextRelationship = null;
     },
     setProfile(displayName, revision) {
       snapshot = {

@@ -23,12 +23,14 @@ export function FriendRequestModal({
   onSnapshot,
   onClose,
   initialCode = "",
+  origin,
 }: {
   accountId: string;
   displayName: string | null;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
   initialCode?: string;
+  origin?: string;
 }) {
   const request = usePeopleSessionStore((state) => state.request);
   const activeGeneration = useRef<number | null>(null);
@@ -88,6 +90,7 @@ export function FriendRequestModal({
       onClose={close}
       onSubmit={submit}
       initialCode={initialCode}
+      origin={origin}
     />
   );
 }
@@ -95,9 +98,11 @@ export function FriendRequestModal({
 export function FriendCodeQrDialog({
   friendCode,
   onClose,
+  origin,
 }: {
   friendCode: string;
   onClose(): void;
+  origin?: string;
 }) {
   const { messages } = useI18n();
   const dialog = useRef<HTMLElement>(null);
@@ -113,6 +118,7 @@ export function FriendCodeQrDialog({
       <section
         ref={dialog}
         className="friend-code-qr"
+        data-people-origin={origin}
         role="dialog"
         aria-modal="true"
         aria-labelledby="friend-code-qr-title"
@@ -154,9 +160,11 @@ export function AddFriendDialog({
   onClose,
   onSubmit,
   initialCode = "",
+  origin,
 }: DialogStateProps & {
   onSubmit(code: string): Promise<void>;
   initialCode?: string;
+  origin?: string;
 }) {
   const { messages } = useI18n();
   const [code, setCode] = useState(initialCode);
@@ -182,6 +190,7 @@ export function AddFriendDialog({
       <section
         ref={dialog}
         className="friend-dialog"
+        data-people-origin={origin}
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-title"

@@ -22,6 +22,7 @@ import {
   captureLifecycleCleanup,
   exerciseAccessibilityModes,
 } from "./accessibility-modes-evidence.mjs";
+import { captureHomePeopleVisualEvidence } from "./home-people-visual-evidence.mjs";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
@@ -309,6 +310,7 @@ try {
 
   await captureDockEvidence({ browser, url, artifacts });
   await capturePeopleLibraryEvidence({ browser, url, artifacts });
+  await captureHomePeopleVisualEvidence({ browser, url, artifacts });
   await captureRelationshipActionEvidence({ browser, url, artifacts });
   await captureFriendFlowEvidence({ browser, url, artifacts });
   await captureDevicesEvidence({ browser, url, artifacts });

@@ -5,6 +5,7 @@ import {
   MessageCircle,
   UserRound,
 } from "lucide-react";
+import { motion } from "motion/react";
 import type { ReactNode } from "react";
 
 import type { ContactSnapshot } from "../../bridge/backend";
@@ -18,7 +19,10 @@ import { useMessagesContactPointerSource } from "../../app/targets/useMessagesCo
 import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import { hubMotionTransitions } from "../../shared/ui/motion/motionConfig";
 import { HubRow } from "../../shared/ui/primitive/HubRow";
+
+const MotionHubRow = motion.create(HubRow);
 
 export function ContactSection({
   state,
@@ -30,6 +34,8 @@ export function ContactSection({
   showProfileDetails = true,
   collapsed = false,
   relationship,
+  highlightedContactId,
+  onHighlightChange,
   messageOwnerAccountId,
   onAction,
   onMessage,
@@ -43,6 +49,8 @@ export function ContactSection({
   showProfileDetails?: boolean;
   collapsed?: boolean;
   relationship: RelationshipMutationSession;
+  highlightedContactId: string | null;
+  onHighlightChange(accountId: string | null): void;
   messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
   onMessage?(contact: ContactSnapshot): void;
@@ -63,6 +71,8 @@ export function ContactSection({
       empty={empty}
       showProfileDetails={showProfileDetails}
       relationship={relationship}
+      highlightedContactId={highlightedContactId}
+      onHighlightChange={onHighlightChange}
       messageOwnerAccountId={messageOwnerAccountId}
       onAction={onAction}
       onMessage={onMessage}
@@ -96,6 +106,8 @@ function ContactList({
   empty,
   showProfileDetails,
   relationship,
+  highlightedContactId,
+  onHighlightChange,
   messageOwnerAccountId,
   onAction,
   onMessage,
@@ -105,6 +117,8 @@ function ContactList({
   empty?: string;
   showProfileDetails: boolean;
   relationship: RelationshipMutationSession;
+  highlightedContactId: string | null;
+  onHighlightChange(accountId: string | null): void;
   messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
   onMessage?(contact: ContactSnapshot): void;
@@ -129,18 +143,48 @@ function ContactList({
           (relationship.phase === "pending" ||
             relationship.phase === "awaiting_canonical");
         return (
-          <HubRow
+          <MotionHubRow
             as="li"
             key={contact.accountId}
+            className="contact-row"
+            layout
+            layoutId={`people-contact-${contact.accountId}`}
+            initial={false}
+            transition={hubMotionTransitions.utility}
             aria-busy={busy || undefined}
+            data-contact-account-id={contact.accountId}
+            onPointerEnter={() => onHighlightChange(contact.accountId)}
+            onPointerLeave={(event) => {
+              if (!event.currentTarget.contains(document.activeElement)) {
+                onHighlightChange(null);
+              }
+            }}
+            onFocusCapture={() => onHighlightChange(contact.accountId)}
+            onBlurCapture={(event) => {
+              if (
+                !(event.relatedTarget instanceof Node) ||
+                !event.currentTarget.contains(event.relatedTarget)
+              ) {
+                onHighlightChange(null);
+              }
+            }}
           >
+            {highlightedContactId === contact.accountId && (
+              <motion.span
+                className="connection-row-highlight"
+                layoutId="people-row-highlight"
+                transition={hubMotionTransitions.control}
+                aria-hidden="true"
+              />
+            )}
             <HubAvatar
-              className="contact-avatar"
+              className="contact-avatar connection-mark"
               label={displayName}
               fallback={displayName}
               icon={<UserRound size={18} />}
               aria-hidden="true"
               data-avatar-source="neutral"
+              data-connection-kind="person"
             />
             <div className="contact-copy">
               <span className="contact-name">
@@ -236,7 +280,7 @@ function ContactList({
                 </button>
               )}
             </div>
-          </HubRow>
+          </MotionHubRow>
         );
       })}
     </ul>

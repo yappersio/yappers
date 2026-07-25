@@ -66,102 +66,106 @@ export function HomeRoute({
       </header>
 
       <div className="home-composition">
-        <IdentityConstellation
-          accountId={accountId}
-          profile={profile}
-          devices={devices}
-          isAdmin={isAdmin}
-        />
+        <div className="home-identity-zone">
+          <IdentityConstellation
+            accountId={accountId}
+            profile={profile}
+            devices={devices}
+            isAdmin={isAdmin}
+          />
 
-        <section
-          className="home-runtime"
-          aria-labelledby="home-runtime-title"
-        >
-          <Network aria-hidden="true" size={20} />
-          <div>
-            <p>{messages.home.localRuntime}</p>
-            <h2 id="home-runtime-title">
-              {messages.home.networkState(backend.network.state)}
-            </h2>
-            <span>{messages.home.networkMeaning}</span>
-          </div>
-        </section>
-
-        {attention.length > 0 && (
           <section
-            className="home-attention"
-            aria-labelledby="home-attention-title"
+            className="home-runtime"
+            aria-labelledby="home-runtime-title"
+          >
+            <Network aria-hidden="true" size={20} />
+            <div>
+              <p>{messages.home.localRuntime}</p>
+              <h2 id="home-runtime-title">
+                {messages.home.networkState(backend.network.state)}
+              </h2>
+              <span>{messages.home.networkMeaning}</span>
+            </div>
+          </section>
+        </div>
+
+        <div className="home-flow" data-has-attention={attention.length > 0}>
+          {attention.length > 0 && (
+            <section
+              className="home-attention"
+              aria-labelledby="home-attention-title"
+            >
+              <div className="home-section-heading">
+                <AlertIcon aria-hidden="true" size={18} />
+                <h2 id="home-attention-title">{messages.home.attention}</h2>
+              </div>
+              <ul>
+                {attention.map((item) => (
+                  <AttentionItem
+                    key={attentionKey(item)}
+                    item={item}
+                    localeTag={localeTag}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+
+          <section
+            className="home-continue"
+            aria-labelledby="home-continue-title"
           >
             <div className="home-section-heading">
-              <AlertIcon aria-hidden="true" size={18} />
-              <h2 id="home-attention-title">{messages.home.attention}</h2>
+              <h2 id="home-continue-title">{messages.home.continue}</h2>
+              <HubButton
+                variant="quiet"
+                size="compact"
+                type="button"
+                onClick={() =>
+                  void openInspector({
+                    kind: "network-activity",
+                    target: { scope: "recent" },
+                    origin: "activity-trigger",
+                  })
+                }
+              >
+                <Activity aria-hidden="true" size={16} />
+                {messages.home.openActivity}
+              </HubButton>
             </div>
-            <ul>
-              {attention.map((item) => (
-                <AttentionItem
-                  key={attentionKey(item)}
-                  item={item}
-                  localeTag={localeTag}
-                />
-              ))}
-            </ul>
+            <nav aria-label={messages.home.destinations}>
+              <Link
+                to={productRoutePaths.people}
+                state={productLocationState(accountId)}
+              >
+                <UsersRound aria-hidden="true" size={20} />
+                <span>
+                  <strong>{messages.home.people}</strong>
+                  <small>
+                    {messages.home.peopleSummary(
+                      formatNumber(acceptedCount, localeTag, 0),
+                      formatNumber(pendingCount, localeTag, 0),
+                    )}
+                  </small>
+                </span>
+              </Link>
+              <Link
+                to={productRoutePaths.devices}
+                state={productLocationState(accountId)}
+              >
+                <Laptop aria-hidden="true" size={20} />
+                <span>
+                  <strong>{messages.home.devices}</strong>
+                  <small>
+                    {messages.home.deviceSummary(
+                      formatNumber(devices.items.length, localeTag, 0),
+                    )}
+                  </small>
+                </span>
+              </Link>
+            </nav>
           </section>
-        )}
-
-        <section
-          className="home-continue"
-          aria-labelledby="home-continue-title"
-        >
-          <div className="home-section-heading">
-            <h2 id="home-continue-title">{messages.home.continue}</h2>
-            <HubButton
-              variant="quiet"
-              size="compact"
-              type="button"
-              onClick={() =>
-                void openInspector({
-                  kind: "network-activity",
-                  target: { scope: "recent" },
-                  origin: "activity-trigger",
-                })
-              }
-            >
-              <Activity aria-hidden="true" size={16} />
-              {messages.home.openActivity}
-            </HubButton>
-          </div>
-          <nav aria-label={messages.home.destinations}>
-            <Link
-              to={productRoutePaths.people}
-              state={productLocationState(accountId)}
-            >
-              <UsersRound aria-hidden="true" size={20} />
-              <span>
-                <strong>{messages.home.people}</strong>
-                <small>
-                  {messages.home.peopleSummary(
-                    formatNumber(acceptedCount, localeTag, 0),
-                    formatNumber(pendingCount, localeTag, 0),
-                  )}
-                </small>
-              </span>
-            </Link>
-            <Link
-              to={productRoutePaths.devices}
-              state={productLocationState(accountId)}
-            >
-              <Laptop aria-hidden="true" size={20} />
-              <span>
-                <strong>{messages.home.devices}</strong>
-                <small>
-                  {messages.home.deviceSummary(
-                    formatNumber(devices.items.length, localeTag, 0),
-                  )}
-                </small>
-              </span>
-            </Link>
-          </nav>
-        </section>
+        </div>
       </div>
     </section>
   );
