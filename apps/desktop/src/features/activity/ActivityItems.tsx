@@ -44,7 +44,7 @@ export function ProviderActivityItem({
         </span>
       </span>
       <time dateTime={new Date(item.occurredAtMs).toISOString()}>
-        {formatDateTime(item.occurredAtMs, localeTag)}
+        {formatRelativeTime(item.occurredAtMs, localeTag)}
       </time>
     </li>
   );
@@ -55,20 +55,26 @@ export function ActivityItem({
   peerName,
   actionPending,
   actionsDisabled,
+  cancelConfirmation,
   actionResult,
   onRetry,
   onCancel,
+  onConfirmCancel,
+  onDismissCancel,
 }: {
   item: ActivityItemSnapshot;
   peerName: string;
   actionPending: boolean;
   actionsDisabled: boolean;
+  cancelConfirmation: boolean;
   actionResult: {
     tone: "pending" | "success" | "warning" | "error";
     message: string;
   } | null;
   onRetry(): void;
   onCancel(): void;
+  onConfirmCancel(): void;
+  onDismissCancel(): void;
 }) {
   const { localeTag, messages } = useI18n();
   const actionable =
@@ -100,7 +106,7 @@ export function ActivityItem({
             <span>{messages.activity.state(item.state)}</span>
           </span>
           <time dateTime={new Date(item.createdAtMs).toISOString()}>
-            {formatDateTime(item.createdAtMs, localeTag)}
+            {formatRelativeTime(item.createdAtMs, localeTag)}
           </time>
         </summary>
 
@@ -136,6 +142,15 @@ export function ActivityItem({
               {formatDateTime(item.localDelivery?.nextRetryAtMs ?? null, localeTag)}
             </dd>
           </div>
+          <div>
+            <dt>{messages.activity.terminalTime}</dt>
+            <dd>
+              {formatDateTime(
+                item.localDelivery?.terminalAtMs ?? null,
+                localeTag,
+              )}
+            </dd>
+          </div>
         </dl>
         {actionResult !== null && (
           <p
@@ -145,7 +160,7 @@ export function ActivityItem({
             {actionResult.message}
           </p>
         )}
-        {actionable && (
+        {actionable && !cancelConfirmation && (
           <div className="activity-actions">
             <button type="button" onClick={onRetry} disabled={actionsDisabled}>
               {actionPending ? (
@@ -166,9 +181,44 @@ export function ActivityItem({
             </button>
           </div>
         )}
+        {cancelConfirmation && (
+          <div className="activity-cancel-confirmation" role="group" aria-label={messages.activity.confirmCancel}>
+            <span>{messages.activity.confirmCancel}</span>
+            <button
+              type="button"
+              className="danger-action"
+              onClick={onConfirmCancel}
+              disabled={actionsDisabled}
+            >
+              {messages.activity.cancelDelivery}
+            </button>
+            <button type="button" onClick={onDismissCancel}>
+              {messages.common.cancel}
+            </button>
+          </div>
+        )}
       </details>
     </li>
   );
+}
+
+export function formatRelativeTime(atMs: number, localeTag: string): string {
+  const deltaSeconds = Math.round((atMs - Date.now()) / 1000);
+  const absolute = Math.abs(deltaSeconds);
+  const [value, unit]: [
+    number,
+    Intl.RelativeTimeFormatUnit,
+  ] =
+    absolute < 60
+      ? [deltaSeconds, "second"]
+      : absolute < 3_600
+        ? [Math.round(deltaSeconds / 60), "minute"]
+        : absolute < 86_400
+          ? [Math.round(deltaSeconds / 3_600), "hour"]
+          : [Math.round(deltaSeconds / 86_400), "day"];
+  return new Intl.RelativeTimeFormat(localeTag, {
+    numeric: "auto",
+  }).format(value, unit);
 }
 
 function StateIcon({ state }: { state: ActivityItemSnapshot["state"] }) {

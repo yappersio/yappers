@@ -91,6 +91,34 @@
   opacity: 0.55;
 }
 
+.activity-cancel-confirmation {
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: 0 var(--hub-space-4) var(--hub-space-4);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-caption-size);
+}
+
+.activity-cancel-confirmation span {
+  min-width: 0;
+  margin-right: auto;
+}
+
+.activity-cancel-confirmation button {
+  min-height: var(--hub-control-compact);
+  padding-inline: var(--hub-space-2);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-technical);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-interactive);
+  white-space: nowrap;
+}
+
+.activity-cancel-confirmation .danger-action {
+  color: var(--hub-state-danger-text);
+}
+
 .empty-list {
   margin: 0;
   padding: 18px 8px;

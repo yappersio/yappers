@@ -103,6 +103,7 @@ export const activityMessages = {
   attempt: "Attempt",
   lastAttempt: "Last attempt",
   nextAttempt: "Next attempt",
+  terminalTime: "Terminal time",
   outgoingContent: "Outgoing content",
   direction: (direction: ActivityItemSnapshot["direction"]) =>
     direction === "incoming" ? "Incoming" : "Outgoing",

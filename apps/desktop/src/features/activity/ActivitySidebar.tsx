@@ -18,6 +18,7 @@ import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
 import { ActivityItem, ProviderActivityItem } from "./ActivityItems";
 import { activityQueryAdapter } from "./ActivityQueryAdapter";
 import { useActivityStore } from "./activityStore";
+import { mergeActivityChronology } from "./activityChronology";
 
 const MAX_ACTIVITY_ITEMS = 50;
 
@@ -121,6 +122,9 @@ export function ActivityBody({
 }) {
   const { messages } = useI18n();
   const [actionDeliveryId, setActionDeliveryId] = useState<string | null>(null);
+  const [confirmCancelDeliveryId, setConfirmCancelDeliveryId] = useState<
+    string | null
+  >(null);
   const [actionResult, setActionResult] = useState<{
     deliveryId: string;
     tone: "pending" | "success" | "warning" | "error";
@@ -143,15 +147,19 @@ export function ActivityBody({
       ),
     [contacts],
   );
+  const chronology = useMemo(
+    () =>
+      mergeActivityChronology(
+        items ?? [],
+        providerItems ?? [],
+        MAX_ACTIVITY_ITEMS,
+      ),
+    [items, providerItems],
+  );
 
   async function runAction(item: ActivityItemSnapshot, action: "retry" | "cancel") {
     if (actionDeliveryId !== null) return;
-    if (
-      action === "cancel" &&
-      !window.confirm(messages.activity.confirmCancel)
-    ) {
-      return;
-    }
+    setConfirmCancelDeliveryId(null);
     const generation = actionGeneration.current + 1;
     actionGeneration.current = generation;
     setActionDeliveryId(item.deliveryId);
@@ -239,35 +247,44 @@ export function ActivityBody({
         errorCode === null && (
         <p className="activity-sidebar-empty">{messages.activity.empty}</p>
       )}
-      {items !== null && items.length > 0 && (
+      {items !== null && chronology.length > 0 && (
         <ol className="activity-list">
-          {items.map((item) => (
-            <ActivityItem
-              key={`${item.deliveryId}:${item.deliveryRevision}`}
-              item={item}
-              peerName={contactNames.get(item.peerAccountId) ?? shortId(item.peerAccountId)}
-              actionPending={actionDeliveryId === item.deliveryId}
-              actionsDisabled={actionDeliveryId !== null}
-              actionResult={
-                actionResult?.deliveryId === item.deliveryId
-                  ? actionResult
-                  : null
-              }
-              onRetry={() => void runAction(item, "retry")}
-              onCancel={() => void runAction(item, "cancel")}
-            />
-          ))}
+          {chronology.map((entry) =>
+            entry.kind === "delivery" ? (
+              <ActivityItem
+                key={entry.stableId}
+                item={entry.item}
+                peerName={
+                  contactNames.get(entry.item.peerAccountId) ??
+                  shortId(entry.item.peerAccountId)
+                }
+                actionPending={actionDeliveryId === entry.item.deliveryId}
+                actionsDisabled={actionDeliveryId !== null}
+                cancelConfirmation={
+                  confirmCancelDeliveryId === entry.item.deliveryId
+                }
+                actionResult={
+                  actionResult?.deliveryId === entry.item.deliveryId
+                    ? actionResult
+                    : null
+                }
+                onRetry={() => void runAction(entry.item, "retry")}
+                onCancel={() =>
+                  setConfirmCancelDeliveryId(entry.item.deliveryId)
+                }
+                onConfirmCancel={() =>
+                  void runAction(entry.item, "cancel")
+                }
+                onDismissCancel={() => setConfirmCancelDeliveryId(null)}
+              />
+            ) : (
+              <ProviderActivityItem
+                key={entry.stableId}
+                item={entry.item}
+              />
+            ),
+          )}
         </ol>
-      )}
-      {providerItems !== null && providerItems.length > 0 && (
-        <section className="provider-activity" aria-labelledby="provider-activity-title">
-          <h3 id="provider-activity-title">{messages.activity.providerTitle}</h3>
-          <ol className="activity-list">
-            {providerItems.map((item) => (
-              <ProviderActivityItem key={item.sequence} item={item} />
-            ))}
-          </ol>
-        </section>
       )}
     </div>
   );
