@@ -43,6 +43,7 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
       (segment) =>
         segment === "." ||
         segment === ".." ||
+        segment.includes("/") ||
         segment.includes("\\") ||
         CONTROL.test(segment),
     )
@@ -84,6 +85,7 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
       (segment) =>
         segment === "." ||
         segment === ".." ||
+        segment.includes("/") ||
         segment.includes("\\") ||
         CONTROL.test(segment),
     )
