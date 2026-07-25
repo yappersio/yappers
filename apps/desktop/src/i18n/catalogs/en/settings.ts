@@ -19,6 +19,10 @@ export const settingsMessages = {
   generalTitle: "General",
   generalDescription: "Current product capabilities and local defaults.",
   languageTitle: "Language",
+  languageSectionTitle: "Language & region",
+  languageDescription:
+    "Language and regional formatting used by this device.",
+  englishLanguage: "English",
   englishOnly:
     "English is the only bundled language. No language selector is shown until another catalog ships.",
   profileTitle: "Profile",

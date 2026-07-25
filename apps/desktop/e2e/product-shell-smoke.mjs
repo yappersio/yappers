@@ -1993,6 +1993,20 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
   assert.equal(await page.getByRole("link", { name: "Language & region" }).count(), 0);
+  await navigateProductRouter(page, "/settings/language", {
+    state: { accountId: accountA },
+  });
+  await page
+    .getByRole("heading", { name: "Language & region", exact: true })
+    .waitFor();
+  assert.match(
+    await page.locator(".settings-pane").innerText(),
+    /English is the only bundled language/u,
+    "direct language route did not explain current catalog availability",
+  );
+  await navigateProductRouter(page, "/settings/general", {
+    state: { accountId: accountA },
+  });
   const repaired = await page.evaluate((key) => JSON.parse(localStorage.getItem(key)), preferenceKey);
   assert.equal(repaired.version, 1);
   assert.equal(repaired.accountId, accountA);

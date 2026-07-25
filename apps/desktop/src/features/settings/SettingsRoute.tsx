@@ -28,6 +28,7 @@ const sectionIds = [
   "general",
   "profile",
   "appearance",
+  "language",
   "privacy",
   "contribution",
   "desktop",
@@ -98,6 +99,20 @@ export function SettingsRoute({
             />
           )}
           {activeSection === "appearance" && <SettingsAppearanceSection />}
+          {activeSection === "language" && (
+            <InfoSection
+              title={messages.settings.languageSectionTitle}
+              description={messages.settings.languageDescription}
+            >
+              <div className="settings-info-row">
+                <div>
+                  <strong>{messages.settings.englishLanguage}</strong>
+                  <p>{messages.settings.englishOnly}</p>
+                </div>
+                <span>{messages.settings.scopeDevice}</span>
+              </div>
+            </InfoSection>
+          )}
           {activeSection === "privacy" && (
             <InfoSection
               title={messages.settings.privacyTitle}
