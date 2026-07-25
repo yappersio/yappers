@@ -8,6 +8,8 @@
   --hub-motion-handoff-fade: 320ms;
   --hub-motion-spinner: 700ms;
   --hub-motion-skeleton: 1600ms;
+  --hub-motion-orbit: 18000ms;
+  --hub-motion-current: 12000ms;
   --hub-ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
   --hub-ease-settle: cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -22,6 +24,8 @@
     --hub-motion-handoff-fade: 0ms;
     --hub-motion-spinner: 0ms;
     --hub-motion-skeleton: 0ms;
+    --hub-motion-orbit: 0ms;
+    --hub-motion-current: 0ms;
   }
 }
 
@@ -34,4 +38,6 @@
   --hub-motion-handoff-fade: 0ms;
   --hub-motion-spinner: 0ms;
   --hub-motion-skeleton: 0ms;
+  --hub-motion-orbit: 0ms;
+  --hub-motion-current: 0ms;
 }

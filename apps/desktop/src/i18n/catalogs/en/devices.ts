@@ -11,6 +11,12 @@ export const deviceMessages = {
   adminUnavailable: "Root seed required",
   fieldTitle: "Device field",
   fieldDescription: "A spatial view of the same canonical device ledger.",
+  moreDevices: (count: number) => `+${count} more`,
+  moreDeviceCount: (count: number) => `+${count}`,
+  moreLabel: "more",
+  showAllDevices: (count: number) => `Show all ${count} devices`,
+  hideAllDevices: "Hide full device list",
+  archiveTitle: "Revoked generations",
   ledgerTitle: "Device ledger",
   ledgerDescription:
     "Device generations ordered by local identity and exact backend state.",
