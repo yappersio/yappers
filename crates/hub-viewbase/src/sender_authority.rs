@@ -150,7 +150,7 @@ pub enum GovernanceCasSnapshot {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum TransportCasState {
     Absent,
-    Selected(TransportBinding),
+    Selected(Box<TransportBinding>),
     Conflicted {
         generation: u32,
         competing_fingerprints: Vec<TransportEvidenceFingerprint>,
@@ -372,7 +372,7 @@ impl PreparedTransportConflict {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SenderAuthorityEvaluation<T> {
     Admit(T),
-    VerifiedTransportConflict(PreparedTransportConflict),
+    VerifiedTransportConflict(Box<PreparedTransportConflict>),
 }
 
 pub fn evaluate_packet_sender_authority(
@@ -731,8 +731,8 @@ struct AdmittedTransport {
 }
 
 enum TransportEvaluation {
-    Admit(AdmittedTransport),
-    Conflict(PreparedTransportConflict),
+    Admit(Box<AdmittedTransport>),
+    Conflict(Box<PreparedTransportConflict>),
 }
 
 fn evaluate_transport(
@@ -793,14 +793,15 @@ fn evaluate_transport(
                 return Err(SenderAuthorityError::StaleTransport);
             }
             if candidate_generation == high_generation && binding != high_water {
-                return Ok(TransportEvaluation::Conflict(transport_conflict(
+                let conflict = transport_conflict(
                     identity,
                     governance_cas,
                     expected,
                     signer_selector,
                     high_water,
                     binding,
-                )));
+                );
+                return Ok(TransportEvaluation::Conflict(Box::new(conflict)));
             }
         }
         PersistedPeerTransport::Conflicted { generation, .. } => {
@@ -815,28 +816,29 @@ fn evaluate_transport(
         return Err(SenderAuthorityError::StaleTransport);
     }
     if candidate_generation == baseline_generation && binding != baseline {
-        return Ok(TransportEvaluation::Conflict(transport_conflict(
+        let conflict = transport_conflict(
             identity,
             governance_cas,
             expected,
             signer_selector,
             baseline,
             binding,
-        )));
+        );
+        return Ok(TransportEvaluation::Conflict(Box::new(conflict)));
     }
 
     let owner = EndpointOwner {
         endpoint_id: binding.unsigned.iroh_endpoint_id,
         selector: signer_selector,
     };
-    Ok(TransportEvaluation::Admit(AdmittedTransport {
+    Ok(TransportEvaluation::Admit(Box::new(AdmittedTransport {
         candidate: SelectedBindingCandidate {
             mode,
             binding: binding.clone(),
         },
         owner,
         expected,
-    }))
+    })))
 }
 
 fn validate_persisted_selector(
@@ -915,7 +917,7 @@ impl TransportCasSnapshot {
         let state = match persisted {
             PersistedPeerTransport::Absent => TransportCasState::Absent,
             PersistedPeerTransport::Selected(binding) => {
-                TransportCasState::Selected(binding.clone())
+                TransportCasState::Selected(Box::new(binding.clone()))
             }
             PersistedPeerTransport::Conflicted {
                 generation,
@@ -1068,7 +1070,7 @@ fn record_transport_state(
 ) -> Result<TransportCasState, SenderAuthorityError> {
     match record {
         PersistedPeerTransportRecord::Selected { binding, .. } => {
-            Ok(TransportCasState::Selected((*binding).clone()))
+            Ok(TransportCasState::Selected(Box::new((*binding).clone())))
         }
         PersistedPeerTransportRecord::Conflicted { first, second, .. } => {
             let mut competing_fingerprints = [
@@ -1134,8 +1136,8 @@ fn transport_snapshot_bytes(
         TransportCasState::Absent => bytes.push(0),
         TransportCasState::Selected(binding) => {
             bytes.push(1);
-            let encoded =
-                encode_canonical_body(binding).map_err(|_| SenderAuthorityError::Fingerprint)?;
+            let encoded = encode_canonical_body(binding.as_ref())
+                .map_err(|_| SenderAuthorityError::Fingerprint)?;
             append_len(&mut bytes, encoded.len())?;
             bytes.extend_from_slice(&encoded);
         }
