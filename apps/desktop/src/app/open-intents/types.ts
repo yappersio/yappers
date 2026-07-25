@@ -23,7 +23,8 @@ export type OpenIntentRejection =
   | OpenIntentParseError
   | "account-not-ready"
   | "target-unavailable"
-  | "queue-overflow";
+  | "queue-overflow"
+  | "open-intent-unavailable";
 
 export type ParseOpenIntentResult =
   | { ok: true; intent: AppOpenIntent }

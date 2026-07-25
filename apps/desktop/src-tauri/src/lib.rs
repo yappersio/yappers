@@ -28,6 +28,8 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         window_lifecycle::show_main_window(app);
     }));
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_deep_link::init());
     let app = builder
         .setup(|app| {
             let state = state::DesktopState::open(None)?;

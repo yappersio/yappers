@@ -1,6 +1,7 @@
 import { useCanonicalStore } from "../state/canonical/canonicalStore";
 import { ShellGate } from "./shell/ShellGate";
 import { OpenIntentGateOwner } from "./open-intents/OpenIntentOwners";
+import { NativeOpenIntentOwner } from "./open-intents/nativeOpenIntents";
 
 export function App() {
   const state = useCanonicalStore((store) => store.loadState);
@@ -9,6 +10,7 @@ export function App() {
   return (
     <>
       <OpenIntentGateOwner state={state} />
+      <NativeOpenIntentOwner />
       <ShellGate state={state} onSnapshot={acceptSnapshot} />
     </>
   );

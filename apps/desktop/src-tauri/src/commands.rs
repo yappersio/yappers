@@ -565,7 +565,8 @@ mod tests {
                 "core:event:allow-listen",
                 "core:event:allow-unlisten",
                 "core:window:allow-close",
-                "core:window:allow-is-visible"
+                "core:window:allow-is-visible",
+                "deep-link:allow-get-current"
             ])
         );
     }

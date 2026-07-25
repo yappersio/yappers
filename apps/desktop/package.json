@@ -17,10 +17,12 @@
     "test:people-runtime": "node e2e/people-runtime-smoke.mjs",
     "test:messages-shell": "node e2e/messages-shell-smoke.mjs",
     "test:messages-runtime": "node e2e/messages-runtime-smoke.mjs",
+    "test:deep-links-runtime": "node e2e/deep-links-runtime-smoke.mjs",
     "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs"
   },
   "dependencies": {
     "@tauri-apps/api": "2.11.1",
+    "@tauri-apps/plugin-deep-link": "2.4.9",
     "lucide-react": "1.24.0",
     "motion": "12.42.2",
     "qrcode.react": "4.2.0",
