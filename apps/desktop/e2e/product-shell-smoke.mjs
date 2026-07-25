@@ -4598,6 +4598,11 @@ async function exerciseMessageDelivery(browser) {
   await page.getByRole("link", { name: "Messages", exact: true }).click();
   await page.getByRole("link", { name: "Open conversation with Ada" }).click();
   await page.getByText("Private message 12 from encrypted local history").waitFor();
+  assert.ok(
+    (await page.locator('.message-row:not([data-message-group="single"])').count()) >
+      0,
+    "consecutive messages did not form visual groups",
+  );
   const composer = page.getByRole("textbox", { name: "Message draft" });
   const send = page.getByRole("button", { name: "Send", exact: true });
 
@@ -4660,6 +4665,14 @@ async function exerciseMessageDelivery(browser) {
   await composer.fill(queuedMessage.text);
   await send.click();
   await page.getByText(queuedMessage.text, { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .locator(`[data-delivery-id="${queuedMessage.deliveryId}"]`)
+      .locator(".message-delivery-orb")
+      .count(),
+    1,
+    "queued delivery omitted its bounded orb",
+  );
   await page
     .getByText("Submitted to mailbox · Queued", { exact: true })
     .waitFor();
@@ -4725,6 +4738,14 @@ async function exerciseMessageDelivery(browser) {
   await composer.fill(verifiedMessage.text);
   await send.click();
   await page.getByText("Receipt verified", { exact: true }).waitFor();
+  assert.equal(
+    await page
+      .locator(`[data-delivery-id="${verifiedMessage.deliveryId}"]`)
+      .locator(".message-delivery-orb")
+      .evaluate((element) => getComputedStyle(element).animationName),
+    "none",
+    "verified delivery retained continuous motion",
+  );
   await page.screenshot({
     path: path.join(artifacts, "delivery-verified.png"),
   });

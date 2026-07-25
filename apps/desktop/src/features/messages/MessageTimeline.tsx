@@ -20,6 +20,10 @@ import {
   highestIncomingArchiveSequence,
 } from "./messagesModel";
 import { DeliveryIndicator } from "./DeliveryIndicator";
+import {
+  isEmojiOnlyMessage,
+  messageGroupPosition,
+} from "./messagePresentation";
 
 interface MessageTimelineProps {
   messages: readonly ConversationMessageSnapshot[];
@@ -208,16 +212,24 @@ export function MessageTimeline({
           <p className="messages-empty">{messages.messages.emptyHistory}</p>
         ) : (
           <ol className="message-list">
-            {chronological.map((message) => (
+            {chronological.map((message, index) => (
               <li
                 key={`${message.deliveryId}:${message.archiveSeq}`}
                 className={`message-row ${message.direction}`}
+                data-message-group={messageGroupPosition(
+                  chronological,
+                  index,
+                )}
               >
                 <article
                   className="message-bubble"
+                  tabIndex={0}
                   data-message-direction={message.direction}
                   data-archive-seq={message.archiveSeq}
                   data-delivery-id={message.deliveryId}
+                  data-emoji-only={
+                    isEmojiOnlyMessage(message.text) || undefined
+                  }
                 >
                   <p>{message.text}</p>
                   <time

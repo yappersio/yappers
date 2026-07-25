@@ -1,10 +1,5 @@
-import {
-  CircleX,
-  Clock3,
-  Inbox,
-  RotateCcw,
-} from "lucide-react";
-import { AlertIcon, BusyIcon, SuccessIcon } from "../../shared/ui/icons/HubIcons";
+import { RotateCcw } from "lucide-react";
+import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useRef, useState } from "react";
 
 import {
@@ -67,7 +62,7 @@ export function DeliveryIndicator({
       data-delivery-state={projection.kind}
     >
       <span>
-        <DeliveryIcon kind={projection.kind} />
+        <span className="message-delivery-orb" aria-hidden="true" />
         {messages.messages.deliveryState(projection.kind)}
       </span>
       {projection.retryEligible && (
@@ -97,26 +92,4 @@ export function DeliveryIndicator({
       )}
     </div>
   );
-}
-
-function DeliveryIcon({
-  kind,
-}: {
-  kind: Exclude<
-    ReturnType<typeof projectMessageDelivery>["kind"],
-    "neutral"
-  >;
-}) {
-  switch (kind) {
-    case "pending":
-      return <Clock3 aria-hidden="true" size={13} />;
-    case "queued":
-      return <Inbox aria-hidden="true" size={13} />;
-    case "verified":
-      return <SuccessIcon aria-hidden="true" size={13} />;
-    case "failed":
-      return <CircleX aria-hidden="true" size={13} />;
-    case "degraded":
-      return <AlertIcon aria-hidden="true" size={13} />;
-  }
 }
