@@ -878,7 +878,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn cli_style_publish_then_desktop_republishes_changed_hub_card() {
+async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
 
@@ -959,16 +959,16 @@ async fn cli_style_publish_then_desktop_republishes_changed_hub_card() {
         preserved.card().unsigned.friend_submission_secret,
         original_submission_secret
     );
-    assert!(
+    assert_eq!(
         preserved
             .card()
             .unsigned
             .transport_binding
             .unsigned
-            .addressing_generation
-            > original_addressing_generation
+            .addressing_generation,
+        original_addressing_generation
     );
-    assert_ne!(preserved.card(), original.card());
+    assert_eq!(preserved.card(), original.card());
     let republished = reopened.publish_friend_code().await.unwrap();
     let AccountSnapshot::Ready(account) = republished.account else {
         panic!("reopened account should remain ready");
@@ -1252,14 +1252,21 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         let joined = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let snapshot = joiner_state.snapshot().unwrap();
-                if let AccountSnapshot::Ready(account) = snapshot.account {
+                if matches!(snapshot.backend.network, NetworkSnapshot::Ready)
+                    && let AccountSnapshot::Ready(account) = snapshot.account
+                {
                     break account;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("joiner should become ready");
+        .unwrap_or_else(|_| {
+            panic!(
+                "joiner should become ready: {}",
+                serde_json::to_string(&joiner_state.snapshot().unwrap()).unwrap()
+            )
+        });
         assert_eq!(approved.paired_device_id, joined.device_id);
         assert_eq!(approved.paired_device_generation, joined.device_generation);
         assert!(matches!(
