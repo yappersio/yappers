@@ -10,7 +10,12 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
+import { HubCombobox } from "../../shared/ui/primitive/HubCombobox";
 import { HubField, HubFieldGroup } from "../../shared/ui/primitive/HubField";
+import {
+  analyzeProfileDraft,
+  MAX_PROFILE_STATUS_GRAPHEMES,
+} from "../onboarding/create/profileDraft";
 
 export function SettingsProfileSection({
   accountId,
@@ -29,6 +34,7 @@ export function SettingsProfileSection({
   const [displayName, setDisplayName] = useState(profile?.displayName ?? "");
   const [about, setAbout] = useState(profile?.about ?? "");
   const [status, setStatus] = useState(profile?.status ?? "");
+  const [statusDraft, setStatusDraft] = useState(profile?.status ?? "");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{
     tone: "success" | "warning" | "error";
@@ -36,12 +42,21 @@ export function SettingsProfileSection({
     code: string | null;
   } | null>(null);
   const stale = currentRevision !== baseRevision;
+  const analysis = analyzeProfileDraft(displayName, about, status);
+  const draftAnalysis = analyzeProfileDraft(displayName, about, statusDraft);
+  const statusSelectionPending = draftAnalysis.status !== analysis.status;
+  const statusIsCustom =
+    draftAnalysis.status.length > 0 &&
+    !messages.onboarding.profileStatusTemplates.some(
+      (template) => template === draftAnalysis.status,
+    );
 
   useEffect(() => {
     setBaseRevision(currentRevision);
     setDisplayName(profile?.displayName ?? "");
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
+    setStatusDraft(profile?.status ?? "");
     setResult(null);
   }, [accountId]);
 
@@ -50,16 +65,33 @@ export function SettingsProfileSection({
     setDisplayName(profile?.displayName ?? "");
     setAbout(profile?.about ?? "");
     setStatus(profile?.status ?? "");
+    setStatusDraft(profile?.status ?? "");
     setResult(null);
   }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (busy || stale || displayName.trim() === "") return;
+    if (busy || stale) return;
+    if (!draftAnalysis.canSubmit || statusSelectionPending) {
+      setResult({
+        tone: "error",
+        message: messages.onboarding.error(
+          statusSelectionPending
+            ? "profile_status_uncommitted"
+            : (draftAnalysis.errorCode ?? "invalid_display_name"),
+        ),
+        code: null,
+      });
+      return;
+    }
     setBusy(true);
     setResult(null);
     try {
-      const snapshot = await updateProfile(displayName, about, status);
+      const snapshot = await updateProfile(
+        analysis.displayName,
+        analysis.about,
+        analysis.status,
+      );
       onSnapshot(snapshot);
       setBaseRevision(
         snapshot.account.state === "ready"
@@ -119,7 +151,7 @@ export function SettingsProfileSection({
           </span>
           <strong>{displayName.trim() || messages.common.unknownPeer}</strong>
           <p>{about.trim() || messages.settings.notSet}</p>
-          <small>{status.trim() || messages.settings.notSet}</small>
+          <small>{statusDraft.trim() || messages.settings.notSet}</small>
         </div>
         <div>
           <HubFieldGroup>
@@ -140,11 +172,40 @@ export function SettingsProfileSection({
               label={messages.profile.status}
               hint={messages.settings.statusNotPresence}
             >
-              <input
+              <HubCombobox
                 value={status}
-                onChange={(event) => setStatus(event.target.value)}
+                onDraftChange={(value, reason) => {
+                  setStatusDraft(value);
+                  if (reason !== "restore") setResult(null);
+                }}
+                onValueChange={(value) => {
+                  setStatus(value);
+                  setStatusDraft(value);
+                  setResult(null);
+                }}
+                options={messages.onboarding.profileStatusTemplates}
+                triggerLabel={messages.onboarding.profileStatusOptions}
+                suggestedLabel={messages.onboarding.profileStatusSuggested}
+                customLabel={messages.onboarding.profileStatusCustom}
+                clearValueLabel={messages.onboarding.profileStatusClear}
+                useCustomLabel={messages.onboarding.profileStatusUseCustom}
+                optionCountLabel={messages.onboarding.profileStatusOptionCount}
+                aria-invalid={
+                  draftAnalysis.errorCode === "invalid_profile_status" ||
+                  draftAnalysis.errorCode === "profile_status_too_long"
+                }
               />
             </HubField>
+            {statusIsCustom && (
+              <p className="field-hint">
+                {messages.onboarding.profileStatusCount(
+                  draftAnalysis.statusGraphemes,
+                  MAX_PROFILE_STATUS_GRAPHEMES,
+                )}
+                {statusSelectionPending &&
+                  ` · ${messages.onboarding.profileStatusChooseCustom}`}
+              </p>
+            )}
           </HubFieldGroup>
           {stale && (
             <div className="settings-result settings-result-warning" role="alert">
@@ -175,7 +236,9 @@ export function SettingsProfileSection({
             type="submit"
             variant="primary"
             busy={busy}
-            disabled={stale || displayName.trim() === ""}
+            disabled={
+              stale || !draftAnalysis.canSubmit || statusSelectionPending
+            }
           >
             {busy ? (
               <BusyIcon className="button-spinner" aria-hidden="true" size={17} />

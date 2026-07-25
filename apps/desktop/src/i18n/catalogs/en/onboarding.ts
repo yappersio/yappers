@@ -39,6 +39,14 @@ export const onboardingMessages = {
   profileStatus: "Profile status",
   profileStatusOptions: "Open profile status options",
   profileStatusTemplates: ["Available", "Busy", "Focusing", "Away"],
+  profileStatusSuggested: "Suggested",
+  profileStatusCustom: "Custom",
+  profileStatusClear: "Clear status",
+  profileStatusUseCustom: (value: string) => `Use “${value}”`,
+  profileStatusOptionCount: (count: number) =>
+    `${count} ${count === 1 ? "option" : "options"} available`,
+  profileStatusChooseCustom:
+    "Choose the custom status from the list before saving.",
   profileStatusCount: (count: number, limit: number) =>
     `${count} of ${limit} characters`,
   profilePrivacy:
@@ -116,6 +124,8 @@ export const onboardingMessages = {
         return "Profile status cannot contain line breaks or control characters.";
       case "profile_status_too_long":
         return "Profile status must be 15 characters or fewer.";
+      case "profile_status_uncommitted":
+        return "Choose the custom status from the list before saving.";
       case "profile_refresh_pending":
         return "The profile may be saved, but its current view has not refreshed.";
       case "account_exists":

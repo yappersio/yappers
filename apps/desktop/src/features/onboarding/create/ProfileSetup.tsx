@@ -28,6 +28,7 @@ export function ProfileSetup({
   const [displayName, setDisplayName] = useState("");
   const [about, setAbout] = useState("");
   const [status, setStatus] = useState("");
+  const [statusDraft, setStatusDraft] = useState("");
   const [pending, setPending] = useState(false);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const requestToken = useRef(0);
@@ -36,17 +37,22 @@ export function ProfileSetup({
     () => analyzeProfileDraft(displayName, about, status),
     [about, displayName, status],
   );
+  const draftAnalysis = useMemo(
+    () => analyzeProfileDraft(displayName, about, statusDraft),
+    [about, displayName, statusDraft],
+  );
   const statusIsCustom =
-    analysis.status.length > 0 &&
+    draftAnalysis.status.length > 0 &&
     !messages.onboarding.profileStatusTemplates.some(
-      (template) => template === analysis.status,
+      (template) => template === draftAnalysis.status,
     );
+  const statusSelectionPending = draftAnalysis.status !== analysis.status;
   const visibleErrorCode =
     errorCode ??
-    (status.length > 0 &&
-    (analysis.errorCode === "invalid_profile_status" ||
-      analysis.errorCode === "profile_status_too_long")
-      ? analysis.errorCode
+    (statusDraft.length > 0 &&
+    (draftAnalysis.errorCode === "invalid_profile_status" ||
+      draftAnalysis.errorCode === "profile_status_too_long")
+      ? draftAnalysis.errorCode
       : null);
 
   useEffect(() => {
@@ -59,6 +65,17 @@ export function ProfileSetup({
 
   async function save(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (
+      draftAnalysis.errorCode === "invalid_profile_status" ||
+      draftAnalysis.errorCode === "profile_status_too_long"
+    ) {
+      setErrorCode(draftAnalysis.errorCode);
+      return;
+    }
+    if (statusSelectionPending) {
+      setErrorCode("profile_status_uncommitted");
+      return;
+    }
     if (!analysis.canSubmit) {
       setErrorCode(analysis.errorCode);
       return;
@@ -112,7 +129,7 @@ export function ProfileSetup({
         <strong>
           {displayName.trim() || messages.onboarding.profilePreviewName}
         </strong>
-        {status.trim() && <span>{status.trim()}</span>}
+        {statusDraft.trim() && <span>{statusDraft.trim()}</span>}
         {about.trim() && <p>{about.trim()}</p>}
       </div>
       <HubField
@@ -155,17 +172,23 @@ export function ProfileSetup({
       >
         <HubCombobox
           value={status}
-          onChange={(event) => {
-            setStatus(event.target.value);
-            setErrorCode(null);
+          onDraftChange={(value, reason) => {
+            setStatusDraft(value);
+            if (reason !== "restore") setErrorCode(null);
           }}
           onValueChange={(value) => {
             setStatus(value);
+            setStatusDraft(value);
             setErrorCode(null);
           }}
           disabled={pending}
           options={messages.onboarding.profileStatusTemplates}
           triggerLabel={messages.onboarding.profileStatusOptions}
+          suggestedLabel={messages.onboarding.profileStatusSuggested}
+          customLabel={messages.onboarding.profileStatusCustom}
+          clearValueLabel={messages.onboarding.profileStatusClear}
+          useCustomLabel={messages.onboarding.profileStatusUseCustom}
+          optionCountLabel={messages.onboarding.profileStatusOptionCount}
           aria-invalid={
             visibleErrorCode === "invalid_profile_status" ||
             visibleErrorCode === "profile_status_too_long"
@@ -183,9 +206,11 @@ export function ProfileSetup({
       {statusIsCustom && (
         <p id="profile-status-count" className="field-hint">
           {messages.onboarding.profileStatusCount(
-            analysis.statusGraphemes,
+            draftAnalysis.statusGraphemes,
             MAX_PROFILE_STATUS_GRAPHEMES,
           )}
+          {statusSelectionPending &&
+            ` · ${messages.onboarding.profileStatusChooseCustom}`}
         </p>
       )}
       <p className="profile-privacy">
@@ -208,7 +233,9 @@ export function ProfileSetup({
         <button
           className="primary-button"
           type="submit"
-          disabled={pending}
+          disabled={
+            pending || !draftAnalysis.canSubmit || statusSelectionPending
+          }
         >
           {pending
             ? messages.onboarding.savingProfile

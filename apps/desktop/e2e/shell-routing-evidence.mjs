@@ -363,7 +363,6 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
   await page.getByLabel("About").fill("Building Hub");
   const profileStatus = page.getByLabel("Profile status", { exact: true });
   await profileStatus.fill("1234567890123456");
-  await page.getByRole("button", { name: "Save profile" }).click();
   await page
     .getByText("Profile status must be 15 characters or fewer.", {
       exact: true,
@@ -378,6 +377,30 @@ async function exerciseOptionalProfile(browser, url, artifacts) {
     await profileStatus.inputValue(),
     "Focusing",
     "keyboard status input was not retained",
+  );
+  await profileStatus.press("Escape");
+  assert.equal(
+    await profileStatus.inputValue(),
+    "",
+    "Escape did not restore the committed status",
+  );
+  await profileStatus.pressSequentially("Deep work");
+  await page
+    .getByRole("option", { name: "Use “Deep work”", exact: true })
+    .waitFor();
+  await profileStatus.press("Enter");
+  assert.equal(
+    await profileStatus.inputValue(),
+    "Deep work",
+    "custom status was not explicitly committed",
+  );
+  await profileStatus.fill("");
+  await profileStatus.pressSequentially("Focusing");
+  await profileStatus.press("Enter");
+  assert.equal(
+    await profileStatus.inputValue(),
+    "Focusing",
+    "keyboard status selection was not committed",
   );
   await page.evaluate(() =>
     window.__HUB_TEST__.failNext("update_profile", "profile_text_too_long"),

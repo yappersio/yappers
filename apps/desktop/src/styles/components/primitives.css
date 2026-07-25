@@ -159,6 +159,24 @@
   backdrop-filter: var(--hub-material-filter-floating);
 }
 
+.hub-combobox-group {
+  display: grid;
+  gap: var(--hub-space-1);
+}
+
+.hub-combobox-group + .hub-combobox-group {
+  margin-top: var(--hub-space-2);
+  padding-top: var(--hub-space-2);
+  border-top: 1px solid var(--hub-border-subtle);
+}
+
+.hub-combobox-group-label {
+  padding: var(--hub-space-1) var(--hub-space-3);
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+  font-weight: var(--hub-font-weight-medium);
+}
+
 .hub-combobox-option {
   width: 100%;
   min-height: var(--hub-control-compact);
@@ -187,6 +205,10 @@
 .hub-combobox-option[data-active],
 .hub-combobox-option:hover {
   background: var(--hub-surface-interactive-hover);
+}
+
+.hub-combobox-option[data-option-kind="custom"] {
+  color: var(--hub-text-accent);
 }
 
 .hub-field > textarea {
