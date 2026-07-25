@@ -6,6 +6,7 @@ import {
   type FocusOrigin,
 } from "../../state/utility/utilityStore";
 import { FeedbackHost } from "./FeedbackHost";
+import { CommandSurface } from "../../app/command/CommandSurface";
 import { FloatingHost } from "./FloatingHost";
 import { InspectorHost } from "./InspectorHost";
 import { ModalHost } from "./ModalHost";
@@ -19,6 +20,7 @@ export function UtilityLayer() {
   useEffect(() => {
     function dismissUtility(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
+      if (utilityStore.getState().command.status === "open") return;
       const dismissed = utilityStore.getState().dismissTop();
       if (dismissed === null) return;
       event.preventDefault();
@@ -50,8 +52,7 @@ export function UtilityLayer() {
 }
 
 function CommandHost() {
-  useUtilityStore((state) => state.command);
-  return null;
+  return <CommandSurface />;
 }
 
 function focusTarget(origin: FocusOrigin): HTMLElement | null {

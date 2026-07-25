@@ -1,6 +1,7 @@
 import { activityMessages } from "./activity";
 import { appMessages } from "./app";
 import { commonMessages } from "./common";
+import { commandMessages } from "./command";
 import { deviceMessages } from "./devices";
 import { dockMessages } from "./dock";
 import { feedbackMessages } from "./feedback";
@@ -14,6 +15,7 @@ import { settingsMessages } from "./settings";
 
 export const enCatalog = {
   common: commonMessages,
+  command: commandMessages,
   app: appMessages,
   onboarding: onboardingMessages,
   people: peopleMessages,

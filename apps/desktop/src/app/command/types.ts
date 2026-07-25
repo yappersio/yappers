@@ -4,6 +4,7 @@ import type {
   ContentProviderActivitySnapshot,
   DeviceSnapshot,
 } from "../../bridge/backend";
+import type { ProductSettingsSection } from "../router/routeDescriptors";
 
 export type CommandGroup =
   | "actions"
@@ -43,15 +44,7 @@ export type CommandIntent =
   | { kind: "resume-backup" }
   | { kind: "open-recovery" };
 
-export type SettingsSectionId =
-  | "general"
-  | "profile"
-  | "appearance"
-  | "privacy"
-  | "contribution"
-  | "desktop"
-  | "devices"
-  | "about";
+export type SettingsSectionId = ProductSettingsSection;
 
 export interface CommandResult {
   id: string;

@@ -15,6 +15,19 @@ export const productRoutePaths = {
 
 export type BackedProductRoute = { kind: BackedRouteKind };
 
+export const productSettingsSections = [
+  "general",
+  "profile",
+  "appearance",
+  "privacy",
+  "contribution",
+  "desktop",
+  "devices",
+  "about",
+] as const;
+export type ProductSettingsSection =
+  (typeof productSettingsSections)[number];
+
 export interface ProductLocationState {
   accountId: string;
 }
@@ -38,6 +51,14 @@ export function buildProductRoute(route: BackedProductRoute): string {
 
 export function buildConversationRoute(peerAccountId: string): string {
   return `${productRoutePaths.messages}/${encodeURIComponent(peerAccountId)}`;
+}
+
+export function buildSettingsRoute(
+  section: ProductSettingsSection | null,
+): string {
+  return section === null
+    ? productRoutePaths.settings
+    : `${productRoutePaths.settings}/${encodeURIComponent(section)}`;
 }
 
 export function parseBackedProductRoute(

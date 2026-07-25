@@ -12,6 +12,7 @@ export type FocusOrigin =
   | "device-revoke-trigger"
   | "conversation-profile-trigger"
   | "conversation-clear-trigger"
+  | "command-shortcut"
   | "inspector-help-trigger"
   | "route-fallback";
 
@@ -91,7 +92,13 @@ type OpenSlot<Descriptor> = {
 
 export type InspectorSlot = ClosedSlot | OpenSlot<InspectorDescriptor>;
 export type ModalSlot = ClosedSlot | OpenSlot<ModalDescriptor>;
-export type CommandSlot = ClosedSlot | OpenSlot<CommandDescriptor>;
+export type CommandSlot =
+  | ClosedSlot
+  | (OpenSlot<CommandDescriptor> & {
+      query: string;
+      selectedResultId: string | null;
+      requestGeneration: number;
+    });
 export type FloatingSlot = ClosedSlot | OpenSlot<FloatingDescriptor>;
 
 export type DismissedUtility =
@@ -112,6 +119,11 @@ export interface UtilityState {
   openModal(descriptor: ModalDescriptor): boolean;
   closeModal(sessionId?: number): boolean;
   openCommand(descriptor: CommandDescriptor): boolean;
+  updateCommandQuery(sessionId: number, query: string): boolean;
+  selectCommandResult(
+    sessionId: number,
+    resultId: string | null,
+  ): boolean;
   closeCommand(sessionId?: number): boolean;
   openFloating(descriptor: FloatingDescriptor): boolean;
   closeFloating(sessionId?: number): boolean;
@@ -227,10 +239,51 @@ export function createUtilityStore(): UtilityStore {
     openCommand: (descriptor) => {
       if (get().modal.status === "open") return false;
       set({
-        command: { status: "open", descriptor, sessionId: sessionId() },
+        command: {
+          status: "open",
+          descriptor,
+          sessionId: sessionId(),
+          query: "",
+          selectedResultId: null,
+          requestGeneration: 0,
+        },
         inspector: closed(),
         floating: closed(),
         focusReturn: null,
+      });
+      return true;
+    },
+    updateCommandQuery: (expectedSessionId, query) => {
+      const state = get();
+      if (
+        state.command.status === "closed" ||
+        state.command.sessionId !== expectedSessionId
+      ) {
+        return false;
+      }
+      set({
+        command: {
+          ...state.command,
+          query: query.slice(0, 160),
+          selectedResultId: null,
+          requestGeneration: state.command.requestGeneration + 1,
+        },
+      });
+      return true;
+    },
+    selectCommandResult: (expectedSessionId, resultId) => {
+      const state = get();
+      if (
+        state.command.status === "closed" ||
+        state.command.sessionId !== expectedSessionId
+      ) {
+        return false;
+      }
+      set({
+        command: {
+          ...state.command,
+          selectedResultId: resultId,
+        },
       });
       return true;
     },
@@ -246,7 +299,7 @@ export function createUtilityStore(): UtilityStore {
       set({
         command: closed(),
         floating: closed(),
-        focusReturn: state.command.descriptor.origin,
+        focusReturn: null,
       });
       return true;
     },

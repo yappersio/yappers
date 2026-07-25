@@ -102,8 +102,43 @@ describe("utility slot ownership", () => {
     ).toBe(true);
     expect(store.getState().inspector.status).toBe("closed");
     expect(store.getState().command.status).toBe("open");
+    const command = store.getState().command;
+    if (command.status !== "open") throw new Error("command missing");
+    expect(
+      store.getState().updateCommandQuery(command.sessionId, "alice"),
+    ).toBe(true);
+    expect(
+      store
+        .getState()
+        .selectCommandResult(command.sessionId, "message:alice"),
+    ).toBe(true);
+    expect(store.getState().command).toMatchObject({
+      query: "alice",
+      selectedResultId: "message:alice",
+      requestGeneration: 1,
+    });
     expect(store.getState().dismissTop()).toBe("command");
     expect(store.getState().command.status).toBe("closed");
+  });
+
+  it("rejects stale command session updates and bounds query text", () => {
+    const store = createUtilityStore();
+    store.getState().openCommand({
+      kind: "command",
+      target: { scope: "global" },
+      origin: "command-shortcut",
+    });
+    const command = store.getState().command;
+    if (command.status !== "open") throw new Error("command missing");
+    expect(
+      store.getState().updateCommandQuery(command.sessionId, "x".repeat(200)),
+    ).toBe(true);
+    const updated = store.getState().command;
+    expect(updated.status === "open" ? updated.query.length : 0).toBe(160);
+    store.getState().closeCommand(command.sessionId);
+    expect(
+      store.getState().updateCommandQuery(command.sessionId, "stale"),
+    ).toBe(false);
   });
 
   it("dismisses child before its root utility", () => {

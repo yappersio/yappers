@@ -319,6 +319,7 @@ try {
     artifacts,
     assertFocused,
   });
+  await captureCommandEvidence({ browser, url, artifacts });
   await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
   await captureRouteGateEvidence({ browser, url, artifacts });
   await captureRecoveryEvidence({ browser, url, artifacts });
@@ -3031,6 +3032,109 @@ async function assertZoomLayout(page) {
   await page.evaluate(() => {
     document.documentElement.style.zoom = "";
   });
+}
+
+async function captureCommandEvidence({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  const focusTrace = [];
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  const peopleSearch = page.getByRole("searchbox", { name: "Search people" });
+  await peopleSearch.focus();
+  focusTrace.push(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")));
+
+  await page.keyboard.press("Control+K");
+  const lens = page.getByRole("dialog", { name: "Command Lens" });
+  await lens.waitFor();
+  const query = page.getByRole("combobox", { name: "Command Lens" });
+  await query.waitFor();
+  focusTrace.push(await page.evaluate(() => document.activeElement?.getAttribute("role")));
+  assert.equal(await page.locator(".command-lens").count(), 1, "more than one Command Lens opened");
+  assert.equal(await query.getAttribute("aria-expanded"), "true");
+
+  await query.fill("nothing-local-matches");
+  await page.getByText(/Nothing in your Hub matches/).waitFor();
+  await page.screenshot({ path: path.join(artifacts, "command-empty.png") });
+
+  await query.fill("Ada");
+  await page.getByRole("option").first().waitFor();
+  const firstActive = await query.getAttribute("aria-activedescendant");
+  assert.ok(firstActive, "Command Lens did not expose active descendant");
+  await page.keyboard.press("ArrowDown");
+  const secondActive = await query.getAttribute("aria-activedescendant");
+  assert.notEqual(secondActive, firstActive, "ArrowDown did not move selection");
+  await page.screenshot({ path: path.join(artifacts, "command-filtered.png") });
+
+  await page.keyboard.press("Escape");
+  await lens.waitFor({ state: "detached" });
+  await assertFocused(page, peopleSearch, "Command Lens origin");
+  focusTrace.push(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.keyboard.press("Control+K");
+  await page.getByRole("dialog", { name: "Command Lens" }).waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "command-compact.png"),
+    fullPage: true,
+  });
+  await page.keyboard.press("Escape");
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.keyboard.press("Control+K");
+  await page.getByRole("dialog", { name: "Command Lens" }).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => getComputedStyle(document.documentElement).getPropertyValue("--hub-motion-utility").trim(),
+    ),
+    "0ms",
+    "reduced motion did not disable utility motion",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "command-reduced-motion.png"),
+  });
+  await page.keyboard.press("Escape");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+
+  await page.keyboard.press("Control+K");
+  await page.getByRole("combobox", { name: "Command Lens" }).fill("Add a person");
+  await page.keyboard.press("Enter");
+  const modal = page.getByRole("dialog", { name: "Add person" });
+  await modal.waitFor();
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
+    0,
+    "Command Lens submitted protected Add Person action directly",
+  );
+  await page.keyboard.press("Control+K");
+  assert.equal(
+    await page.getByRole("dialog", { name: "Command Lens" }).count(),
+    0,
+    "blocking modal allowed Command Lens",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "command-modal-blocked.png"),
+  });
+  await writeFile(
+    path.join(artifacts, "command-focus-trace.json"),
+    `${JSON.stringify(
+      {
+        origin: "Search people",
+        opened: "combobox",
+        restored: "Search people",
+        observed: focusTrace,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await context.close();
 }
 
 async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {

@@ -61,7 +61,11 @@ export function recordCommandRecent(
     accountId,
     items,
   };
-  storage.setItem(commandRecentsKey(accountId), JSON.stringify(value));
+  try {
+    storage.setItem(commandRecentsKey(accountId), JSON.stringify(value));
+  } catch {
+    return readCommandRecents(storage, accountId, usedAtMs);
+  }
   return items;
 }
 

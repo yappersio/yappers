@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildConversationRoute,
   buildProductRoute,
+  buildSettingsRoute,
   parseBackedProductRoute,
   productLocationState,
   readProductLocationAccount,
@@ -32,6 +33,11 @@ describe("product route descriptors", () => {
     expect(parseBackedProductRoute("/messages/unknown")).toEqual({
       kind: "messages",
     });
+  });
+
+  it("builds settings sections without component string assembly", () => {
+    expect(buildSettingsRoute(null)).toBe("/settings");
+    expect(buildSettingsRoute("appearance")).toBe("/settings/appearance");
   });
 
   it.each([
