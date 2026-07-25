@@ -2,14 +2,7 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 
 export const deviceMessages = {
   title: "Devices",
-  authorityEyebrow: "Account authority",
-  routeDescription:
-    "Inspect every device generation currently projected for this account.",
-  account: "Account",
   adminState: "Admin controls",
-  adminAvailable: "Available on this device",
-  adminUnavailable: "Root seed required",
-  localGeneration: "Local generation",
   fieldTitle: "Device field",
   fieldDescription: "A spatial view of the same canonical device ledger.",
   moreDevices: (count: number) => `+${count} more`,

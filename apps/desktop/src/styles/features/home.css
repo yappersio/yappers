@@ -285,25 +285,13 @@
   }
 
   .identity-constellation {
-    grid-template-columns: calc(var(--hub-space-20) + var(--hub-space-16)) minmax(
-        0,
-        1fr
-      );
-    gap: var(--hub-space-3);
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
     padding-block: 0;
   }
 
   .identity-constellation-spatial {
-    min-height: calc(var(--hub-space-20) * 2);
-  }
-
-  .identity-constellation-spatial .hub-orbit {
-    width: min(100%, calc(var(--hub-space-20) + var(--hub-space-16)));
-  }
-
-  .identity-account-node {
-    width: var(--hub-space-16);
-    height: var(--hub-space-16);
+    display: none;
   }
 
   .identity-constellation-copy h2 {

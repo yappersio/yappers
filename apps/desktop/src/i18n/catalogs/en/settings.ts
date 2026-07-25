@@ -2,9 +2,6 @@ import type { ContentResourceSettings } from "../../../bridge/backend";
 
 export const settingsMessages = {
   routeTitle: "Settings",
-  routeSummary: "Account and this-device preferences",
-  searchSections: "Find a settings section",
-  noSections: "No settings sections match.",
   changeSection: "Change settings section",
   groupAccount: "Account",
   groupExperience: "Experience",

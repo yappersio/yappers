@@ -153,7 +153,6 @@ export const messagesMessages = {
   openConversation: (name: string) => `Open conversation with ${name}`,
   conversationWith: (name: string) => `Conversation with ${name}`,
   openProfile: (name: string) => `Open ${name}'s profile`,
-  localHistoryNotice: "Conversation history and read state belong to this device.",
   timeline: "Conversation history on this device",
   loadingHistory: "Loading conversation history",
   loadingOlder: "Loading older messages",

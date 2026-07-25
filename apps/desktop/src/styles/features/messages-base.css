@@ -540,6 +540,10 @@
 }
 
 @media (max-width: 640px) {
+  .messages-view-rail {
+    display: none;
+  }
+
   .canvas-panel-tools-popover {
     position: fixed;
     top: calc(

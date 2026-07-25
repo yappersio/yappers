@@ -6,13 +6,8 @@
   border-bottom: 1px solid var(--hub-border-quiet);
 }
 
-.messages-route-header span {
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-caption-size);
-}
-
 .messages-route-header h1 {
-  margin: var(--hub-space-1) 0 0;
+  margin: 0;
   font-size: var(--hub-type-page-size);
 }
 
@@ -26,8 +21,52 @@
   flex: 1;
 }
 
-.message-profile-trigger {
-  flex: 0 0 auto;
+.messages-conversation .messages-route-header {
+  min-height: var(--hub-control-large);
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-2) var(--hub-space-1) var(--hub-space-3);
+}
+
+.conversation-identity-trigger {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-3);
+  padding: 0;
+  border: 0;
+  color: var(--hub-text-primary);
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.conversation-identity-trigger:hover strong {
+  text-decoration: underline;
+  text-underline-offset: var(--hub-space-1);
+}
+
+.conversation-heading-copy strong {
+  overflow: hidden;
+  font-family: var(--hub-font-heading);
+  font-size: var(--hub-type-panel-size);
+  line-height: var(--hub-type-panel-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.conversation-heading-copy {
+  display: grid;
+  align-content: center;
+  gap: 0;
+}
+
+.conversation-contact-status {
+  overflow: hidden;
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+  line-height: var(--hub-type-caption-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .messages-appearance-inspector {

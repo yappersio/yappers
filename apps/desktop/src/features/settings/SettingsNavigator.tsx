@@ -4,12 +4,11 @@ import {
   Gauge,
   Info,
   Laptop,
-  MonitorCog,
   Settings2,
   Shield,
   type LucideIcon,
 } from "lucide-react";
-import { type KeyboardEvent, type ReactNode } from "react";
+import { type KeyboardEvent } from "react";
 import { NavLink } from "react-router";
 
 import {

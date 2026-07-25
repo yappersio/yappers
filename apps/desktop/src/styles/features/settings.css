@@ -16,20 +16,16 @@
   width: min(100%, var(--hub-layout-route-max));
   min-height: 100%;
   display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
-  gap: var(--hub-space-5);
+  grid-template-rows: minmax(0, 1fr);
   margin-inline: auto;
   padding: var(--hub-space-6);
 }
 
-.settings-route-header h1,
-.settings-route-header p,
 .settings-section header h2,
 .settings-section header p {
   margin: 0;
 }
 
-.settings-route-header p,
 .settings-section header p {
   margin-top: var(--hub-space-2);
   color: var(--hub-text-muted);
@@ -60,28 +56,12 @@
   padding: var(--hub-space-4);
 }
 
-.settings-navigator-search {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: var(--hub-space-2);
-  padding-inline: var(--hub-space-3);
-  border: 1px solid var(--hub-border-quiet);
-  border-radius: var(--hub-radius-control);
-}
-
-.settings-navigator input {
-  min-width: 0;
-  height: var(--hub-control-compact);
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--hub-text-primary);
-  font: inherit;
-}
-
 .settings-navigator-group {
-  margin-top: var(--hub-space-4);
+  margin-top: var(--hub-space-3);
+}
+
+.settings-navigator-group:first-child {
+  margin-top: 0;
 }
 
 .settings-navigator-group h2 {
@@ -116,12 +96,6 @@
   border-inline-start-color: var(--hub-accent-primary);
   color: var(--hub-text-primary);
   background: var(--hub-surface-accent-muted);
-}
-
-.settings-navigator-empty {
-  margin: var(--hub-space-4) 0 0;
-  color: var(--hub-text-muted);
-  font-size: var(--hub-type-control-size);
 }
 
 .settings-pane {

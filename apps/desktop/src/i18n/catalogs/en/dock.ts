@@ -2,6 +2,8 @@ import type { DeviceSnapshot } from "../../../bridge/backend";
 
 export const dockMessages = {
   navigation: "Hub Dock",
+  collapse: "Collapse Dock",
+  expand: "Expand Dock",
   home: "Home",
   people: "People",
   messages: "Messages",

@@ -111,63 +111,24 @@
 }
 
 .devices-authority-header {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(260px, 380px);
-  align-items: start;
-  gap: var(--hub-space-5);
-  padding-block: var(--hub-space-3) var(--hub-space-4);
-  border-block: 1px solid var(--hub-border-quiet);
+  display: flex;
+  justify-content: flex-end;
+  padding-bottom: var(--hub-space-3);
 }
 
-.devices-authority-header h1,
-.devices-authority-header p,
 .device-section-heading h2,
 .device-section-heading p,
-.devices-security-notes h2,
-.devices-security-notes p,
 .devices-empty h2,
 .devices-empty p {
   margin: 0;
 }
 
-.devices-authority-header h1 {
-  margin-top: var(--hub-space-2);
-  font: 700 var(--hub-type-page-size) / var(--hub-type-page-line)
-    var(--hub-font-heading);
-}
-
-.devices-authority-header p {
-  max-width: var(--hub-layout-reading-max);
-  margin-top: var(--hub-space-2);
-  color: var(--hub-text-secondary);
-}
-
-.devices-eyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--hub-space-2);
-  color: var(--hub-accent-soft);
-  font-size: var(--hub-type-caption-size);
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-}
-
-.devices-authority-summary {
-  display: grid;
-  gap: var(--hub-space-3);
-  margin: 0;
-  padding: var(--hub-space-2) 0 var(--hub-space-2) var(--hub-space-5);
-  border-left: 1px solid var(--hub-border-material);
-}
-
-.devices-authority-summary > div,
 .device-detail-list > div,
 .device-technical-details dl > div {
   display: grid;
   gap: var(--hub-space-1);
 }
 
-.devices-authority-summary dt,
 .device-detail-list dt,
 .device-technical-details dt {
   display: flex;
@@ -177,22 +138,12 @@
   font-size: var(--hub-type-caption-size);
 }
 
-.devices-authority-summary dd,
 .device-detail-list dd,
 .device-technical-details dd {
   min-width: 0;
   margin: 0;
   color: var(--hub-text-primary);
   overflow-wrap: anywhere;
-}
-
-.devices-governance-actions {
-  padding-top: var(--hub-space-2);
-  border-top: 1px solid var(--hub-border-quiet);
-}
-
-.devices-governance-actions .hub-button {
-  width: 100%;
 }
 
 .devices-state-summary {
@@ -219,6 +170,15 @@
   border-top: 1px solid var(--hub-border-quiet);
 }
 
+.devices-security-notes > summary {
+  width: max-content;
+  min-height: var(--hub-control-default);
+  display: flex;
+  align-items: center;
+  color: var(--hub-text-secondary);
+  cursor: pointer;
+}
+
 .device-field,
 .device-ledger,
 .devices-empty {
@@ -236,7 +196,6 @@
 }
 
 .device-section-heading h2,
-.devices-security-notes h2,
 .devices-empty h2 {
   font: 700 var(--hub-type-panel-size) / var(--hub-type-panel-line)
     var(--hub-font-heading);
@@ -540,7 +499,6 @@
   border-top: 1px solid var(--hub-border-quiet);
 }
 
-.devices-security-notes p,
 .devices-empty p {
   margin-top: var(--hub-space-2);
   color: var(--hub-text-secondary);

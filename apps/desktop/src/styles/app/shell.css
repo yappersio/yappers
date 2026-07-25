@@ -61,7 +61,7 @@
   grid-row: 1;
   min-width: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   border-bottom: 1px solid var(--hub-material-border);
   background: var(--hub-material-soft-fill);
@@ -70,25 +70,17 @@
   -webkit-backdrop-filter: var(--hub-material-filter-soft);
 }
 
-.product-topbar-title {
-  min-width: 0;
-  padding: 0 18px;
-}
-
-.product-topbar-title strong {
-  display: block;
-  overflow: hidden;
-  font-size: 14px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .product-topbar .topbar-actions {
-  padding-right: 8px;
+  justify-self: end;
+  gap: var(--hub-space-1);
+  padding-right: var(--hub-space-1);
 }
 
 .product-topbar .topbar-actions .hub-icon-button {
+  width: 32px;
+  height: 32px;
   position: relative;
+  border-radius: var(--hub-radius-technical);
 }
 
 .activity-attention-badge {
@@ -140,6 +132,10 @@
   backdrop-filter: var(--hub-material-filter-soft);
   -webkit-backdrop-filter: var(--hub-material-filter-soft);
   z-index: var(--hub-layer-dock);
+}
+
+.dock-collapse-toggle {
+  display: none;
 }
 
 .dock-system,

@@ -2,11 +2,8 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 
 export const peopleMessages = {
   title: "People",
-  librarySummary: (accepted: number, pending: number) =>
-    `${accepted} accepted, ${pending} pending`,
   addFriend: "Add person",
   friendCode: "Friend code",
-  yourFriendCode: "Your friend code",
   publishFriendCode: "Publish friend code",
   copyFriendCode: "Copy friend code",
   showFriendCodeQr: "Show friend code QR",
@@ -20,9 +17,6 @@ export const peopleMessages = {
     `${count} ${count === 1 ? "result" : "results"}`,
   actions: "Actions",
   addUsingFriendCode: "Add using this friend code",
-  searchPrivacy: "Search stays in memory and uses only loaded profile data.",
-  profileStatusMeaning: "Profile status is profile text, not live presence.",
-  profileStatus: (status: string) => `Profile status: ${status}`,
   pending: "Pending",
   accepted: "Accepted",
   ignored: "Ignored",

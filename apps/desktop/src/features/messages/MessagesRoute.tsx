@@ -1,9 +1,8 @@
 import {
   MessageCircle,
-  Paintbrush,
   UserRound,
 } from "lucide-react";
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { Link, Navigate, useParams } from "react-router";
 
 import {
@@ -16,7 +15,7 @@ import {
 import type { AppSnapshot, ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { HubIconButton } from "../../shared/ui/primitive/HubButton";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { ConversationPanel } from "./ConversationPanel";
@@ -65,6 +64,7 @@ export function MessagesRoute({
   const appearancePreview = useUtilityStore(
     (state) => state.appearancePreview,
   );
+  const classicOnly = useClassicOnlyMessages();
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
@@ -92,7 +92,12 @@ export function MessagesRoute({
       if (peerAccountId !== undefined && acceptedIds.has(peerAccountId)) {
         void rememberClassicAccount(peerAccountId);
       }
-    } else if (view === "canvas" && canvasId !== undefined && canvas !== undefined) {
+    } else if (
+      !classicOnly &&
+      view === "canvas" &&
+      canvasId !== undefined &&
+      canvas !== undefined
+    ) {
       void setDestination({ type: "canvas", canvasId });
     }
   }, [
@@ -104,6 +109,7 @@ export function MessagesRoute({
     rememberClassicAccount,
     setDestination,
     view,
+    classicOnly,
   ]);
 
   if (document === null || document.accountId !== accountId) return null;
@@ -111,6 +117,7 @@ export function MessagesRoute({
   if (view === "bare") {
     const destination = document.messages.lastDestination;
     if (
+      !classicOnly &&
       destination.type === "canvas" &&
       document.messages.canvases[destination.canvasId] !== undefined
     ) {
@@ -122,6 +129,21 @@ export function MessagesRoute({
         />
       );
     }
+    const lastAccountId = document.messages.classic.lastAccountId;
+    return (
+      <Navigate
+        replace
+        to={buildMessagesClassicRoute(
+          lastAccountId !== null && acceptedIds.has(lastAccountId)
+            ? lastAccountId
+            : null,
+        )}
+        state={productLocationState(accountId)}
+      />
+    );
+  }
+
+  if (classicOnly && view === "canvas") {
     const lastAccountId = document.messages.classic.lastAccountId;
     return (
       <Navigate
@@ -298,13 +320,6 @@ export function MessagesRoute({
             })
           }
           appearance={classicAppearance}
-          onOpenAppearance={() =>
-            void openInspector({
-              kind: "messages-appearance",
-              target: classicTarget,
-              origin: "messages-appearance-trigger",
-            })
-          }
           onRemoveBackground={() =>
             void commitAppearance(classicTarget, {
               ...classicAppearance,
@@ -325,7 +340,6 @@ function ClassicConversation({
   onSnapshot,
   onOpenProfile,
   appearance,
-  onOpenAppearance,
   onRemoveBackground,
 }: {
   accountId: string;
@@ -335,7 +349,6 @@ function ClassicConversation({
   onSnapshot(snapshot: AppSnapshot): void;
   onOpenProfile(): void;
   appearance: AppearanceConfig;
-  onOpenAppearance(): void;
   onRemoveBackground(): void;
 }) {
   const { messages } = useI18n();
@@ -353,38 +366,41 @@ function ClassicConversation({
         onRemove={onRemoveBackground}
       />
       <header className="messages-route-header">
-        <UserRound aria-hidden="true" size={22} />
-        <div>
-          <h1
-            id="messages-heading"
-            ref={headingRef}
-            tabIndex={-1}
-            aria-label={messages.messages.conversationWith(name)}
-          >
-            <span aria-hidden="true">{name}</span>
-          </h1>
-        </div>
-        <HubIconButton
+        <h1
+          id="messages-heading"
+          ref={headingRef}
+          className="hub-visually-hidden"
+          tabIndex={-1}
+        >
+          {messages.messages.conversationWith(name)}
+        </h1>
+        <button
           type="button"
-          className="message-profile-trigger"
-          label={messages.messages.openProfile(name)}
+          className="conversation-identity-trigger"
+          aria-label={messages.messages.openProfile(name)}
           data-focus-origin="conversation-profile-trigger"
           data-focus-target={`conversation:${contact.accountId}`}
           onClick={onOpenProfile}
         >
-          <UserRound aria-hidden="true" size={18} />
-        </HubIconButton>
-        <HubIconButton
-          type="button"
-          label={messages.messages.appearanceOpenClassic}
-          data-focus-origin="messages-appearance-trigger"
-          onClick={(event) => {
-            markAppearanceFocusReturn(event.currentTarget);
-            onOpenAppearance();
-          }}
-        >
-          <Paintbrush aria-hidden="true" size={18} />
-        </HubIconButton>
+          <HubAvatar
+            className="conversation-avatar"
+            label={name}
+            fallback={name}
+            size="compact"
+            aria-hidden="true"
+            data-avatar-source={
+              contact.profile?.hasAvatar ? "profile-present" : "initial"
+            }
+          />
+          <span className="conversation-heading-copy">
+            <strong>{name}</strong>
+            {contact.profile?.status && (
+              <span className="conversation-contact-status">
+                {contact.profile.status}
+              </span>
+            )}
+          </span>
+        </button>
       </header>
       <ConversationPanel
         accountId={accountId}
@@ -394,6 +410,18 @@ function ClassicConversation({
       />
     </section>
   );
+}
+
+function useClassicOnlyMessages(): boolean {
+  const [classicOnly, setClassicOnly] = useState(false);
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 640px)");
+    const update = () => setClassicOnly(query.matches);
+    update();
+    query.addEventListener("change", update);
+    return () => query.removeEventListener("change", update);
+  }, []);
+  return classicOnly;
 }
 
 function markAppearanceFocusReturn(trigger: HTMLElement) {

@@ -1,10 +1,10 @@
 .activity-route-header {
-  min-height: 190px;
+  min-height: 140px;
   position: relative;
   overflow: hidden;
   display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-end;
   gap: var(--hub-space-5);
   padding: var(--hub-space-6);
   border-block: 1px solid var(--hub-border-quiet);
@@ -14,17 +14,6 @@
 .activity-route-header > :not(.traffic-current) {
   position: relative;
   z-index: var(--hub-layer-local-overlay);
-}
-
-.activity-route-header h1,
-.activity-route-header p {
-  margin: 0;
-}
-
-.activity-route-header p {
-  max-width: 68ch;
-  margin-top: var(--hub-space-2);
-  color: var(--hub-text-muted);
 }
 
 .activity-network-state,
@@ -37,8 +26,28 @@
 
 .activity-network-state {
   flex: 0 0 auto;
-  padding-left: var(--hub-space-4);
-  border-left: 1px solid var(--hub-border-material);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  background: var(--hub-surface-content-muted);
+}
+
+.activity-filter-disclosure {
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+.activity-filter-disclosure > summary {
+  width: max-content;
+  min-height: var(--hub-control-compact);
+  display: flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding-inline: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  cursor: pointer;
+  list-style: none;
+}
+
+.activity-filter-disclosure > summary::-webkit-details-marker {
+  display: none;
 }
 
 .activity-route-filters {
@@ -46,8 +55,7 @@
   align-items: end;
   flex-wrap: wrap;
   gap: var(--hub-space-4);
-  padding-bottom: var(--hub-space-3);
-  border-bottom: 1px solid var(--hub-border-quiet);
+  padding: var(--hub-space-3) 0;
 }
 
 .activity-route-filters label {
@@ -113,6 +121,24 @@
   margin: 0 var(--hub-space-4) var(--hub-space-3);
   padding: var(--hub-space-3);
   border-inline-start: 2px solid currentColor;
+}
+
+@media (max-width: 640px) {
+  .activity-route-header {
+    min-height: 96px;
+    justify-content: center;
+    padding: var(--hub-space-3) 0;
+  }
+
+  .activity-network-state {
+    min-width: 0;
+    max-width: 100%;
+    padding-inline: var(--hub-space-2);
+  }
+
+  .activity-network-state span {
+    overflow-wrap: anywhere;
+  }
 }
 
 .activity-action-pending {

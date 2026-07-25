@@ -1,6 +1,6 @@
 @media (max-width: 760px) {
   .product-topbar {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .product-view > .friends-main {
@@ -27,16 +27,14 @@
     padding: var(--hub-space-6);
   }
 
-  .activity-route-header {
-    align-items: start;
-    flex-direction: column;
-  }
 }
 
 @media (min-width: 641px) and (max-height: 700px) {
   .product-shell {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 52px minmax(0, 1fr) var(--hub-layout-dock-width);
+    grid-template-rows:
+      var(--hub-layout-topbar-height) minmax(0, 1fr)
+      var(--hub-layout-dock-width);
   }
 
   .product-topbar {
@@ -90,7 +88,6 @@
 }
 
 @media (max-width: 900px) {
-  .devices-authority-header,
   .devices-route-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -107,6 +104,12 @@
 }
 
 @media (max-width: 640px) {
+  .product-root {
+    --hub-layout-mobile-dock-width: 48px;
+    --hub-layout-topbar-height: 36px;
+    --hub-layout-message-rail-height: 0px;
+  }
+
   .content {
     padding: 12px;
   }
@@ -121,7 +124,6 @@
 
   .activity-sidebar,
   .device-inspector,
-  .conversation-profile-drawer,
   .messages-appearance-inspector {
     top: 2vh;
     right: 2vh;
@@ -261,14 +263,33 @@
   .product-shell {
     height: 100vh;
     min-height: 100vh;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: 52px minmax(0, 1fr) var(--hub-layout-dock-width);
+    grid-template-columns:
+      var(--hub-layout-mobile-dock-width) minmax(0, 1fr);
+    grid-template-rows: var(--hub-layout-topbar-height) minmax(0, 1fr);
+    gap: 0;
+    transition: grid-template-columns var(--hub-motion-utility)
+      var(--hub-ease-settle);
+  }
+
+  .product-shell.mobile-dock-collapsed {
+    grid-template-columns: 0 minmax(0, 1fr);
   }
 
   .product-topbar {
-    grid-column: 1;
+    grid-column: 2;
     grid-row: 1;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .product-topbar .topbar-actions {
+    gap: var(--hub-space-1);
+    padding-right: var(--hub-space-1);
+  }
+
+  .product-topbar .topbar-actions .hub-icon-button {
+    width: 30px;
+    height: 30px;
+    border-radius: var(--hub-radius-technical);
   }
 
   .product-topbar-title {
@@ -277,22 +298,75 @@
 
   .hub-dock {
     grid-column: 1;
-    grid-row: 3;
-    min-height: var(--hub-layout-dock-width);
-    flex-direction: row;
+    grid-row: 1 / -1;
+    width: var(--hub-layout-mobile-dock-width);
+    min-height: 0;
+    flex-direction: column;
     align-items: center;
     gap: var(--hub-space-1);
     margin: 0;
     padding: var(--hub-space-1);
     border: 0;
-    border-top: 1px solid var(--hub-border-quiet);
+    border-right: 1px solid var(--hub-border-quiet);
+    transform: translateX(0);
+    transition: transform var(--hub-motion-utility) var(--hub-ease-settle);
+    overflow: visible;
+  }
+
+  .mobile-dock-collapsed .hub-dock {
+    transform: translateX(-100%);
+  }
+
+  .dock-collapse-toggle {
+    width: 20px;
+    height: 32px;
+    position: absolute;
+    top: calc(var(--hub-layout-topbar-height) + var(--hub-space-16));
+    right: -20px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    color: var(--hub-text-secondary);
+    background: var(--hub-material-soft-fill);
+    box-shadow: var(--hub-depth-raised);
+    clip-path: polygon(0 0, 68% 0, 100% 50%, 68% 100%, 0 100%);
+    cursor: pointer;
+  }
+
+  .dock-collapse-toggle svg {
+    width: 12px;
+    height: 12px;
+    transform: translateX(-1px);
+  }
+
+  .dock-collapse-toggle:active {
+    box-shadow: var(--hub-depth-control);
+    transform: translateX(2px);
+  }
+
+  .hub-dock .dock-system a,
+  .hub-dock .dock-target,
+  .hub-dock .dock-activity,
+  .hub-dock .dock-settings,
+  .hub-dock .dock-folder > details > summary,
+  .hub-dock .dock-overflow > summary {
+    width: 38px;
+    height: 38px;
+  }
+
+  .hub-dock .dock-entity,
+  .hub-dock .dock-folder {
+    width: 38px;
+    height: 38px;
   }
 
   .dock-system,
   .dock-entities,
   .dock-entities > ul {
     display: flex;
-    flex-direction: row;
+    flex-direction: column;
     align-items: center;
     gap: var(--hub-space-1);
   }
@@ -300,14 +374,13 @@
   .dock-manage > div,
   .dock-folder-popover,
   .dock-overflow > ul {
-    left: 0;
-    top: auto;
-    bottom: calc(var(--hub-control-large) + var(--hub-space-2));
+    top: 0;
+    bottom: auto;
+    left: calc(var(--hub-layout-mobile-dock-width) - var(--hub-space-1));
   }
 
   .dock-overflow > ul {
-    right: 0;
-    left: auto;
+    right: auto;
   }
 
   .dock-label {
@@ -315,8 +388,9 @@
   }
 
   .product-view {
-    grid-column: 1;
+    grid-column: 2;
     grid-row: 2;
+    margin: 0;
     overflow: auto;
   }
 
@@ -357,21 +431,21 @@
     flex-direction: column;
   }
 
-  .friends-header {
-    grid-template-columns: 1fr;
-  }
-
-  .friend-code {
-    min-width: 0;
-    text-align: left;
-  }
-
-  .friend-code-value {
-    justify-content: flex-start;
-  }
-
   .people-search {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .people-tabs {
+    gap: 0;
+  }
+
+  .people-tabs button {
+    gap: 2px;
+    padding-inline: var(--hub-space-1);
+  }
+
+  .people-tabs small {
+    display: none;
   }
 
   .people-search small {

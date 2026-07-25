@@ -10,9 +10,6 @@ export const activityMessages = {
   recentPackets: (count: number) => `Latest ${count} packets`,
   showAll: "Show all activity",
   allActivity: "All network activity",
-  deliveryHistory: "Delivery history",
-  routeDescription:
-    "Device-local delivery records in backend order. Provider history is not available on this route.",
   filters: "Activity filters",
   directionFilter: "Direction",
   kindFilter: "Kind",

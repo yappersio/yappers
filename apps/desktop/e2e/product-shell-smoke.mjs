@@ -319,6 +319,13 @@ try {
     true,
     "compact People tabs wrapped their labels",
   );
+  assert.equal(
+    await page.locator(".people-tabs").evaluate(
+      (tabs) => tabs.scrollWidth <= tabs.clientWidth + 1,
+    ),
+    true,
+    "compact People tabs clipped or required horizontal scrolling",
+  );
   await page.screenshot({ path: path.join(artifacts, "people-390.png"), fullPage: true });
 
   await page.setViewportSize({ width: 1280, height: 800 });
@@ -1742,11 +1749,10 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
     3,
     "Activity route did not preserve first backend page",
   );
-  assert.ok(
-    (await page.locator(".activity-route").innerText()).includes(
-      "Provider history is not available on this route.",
-    ),
-    "Activity route omitted provider-history boundary",
+  assert.equal(
+    await page.locator(".activity-route .provider-activity").count(),
+    0,
+    "Activity route fabricated unavailable provider history",
   );
   assert.equal(await page.locator(".activity-route .provider-activity").count(), 0);
   assert.equal(
@@ -1781,6 +1787,7 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   const callsBeforeFilter = await page.evaluate(
     () => window.__HUB_TEST__.activityPageCalls(),
   );
+  await page.getByText("Activity filters", { exact: true }).click();
   await page.getByLabel("Direction").selectOption("incoming");
   assert.equal(await page.locator(".activity-route .activity-item").count(), 1);
   assert.equal(
@@ -2015,26 +2022,32 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
     ["Account", "Experience", "System"],
     "Settings navigator lost its command groups",
   );
-  const settingsSearch = wideNavigator.getByRole("searchbox");
-  await settingsSearch.fill("privacy");
-  assert.deepEqual(
-    await wideNavigator.getByRole("link").locator("strong").allTextContents(),
-    ["Profile", "Identity & privacy"],
-    "Settings local search did not return only matching sections",
+  assert.equal(
+    await wideNavigator.getByRole("searchbox").count(),
+    0,
+    "Settings kept search for a six-item navigator",
   );
-  await settingsSearch.fill("");
-  await settingsSearch.focus();
+  assert.equal(
+    await wideNavigator.getByRole("link", { name: "General" }).count(),
+    0,
+    "Settings exposed the informational General route",
+  );
+  assert.equal(
+    await wideNavigator.getByRole("link", { name: "Desktop" }).count(),
+    0,
+    "Settings exposed unavailable desktop controls",
+  );
+  await wideNavigator
+    .getByRole("link", { name: "Profile", exact: true })
+    .focus();
   await page.keyboard.press("ArrowDown");
   await assertFocused(
     page,
-    wideNavigator.getByRole("link", { name: "General", exact: true }),
-    "Settings first ArrowDown target",
-  );
-  await page.keyboard.press("ArrowDown");
-  await assertFocused(
-    page,
-    wideNavigator.getByRole("link", { name: "Profile", exact: true }),
-    "Settings second ArrowDown target",
+    wideNavigator.getByRole("link", {
+      name: "Identity & privacy",
+      exact: true,
+    }),
+    "Settings ArrowDown target",
   );
   await page.keyboard.press("End");
   await assertFocused(
@@ -2259,7 +2272,7 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
     ".settings-navigator-overlay",
   );
   await compactNavigatorOverlay.waitFor();
-  await compactNavigatorOverlay.getByRole("searchbox").focus();
+  await compactNavigatorOverlay.getByRole("link").first().focus();
   await page.keyboard.press("Escape");
   assert.equal(
     await compactNavigator.getAttribute("open"),
@@ -2641,7 +2654,11 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
   });
   await publishButton.waitFor();
   await publishButton.click();
-  await page.getByText("hub1-published-friend-code", { exact: true }).waitFor();
+  await page.waitForFunction(
+    () =>
+      document.querySelector(".friend-code strong")?.textContent ===
+      "hub1-published-friend-code",
+  );
   await assertSecretAbsentFromStorageAndLogs(
     page,
     consoleMessages,
@@ -3972,15 +3989,35 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   });
 
   await page.setViewportSize({ width: 390, height: 800 });
-  await page.getByLabel("More Canvases", { exact: true }).click();
-  await page.getByPlaceholder("Search Canvases").fill("Personal");
-  await page.getByRole("link", { name: "Personal", exact: true }).waitFor();
-  await assertLayout(page, "Messages Canvas compact overflow");
+  await page
+    .getByRole("heading", { name: /Conversation with|Choose an accepted person/u })
+    .waitFor();
+  assert.equal(
+    await page.locator(".messages-view-rail").evaluate(
+      (element) => getComputedStyle(element).display,
+    ),
+    "none",
+    "Messages compact exposed Canvas controls",
+  );
+  await assertLayout(page, "Messages compact Classic-only");
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-overflow-compact.png"),
-    fullPage: true,
+    fullPage: false,
   });
   await page.setViewportSize({ width: 1280, height: 800 });
+  const restoredCanvasTab = page.getByRole("tab", {
+    name: "Archive desk",
+    exact: true,
+  });
+  if (await restoredCanvasTab.isVisible()) {
+    await restoredCanvasTab.click();
+  } else {
+    await page.getByLabel("More Canvases", { exact: true }).click();
+    await page.getByRole("link", { name: "Archive desk", exact: true }).click();
+  }
+  await page
+    .getByRole("heading", { name: "Archive desk", exact: true })
+    .waitFor();
 
   await page.getByRole("button", { name: "Delete Canvas", exact: true }).click();
   await page
@@ -4045,49 +4082,14 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await page
     .getByRole("heading", { name: "Conversation with Ada", exact: true })
     .waitFor();
-  const classicAppearanceBaseline = await currentLayoutDocument(page);
-  await waitForPersistedLayoutRevision(
-    page,
-    accountId,
-    classicAppearanceBaseline.layoutRevision,
+  assert.equal(
+    await page.locator(".messages-route-header .hub-icon-button").count(),
+    0,
+    "Classic conversation retained redundant header icon actions",
   );
   await page
-    .getByRole("button", {
-      name: "Customize Classic appearance",
-      exact: true,
-    })
-    .click();
-  const classicInspector = page.locator(".messages-appearance-inspector");
-  await classicInspector
-    .getByLabel("Background", { exact: true })
-    .selectOption("muted");
-  await waitForPersistedLayoutRevision(
-    page,
-    accountId,
-    classicAppearanceBaseline.layoutRevision + 1,
-  );
-  assert.deepEqual(
-    (await currentLayoutDocument(page)).messages.classic.appearance.background,
-    { kind: "safe-color", token: "muted" },
-    "Classic appearance did not persist through its typed target",
-  );
-  await page.screenshot({
-    path: path.join(artifacts, "messages-classic-appearance.png"),
-  });
-  await classicInspector
-    .getByRole("button", {
-      name: "Close Messages appearance",
-      exact: true,
-    })
-    .click();
-  await assertFocused(
-    page,
-    page.getByRole("button", {
-      name: "Customize Classic appearance",
-      exact: true,
-    }),
-    "Classic appearance trigger",
-  );
+    .getByRole("button", { name: "Open Ada's profile", exact: true })
+    .waitFor();
   const pointerCapabilities = await page.evaluate(() => ({
     pointerEvent: "PointerEvent" in window,
     pointerCapture:
@@ -4370,10 +4372,77 @@ async function exerciseMessageRouteEligibility(browser) {
   });
   await page.setViewportSize({ width: 390, height: 800 });
   await assertLayout(page, "Messages compact");
+  assert.equal(
+    await page.locator(".messages-view-rail").evaluate(
+      (element) => getComputedStyle(element).display,
+    ),
+    "none",
+    "Messages compact exposed Canvas controls instead of Classic-only chat",
+  );
+  const compactViewBounds = await page.locator(".product-view").boundingBox();
+  const compactConversationBounds = await page
+    .locator(".messages-conversation")
+    .boundingBox();
+  assert.ok(
+    compactViewBounds &&
+      compactConversationBounds &&
+      Math.abs(compactConversationBounds.x - compactViewBounds.x) <= 1 &&
+      Math.abs(
+        compactConversationBounds.x +
+          compactConversationBounds.width -
+          (compactViewBounds.x + compactViewBounds.width),
+      ) <= 1,
+    "Messages compact conversation retained outer horizontal padding",
+  );
+  const compactComposerBounds = await page
+    .locator(".message-composer")
+    .boundingBox();
+  assert.ok(compactComposerBounds, "Messages compact composer is missing");
+  assert.ok(
+    compactComposerBounds.y >= 0 &&
+      compactComposerBounds.y + compactComposerBounds.height <= 800,
+    "Messages compact composer is outside the viewport",
+  );
   await page.screenshot({
     path: path.join(artifacts, "messages-accepted-compact.png"),
-    fullPage: true,
+    fullPage: false,
   });
+  await page.getByRole("button", { name: "Collapse Dock" }).click();
+  await page.getByRole("button", { name: "Expand Dock" }).waitFor();
+  await page.waitForFunction(() =>
+    document
+      .querySelector(".product-shell")
+      ?.classList.contains("mobile-dock-collapsed"),
+  );
+  await page.waitForFunction(
+    () =>
+      Math.abs(
+        document.querySelector(".product-view")?.getBoundingClientRect().left ??
+          Infinity,
+      ) <= 1,
+  );
+  const collapsedDockBounds = await page.locator(".hub-dock").boundingBox();
+  assert.ok(
+    collapsedDockBounds && collapsedDockBounds.x < 0,
+    "Messages compact Dock did not collapse off-screen",
+  );
+  const collapsedComposerBounds = await page
+    .locator(".message-composer")
+    .boundingBox();
+  assert.ok(
+    collapsedComposerBounds &&
+      collapsedComposerBounds.x >= 0 &&
+      collapsedComposerBounds.x + collapsedComposerBounds.width <= 390 &&
+      collapsedComposerBounds.y >= 0 &&
+      collapsedComposerBounds.y + collapsedComposerBounds.height <= 800,
+    "Messages compact composer did not remain inside the reclaimed viewport",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-accepted-compact-collapsed.png"),
+    fullPage: false,
+  });
+  await page.getByRole("button", { name: "Expand Dock" }).click();
+  await page.getByRole("button", { name: "Collapse Dock" }).waitFor();
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.evaluate(() => window.__HUB_TEST__.holdNextConversationPage());
@@ -5015,9 +5084,6 @@ async function exerciseMessageControls(browser) {
     "profile drawer faded its backing surface",
   );
   await profileDrawer
-    .getByText("Status (not presence)", { exact: true })
-    .waitFor();
-  await profileDrawer
     .getByText("Distributed systems", { exact: true })
     .waitFor();
   await profileDrawer.getByText("Ready", { exact: true }).waitFor();
@@ -5034,6 +5100,28 @@ async function exerciseMessageControls(browser) {
     .getByRole("button", { name: "Close", exact: true })
     .click();
   await assertFocused(clearPage, profileTrigger, "profile drawer close");
+
+  await clearPage.setViewportSize({ width: 390, height: 800 });
+  await profileTrigger.click();
+  const compactProfileBounds = await profileDrawer.boundingBox();
+  assert.ok(
+    compactProfileBounds &&
+      Math.abs(
+        compactProfileBounds.x + compactProfileBounds.width / 2 - 195,
+      ) <= 2 &&
+      Math.abs(
+        compactProfileBounds.y + compactProfileBounds.height / 2 - 400,
+      ) <= 2,
+    "compact conversation profile did not open as a centered modal",
+  );
+  await clearPage.screenshot({
+    path: path.join(artifacts, "profile-modal-compact.png"),
+    fullPage: false,
+  });
+  await profileDrawer
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await clearPage.setViewportSize({ width: 1280, height: 800 });
 
   await profileTrigger.click();
   await clearPage
@@ -5196,7 +5284,7 @@ async function assertLayout(page, label) {
   if (result.viewport > 640) {
     assert.ok(result.sidebar.right <= result.view.left + 1, `${label}: sidebar overlaps view`);
   } else {
-    assert.ok(result.view.bottom <= result.sidebar.top + 1, `${label}: bottom Dock overlaps mobile view`);
+    assert.ok(result.sidebar.right <= result.view.left + 1, `${label}: left Dock overlaps mobile view`);
   }
 }
 
@@ -5210,7 +5298,7 @@ async function assertTruthfulHome(page) {
   );
   assert.equal(
     await noise.evaluate((element) => getComputedStyle(element).opacity),
-    "0.12",
+    "0.06",
     "product Noise background opacity drifted from the approved value",
   );
   for (const unsupported of ["Spaces", "Files", "Apps"]) {

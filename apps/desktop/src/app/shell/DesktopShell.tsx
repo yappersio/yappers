@@ -20,7 +20,6 @@ import { useUtilityStore } from "../../state/utility/utilityStore";
 import { UtilityLayer } from "../../shared/utility/UtilityLayer";
 import { useSnapshotCoordinator } from "../bootstrap/SnapshotOwner";
 import {
-  parseBackedProductRoute,
   productLocationState,
   productRoutePaths,
   readProductLocationAccount,
@@ -62,7 +61,6 @@ function ReadyDesktopShell({
   const { messages } = useI18n();
   const coordinator = useSnapshotCoordinator();
   const location = useLocation();
-  const activeRoute = parseBackedProductRoute(location.pathname);
   const inspector = useUtilityStore((state) => state.inspector);
   const toggleInspector = useUtilityStore((state) => state.toggleInspector);
   const openModal = useUtilityStore((state) => state.openModal);
@@ -75,6 +73,7 @@ function ReadyDesktopShell({
   const inspectorOpen = inspector.status === "open";
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState(false);
+  const [mobileDockCollapsed, setMobileDockCollapsed] = useState(false);
   const shellRoot = useRef<HTMLElement>(null);
   const reducedMotion = useReducedMotion() ?? false;
   const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
@@ -144,20 +143,6 @@ function ReadyDesktopShell({
     }
   }
 
-  const routeTitle =
-    activeRoute?.kind === "home"
-      ? messages.home.title
-      : activeRoute?.kind === "settings"
-      ? messages.settings.routeTitle
-      : activeRoute?.kind === "activity"
-      ? messages.activity.allActivity
-      : activeRoute?.kind === "devices"
-      ? messages.app.devices
-      : activeRoute?.kind === "messages"
-      ? messages.messages.routeTitle
-      : activeRoute?.kind === "people"
-        ? messages.app.friends
-        : messages.app.destinationUnavailable;
   return (
     <motion.main
       ref={shellRoot}
@@ -181,10 +166,11 @@ function ReadyDesktopShell({
         revision={revision}
       />
       <div
-        className={`product-shell${inspectorOpen ? " utility-inspector-open" : ""}`}
+        className={`product-shell${inspectorOpen ? " utility-inspector-open" : ""}${
+          mobileDockCollapsed ? " mobile-dock-collapsed" : ""
+        }`}
       >
         <GlobalStatusEdge
-          routeTitle={routeTitle}
           activityOpen={activityOpen}
           refreshing={refreshing}
           commandOpen={command.status === "open"}
@@ -222,6 +208,10 @@ function ReadyDesktopShell({
             contacts={account.contacts}
             devices={account.devices}
             activityOpen={activityOpen}
+            collapsed={mobileDockCollapsed}
+            onToggleCollapsed={() =>
+              setMobileDockCollapsed((collapsed) => !collapsed)
+            }
             onToggleActivity={() =>
               void toggleInspector({
                 kind: "network-activity",

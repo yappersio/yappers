@@ -1,4 +1,4 @@
-import { Ban, Eraser, UserRound } from "lucide-react";
+import { Ban, Eraser } from "lucide-react";
 import { BusyIcon, CloseIcon } from "../../shared/ui/icons/HubIcons";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
@@ -19,6 +19,7 @@ import {
   HubButton,
   HubIconButton,
 } from "../../shared/ui/primitive/HubButton";
+import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import {
   blockSnapshotMatchesTarget,
@@ -58,7 +59,7 @@ export function ConversationProfileDrawer({
   if (!valid || contact === null) {
     return (
       <aside
-        className="conversation-profile-drawer"
+        className="conversation-profile-drawer conversation-profile-unavailable"
         aria-labelledby="conversation-profile-title"
       >
         <header className="conversation-profile-header">
@@ -120,10 +121,6 @@ export function ConversationProfileDrawer({
       data-request-generation={sessionId}
     >
       <header className="conversation-profile-header">
-        <div>
-          <span>{messages.messages.profileEyebrow}</span>
-          <h2 id="conversation-profile-title">{name}</h2>
-        </div>
         <HubIconButton
           type="button"
           size="compact"
@@ -136,21 +133,24 @@ export function ConversationProfileDrawer({
       </header>
       <div className="conversation-profile-body">
         <div className="conversation-profile-identity">
-          <UserRound aria-hidden="true" size={26} />
-          <strong>{name}</strong>
+          <HubAvatar
+            label={name}
+            fallback={name}
+            size="large"
+            aria-hidden="true"
+            data-avatar-source={
+              currentContact.profile?.hasAvatar ? "profile-present" : "initial"
+            }
+          />
+          <div>
+            <h2 id="conversation-profile-title">{name}</h2>
+            {profile.status && <p>{profile.status}</p>}
+          </div>
         </div>
         <dl className="conversation-profile-fields">
           <ProfileField
-            label={messages.messages.profileDisplayName}
-            value={profile.displayName}
-          />
-          <ProfileField
             label={messages.messages.profileAbout}
             value={profile.about}
-          />
-          <ProfileField
-            label={messages.messages.profileStatusNotPresence}
-            value={profile.status}
           />
           <ProfileField
             label={messages.messages.profileAccountId}

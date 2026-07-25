@@ -10,7 +10,6 @@ import { activityNeedsAttention } from "../../features/activity/activityFilters"
 import { useActivityStore } from "../../features/activity/activityStore";
 
 interface GlobalStatusEdgeProps {
-  routeTitle: string;
   activityOpen: boolean;
   refreshing: boolean;
   commandOpen: boolean;
@@ -21,7 +20,6 @@ interface GlobalStatusEdgeProps {
 }
 
 export function GlobalStatusEdge({
-  routeTitle,
   activityOpen,
   refreshing,
   commandOpen,
@@ -41,9 +39,6 @@ export function GlobalStatusEdge({
       : messages.app.networkActivity;
   return (
     <header className="product-topbar">
-      <div className="product-topbar-title">
-        <strong>{routeTitle}</strong>
-      </div>
       <div className="topbar-actions">
         <HubTooltip label={messages.command.label}>
           <HubIconButton
