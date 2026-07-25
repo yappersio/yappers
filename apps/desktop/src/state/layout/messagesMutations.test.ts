@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { createDefaultUiLayout } from "./schema";
 import {
   createMessagesCanvas,
+  commitMessagesCanvas,
   deleteMessagesCanvas,
   destinationAfterCanvasDelete,
   moveMessagesCanvas,
@@ -105,5 +106,33 @@ describe("Messages layout mutations", () => {
     const document = createDefaultUiLayout("account-a");
     document.layoutRevision = Number.MAX_SAFE_INTEGER;
     expect(createMessagesCanvas(document, "canvas-a", "Alpha")).toBe(document);
+  });
+
+  it("commits only schema-valid engine output", () => {
+    const created = createMessagesCanvas(
+      createDefaultUiLayout("account-a"),
+      "canvas-a",
+      "Alpha",
+    );
+    const canvas = created.messages.canvases["canvas-a"];
+    const committed = commitMessagesCanvas(created, "canvas-a", {
+      ...canvas,
+      focusedPanelId: "panel-a",
+      root: { type: "panel", instanceId: "panel-a" },
+      panels: {
+        "panel-a": {
+          kind: "private-conversation",
+          source: { type: "contact", accountId: "peer-a" },
+          appearanceOverrides: {},
+        },
+      },
+    });
+    expect(committed.layoutRevision).toBe(created.layoutRevision + 1);
+    expect(
+      commitMessagesCanvas(created, "canvas-a", {
+        ...canvas,
+        focusedPanelId: "missing",
+      }),
+    ).toBe(created);
   });
 });

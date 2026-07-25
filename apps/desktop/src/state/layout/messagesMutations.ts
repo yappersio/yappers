@@ -1,10 +1,11 @@
 import { isLocalLayoutId, UI_LAYOUT_MAX_CANVASES } from "./limits";
 import {
   isValidCanvasName,
+  parseMessagesLayout,
   type CanvasRecord,
   type MessagesDestination,
 } from "./messagesSchema";
-import type { UiLayoutDocument } from "./schema";
+import { isBoundedStableId, type UiLayoutDocument } from "./schema";
 
 export type CanvasMoveDirection = "backward" | "forward";
 
@@ -60,6 +61,20 @@ export function renameMessagesCanvas(
       [canvasId]: { ...canvas, name: trimmedName },
     },
   });
+}
+
+export function commitMessagesCanvas(
+  document: UiLayoutDocument,
+  canvasId: string,
+  canvas: CanvasRecord,
+): UiLayoutDocument {
+  if (document.messages.canvases[canvasId] === undefined) return document;
+  const messages = {
+    ...document.messages,
+    canvases: { ...document.messages.canvases, [canvasId]: canvas },
+  };
+  const parsed = parseMessagesLayout(messages, isBoundedStableId);
+  return parsed === null ? document : commitMessages(document, parsed);
 }
 
 export function moveMessagesCanvas(

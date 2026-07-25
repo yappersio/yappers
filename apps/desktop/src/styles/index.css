@@ -3642,6 +3642,164 @@
   color: var(--hub-text-secondary);
 }
 
+.canvas-functional {
+  display: grid;
+  gap: var(--hub-space-3);
+  min-width: 0;
+}
+
+.canvas-toolbar {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--hub-space-2);
+}
+
+.canvas-toolbar label {
+  display: grid;
+  gap: var(--hub-space-1);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-caption-size);
+}
+
+.canvas-toolbar select,
+.canvas-toolbar button,
+.canvas-panel-menu button {
+  min-height: var(--hub-control-compact);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2) var(--hub-space-3);
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-surface-interactive);
+}
+
+.canvas-toolbar p {
+  margin: 0;
+  color: var(--hub-text-muted);
+}
+
+.canvas-viewport {
+  position: relative;
+  min-width: 0;
+  min-height: var(--canvas-viewport-min-block-size);
+  border: 1px solid var(--hub-border-quiet);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content-muted);
+}
+
+.canvas-viewport > .messages-canvas-blank {
+  margin: var(--hub-space-4);
+}
+
+.canvas-panel-host {
+  position: absolute;
+  inset-inline-start: var(--canvas-inline-start);
+  inset-block-start: var(--canvas-block-start);
+  inline-size: var(--canvas-inline-size);
+  block-size: var(--canvas-block-size);
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  padding: var(--hub-space-1);
+}
+
+.canvas-panel-host > header {
+  position: relative;
+  z-index: var(--hub-layer-sticky);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-2);
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-border-material);
+  border-bottom: 0;
+  border-radius: var(--hub-radius-panel) var(--hub-radius-panel) 0 0;
+  background: var(--hub-surface-sticky);
+}
+
+.canvas-panel-host[data-focused="true"] > header {
+  border-color: var(--hub-border-focus);
+}
+
+.canvas-panel-host > header > button,
+.canvas-panel-host summary {
+  min-height: var(--hub-control-compact);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--hub-space-2);
+  border: 0;
+  color: var(--hub-text-primary);
+  background: transparent;
+}
+
+.canvas-panel-host > header > button {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-panel-host details {
+  position: relative;
+}
+
+.canvas-panel-host summary {
+  justify-content: center;
+  min-width: var(--hub-control-compact);
+  cursor: pointer;
+  list-style: none;
+}
+
+.canvas-panel-host summary::-webkit-details-marker {
+  display: none;
+}
+
+.canvas-panel-menu {
+  position: absolute;
+  z-index: var(--hub-layer-popover);
+  top: calc(100% + var(--hub-space-2));
+  right: 0;
+  width: max-content;
+  max-width: min(18rem, calc(100vw - var(--hub-space-8)));
+  display: grid;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-2);
+  border: 1px solid var(--hub-border-material);
+  border-radius: var(--hub-radius-panel);
+  background: var(--hub-surface-content);
+  box-shadow: var(--hub-depth-floating);
+}
+
+.canvas-panel-menu button {
+  width: 100%;
+  justify-content: start;
+}
+
+.canvas-panel-host > .conversation-panel,
+.canvas-panel-host > .message-history-loading,
+.canvas-panel-host > .message-history-error {
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--hub-border-material);
+  border-radius: 0 0 var(--hub-radius-panel) var(--hub-radius-panel);
+  background: var(--hub-surface-content);
+}
+
+@media (max-width: 640px) {
+  .canvas-toolbar {
+    align-items: stretch;
+  }
+
+  .canvas-toolbar label,
+  .canvas-toolbar select {
+    width: 100%;
+  }
+}
+
 .messages-route-header {
   display: flex;
   align-items: center;

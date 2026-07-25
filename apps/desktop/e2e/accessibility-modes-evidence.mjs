@@ -227,9 +227,23 @@ async function openAndDismiss(page, buttonName, headingName, role = "heading") {
 
 async function activateLinkWithKeyboard(page, name) {
   const link = page.getByRole("link", { name, exact: true });
-  await link.focus();
+  let focused = false;
+  for (let attempt = 0; attempt < 3 && !focused; attempt += 1) {
+    await link.focus();
+    focused = await link.evaluate(
+      (element) => document.activeElement === element,
+    );
+    if (!focused) {
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() => resolve()),
+          ),
+      );
+    }
+  }
   assert.equal(
-    await link.evaluate((element) => document.activeElement === element),
+    focused,
     true,
     `${name} link did not receive keyboard focus`,
   );

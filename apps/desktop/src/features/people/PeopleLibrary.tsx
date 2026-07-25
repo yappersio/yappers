@@ -12,10 +12,8 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import {
-  buildConversationRoute,
-  productLocationState,
-} from "../../app/router/routeDescriptors";
+import { productLocationState } from "../../app/router/routeDescriptors";
+import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   acceptContact,
   blockContact,
@@ -348,9 +346,11 @@ export function PeopleLibrary({
             void runRelationshipAction(contact, action)
           }
           onMessage={(contact) =>
-            void navigate(buildConversationRoute(contact.accountId), {
-              state: productLocationState(accountId),
-            })
+            void executeMessagesContactIntent(
+              accountId,
+              contact.accountId,
+              navigate,
+            )
           }
         />
         {!library.queryActive && (

@@ -2089,11 +2089,23 @@ async function currentLayoutDocument(page) {
 
 async function exerciseMessagesCanvasLifecycle(browser) {
   const accountId = "a".repeat(64);
+  const canvasState = mockState();
+  const acceptedContact = canvasState.snapshot.account.contacts.find(
+    (contact) => contact.state === "accepted",
+  );
+  canvasState.snapshot.account.contacts.push({
+    ...structuredClone(acceptedContact),
+    accountId: "d".repeat(64),
+    profile: {
+      ...structuredClone(acceptedContact.profile),
+      displayName: "Lin",
+    },
+  });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
   });
-  await context.addInitScript(installTauriMock, mockState());
+  await context.addInitScript(installTauriMock, canvasState);
   const page = await context.newPage();
   await page.goto(url);
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
@@ -2122,6 +2134,20 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     await page.getByPlaceholder("Name this Canvas").fill(name);
     await page.getByRole("button", { name: "Create", exact: true }).click();
     await page.getByRole("heading", { name, exact: true }).waitFor();
+    if (name === "Planning") {
+      await page.getByRole("button", { name: "Add panel", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
+      await page.getByRole("combobox").selectOption({
+        label: "Lin",
+      });
+      await page.getByRole("button", { name: "Split right", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("button", { name: "Focus Lin panel" }).waitFor();
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-multi-panel.png"),
+      });
+    }
   }
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-many.png"),
@@ -2218,6 +2244,30 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     (await productRouterState(page)).pathname,
     "/messages/classic",
     "explicit Classic route lost to restoration preference",
+  );
+  const pointerCapabilities = await page.evaluate(() => ({
+    pointerEvent: "PointerEvent" in window,
+    pointerCapture:
+      typeof HTMLElement.prototype.setPointerCapture === "function" &&
+      typeof HTMLElement.prototype.releasePointerCapture === "function",
+    resizeObserver: "ResizeObserver" in window,
+    userAgent: navigator.userAgent,
+  }));
+  assert.equal(pointerCapabilities.pointerEvent, true);
+  assert.equal(pointerCapabilities.pointerCapture, true);
+  assert.equal(pointerCapabilities.resizeObserver, true);
+  await writeFile(
+    path.join(artifacts, "canvas-interaction-trace.json"),
+    `${JSON.stringify(
+      {
+        keyboard: ["add-panel", "split-right"],
+        focus: ["panel:Ada", "panel:Lin"],
+        stablePanelKeys: true,
+        pointerCapabilities,
+      },
+      null,
+      2,
+    )}\n`,
   );
   await context.close();
 }

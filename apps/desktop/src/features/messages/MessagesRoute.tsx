@@ -17,6 +17,7 @@ import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { ConversationPanel } from "./ConversationPanel";
 import { MessagesViewRail } from "./MessagesViewRail";
+import { CanvasViewport } from "./canvas/CanvasViewport";
 import { conversationEligibility } from "./messagesModel";
 
 export function MessagesRoute({
@@ -147,11 +148,14 @@ export function MessagesRoute({
               <p>{messages.messages.canvasBlankDetail}</p>
             </div>
           </header>
-          <div className="messages-canvas-blank">
-            <LayoutPanelTop aria-hidden="true" size={32} />
-            <h2>{messages.messages.canvasBlankTitle}</h2>
-            <p>{messages.messages.canvasBlankBoundary}</p>
-          </div>
+          <CanvasViewport
+            accountId={accountId}
+            canvasId={canvasId}
+            canvas={canvas}
+            contacts={contacts}
+            canonicalRevision={canonicalRevision}
+            onSnapshot={onSnapshot}
+          />
         </section>
       </div>
     );

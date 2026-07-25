@@ -1,7 +1,6 @@
 import type { NavigateFunction } from "react-router";
 
 import {
-  buildConversationRoute,
   buildProductRoute,
   buildSettingsRoute,
   productLocationState,
@@ -11,6 +10,7 @@ import type {
   ModalDescriptor,
 } from "../../state/utility/utilityStore";
 import type { CommandIntent } from "./types";
+import { executeMessagesContactIntent } from "../targets/messagesContactHandoff";
 
 export function executeCommandIntent(
   intent: CommandIntent,
@@ -38,7 +38,7 @@ export function executeCommandIntent(
       });
       return;
     case "open-message":
-      void navigate(buildConversationRoute(intent.accountId), { state });
+      executeMessagesContactIntent(accountId, intent.accountId, navigate);
       return;
     case "open-device":
       void navigate(buildProductRoute({ kind: "devices" }), { state });

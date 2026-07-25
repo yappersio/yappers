@@ -14,6 +14,7 @@ import {
 import { migrateUiLayout } from "./migrations";
 import {
   createMessagesCanvas,
+  commitMessagesCanvas,
   deleteMessagesCanvas,
   moveMessagesCanvas,
   rememberClassicAccount,
@@ -22,6 +23,7 @@ import {
   type CanvasMoveDirection,
 } from "./messagesMutations";
 import type { MessagesDestination } from "./messagesSchema";
+import type { CanvasRecord } from "./messagesSchema";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
@@ -54,6 +56,7 @@ export interface UiLayoutState {
     direction: CanvasMoveDirection,
   ): Promise<void>;
   deleteCanvas(canvasId: string): Promise<void>;
+  commitCanvas(canvasId: string, canvas: CanvasRecord): Promise<void>;
   setMessagesDestination(destination: MessagesDestination): Promise<void>;
   rememberClassicAccount(accountId: string | null): Promise<void>;
   reset(): Promise<void>;
@@ -182,6 +185,8 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) => moveMessagesCanvas(document, canvasId, direction)),
       deleteCanvas: (canvasId) =>
         commit((document) => deleteMessagesCanvas(document, canvasId)),
+      commitCanvas: (canvasId, canvas) =>
+        commit((document) => commitMessagesCanvas(document, canvasId, canvas)),
       setMessagesDestination: (destination) =>
         commit((document) =>
           selectMessagesDestination(document, destination),
