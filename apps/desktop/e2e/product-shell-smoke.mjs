@@ -533,11 +533,27 @@ async function captureDockEvidence({ browser, url, artifacts }) {
   );
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel("More Dock items", { exact: true }).waitFor();
+  const moreDockItems = page.getByLabel("More Dock items", {
+    exact: true,
+  });
+  await moreDockItems.waitFor();
+  await moreDockItems.click();
+  const dockOverflow = page.locator(".dock-overflow");
+  assert.equal(
+    await dockOverflow.getAttribute("open"),
+    "",
+    "Dock overflow did not open",
+  );
   await page.screenshot({
     path: path.join(artifacts, "dock-compact-overflow.png"),
     fullPage: true,
   });
+  await page.getByRole("heading", { name: "Home", exact: true }).click();
+  assert.equal(
+    await dockOverflow.getAttribute("open"),
+    null,
+    "Dock overflow remained open after outside pointerdown",
+  );
   await context.close();
 }
 
