@@ -25,32 +25,25 @@
   accent-color: var(--hub-accent-primary);
 }
 
-.settings-section {
-  display: grid;
-  gap: 12px;
-  padding: 18px;
-  border-bottom: 1px solid var(--hub-border-quiet);
-}
-
-.settings-section h3 {
+.content-contribution-section h3 {
   margin: 0;
   color: var(--hub-text-subtle-4);
-  font-size: 12px;
-  font-weight: 650;
+  font-size: var(--hub-type-caption-size);
+  font-weight: 600;
 }
 
 .settings-toggle-section {
   gap: 0;
-  padding-block: 4px;
+  padding-block: var(--hub-space-1);
 }
 
 .settings-toggle,
 .settings-condition-field {
-  min-height: 58px;
+  min-height: calc(var(--hub-control-default) + var(--hub-space-4));
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: var(--hub-space-4);
 }
 
 .settings-toggle + .settings-toggle {
@@ -61,38 +54,38 @@
 .settings-condition-field > span {
   min-width: 0;
   display: grid;
-  gap: 3px;
+  gap: var(--hub-space-1);
 }
 
 .settings-toggle strong,
 .settings-condition-field strong,
 .settings-number-field > span:first-child {
-  font-size: 13px;
+  font-size: var(--hub-type-control-size);
   font-weight: 600;
 }
 
 .settings-toggle small,
 .settings-condition-field small {
   color: var(--hub-text-muted);
-  font-size: 11px;
+  font-size: var(--hub-type-caption-size);
 }
 
 .settings-toggle input {
-  width: 20px;
-  height: 20px;
+  width: var(--hub-space-5);
+  height: var(--hub-space-5);
   accent-color: var(--hub-accent-primary);
 }
 
 .settings-field-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  gap: var(--hub-space-3);
 }
 
 .settings-number-field {
   min-width: 0;
   display: grid;
-  gap: 7px;
+  gap: var(--hub-space-2);
 }
 
 .settings-number-input {
@@ -107,23 +100,23 @@
 
 .settings-number-input input {
   min-width: 0;
-  height: 38px;
-  padding: 0 9px;
+  height: var(--hub-control-compact);
+  padding-inline: var(--hub-space-2);
   border: 0;
   color: var(--hub-text-primary);
   background: transparent;
 }
 
 .settings-number-input small {
-  padding-right: 9px;
+  padding-right: var(--hub-space-2);
   color: var(--hub-text-muted);
-  font-size: 11px;
+  font-size: var(--hub-type-caption-size);
 }
 
 .settings-condition-field select {
-  width: min(190px, 56%);
-  min-height: 38px;
-  padding: 0 8px;
+  width: min(calc(var(--hub-space-20) * 2 + var(--hub-space-8)), 56%);
+  min-height: var(--hub-control-compact);
+  padding-inline: var(--hub-space-2);
   border: 1px solid var(--hub-border-interactive);
   border-radius: var(--hub-radius-technical);
   color: var(--hub-text-primary);
@@ -133,7 +126,7 @@
 .settings-usage {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1px;
+  gap: var(--hub-focus-width);
   margin: 0;
   border-bottom: 1px solid var(--hub-border-quiet);
   background: var(--hub-border-quiet);
@@ -141,28 +134,28 @@
 
 .settings-usage > div {
   display: grid;
-  gap: 5px;
-  padding: 14px 18px;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-4) var(--hub-space-5);
   background: var(--hub-surface-content);
 }
 
 .settings-usage dt {
   color: var(--hub-text-muted);
-  font-size: 11px;
+  font-size: var(--hub-type-caption-size);
 }
 
 .settings-usage dd {
   margin: 0;
-  font-size: 13px;
-  font-weight: 650;
+  font-size: var(--hub-type-control-size);
+  font-weight: 600;
 }
 
 .settings-footer {
   display: flex;
   justify-content: flex-end;
-  padding: 16px 18px;
+  padding: var(--hub-space-4) var(--hub-space-5);
 }
 
 .settings-footer .primary-button {
-  min-width: 120px;
+  min-width: calc(var(--hub-space-20) + var(--hub-space-10));
 }
