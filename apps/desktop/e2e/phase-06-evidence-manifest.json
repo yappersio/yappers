@@ -1,0 +1,228 @@
+{
+  "schema": "hub.frontend.phase-06-evidence.v1",
+  "sourceCommit": "a28644005b327fa3f8d1afcb4ddf19e7e93cc8a8",
+  "artifacts": {
+    "releaseExecutableSha256": "04710cb5d46a881b00f78f3badb8bb609446d8d8d74e5ad5ad417f1021c0f8be",
+    "installedExecutableSha256": "56f489e48b9df29337550571e04ebf13b5ac99fa1fec5876972bdbb7a311b6cb",
+    "nsisInstallerSha256": "077d0d9dbe7f5bef1dd4df5a4b652319702cf0cb131eb2fe8ef1247a6bfa42a2"
+  },
+  "routeStateScreenshots": [
+    {
+      "name": "startup-loading",
+      "path": "target/desktop-ui-shell-smoke/shell-loading.png"
+    },
+    {
+      "name": "startup-error",
+      "path": "target/desktop-ui-shell-smoke/shell-startup-error.png"
+    },
+    {
+      "name": "onboarding-entry-desktop",
+      "path": "target/desktop-ui-shell-smoke/shell-onboarding-desktop.png"
+    },
+    {
+      "name": "onboarding-backup-desktop",
+      "path": "target/desktop-ui-shell-smoke/shell-backup-desktop.png"
+    },
+    {
+      "name": "recovery-desktop",
+      "path": "target/desktop-ui-shell-smoke/shell-recovery-desktop.png"
+    },
+    {
+      "name": "home",
+      "path": "target/desktop-ui-shell-smoke/home-1280.png"
+    },
+    {
+      "name": "people-library",
+      "path": "target/desktop-ui-shell-smoke/people-1280.png"
+    },
+    {
+      "name": "people-detail-actions",
+      "path": "target/desktop-ui-shell-smoke/people-relationship-actions.png"
+    },
+    {
+      "name": "devices",
+      "path": "target/desktop-ui-shell-smoke/devices-1280.png"
+    },
+    {
+      "name": "devices-governance-states",
+      "path": "target/desktop-ui-shell-smoke/devices-many-all-states.png"
+    },
+    {
+      "name": "activity",
+      "path": "target/desktop-ui-shell-smoke/activity-route.png"
+    },
+    {
+      "name": "activity-detail",
+      "path": "target/desktop-ui-shell-smoke/activity-detail.png"
+    },
+    {
+      "name": "messages-selection",
+      "path": "target/desktop-ui-shell-smoke/messages-accepted.png"
+    },
+    {
+      "name": "messages-history",
+      "path": "target/desktop-ui-shell-smoke/history-pagination.png"
+    },
+    {
+      "name": "messages-ineligible-safe-route",
+      "path": "target/desktop-ui-shell-smoke/messages-blocked-safe-route.png"
+    },
+    {
+      "name": "settings",
+      "path": "target/desktop-ui-shell-smoke/settings-desktop.png"
+    },
+    {
+      "name": "settings-content-contribution",
+      "path": "target/desktop-ui-shell-smoke/content-contribution-usage.png"
+    },
+    {
+      "name": "unknown-route-recovery",
+      "path": "target/desktop-ui-shell-smoke/shell-unknown-route-desktop.png"
+    },
+    {
+      "name": "command-filtered",
+      "path": "target/desktop-ui-shell-smoke/command-filtered.png"
+    },
+    {
+      "name": "command-empty",
+      "path": "target/desktop-ui-shell-smoke/command-empty.png"
+    },
+    {
+      "name": "command-blocked-by-modal",
+      "path": "target/desktop-ui-shell-smoke/command-modal-blocked.png"
+    },
+    {
+      "name": "rejected-open-intent",
+      "path": "target/desktop-ui-shell-smoke/open-intent-rejected.png"
+    }
+  ],
+  "accessibilityScreenshots": [
+    {
+      "name": "compact-shell",
+      "path": "target/desktop-ui-shell-smoke/phase-01-final-compact.png"
+    },
+    {
+      "name": "compact-command",
+      "path": "target/desktop-ui-shell-smoke/command-compact.png"
+    },
+    {
+      "name": "compact-activity",
+      "path": "target/desktop-ui-shell-smoke/activity-route-compact.png"
+    },
+    {
+      "name": "compact-messages",
+      "path": "target/desktop-ui-shell-smoke/messages-accepted-compact.png"
+    },
+    {
+      "name": "forced-colors",
+      "path": "target/desktop-ui-shell-smoke/phase-01-final-forced-colors.png"
+    },
+    {
+      "name": "reduced-motion",
+      "path": "target/desktop-ui-shell-smoke/phase-01-final-reduced-motion.png"
+    },
+    {
+      "name": "reduced-transparency",
+      "path": "target/desktop-ui-shell-smoke/phase-01-final-reduced-transparency.png"
+    }
+  ],
+  "realRuntimeScreenshots": [
+    {
+      "name": "release-onboarding",
+      "path": "target/desktop-runtime-smoke/onboarding.png"
+    },
+    {
+      "name": "release-restart",
+      "path": "target/desktop-runtime-smoke/restart.png"
+    },
+    {
+      "name": "release-seed-restore",
+      "path": "target/desktop-runtime-smoke/seed-restore.png"
+    },
+    {
+      "name": "pairing-recovery",
+      "path": "target/onboarding-runtime-smoke/pairing-recovery.png"
+    },
+    {
+      "name": "people-accepted-restart",
+      "path": "target/desktop-people-runtime-smoke/accepted-restart-sender.png"
+    },
+    {
+      "name": "governance-revoke-restart",
+      "path": "target/desktop-governance-runtime-smoke/governance-revoke-restart.png"
+    },
+    {
+      "name": "messages-offline-queued",
+      "path": "target/desktop-messages-runtime-smoke/sender-offline-queued.png"
+    },
+    {
+      "name": "messages-receipt-verified",
+      "path": "target/desktop-messages-runtime-smoke/sender-receipt-verified.png"
+    },
+    {
+      "name": "messages-device-local-clear",
+      "path": "target/desktop-messages-runtime-smoke/receiver-cleared.png"
+    }
+  ],
+  "installedDeepLinkScreenshots": [
+    {
+      "name": "cold-start-devices",
+      "path": "target/desktop-deep-links-runtime-smoke/cold-start-devices.png"
+    },
+    {
+      "name": "running-activity",
+      "path": "target/desktop-deep-links-runtime-smoke/running-activity.png"
+    },
+    {
+      "name": "hidden-restored-devices",
+      "path": "target/desktop-deep-links-runtime-smoke/hidden-restored-devices.png"
+    },
+    {
+      "name": "rapid-activation-deduped",
+      "path": "target/desktop-deep-links-runtime-smoke/rapid-activation-deduped.png"
+    },
+    {
+      "name": "invalid-url-no-trusted-effect",
+      "path": "target/desktop-deep-links-runtime-smoke/invalid-url-no-trusted-effect.png"
+    }
+  ],
+  "traces": [
+    "target/desktop-ui-shell-smoke/command-focus-trace.json",
+    "target/desktop-ui-shell-smoke/friend-flow-secret-safety.json",
+    "target/desktop-ui-shell-smoke/open-intent-trace.json",
+    "target/desktop-runtime-smoke",
+    "target/onboarding-runtime-smoke/pairing-trace.json",
+    "target/desktop-people-runtime-smoke/people-runtime-trace.json",
+    "target/desktop-governance-runtime-smoke/pairing-trace.json",
+    "target/desktop-messages-runtime-smoke/messages-runtime-trace.json",
+    "target/desktop-deep-links-runtime-smoke/deep-link-runtime-trace.json"
+  ],
+  "negativeControls": {
+    "seedAbsentFromDomAfterHandoff": true,
+    "friendCodeAbsentFromRecentsAndStorage": true,
+    "messageBodyAbsentFromSnapshotsAndActivityPayloads": true,
+    "rawDeepLinkAbsentFromTrustedSurface": true,
+    "invalidDeepLinkChangedTrustedRoute": false,
+    "rapidActivationFinalProcessCount": 1
+  },
+  "verification": {
+    "unit": "40 files, 233 tests passed",
+    "typecheck": "passed",
+    "webBuild": "passed with chunk-size warning",
+    "uiShell": "passed",
+    "releaseDesktopBuild": "passed",
+    "desktopRuntime": "passed",
+    "onboardingRuntime": "passed",
+    "peopleRuntime": "passed",
+    "governanceRuntime": "passed",
+    "messagesRuntime": "passed",
+    "installedDeepLinksRuntime": "passed",
+    "windowsTrayLifecycle": "passed",
+    "docsCheck": "151 markdown files passed"
+  },
+  "claims": {
+    "developmentAndTestScopeOnly": true,
+    "publicReleaseReady": false,
+    "phase12NoGoUnchanged": true
+  }
+}
