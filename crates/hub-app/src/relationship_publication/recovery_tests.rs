@@ -487,8 +487,7 @@ impl TestPair {
                 relay_urls: RelayUrls::new(Vec::new()).unwrap(),
             })
             .unwrap();
-        let replacement_authorization = self
-            .sender
+        self.sender
             .root
             .authorize_device(
                 &replacement,
@@ -498,8 +497,7 @@ impl TestPair {
                     .unwrap(),
                 1,
             )
-            .unwrap();
-        replacement_authorization
+            .unwrap()
     }
 }
 

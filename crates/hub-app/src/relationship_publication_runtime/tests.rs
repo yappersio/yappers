@@ -68,6 +68,8 @@ enum PageFailure {
     Fatal,
 }
 
+type BlockingSignal = Arc<(Mutex<bool>, Condvar)>;
+
 struct ManualClock {
     now: Mutex<Instant>,
     changed: tokio::sync::Notify,
@@ -112,8 +114,8 @@ struct PagedRecoveryWorker {
     page_calls: Mutex<Vec<(AccountId, Option<PacketId>, Instant)>>,
     reconcile_calls: Mutex<Vec<(AccountId, PacketId, Instant)>>,
     clock: Arc<ManualClock>,
-    entered: Option<Arc<(Mutex<bool>, Condvar)>>,
-    release: Option<Arc<(Mutex<bool>, Condvar)>>,
+    entered: Option<BlockingSignal>,
+    release: Option<BlockingSignal>,
 }
 
 impl PagedRecoveryWorker {
@@ -173,11 +175,7 @@ impl PagedRecoveryWorker {
         clock: Arc<ManualClock>,
         account: AccountId,
         packet_id: PacketId,
-    ) -> (
-        Self,
-        Arc<(Mutex<bool>, Condvar)>,
-        Arc<(Mutex<bool>, Condvar)>,
-    ) {
+    ) -> (Self, BlockingSignal, BlockingSignal) {
         let entered = Arc::new((Mutex::new(false), Condvar::new()));
         let release = Arc::new((Mutex::new(false), Condvar::new()));
         let mut active = BTreeMap::new();

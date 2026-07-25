@@ -185,7 +185,7 @@ fn validate_request_authority(
         binding.signer_device_generation,
     )?;
     verify_manifest_authority_binding_signature(signer.signing_public_key, &carrier.binding)?;
-    if carrier.requires_pages() != !pages.is_empty() {
+    if carrier.requires_pages() == pages.is_empty() {
         return Err(PeerGovernanceError::Unauthorized);
     }
     Ok(())

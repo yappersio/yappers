@@ -323,7 +323,7 @@ fn validate_request_authority(
         binding.signer_device_generation,
     )?;
     verify_manifest_authority_binding_signature(signer.signing_public_key, &carrier.binding)?;
-    if carrier.requires_pages() != !pages.is_empty() {
+    if carrier.requires_pages() == pages.is_empty() {
         return Err(DeviceCatalogError::Unauthorized);
     }
     Ok(())
@@ -1201,7 +1201,7 @@ pub enum DeviceCatalogError {
     #[error(transparent)]
     TransportBinding(#[from] hub_store::TransportBindingStoreError),
     #[error(transparent)]
-    PairingCatchUp(#[from] hub_store::PairingCatchUpStoreError),
+    PairingCatchUp(Box<hub_store::PairingCatchUpStoreError>),
     #[error(transparent)]
     ManifestStore(#[from] hub_store::ManifestStoreError),
     #[error(transparent)]
@@ -1232,6 +1232,12 @@ pub enum DeviceCatalogError {
     HubCardEvidenceLimit,
     #[error(transparent)]
     HubCardStore(#[from] hub_store::HubCardStoreError),
+}
+
+impl From<hub_store::PairingCatchUpStoreError> for DeviceCatalogError {
+    fn from(error: hub_store::PairingCatchUpStoreError) -> Self {
+        Self::PairingCatchUp(Box::new(error))
+    }
 }
 
 impl DeviceCatalogError {

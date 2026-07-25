@@ -177,7 +177,7 @@ impl PendingDevicePairing {
         .await
         .map_err(|_| DevicePairingError::Timeout)??
         {
-            PairingWait::Bootstrap(installed) => installed,
+            PairingWait::Bootstrap(installed) => *installed,
             PairingWait::ValidationStarted => match tokio::time::timeout(
                 Duration::from_millis(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS),
                 self.wait_for_validation_stage(),
@@ -185,7 +185,7 @@ impl PendingDevicePairing {
             .await
             .map_err(|_| DevicePairingError::Timeout)??
             {
-                PairingWait::Bootstrap(installed) => installed,
+                PairingWait::Bootstrap(installed) => *installed,
                 PairingWait::AuthorizationStaged => self.wait_for_authorized_bootstrap().await?,
                 PairingWait::ValidationStarted => {
                     unreachable!("validation wait excludes validation events")
@@ -262,7 +262,7 @@ impl PendingDevicePairing {
                 event = self.bootstrap_installs.recv() => {
                     let event = event?;
                     if event.transcript.offer.session_id == self.session_id {
-                        return Ok(PairingWait::Bootstrap(event));
+                        return Ok(PairingWait::Bootstrap(Box::new(event)));
                     }
                 }
                 event = self.authorization_staged.recv() => {
@@ -289,7 +289,7 @@ impl PendingDevicePairing {
                 event = self.bootstrap_installs.recv() => {
                     let event = event?;
                     if event.transcript.offer.session_id == self.session_id {
-                        return Ok(PairingWait::Bootstrap(event));
+                        return Ok(PairingWait::Bootstrap(Box::new(event)));
                     }
                 }
                 event = self.authorization_staged.recv() => {
@@ -315,7 +315,7 @@ impl PendingDevicePairing {
 }
 
 enum PairingWait {
-    Bootstrap(PairingBootstrapInstalled),
+    Bootstrap(Box<PairingBootstrapInstalled>),
     ValidationStarted,
     AuthorizationStaged,
 }

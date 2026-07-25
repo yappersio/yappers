@@ -854,28 +854,3 @@ impl From<AccountViewPublicationError> for RebuildAccountViewError {
         Self::Prepare(Box::new(error))
     }
 }
-
-impl AccountViewPublicationError {
-    pub(crate) fn is_retryable(&self) -> bool {
-        match self {
-            Self::Store(error) => matches!(
-                error,
-                AccountViewEvidenceStoreError::Store(_)
-                    | AccountViewEvidenceStoreError::Governance(
-                        hub_store::GovernanceStoreError::Store(_),
-                    )
-                    | AccountViewEvidenceStoreError::Source(hub_store::SourceStoreError::Store(_),)
-                    | AccountViewEvidenceStoreError::Manifest(
-                        hub_store::ManifestStoreError::Store(_),
-                    )
-                    | AccountViewEvidenceStoreError::Document(
-                        hub_store::DocumentStoreError::Store(_),
-                    )
-                    | AccountViewEvidenceStoreError::Relationship(
-                        hub_store::RelationshipStoreError::Store(_),
-                    )
-            ),
-            _ => false,
-        }
-    }
-}

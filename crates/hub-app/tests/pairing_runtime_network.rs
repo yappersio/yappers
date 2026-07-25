@@ -853,7 +853,7 @@ fn grow_governance_to_inline_operation_count(app: &HubApp, root: &RootSigningKey
     let mut low = authority.operations().len();
     let mut high = operations.len();
     while low < high {
-        let midpoint = low + (high - low + 1) / 2;
+        let midpoint = low + (high - low).div_ceil(2);
         if prefix_fits(midpoint) {
             low = midpoint;
         } else {
