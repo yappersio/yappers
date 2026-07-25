@@ -50,6 +50,26 @@ export function SettingsProfileSection({
     !messages.onboarding.profileStatusTemplates.some(
       (template) => template === draftAnalysis.status,
     );
+  const fieldErrorCode =
+    result?.tone === "error" && result.code !== null
+      ? result.code
+      : draftAnalysis.errorCode;
+  const displayNameError =
+    fieldErrorCode === "invalid_display_name" ||
+    fieldErrorCode === "display_name_too_long"
+      ? messages.onboarding.error(fieldErrorCode)
+      : null;
+  const aboutError =
+    fieldErrorCode === "profile_text_too_long"
+      ? messages.onboarding.error(fieldErrorCode)
+      : null;
+  const statusError =
+    statusSelectionPending
+      ? messages.onboarding.error("profile_status_uncommitted")
+      : fieldErrorCode === "invalid_profile_status" ||
+          fieldErrorCode === "profile_status_too_long"
+        ? messages.onboarding.error(fieldErrorCode)
+        : null;
 
   useEffect(() => {
     setBaseRevision(currentRevision);
@@ -155,14 +175,17 @@ export function SettingsProfileSection({
         </div>
         <div>
           <HubFieldGroup>
-            <HubField label={messages.profile.displayName}>
+            <HubField
+              label={messages.profile.displayName}
+              error={displayNameError}
+            >
               <input
                 autoComplete="name"
                 value={displayName}
                 onChange={(event) => setDisplayName(event.target.value)}
               />
             </HubField>
-            <HubField label={messages.profile.about}>
+            <HubField label={messages.profile.about} error={aboutError}>
               <textarea
                 value={about}
                 onChange={(event) => setAbout(event.target.value)}
@@ -171,6 +194,7 @@ export function SettingsProfileSection({
             <HubField
               label={messages.profile.status}
               hint={messages.settings.statusNotPresence}
+              error={statusError}
             >
               <HubCombobox
                 value={status}

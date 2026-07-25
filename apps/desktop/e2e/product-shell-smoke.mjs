@@ -2180,6 +2180,22 @@ async function captureSettingsEvidence({ browser, url, artifacts }) {
   await page
     .getByText("Profile details are invalid.", { exact: true })
     .waitFor();
+  assert.equal(
+    await displayName.getAttribute("aria-invalid"),
+    "true",
+    "profile backend validation was not associated with Display name",
+  );
+  const displayNameDescription = await displayName.getAttribute(
+    "aria-describedby",
+  );
+  assert.ok(displayNameDescription, "profile validation description missing");
+  assert.match(
+    await profileForm
+      .locator(`[id="${displayNameDescription}"]`)
+      .innerText(),
+    /Enter a display name/u,
+    "profile field did not expose its bounded validation message",
+  );
   await page.screenshot({
     path: path.join(artifacts, "settings-profile-error.png"),
   });
