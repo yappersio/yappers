@@ -1,5 +1,11 @@
 import { isLocalLayoutId, UI_LAYOUT_MAX_CANVASES } from "./limits";
 import {
+  parseAppearance,
+  type AppearanceConfig,
+  type AppearanceOverrides,
+  type MessagesAppearanceTarget,
+} from "./appearanceSchema";
+import {
   isValidCanvasName,
   parseMessagesLayout,
   type CanvasRecord,
@@ -8,6 +14,71 @@ import {
 import { isBoundedStableId, type UiLayoutDocument } from "./schema";
 
 export type CanvasMoveDirection = "backward" | "forward";
+
+export function commitMessagesAppearance(
+  document: UiLayoutDocument,
+  target: MessagesAppearanceTarget,
+  appearance: AppearanceConfig | AppearanceOverrides,
+): UiLayoutDocument {
+  if (target.accountId !== document.accountId) return document;
+  const parsed =
+    target.scope === "panel"
+      ? parseAppearance(appearance, true, new Set())
+      : parseAppearance(appearance, false, new Set());
+  if (parsed === null) return document;
+  let messages = document.messages;
+  if (target.scope === "defaults") {
+    messages = {
+      ...messages,
+      defaults: { appearance: parsed as AppearanceConfig },
+    };
+  } else if (target.scope === "classic") {
+    messages = {
+      ...messages,
+      classic: {
+        ...messages.classic,
+        appearance: parsed as AppearanceConfig,
+      },
+    };
+  } else {
+    const canvas = messages.canvases[target.canvasId];
+    if (canvas === undefined) return document;
+    if (target.scope === "canvas") {
+      messages = {
+        ...messages,
+        canvases: {
+          ...messages.canvases,
+          [target.canvasId]: {
+            ...canvas,
+            appearance: parsed as AppearanceConfig,
+          },
+        },
+      };
+    } else {
+      const panel = canvas.panels[target.panelId];
+      if (panel === undefined) return document;
+      messages = {
+        ...messages,
+        canvases: {
+          ...messages.canvases,
+          [target.canvasId]: {
+            ...canvas,
+            panels: {
+              ...canvas.panels,
+              [target.panelId]: {
+                ...panel,
+                appearanceOverrides: parsed as AppearanceOverrides,
+              },
+            },
+          },
+        },
+      };
+    }
+  }
+  return JSON.stringify(messages) === JSON.stringify(document.messages)
+    ? document
+    : commitMessages(document, messages);
+}
 
 export function createMessagesCanvas(
   document: UiLayoutDocument,

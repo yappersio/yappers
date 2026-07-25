@@ -2306,6 +2306,228 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         beforeRestart.messages,
         "restart did not restore Canvas order, destination, panels, focus, and geometry",
       );
+      const appearanceBaseline = await currentLayoutDocument(page);
+      await page
+        .getByRole("button", {
+          name: "Customize Ada panel",
+          exact: true,
+        })
+        .click();
+      const appearanceInspector = page.locator(
+        ".messages-appearance-inspector",
+      );
+      await appearanceInspector.waitFor();
+      const firstAppearanceSession = await page
+        .locator(".utility-inspector-host")
+        .getAttribute("data-utility-session");
+      const panelRadius = appearanceInspector.getByLabel("Panel radius", {
+        exact: true,
+      });
+      await panelRadius.evaluate((element) => {
+        element.value = "4";
+        element.dispatchEvent(new InputEvent("input", { bubbles: true }));
+      });
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector(
+              '[data-canvas-panel-container-id] [aria-label="Customize Ada panel"]',
+            )
+            ?.closest("[data-canvas-panel-container-id]")
+            ?.style.getPropertyValue("--messages-panel-radius") === "4px",
+      );
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        appearanceBaseline,
+        "appearance preview wrote persistence before completion",
+      );
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-appearance-preview.png"),
+      });
+      await page.keyboard.press("Escape");
+      await appearanceInspector.waitFor({ state: "detached" });
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        appearanceBaseline,
+        "Escape committed an appearance preview",
+      );
+
+      await page
+        .getByRole("button", {
+          name: "Customize Ada panel",
+          exact: true,
+        })
+        .click();
+      await appearanceInspector
+        .getByLabel("Material", { exact: true })
+        .selectOption("soft-glass");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        appearanceBaseline.layoutRevision + 1,
+      );
+      const committedAppearance = await currentLayoutDocument(page);
+      assert.equal(
+        committedAppearance.layoutRevision,
+        appearanceBaseline.layoutRevision + 1,
+        "one appearance selection did not create exactly one write",
+      );
+      await page
+        .getByRole("button", {
+          name: "Customize Lin panel",
+          exact: true,
+        })
+        .click();
+      assert.equal(
+        await page.locator(".messages-appearance-inspector").count(),
+        1,
+        "appearance retarget spawned a second inspector",
+      );
+      const secondAppearanceSession = await page
+        .locator(".utility-inspector-host")
+        .getAttribute("data-utility-session");
+      assert.notEqual(
+        secondAppearanceSession,
+        firstAppearanceSession,
+        "appearance retarget reused a stale target session",
+      );
+      const stalePreviewAccepted = await page.evaluate(
+        async ({ ownerSessionId, accountId, canvasId, panelId }) => {
+          const { utilityStore } = await import(
+            "/src/state/utility/utilityStore.ts"
+          );
+          return utilityStore.getState().previewAppearance({
+            ownerSessionId: Number(ownerSessionId),
+            generation: 99,
+            target: {
+              scope: "panel",
+              accountId,
+              canvasId,
+              panelId,
+            },
+            appearance: {
+              material: "solid",
+              background: { kind: "none" },
+              surfaceOpacity: 1,
+              frameStrength: 0.35,
+              frameTint: "neutral",
+              panelRadius: 2,
+              incomingBubbleSurface: "neutral",
+              outgoingBubbleSurface: "accent",
+              bubbleRadius: 16,
+            },
+          });
+        },
+        {
+          ownerSessionId: firstAppearanceSession,
+          accountId,
+          canvasId: planningCanvasId,
+          panelId: Object.entries(
+            committedAppearance.messages.canvases[planningCanvasId].panels,
+          ).find(([, panel]) => panel.source.accountId === "b".repeat(64))[0],
+        },
+      );
+      assert.equal(
+        stalePreviewAccepted,
+        false,
+        "stale appearance session changed the retargeted inspector",
+      );
+      const beforeLinOverride = await currentLayoutDocument(page);
+      await appearanceInspector
+        .getByLabel("Frame tint", { exact: true })
+        .selectOption("accent");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        beforeLinOverride.layoutRevision + 1,
+      );
+      const withLinOverride = await currentLayoutDocument(page);
+      await appearanceInspector
+        .getByRole("button", {
+          name: "Reset to Canvas style",
+          exact: true,
+        })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        withLinOverride.layoutRevision + 1,
+      );
+      const resetAppearance = await currentLayoutDocument(page);
+      const linPanelEntry = Object.entries(
+        resetAppearance.messages.canvases[planningCanvasId].panels,
+      ).find(([, panel]) => panel.source.accountId === "d".repeat(64));
+      assert.deepEqual(
+        linPanelEntry[1].appearanceOverrides,
+        {},
+        "panel reset copied values instead of revealing Canvas inheritance",
+      );
+      const beforeApplyCanvas = structuredClone(
+        resetAppearance.messages.canvases[planningCanvasId].appearance,
+      );
+      await appearanceInspector
+        .getByLabel("Outgoing bubble", { exact: true })
+        .selectOption("soft");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        resetAppearance.layoutRevision + 1,
+      );
+      const beforeCanvasPromotion = await currentLayoutDocument(page);
+      await appearanceInspector
+        .getByRole("button", { name: "Apply to Canvas", exact: true })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        beforeCanvasPromotion.layoutRevision + 1,
+      );
+      const promotedAppearance = await currentLayoutDocument(page);
+      assert.equal(
+        promotedAppearance.messages.canvases[planningCanvasId].appearance
+          .outgoingBubbleSurface,
+        "soft",
+        "explicit Apply to Canvas did not promote validated appearance",
+      );
+      await appearanceInspector
+        .getByRole("button", { name: "Undo", exact: true })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        promotedAppearance.layoutRevision + 1,
+      );
+      assert.deepEqual(
+        (await currentLayoutDocument(page)).messages.canvases[
+          planningCanvasId
+        ].appearance,
+        beforeApplyCanvas,
+        "appearance undo did not restore the prior Canvas layer",
+      );
+      assert.deepEqual(
+        (await currentLayoutDocument(page)).messages.canvases[
+          planningCanvasId
+        ].root,
+        resetAppearance.messages.canvases[planningCanvasId].root,
+        "inspector presentation width mutated Canvas geometry",
+      );
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-appearance-retarget.png"),
+      });
+      await appearanceInspector
+        .getByRole("button", {
+          name: "Close Messages appearance",
+          exact: true,
+        })
+        .click();
+      await assertFocused(
+        page,
+        page.getByRole("button", {
+          name: "Customize Lin panel",
+          exact: true,
+        }),
+        "retargeted appearance trigger",
+      );
       const dragBaseline = await currentLayoutDocument(page);
       await page.evaluate(() => {
         window.__HUB_TEST__.canvasPanelNodes = [
@@ -2568,6 +2790,14 @@ async function exerciseMessagesCanvasLifecycle(browser) {
             writeRetryWrites: 1,
             relationshipLossNormalized: true,
             accountSwitchIsolated: true,
+            appearancePreviewWrites: 0,
+            appearanceCommitWrites: 1,
+            appearanceSingleInspectorHost: true,
+            appearanceStalePreviewRejected: true,
+            appearanceResetRevealedInheritance: true,
+            appearanceApplyCanvasExplicit: true,
+            appearanceUndoRestoredLayer: true,
+            inspectorWidthPreservedGeometry: true,
           },
           null,
           2,
@@ -2670,6 +2900,57 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     (await productRouterState(page)).pathname,
     "/messages/classic",
     "explicit Classic route lost to restoration preference",
+  );
+  await navigateProductRouter(
+    page,
+    `/messages/classic/${"b".repeat(64)}`,
+    { state: { accountId } },
+  );
+  await page
+    .getByRole("heading", { name: "Conversation with Ada", exact: true })
+    .waitFor();
+  const classicAppearanceBaseline = await currentLayoutDocument(page);
+  await waitForPersistedLayoutRevision(
+    page,
+    accountId,
+    classicAppearanceBaseline.layoutRevision,
+  );
+  await page
+    .getByRole("button", {
+      name: "Customize Classic appearance",
+      exact: true,
+    })
+    .click();
+  const classicInspector = page.locator(".messages-appearance-inspector");
+  await classicInspector
+    .getByLabel("Background", { exact: true })
+    .selectOption("muted");
+  await waitForPersistedLayoutRevision(
+    page,
+    accountId,
+    classicAppearanceBaseline.layoutRevision + 1,
+  );
+  assert.deepEqual(
+    (await currentLayoutDocument(page)).messages.classic.appearance.background,
+    { kind: "safe-color", token: "muted" },
+    "Classic appearance did not persist through its typed target",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-classic-appearance.png"),
+  });
+  await classicInspector
+    .getByRole("button", {
+      name: "Close Messages appearance",
+      exact: true,
+    })
+    .click();
+  await assertFocused(
+    page,
+    page.getByRole("button", {
+      name: "Customize Classic appearance",
+      exact: true,
+    }),
+    "Classic appearance trigger",
   );
   const pointerCapabilities = await page.evaluate(() => ({
     pointerEvent: "PointerEvent" in window,

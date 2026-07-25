@@ -13,6 +13,7 @@ import {
 } from "./dockMutations";
 import { migrateUiLayout } from "./migrations";
 import {
+  commitMessagesAppearance,
   createMessagesCanvas,
   commitMessagesCanvas,
   deleteMessagesCanvas,
@@ -22,6 +23,11 @@ import {
   selectMessagesDestination,
   type CanvasMoveDirection,
 } from "./messagesMutations";
+import type {
+  AppearanceConfig,
+  AppearanceOverrides,
+  MessagesAppearanceTarget,
+} from "./appearanceSchema";
 import type { MessagesDestination } from "./messagesSchema";
 import type { CanvasRecord } from "./messagesSchema";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
@@ -59,6 +65,10 @@ export interface UiLayoutState {
   commitCanvas(canvasId: string, canvas: CanvasRecord): Promise<void>;
   setMessagesDestination(destination: MessagesDestination): Promise<void>;
   rememberClassicAccount(accountId: string | null): Promise<void>;
+  commitAppearance(
+    target: MessagesAppearanceTarget,
+    appearance: AppearanceConfig | AppearanceOverrides,
+  ): Promise<void>;
   retryWrite(): Promise<void>;
   reset(): Promise<void>;
 }
@@ -214,6 +224,10 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         ),
       rememberClassicAccount: (accountId) =>
         commit((document) => rememberClassicAccount(document, accountId)),
+      commitAppearance: (target, appearance) =>
+        commit((document) =>
+          commitMessagesAppearance(document, target, appearance),
+        ),
       async retryWrite() {
         const failed = failedWrite;
         if (failed === null) return;

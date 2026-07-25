@@ -11,7 +11,61 @@ const activity: InspectorDescriptor = {
   origin: "activity-trigger",
 };
 
+const panelAppearance: InspectorDescriptor = {
+  kind: "messages-appearance",
+  target: {
+    scope: "panel",
+    accountId: "account-a",
+    canvasId: "canvas-a",
+    panelId: "panel-a",
+  },
+  origin: "messages-appearance-trigger",
+};
+
 describe("utility slot ownership", () => {
+  it("binds appearance preview to target, session, and generation", () => {
+    const store = createUtilityStore();
+    store.getState().openInspector(panelAppearance);
+    const first = store.getState().inspector;
+    if (first.status !== "open") throw new Error("inspector missing");
+    expect(
+      store.getState().previewAppearance({
+        ownerSessionId: first.sessionId,
+        generation: 2,
+        target: panelAppearance.target,
+        appearance: { panelRadius: 12 },
+      }),
+    ).toBe(true);
+    expect(
+      store.getState().previewAppearance({
+        ownerSessionId: first.sessionId,
+        generation: 1,
+        target: panelAppearance.target,
+        appearance: { panelRadius: 4 },
+      }),
+    ).toBe(false);
+
+    store.getState().openInspector({
+      kind: "messages-appearance",
+      target: {
+        scope: "panel",
+        accountId: "account-a",
+        canvasId: "canvas-a",
+        panelId: "panel-b",
+      },
+      origin: "messages-appearance-trigger",
+    });
+    expect(store.getState().appearancePreview).toBeNull();
+    expect(
+      store.getState().previewAppearance({
+        ownerSessionId: first.sessionId,
+        generation: 3,
+        target: panelAppearance.target,
+        appearance: { panelRadius: 8 },
+      }),
+    ).toBe(false);
+  });
+
   it("keeps the same inspector session for the same target", () => {
     const store = createUtilityStore();
     store.getState().openInspector(activity);

@@ -2,6 +2,7 @@ import { ActivitySidebar } from "../../features/activity/ActivitySidebar";
 import { useNavigate } from "react-router";
 import { DeviceInspector } from "../../features/devices/DeviceInspector";
 import { ConversationProfileDrawer } from "../../features/messages/ConversationProfileDrawer";
+import { MessagesAppearanceInspector } from "../../features/messages/appearance/MessagesAppearanceInspector";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import {
   canonicalStore,
@@ -12,6 +13,7 @@ import {
   productLocationState,
   productRoutePaths,
 } from "../../app/router/routeDescriptors";
+import { useUiLayoutStore } from "../../state/layout/uiLayoutStore";
 
 export function InspectorHost() {
   const navigate = useNavigate();
@@ -19,6 +21,7 @@ export function InspectorHost() {
   const closeInspector = useUtilityStore((state) => state.closeInspector);
   const openFloating = useUtilityStore((state) => state.openFloating);
   const loadState = useCanonicalStore((state) => state.loadState);
+  const layoutDocument = useUiLayoutStore((state) => state.document);
 
   if (
     inspector.status === "closed" ||
@@ -35,7 +38,9 @@ export function InspectorHost() {
       ? descriptor.target.scope
       : descriptor.kind === "device-detail"
         ? `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`
-        : descriptor.target.peerAccountId;
+        : descriptor.kind === "conversation-profile"
+          ? descriptor.target.peerAccountId
+          : descriptor.target.scope;
   const openHelp = () =>
     openFloating({
       kind: "inspector-help",
@@ -73,7 +78,15 @@ export function InspectorHost() {
           sessionId={sessionId}
           onClose={() => void closeInspector(sessionId)}
         />
-      ) : (
+      ) : descriptor.kind === "messages-appearance" &&
+        layoutDocument?.accountId === accountId ? (
+        <MessagesAppearanceInspector
+          document={layoutDocument}
+          sessionId={sessionId}
+          target={descriptor.target}
+          onClose={() => void closeInspector(sessionId)}
+        />
+      ) : descriptor.kind === "conversation-profile" ? (
         <ConversationProfileDrawer
           accountId={accountId}
           contact={
@@ -89,7 +102,7 @@ export function InspectorHost() {
           }
           onClose={() => void closeInspector(sessionId)}
         />
-      )}
+      ) : null}
     </div>
   );
 }

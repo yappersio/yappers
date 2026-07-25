@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { createDefaultUiLayout } from "./schema";
 import {
+  commitMessagesAppearance,
   createMessagesCanvas,
   commitMessagesCanvas,
   deleteMessagesCanvas,
@@ -134,5 +135,69 @@ describe("Messages layout mutations", () => {
         focusedPanelId: "missing",
       }),
     ).toBe(created);
+  });
+
+  it("commits bounded appearance layers and resets panel inheritance", () => {
+    let document = createMessagesCanvas(
+      createDefaultUiLayout("account-a"),
+      "canvas-a",
+      "Alpha",
+    );
+    document = commitMessagesCanvas(document, "canvas-a", {
+      ...document.messages.canvases["canvas-a"],
+      focusedPanelId: "panel-a",
+      root: { type: "panel", instanceId: "panel-a" },
+      panels: {
+        "panel-a": {
+          kind: "private-conversation",
+          source: { type: "contact", accountId: "peer-a" },
+          appearanceOverrides: {},
+        },
+      },
+    });
+    const canvasTarget = {
+      scope: "canvas" as const,
+      accountId: "account-a",
+      canvasId: "canvas-a",
+    };
+    const canvasAppearance = {
+      ...document.messages.canvases["canvas-a"].appearance,
+      material: "soft-glass" as const,
+    };
+    document = commitMessagesAppearance(
+      document,
+      canvasTarget,
+      canvasAppearance,
+    );
+    const panelTarget = {
+      scope: "panel" as const,
+      accountId: "account-a",
+      canvasId: "canvas-a",
+      panelId: "panel-a",
+    };
+    const overridden = commitMessagesAppearance(document, panelTarget, {
+      panelRadius: 8,
+    });
+    expect(
+      overridden.messages.canvases["canvas-a"].panels["panel-a"]
+        .appearanceOverrides,
+    ).toEqual({ panelRadius: 8 });
+    const reset = commitMessagesAppearance(overridden, panelTarget, {});
+    expect(
+      reset.messages.canvases["canvas-a"].panels["panel-a"]
+        .appearanceOverrides,
+    ).toEqual({});
+    expect(
+      commitMessagesAppearance(reset, panelTarget, {
+        panelRadius: 10_000,
+      }),
+    ).toBe(reset);
+    expect(
+      commitMessagesAppearance(
+        reset,
+        { ...canvasTarget, accountId: "account-b" },
+        canvasAppearance,
+      ),
+    ).toBe(reset);
   });
 });

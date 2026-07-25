@@ -3962,6 +3962,203 @@
   flex: 0 0 auto;
 }
 
+.messages-appearance-inspector {
+  position: fixed;
+  z-index: var(--hub-layer-inspector);
+  top: 52px;
+  right: 0;
+  bottom: 0;
+  width: min(var(--hub-layout-inspector-width), 100vw);
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  border-left: 1px solid var(--hub-border-material);
+  background: var(--hub-surface-content);
+  box-shadow: var(--hub-depth-inspector);
+}
+
+.messages-appearance-inspector > header,
+.messages-appearance-inspector > footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--hub-space-3);
+  padding: var(--hub-space-3) var(--hub-space-4);
+  border-bottom: 1px solid var(--hub-border-quiet);
+}
+
+.messages-appearance-inspector > header h2,
+.messages-appearance-inspector > header p,
+.messages-appearance-inspector > header span {
+  margin: 0;
+}
+
+.messages-appearance-inspector > header h2 {
+  font: 700 var(--hub-type-panel-size) / var(--hub-type-panel-line)
+    var(--hub-font-heading);
+}
+
+.messages-appearance-inspector > header span,
+.messages-appearance-inspector > header p {
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
+}
+
+.messages-appearance-inspector > footer {
+  flex-wrap: wrap;
+  justify-content: start;
+  border-top: 1px solid var(--hub-border-quiet);
+  border-bottom: 0;
+}
+
+.messages-appearance-controls {
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  gap: var(--hub-space-4);
+  padding: var(--hub-space-4);
+  overflow: auto;
+}
+
+.messages-appearance-controls label {
+  display: grid;
+  gap: var(--hub-space-2);
+  color: var(--hub-text-secondary);
+  font-size: var(--hub-type-caption-size);
+}
+
+.messages-appearance-controls select,
+.messages-appearance-controls input {
+  width: 100%;
+}
+
+.messages-route[data-appearance-background="canvas"],
+.canvas-panel-host[data-appearance-background="canvas"] {
+  background: var(--hub-surface-canvas);
+}
+
+.messages-route[data-appearance-background="muted"],
+.canvas-panel-host[data-appearance-background="muted"] {
+  background: var(--hub-surface-content-muted);
+}
+
+.messages-route[data-appearance-background="accent"],
+.canvas-panel-host[data-appearance-background="accent"] {
+  background: var(--hub-surface-accent-muted);
+}
+
+.messages-conversation[data-appearance-material="solid"]
+  > .conversation-panel,
+.canvas-panel-host[data-appearance-material="solid"] > .conversation-panel {
+  background: color-mix(
+    in srgb,
+    var(--hub-surface-content)
+      var(--messages-surface-opacity-percent, 100%),
+    transparent
+  );
+}
+
+.messages-conversation[data-appearance-material="soft-glass"]
+  > .conversation-panel,
+.canvas-panel-host[data-appearance-material="soft-glass"]
+  > .conversation-panel {
+  background: color-mix(
+    in srgb,
+    var(--hub-material-panel-fill)
+      var(--messages-surface-opacity-percent, 100%),
+    transparent
+  );
+  backdrop-filter: blur(var(--hub-material-blur-panel));
+}
+
+.canvas-panel-host {
+  border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
+}
+
+.canvas-panel-host > header {
+  border-radius:
+    var(--messages-panel-radius, var(--hub-radius-panel))
+    var(--messages-panel-radius, var(--hub-radius-panel)) 0 0;
+}
+
+.canvas-panel-host > .conversation-panel,
+.messages-conversation > .conversation-panel {
+  border-radius: var(--messages-panel-radius, var(--hub-radius-panel));
+}
+
+.messages-conversation[data-appearance-frame-tint="neutral"]
+  > .conversation-panel,
+.canvas-panel-host[data-appearance-frame-tint="neutral"]
+  > .conversation-panel {
+  border-color: color-mix(
+    in srgb,
+    var(--hub-border-material)
+      var(--messages-frame-strength-percent, 100%),
+    transparent
+  );
+}
+
+.messages-conversation[data-appearance-frame-tint="accent"]
+  > .conversation-panel,
+.canvas-panel-host[data-appearance-frame-tint="accent"]
+  > .conversation-panel {
+  border-color: color-mix(
+    in srgb,
+    var(--hub-border-focus)
+      var(--messages-frame-strength-percent, 100%),
+    transparent
+  );
+}
+
+.messages-conversation[data-appearance-incoming] .message-bubble,
+.canvas-panel-host[data-appearance-incoming] .message-bubble {
+  border-radius: var(--messages-bubble-radius, var(--hub-radius-row));
+}
+
+.messages-conversation[data-appearance-incoming="neutral"]
+  .message-row.incoming
+  .message-bubble,
+.canvas-panel-host[data-appearance-incoming="neutral"]
+  .message-row.incoming
+  .message-bubble,
+.messages-conversation[data-appearance-outgoing="neutral"]
+  .message-row.outgoing
+  .message-bubble,
+.canvas-panel-host[data-appearance-outgoing="neutral"]
+  .message-row.outgoing
+  .message-bubble {
+  background: var(--hub-surface-content-muted);
+}
+
+.messages-conversation[data-appearance-incoming="soft"]
+  .message-row.incoming
+  .message-bubble,
+.canvas-panel-host[data-appearance-incoming="soft"]
+  .message-row.incoming
+  .message-bubble,
+.messages-conversation[data-appearance-outgoing="soft"]
+  .message-row.outgoing
+  .message-bubble,
+.canvas-panel-host[data-appearance-outgoing="soft"]
+  .message-row.outgoing
+  .message-bubble {
+  background: var(--hub-material-panel-fill);
+}
+
+.messages-conversation[data-appearance-incoming="accent"]
+  .message-row.incoming
+  .message-bubble,
+.canvas-panel-host[data-appearance-incoming="accent"]
+  .message-row.incoming
+  .message-bubble,
+.messages-conversation[data-appearance-outgoing="accent"]
+  .message-row.outgoing
+  .message-bubble,
+.canvas-panel-host[data-appearance-outgoing="accent"]
+  .message-row.outgoing
+  .message-bubble {
+  background: var(--hub-surface-accent-muted);
+}
+
 .conversation-profile-drawer {
   position: fixed;
   z-index: var(--hub-layer-inspector);
@@ -4487,13 +4684,25 @@
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  .command-lens {
+  .command-lens,
+  .messages-conversation[data-appearance-material="soft-glass"]
+    > .conversation-panel,
+  .canvas-panel-host[data-appearance-material="soft-glass"]
+    > .conversation-panel {
     background: var(--hub-surface-sticky);
     backdrop-filter: none;
   }
 }
 
 @media (forced-colors: active) {
+  .messages-appearance-inspector,
+  .messages-conversation > .conversation-panel,
+  .canvas-panel-host > .conversation-panel {
+    forced-color-adjust: auto;
+    border-color: CanvasText;
+    background: Canvas;
+  }
+
   .command-backdrop {
     background: Canvas;
   }

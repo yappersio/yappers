@@ -1,4 +1,9 @@
-import { LayoutPanelTop, MessageCircle, UserRound } from "lucide-react";
+import {
+  LayoutPanelTop,
+  MessageCircle,
+  Paintbrush,
+  UserRound,
+} from "lucide-react";
 import { useEffect, useRef, type RefObject } from "react";
 import { Link, Navigate, useParams } from "react-router";
 
@@ -19,6 +24,13 @@ import { ConversationPanel } from "./ConversationPanel";
 import { MessagesViewRail } from "./MessagesViewRail";
 import { CanvasViewport } from "./canvas/CanvasViewport";
 import { conversationEligibility } from "./messagesModel";
+import { resolveAppearance } from "./appearance/appearanceResolver";
+import { appearancePresentation } from "./appearance/appearancePresentation";
+import { previewAppearanceFor } from "./appearance/appearanceTarget";
+import type {
+  AppearanceConfig,
+  MessagesAppearanceTarget,
+} from "../../state/layout/appearanceSchema";
 
 export function MessagesRoute({
   view,
@@ -47,6 +59,9 @@ export function MessagesRoute({
   );
   const headingRef = useRef<HTMLHeadingElement>(null);
   const openInspector = useUtilityStore((state) => state.openInspector);
+  const appearancePreview = useUtilityStore(
+    (state) => state.appearancePreview,
+  );
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
@@ -128,6 +143,18 @@ export function MessagesRoute({
         />
       );
     }
+    const appearanceTarget: MessagesAppearanceTarget = {
+      scope: "canvas",
+      accountId,
+      canvasId,
+    };
+    const appearance = appearancePresentation(
+      previewAppearanceFor(
+        appearancePreview,
+        appearanceTarget,
+        resolveAppearance(canvas.appearance),
+      ),
+    );
     return (
       <div className="messages-workspace">
         <MessagesViewRail
@@ -137,6 +164,7 @@ export function MessagesRoute({
         <section
           className="messages-route messages-canvas-empty"
           aria-labelledby="messages-heading"
+          {...appearanceData(appearance)}
         >
           <header className="messages-route-header">
             <LayoutPanelTop aria-hidden="true" size={22} />
@@ -147,6 +175,21 @@ export function MessagesRoute({
               </h1>
               <p>{messages.messages.canvasBlankDetail}</p>
             </div>
+            <HubIconButton
+              type="button"
+              label={messages.messages.appearanceOpenCanvas}
+              data-focus-origin="messages-appearance-trigger"
+              onClick={(event) => {
+                markAppearanceFocusReturn(event.currentTarget);
+                void openInspector({
+                  kind: "messages-appearance",
+                  target: appearanceTarget,
+                  origin: "messages-appearance-trigger",
+                });
+              }}
+            >
+              <Paintbrush aria-hidden="true" size={18} />
+            </HubIconButton>
           </header>
           <CanvasViewport
             accountId={accountId}
@@ -171,6 +214,15 @@ export function MessagesRoute({
       />
     );
   }
+  const classicTarget: MessagesAppearanceTarget = {
+    scope: "classic",
+    accountId,
+  };
+  const classicAppearance = previewAppearanceFor(
+    appearancePreview,
+    classicTarget,
+    resolveAppearance(document.messages.classic.appearance),
+  );
 
   return (
     <div className="messages-workspace">
@@ -179,6 +231,7 @@ export function MessagesRoute({
         <section
           className="messages-route messages-selection"
           aria-labelledby="messages-heading"
+          {...appearanceData(appearancePresentation(classicAppearance))}
         >
           <header className="messages-route-header">
             <div>
@@ -232,6 +285,14 @@ export function MessagesRoute({
               origin: "conversation-profile-trigger",
             })
           }
+          appearance={classicAppearance}
+          onOpenAppearance={() =>
+            void openInspector({
+              kind: "messages-appearance",
+              target: classicTarget,
+              origin: "messages-appearance-trigger",
+            })
+          }
         />
       )}
     </div>
@@ -245,6 +306,8 @@ function ClassicConversation({
   headingRef,
   onSnapshot,
   onOpenProfile,
+  appearance,
+  onOpenAppearance,
 }: {
   accountId: string;
   canonicalRevision: number;
@@ -252,6 +315,8 @@ function ClassicConversation({
   headingRef: RefObject<HTMLHeadingElement | null>;
   onSnapshot(snapshot: AppSnapshot): void;
   onOpenProfile(): void;
+  appearance: AppearanceConfig;
+  onOpenAppearance(): void;
 }) {
   const { messages } = useI18n();
   const name = contact.profile?.displayName ?? shortId(contact.accountId);
@@ -260,6 +325,7 @@ function ClassicConversation({
       className="messages-route messages-conversation"
       aria-labelledby="messages-heading"
       data-peer-account-id={contact.accountId}
+      {...appearanceData(appearancePresentation(appearance))}
     >
       <header className="messages-route-header">
         <UserRound aria-hidden="true" size={22} />
@@ -279,6 +345,17 @@ function ClassicConversation({
         >
           <UserRound aria-hidden="true" size={18} />
         </HubIconButton>
+        <HubIconButton
+          type="button"
+          label={messages.messages.appearanceOpenClassic}
+          data-focus-origin="messages-appearance-trigger"
+          onClick={(event) => {
+            markAppearanceFocusReturn(event.currentTarget);
+            onOpenAppearance();
+          }}
+        >
+          <Paintbrush aria-hidden="true" size={18} />
+        </HubIconButton>
       </header>
       <ConversationPanel
         accountId={accountId}
@@ -288,4 +365,24 @@ function ClassicConversation({
       />
     </section>
   );
+}
+
+function markAppearanceFocusReturn(trigger: HTMLElement) {
+  document
+    .querySelectorAll<HTMLElement>("[data-appearance-focus-return]")
+    .forEach((element) => delete element.dataset.appearanceFocusReturn);
+  trigger.dataset.appearanceFocusReturn = "true";
+}
+
+function appearanceData(
+  presentation: ReturnType<typeof appearancePresentation>,
+) {
+  return {
+    style: presentation.style,
+    "data-appearance-material": presentation.material,
+    "data-appearance-background": presentation.background,
+    "data-appearance-frame-tint": presentation.frameTint,
+    "data-appearance-incoming": presentation.incomingSurface,
+    "data-appearance-outgoing": presentation.outgoingSurface,
+  };
 }

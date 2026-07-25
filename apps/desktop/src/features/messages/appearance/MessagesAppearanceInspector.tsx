@@ -1,0 +1,449 @@
+import { RotateCcw, Undo2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { useI18n } from "../../../i18n/I18nProvider";
+import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
+import {
+  createDefaultAppearance,
+  sameMessagesAppearanceTarget,
+  type AppearanceConfig,
+  type AppearanceOverrides,
+  type MessagesAppearanceTarget,
+} from "../../../state/layout/appearanceSchema";
+import { UI_LAYOUT_MAX_RADIUS } from "../../../state/layout/limits";
+import type { UiLayoutDocument } from "../../../state/layout/schema";
+import {
+  uiLayoutStore,
+  useUiLayoutStore,
+} from "../../../state/layout/uiLayoutStore";
+import { utilityStore } from "../../../state/utility/utilityStore";
+import {
+  appearanceOverridesBetween,
+  readAppearanceLayer,
+  resolveAppearanceTarget,
+} from "./appearanceTarget";
+
+interface UndoEntry {
+  target: MessagesAppearanceTarget;
+  appearance: AppearanceConfig | AppearanceOverrides;
+}
+
+export function MessagesAppearanceInspector({
+  document,
+  sessionId,
+  target,
+  onClose,
+}: {
+  document: UiLayoutDocument;
+  sessionId: number;
+  target: MessagesAppearanceTarget;
+  onClose(): void;
+}) {
+  const { messages } = useI18n();
+  const commitAppearance = useUiLayoutStore(
+    (state) => state.commitAppearance,
+  );
+  const resolved =
+    resolveAppearanceTarget(document, target) ?? createDefaultAppearance();
+  const [draft, setDraft] = useState<AppearanceConfig>(resolved);
+  const draftRef = useRef(draft);
+  const generation = useRef(0);
+  const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const targetKey = appearanceTargetKey(target);
+
+  useEffect(() => {
+    const next =
+      resolveAppearanceTarget(document, target) ?? createDefaultAppearance();
+    draftRef.current = next;
+    setDraft(next);
+    generation.current = 0;
+    setUndoEntry(null);
+    return () => {
+      utilityStore.getState().clearAppearancePreview(sessionId);
+    };
+  }, [sessionId, targetKey]);
+
+  useEffect(() => {
+    if (readAppearanceLayer(document, target) === null) onClose();
+  }, [document, onClose, target, targetKey]);
+
+  function preview(next: AppearanceConfig) {
+    draftRef.current = next;
+    setDraft(next);
+    generation.current += 1;
+    utilityStore.getState().previewAppearance({
+      ownerSessionId: sessionId,
+      generation: generation.current,
+      target,
+      appearance: next,
+    });
+  }
+
+  async function commit(next: AppearanceConfig) {
+    if (!ownsAppearanceSession(sessionId, target)) return;
+    const current = readAppearanceLayer(document, target);
+    if (current === null) return;
+    setUndoEntry({
+      target,
+      appearance: structuredClone(current),
+    });
+    await commitAppearance(target, persistedAppearance(document, target, next));
+    utilityStore.getState().clearAppearancePreview(sessionId);
+  }
+
+  async function resetPanel() {
+    if (!ownsAppearanceSession(sessionId, target)) return;
+    if (target.scope !== "panel") return;
+    const current = readAppearanceLayer(document, target);
+    const canvas = document.messages.canvases[target.canvasId];
+    if (current === null || canvas === undefined) return;
+    setUndoEntry({ target, appearance: structuredClone(current) });
+    preview(canvas.appearance);
+    await commitAppearance(target, {});
+    utilityStore.getState().clearAppearancePreview(sessionId);
+  }
+
+  async function applyToCanvas() {
+    if (!ownsAppearanceSession(sessionId, target)) return;
+    if (target.scope !== "panel") return;
+    const canvas = document.messages.canvases[target.canvasId];
+    if (canvas === undefined) return;
+    const canvasTarget: MessagesAppearanceTarget = {
+      scope: "canvas",
+      accountId: target.accountId,
+      canvasId: target.canvasId,
+    };
+    setUndoEntry({
+      target: canvasTarget,
+      appearance: structuredClone(canvas.appearance),
+    });
+    await commitAppearance(canvasTarget, draftRef.current);
+  }
+
+  async function undoLast() {
+    const entry = undoEntry;
+    if (entry === null) return;
+    setUndoEntry(null);
+    await commitAppearance(entry.target, entry.appearance);
+    const committed = uiLayoutStore.getState().document;
+    const next =
+      (committed === null
+        ? null
+        : resolveAppearanceTarget(committed, target)) ?? draftRef.current;
+    draftRef.current = next;
+    setDraft(next);
+    utilityStore.getState().clearAppearancePreview(sessionId);
+  }
+
+  function select<Key extends keyof AppearanceConfig>(
+    key: Key,
+    value: AppearanceConfig[Key],
+  ) {
+    const next = { ...draftRef.current, [key]: value };
+    preview(next);
+    void commit(next);
+  }
+
+  function range<Key extends keyof AppearanceConfig>(
+    key: Key,
+    value: number,
+  ) {
+    preview({ ...draftRef.current, [key]: value });
+  }
+
+  return (
+    <aside
+      className="messages-appearance-inspector"
+      aria-labelledby="messages-appearance-title"
+      data-appearance-target={target.scope}
+    >
+      <header>
+        <div>
+          <span>{messages.messages.appearanceEyebrow}</span>
+          <h2 id="messages-appearance-title">
+            {messages.messages.appearanceTitle}
+          </h2>
+          <p>{appearanceTargetLabel(document, target, messages.messages)}</p>
+        </div>
+        <HubIconButton
+          label={messages.messages.appearanceClose}
+          onClick={onClose}
+        >
+          <X aria-hidden="true" size={18} />
+        </HubIconButton>
+      </header>
+      <div className="messages-appearance-controls">
+        <SelectField
+          label={messages.messages.appearanceMaterial}
+          value={draft.material}
+          options={[
+            ["solid", messages.messages.appearanceSolid],
+            ["soft-glass", messages.messages.appearanceSoftGlass],
+          ]}
+          onChange={(value) =>
+            select("material", value as AppearanceConfig["material"])
+          }
+        />
+        <SelectField
+          label={messages.messages.appearanceBackground}
+          value={backgroundChoice(draft)}
+          options={[
+            ["none", messages.messages.appearanceBackgroundNone],
+            ["canvas", messages.messages.appearanceBackgroundCanvas],
+            ["muted", messages.messages.appearanceBackgroundMuted],
+            ["accent", messages.messages.appearanceBackgroundAccent],
+            ...(draft.background.kind === "managed-image"
+              ? [
+                  [
+                    "managed-image",
+                    messages.messages.appearanceManagedImage,
+                  ] as const,
+                ]
+              : []),
+          ]}
+          onChange={(value) =>
+            select(
+              "background",
+              value === "none"
+                ? { kind: "none" }
+                : value === "managed-image"
+                  ? draft.background
+                  : {
+                      kind: "safe-color",
+                      token: value as "canvas" | "muted" | "accent",
+                    },
+            )
+          }
+        />
+        <RangeField
+          label={messages.messages.appearanceSurfaceOpacity}
+          value={draft.surfaceOpacity}
+          minimum={0}
+          maximum={1}
+          step={0.05}
+          onInput={(value) => range("surfaceOpacity", value)}
+          onCommit={() => void commit(draftRef.current)}
+        />
+        <RangeField
+          label={messages.messages.appearanceFrameStrength}
+          value={draft.frameStrength}
+          minimum={0}
+          maximum={1}
+          step={0.05}
+          onInput={(value) => range("frameStrength", value)}
+          onCommit={() => void commit(draftRef.current)}
+        />
+        <SelectField
+          label={messages.messages.appearanceFrameTint}
+          value={draft.frameTint}
+          options={[
+            ["neutral", messages.messages.appearanceNeutral],
+            ["accent", messages.messages.appearanceAccent],
+          ]}
+          onChange={(value) =>
+            select("frameTint", value as AppearanceConfig["frameTint"])
+          }
+        />
+        <RangeField
+          label={messages.messages.appearancePanelRadius}
+          value={draft.panelRadius}
+          minimum={0}
+          maximum={UI_LAYOUT_MAX_RADIUS}
+          step={1}
+          onInput={(value) => range("panelRadius", value)}
+          onCommit={() => void commit(draftRef.current)}
+        />
+        <SelectField
+          label={messages.messages.appearanceIncomingBubble}
+          value={draft.incomingBubbleSurface}
+          options={bubbleOptions(messages.messages)}
+          onChange={(value) =>
+            select(
+              "incomingBubbleSurface",
+              value as AppearanceConfig["incomingBubbleSurface"],
+            )
+          }
+        />
+        <SelectField
+          label={messages.messages.appearanceOutgoingBubble}
+          value={draft.outgoingBubbleSurface}
+          options={bubbleOptions(messages.messages)}
+          onChange={(value) =>
+            select(
+              "outgoingBubbleSurface",
+              value as AppearanceConfig["outgoingBubbleSurface"],
+            )
+          }
+        />
+        <RangeField
+          label={messages.messages.appearanceBubbleRadius}
+          value={draft.bubbleRadius}
+          minimum={0}
+          maximum={UI_LAYOUT_MAX_RADIUS}
+          step={1}
+          onInput={(value) => range("bubbleRadius", value)}
+          onCommit={() => void commit(draftRef.current)}
+        />
+      </div>
+      <footer>
+        <HubButton
+          size="compact"
+          onClick={() => void undoLast()}
+          disabled={undoEntry === null}
+        >
+          <Undo2 aria-hidden="true" size={16} />
+          {messages.messages.appearanceUndo}
+        </HubButton>
+        {target.scope === "panel" && (
+          <>
+            <HubButton size="compact" onClick={() => void resetPanel()}>
+              <RotateCcw aria-hidden="true" size={16} />
+              {messages.messages.appearanceResetPanel}
+            </HubButton>
+            <HubButton size="compact" onClick={() => void applyToCanvas()}>
+              {messages.messages.appearanceApplyCanvas}
+            </HubButton>
+          </>
+        )}
+      </footer>
+    </aside>
+  );
+}
+
+function ownsAppearanceSession(
+  sessionId: number,
+  target: MessagesAppearanceTarget,
+): boolean {
+  const inspector = utilityStore.getState().inspector;
+  return (
+    inspector.status === "open" &&
+    inspector.sessionId === sessionId &&
+    inspector.descriptor.kind === "messages-appearance" &&
+    sameMessagesAppearanceTarget(inspector.descriptor.target, target)
+  );
+}
+
+function persistedAppearance(
+  document: UiLayoutDocument,
+  target: MessagesAppearanceTarget,
+  effective: AppearanceConfig,
+): AppearanceConfig | AppearanceOverrides {
+  if (target.scope !== "panel") return effective;
+  const canvas = document.messages.canvases[target.canvasId];
+  return canvas === undefined
+    ? {}
+    : appearanceOverridesBetween(canvas.appearance, effective);
+}
+
+function backgroundChoice(appearance: AppearanceConfig): string {
+  return appearance.background.kind === "safe-color"
+    ? appearance.background.token
+    : appearance.background.kind;
+}
+
+function appearanceTargetKey(target: MessagesAppearanceTarget): string {
+  return target.scope === "panel"
+    ? `${target.accountId}:${target.canvasId}:${target.panelId}`
+    : target.scope === "canvas"
+      ? `${target.accountId}:${target.canvasId}`
+      : `${target.accountId}:${target.scope}`;
+}
+
+function appearanceTargetLabel(
+  document: UiLayoutDocument,
+  target: MessagesAppearanceTarget,
+  copy: {
+    appearanceDefaultsTarget: string;
+    appearanceClassicTarget: string;
+    appearanceCanvasTarget: (name: string) => string;
+    appearancePanelTarget: string;
+  },
+): string {
+  if (target.scope === "defaults") return copy.appearanceDefaultsTarget;
+  if (target.scope === "classic") return copy.appearanceClassicTarget;
+  const canvas = document.messages.canvases[target.canvasId];
+  return target.scope === "panel"
+    ? copy.appearancePanelTarget
+    : copy.appearanceCanvasTarget(canvas?.name ?? "");
+}
+
+function bubbleOptions(copy: {
+  appearanceNeutral: string;
+  appearanceSoft: string;
+  appearanceAccent: string;
+}): [string, string][] {
+  return [
+    ["neutral", copy.appearanceNeutral],
+    ["soft", copy.appearanceSoft],
+    ["accent", copy.appearanceAccent],
+  ];
+}
+
+function SelectField({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: readonly (readonly [string, string])[];
+  onChange(value: string): void;
+}) {
+  return (
+    <label>
+      <span>{label}</span>
+      <select
+        aria-label={label}
+        value={value}
+        onChange={(event) => onChange(event.currentTarget.value)}
+      >
+        {options.map(([option, text]) => (
+          <option key={option} value={option}>
+            {text}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+function RangeField({
+  label,
+  value,
+  minimum,
+  maximum,
+  step,
+  onInput,
+  onCommit,
+}: {
+  label: string;
+  value: number;
+  minimum: number;
+  maximum: number;
+  step: number;
+  onInput(value: number): void;
+  onCommit(): void;
+}) {
+  return (
+    <label>
+      <span>
+        {label} <output>{value}</output>
+      </span>
+      <input
+        type="range"
+        aria-label={label}
+        min={minimum}
+        max={maximum}
+        step={step}
+        value={value}
+        onInput={(event) => onInput(event.currentTarget.valueAsNumber)}
+        onPointerUp={onCommit}
+        onKeyUp={(event) => {
+          if (event.key.startsWith("Arrow")) onCommit();
+        }}
+        onBlur={onCommit}
+      />
+    </label>
+  );
+}

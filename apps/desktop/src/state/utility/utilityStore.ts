@@ -1,5 +1,11 @@
 import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
+import type {
+  AppearanceConfig,
+  AppearanceOverrides,
+  MessagesAppearanceTarget,
+} from "../layout/appearanceSchema";
+import { sameMessagesAppearanceTarget } from "../layout/appearanceSchema";
 
 export type FocusOrigin =
   | "activity-trigger"
@@ -13,6 +19,7 @@ export type FocusOrigin =
   | "conversation-profile-trigger"
   | "conversation-clear-trigger"
   | "canvas-delete-trigger"
+  | "messages-appearance-trigger"
   | "command-shortcut"
   | "inspector-help-trigger"
   | "route-fallback";
@@ -31,6 +38,11 @@ export type InspectorDescriptor =
   | {
       kind: "conversation-profile";
       target: { accountId: string; peerAccountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "messages-appearance";
+      target: MessagesAppearanceTarget;
       origin: FocusOrigin;
     };
 
@@ -113,15 +125,25 @@ export type DismissedUtility =
   | "command"
   | "inspector";
 
+export interface AppearancePreviewSession {
+  ownerSessionId: number;
+  generation: number;
+  target: MessagesAppearanceTarget;
+  appearance: AppearanceConfig | AppearanceOverrides;
+}
+
 export interface UtilityState {
   inspector: InspectorSlot;
   modal: ModalSlot;
   command: CommandSlot;
   floating: FloatingSlot;
   focusReturn: FocusOrigin | null;
+  appearancePreview: AppearancePreviewSession | null;
   openInspector(descriptor: InspectorDescriptor): boolean;
   toggleInspector(descriptor: InspectorDescriptor): boolean;
   closeInspector(sessionId?: number): boolean;
+  previewAppearance(preview: AppearancePreviewSession): boolean;
+  clearAppearancePreview(sessionId: number): boolean;
   openModal(descriptor: ModalDescriptor): boolean;
   closeModal(sessionId?: number): boolean;
   openCommand(descriptor: CommandDescriptor): boolean;
@@ -162,6 +184,11 @@ function sameInspector(
         current.target.accountId === next.target.accountId &&
         current.target.peerAccountId === next.target.peerAccountId
       );
+    case "messages-appearance":
+      return (
+        next.kind === current.kind &&
+        sameMessagesAppearanceTarget(current.target, next.target)
+      );
   }
 }
 
@@ -174,6 +201,7 @@ export function createUtilityStore(): UtilityStore {
     command: closed(),
     floating: closed(),
     focusReturn: null,
+    appearancePreview: null,
     openInspector: (descriptor) => {
       const state = get();
       if (state.modal.status === "open") return false;
@@ -188,6 +216,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        appearancePreview: null,
       });
       return true;
     },
@@ -214,7 +243,38 @@ export function createUtilityStore(): UtilityStore {
         inspector: closed(),
         floating: closed(),
         focusReturn: state.inspector.descriptor.origin,
+        appearancePreview: null,
       });
+      return true;
+    },
+    previewAppearance: (preview) => {
+      const state = get();
+      if (
+        state.inspector.status !== "open" ||
+        state.inspector.sessionId !== preview.ownerSessionId ||
+        state.inspector.descriptor.kind !== "messages-appearance" ||
+        !sameMessagesAppearanceTarget(
+          state.inspector.descriptor.target,
+          preview.target,
+        ) ||
+        (state.appearancePreview !== null &&
+          state.appearancePreview.ownerSessionId === preview.ownerSessionId &&
+          preview.generation < state.appearancePreview.generation)
+      ) {
+        return false;
+      }
+      set({ appearancePreview: preview });
+      return true;
+    },
+    clearAppearancePreview: (expectedSessionId) => {
+      const state = get();
+      if (
+        state.appearancePreview === null ||
+        state.appearancePreview.ownerSessionId !== expectedSessionId
+      ) {
+        return false;
+      }
+      set({ appearancePreview: null });
       return true;
     },
     openModal: (descriptor) => {
@@ -224,6 +284,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        appearancePreview: null,
       });
       return true;
     },
@@ -256,6 +317,7 @@ export function createUtilityStore(): UtilityStore {
         inspector: closed(),
         floating: closed(),
         focusReturn: null,
+        appearancePreview: null,
       });
       return true;
     },
@@ -306,6 +368,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        appearancePreview: null,
       });
       return true;
     },
@@ -370,6 +433,7 @@ export function createUtilityStore(): UtilityStore {
         command: closed(),
         floating: closed(),
         focusReturn: null,
+        appearancePreview: null,
       }),
   }));
 }

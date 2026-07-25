@@ -56,6 +56,12 @@ function CommandHost() {
 }
 
 function focusTarget(origin: FocusOrigin): HTMLElement | null {
+  if (origin === "messages-appearance-trigger") {
+    const appearanceTrigger = document.querySelector<HTMLElement>(
+      '[data-appearance-focus-return="true"]',
+    );
+    if (appearanceTrigger?.isConnected) return appearanceTrigger;
+  }
   if (origin !== "route-fallback") {
     const opener = document.querySelector<HTMLElement>(
       `[data-focus-origin="${origin}"]`,
