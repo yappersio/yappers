@@ -10,6 +10,8 @@ export type FocusOrigin =
   | "device-pair-trigger"
   | "device-admin-trigger"
   | "device-revoke-trigger"
+  | "conversation-profile-trigger"
+  | "conversation-clear-trigger"
   | "inspector-help-trigger"
   | "route-fallback";
 
@@ -22,6 +24,11 @@ export type InspectorDescriptor =
   | {
       kind: "device-detail";
       target: { deviceId: string; deviceGeneration: number };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "conversation-profile";
+      target: { accountId: string; peerAccountId: string };
       origin: FocusOrigin;
     };
 
@@ -54,6 +61,11 @@ export type ModalDescriptor =
   | {
       kind: "revoke-device";
       target: { deviceId: string; deviceGeneration: number };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "clear-conversation";
+      target: { accountId: string; peerAccountId: string };
       origin: FocusOrigin;
     };
 
@@ -125,6 +137,12 @@ function sameInspector(
         next.kind === current.kind &&
         current.target.deviceId === next.target.deviceId &&
         current.target.deviceGeneration === next.target.deviceGeneration
+      );
+    case "conversation-profile":
+      return (
+        next.kind === current.kind &&
+        current.target.accountId === next.target.accountId &&
+        current.target.peerAccountId === next.target.peerAccountId
       );
   }
 }

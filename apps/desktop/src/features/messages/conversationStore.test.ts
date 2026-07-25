@@ -133,6 +133,34 @@ describe("conversation query adapter", () => {
     expect(entry?.errorCode).toBe("message_history_failed");
     expect(entry?.older).toEqual({ status: "error", cursor: "2" });
   });
+
+  it("clears only the target entry and rejects late history generations", () => {
+    const store = createConversationStore();
+    const target = conversationKey("account", "peer");
+    const other = conversationKey("account", "other");
+    const targetLoad = store.getState().beginNewest(target);
+    const otherLoad = store.getState().beginNewest(other);
+    store.getState().applyNewest(target, targetLoad, page(["3"], null));
+    store.getState().applyNewest(other, otherLoad, page(["7"], null));
+
+    const lateLoad = store.getState().beginNewest(target);
+    const clearGeneration = store.getState().beginClear(target);
+    expect(
+      store.getState().applyNewest(target, lateLoad, page(["4"], null)),
+    ).toBe(false);
+    expect(
+      store.getState().applyClear(target, clearGeneration, 14),
+    ).toBe(true);
+
+    expect(store.getState().entries[target]?.messages).toEqual([]);
+    expect(store.getState().entries[target]?.readThroughSeq).toBeNull();
+    expect(
+      store.getState().entries[other]?.messages[0]?.archiveSeq,
+    ).toBe("7");
+    expect(
+      store.getState().applyClear(target, clearGeneration, 15),
+    ).toBe(false);
+  });
 });
 
 function bridgeMock() {

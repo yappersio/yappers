@@ -98,6 +98,7 @@ export function installTauriMock(initial) {
   let conversationPageCalls = 0;
   const conversationPageCursors = [];
   const conversationReadCalls = [];
+  const conversationClearCalls = [];
   const sendPacketCalls = [];
   let nextConversationGate = null;
   let releaseNextConversation = null;
@@ -437,6 +438,26 @@ export function installTauriMock(initial) {
             revision: snapshot.revision,
             readThroughSeq: args.archiveSeq,
           };
+        case "clear_conversation_history": {
+          conversationClearCalls.push({
+            peerAccountId: args.peerAccountId,
+          });
+          let removed = 0;
+          for (const page of conversationPages) {
+            removed += page.response.messages.length;
+            page.response.messages = [];
+            page.response.nextBeforeSeq = null;
+            page.response.readThroughSeq = null;
+          }
+          snapshot = {
+            ...snapshot,
+            revision: snapshot.revision + 1,
+          };
+          return {
+            revision: snapshot.revision,
+            removed,
+          };
+        }
         case "send_packet": {
           sendPacketCalls.push({
             peerAccountId: args.peerAccountId,
@@ -689,6 +710,12 @@ export function installTauriMock(initial) {
     conversationPageCalls: () => conversationPageCalls,
     conversationPageCursors: () => conversationPageCursors.slice(),
     conversationReadCalls: () => structuredClone(conversationReadCalls),
+    conversationClearCalls: () => structuredClone(conversationClearCalls),
+    conversationMessageCount: () =>
+      conversationPages.reduce(
+        (count, page) => count + page.response.messages.length,
+        0,
+      ),
     sendPacketCalls: () => structuredClone(sendPacketCalls),
     deliveryActionCalls: () => structuredClone(deliveryActionCalls),
     contentSettingsCalls: () => contentSettingsCalls,

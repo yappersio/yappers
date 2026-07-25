@@ -21,6 +21,7 @@ export interface ConversationEntry {
   newestGeneration: number;
   olderGeneration: number;
   readGeneration: number;
+  clearGeneration: number;
   older:
     | { status: "idle" }
     | { status: "loading"; generation: number; cursor: string }
@@ -29,6 +30,10 @@ export interface ConversationEntry {
     | { status: "idle" }
     | { status: "pending"; generation: number; archiveSeq: string }
     | { status: "error"; archiveSeq: string };
+  clear:
+    | { status: "idle" }
+    | { status: "pending"; generation: number }
+    | { status: "error"; generation: number };
 }
 
 interface ConversationState {
@@ -55,6 +60,9 @@ interface ConversationState {
     response: MarkConversationReadResponse,
   ): boolean;
   failRead(key: string, generation: number, archiveSeq: string): boolean;
+  beginClear(key: string): number;
+  applyClear(key: string, generation: number, revision: number): boolean;
+  failClear(key: string, generation: number): boolean;
 }
 
 export type ConversationStore = StoreApi<ConversationState>;
@@ -69,8 +77,10 @@ const emptyEntry = (): ConversationEntry => ({
   newestGeneration: 0,
   olderGeneration: 0,
   readGeneration: 0,
+  clearGeneration: 0,
   older: { status: "idle" },
   read: { status: "idle" },
+  clear: { status: "idle" },
 });
 const EMPTY_ENTRY = emptyEntry();
 
@@ -266,6 +276,70 @@ export function createConversationStore(): ConversationStore {
         entries: {
           ...state.entries,
           [key]: { ...current, read: { status: "error", archiveSeq } },
+        },
+      }));
+      return true;
+    },
+    beginClear: (key) => {
+      const current = get().entries[key] ?? emptyEntry();
+      const generation = current.clearGeneration + 1;
+      set((state) => ({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...current,
+            newestGeneration: current.newestGeneration + 1,
+            olderGeneration: current.olderGeneration + 1,
+            readGeneration: current.readGeneration + 1,
+            clearGeneration: generation,
+            older: { status: "idle" },
+            read: { status: "idle" },
+            clear: { status: "pending", generation },
+          },
+        },
+      }));
+      return generation;
+    },
+    applyClear: (key, generation, revision) => {
+      const current = get().entries[key];
+      if (
+        current?.clear.status !== "pending" ||
+        current.clear.generation !== generation
+      ) {
+        return false;
+      }
+      set((state) => ({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...current,
+            revision,
+            status: "ready",
+            errorCode: null,
+            messages: [],
+            nextBeforeSeq: null,
+            readThroughSeq: null,
+            clear: { status: "idle" },
+          },
+        },
+      }));
+      return true;
+    },
+    failClear: (key, generation) => {
+      const current = get().entries[key];
+      if (
+        current?.clear.status !== "pending" ||
+        current.clear.generation !== generation
+      ) {
+        return false;
+      }
+      set((state) => ({
+        entries: {
+          ...state.entries,
+          [key]: {
+            ...current,
+            clear: { status: "error", generation },
+          },
         },
       }));
       return true;

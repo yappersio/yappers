@@ -8,6 +8,7 @@ export const messagesMessages = {
   noAcceptedPeople: "No accepted people are available.",
   openConversation: (name: string) => `Open conversation with ${name}`,
   conversationWith: (name: string) => `Conversation with ${name}`,
+  openProfile: (name: string) => `Open ${name}'s profile`,
   localHistoryNotice: "Conversation history and read state belong to this device.",
   timeline: "Conversation history on this device",
   loadingHistory: "Loading conversation history",
@@ -63,4 +64,25 @@ export const messagesMessages = {
   retryDelivery: "Retry delivery",
   retryPending: "Requesting retry",
   retryFailed: (code: string) => `Retry failed. Diagnostic code: ${code}`,
+  profileEyebrow: "Conversation profile",
+  profileUnavailable: "Profile unavailable",
+  profileDisplayName: "Display name",
+  profileAbout: "About",
+  profileStatusNotPresence: "Status (not presence)",
+  profileAccountId: "Account ID",
+  profileRelationship: "Relationship",
+  profileNotProvided: "Not provided",
+  localControls: "Local controls",
+  localControlsDetail:
+    "Conversation history and read state are stored separately on each device.",
+  clearThisDevice: "Clear history on this device",
+  clearThisDeviceTitle: "Clear history on this device?",
+  clearThisDeviceDetail:
+    "This removes this conversation history and read state from this device only.",
+  clearThisDeviceBoundary:
+    "It does not remove the other person's copy or history stored on another device.",
+  confirmClearThisDevice: "Clear this device",
+  blockPerson: "Block person",
+  controlFailed: (code: string) =>
+    `Conversation action failed. Diagnostic code: ${code}`,
 } as const;

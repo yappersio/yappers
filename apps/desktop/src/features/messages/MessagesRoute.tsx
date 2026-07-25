@@ -12,6 +12,8 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { ConversationPanel } from "./ConversationPanel";
 import { conversationEligibility } from "./messagesModel";
+import { useUtilityStore } from "../../state/utility/utilityStore";
+import { HubIconButton } from "../../shared/ui/primitive/HubButton";
 
 export function MessagesRoute({
   accountId,
@@ -28,6 +30,7 @@ export function MessagesRoute({
   const { peerAccountId } = useParams<{ peerAccountId?: string }>();
   const eligibility = conversationEligibility(contacts, peerAccountId);
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const openInspector = useUtilityStore((state) => state.openInspector);
 
   useEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
@@ -103,6 +106,24 @@ export function MessagesRoute({
           </h1>
           <p>{messages.messages.localHistoryNotice}</p>
         </div>
+        <HubIconButton
+          type="button"
+          className="message-profile-trigger"
+          label={messages.messages.openProfile(name)}
+          data-focus-origin="conversation-profile-trigger"
+          onClick={() =>
+            void openInspector({
+              kind: "conversation-profile",
+              target: {
+                accountId,
+                peerAccountId: eligibility.contact.accountId,
+              },
+              origin: "conversation-profile-trigger",
+            })
+          }
+        >
+          <UserRound aria-hidden="true" size={18} />
+        </HubIconButton>
       </header>
       <ConversationPanel
         accountId={accountId}

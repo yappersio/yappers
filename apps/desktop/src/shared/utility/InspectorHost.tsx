@@ -1,8 +1,12 @@
 import { ActivitySidebar } from "../../features/activity/ActivitySidebar";
 import { useNavigate } from "react-router";
 import { DeviceInspector } from "../../features/devices/DeviceInspector";
+import { ConversationProfileDrawer } from "../../features/messages/ConversationProfileDrawer";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import {
+  canonicalStore,
+  useCanonicalStore,
+} from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import {
   productLocationState,
@@ -29,7 +33,9 @@ export function InspectorHost() {
   const target =
     descriptor.kind === "network-activity"
       ? descriptor.target.scope
-      : `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
+      : descriptor.kind === "device-detail"
+        ? `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`
+        : descriptor.target.peerAccountId;
   const openHelp = () =>
     openFloating({
       kind: "inspector-help",
@@ -60,11 +66,27 @@ export function InspectorHost() {
           }}
           onHelp={() => void openHelp()}
         />
-      ) : (
+      ) : descriptor.kind === "device-detail" ? (
         <DeviceInspector
           projection={projectReadyDevices(loadState.snapshot.account)!}
           target={descriptor.target}
           sessionId={sessionId}
+          onClose={() => void closeInspector(sessionId)}
+        />
+      ) : (
+        <ConversationProfileDrawer
+          accountId={accountId}
+          contact={
+            loadState.snapshot.account.contacts.find(
+              (contact) =>
+                contact.accountId === descriptor.target.peerAccountId,
+            ) ?? null
+          }
+          target={descriptor.target}
+          sessionId={sessionId}
+          onSnapshot={(snapshot) =>
+            canonicalStore.getState().acceptSnapshot(snapshot)
+          }
           onClose={() => void closeInspector(sessionId)}
         />
       )}

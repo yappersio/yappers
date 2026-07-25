@@ -93,6 +93,7 @@ try {
   });
   await exerciseMessageRouteEligibility(browser);
   await exerciseMessageDelivery(browser);
+  await exerciseMessageControls(browser);
   await page.evaluate(() => {
     window.__HUB_TEST__.setProfile(
       "ÇĞİÖŞÜ çğıöşü — A deliberately long English profile fixture for clipping checks",
@@ -2727,6 +2728,152 @@ async function exerciseMessageDelivery(browser) {
     path: path.join(artifacts, "delivery-stale-target-neutral.png"),
   });
   await context.close();
+}
+
+async function exerciseMessageControls(browser) {
+  const peerAccountId = "b".repeat(64);
+  const accountId = "a".repeat(64);
+  const clearContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await clearContext.addInitScript(installTauriMock, mockState());
+  const clearPage = await clearContext.newPage();
+  await clearPage.goto(url);
+  await clearPage.getByRole("link", { name: "Messages", exact: true }).click();
+  await clearPage
+    .getByRole("link", { name: "Open conversation with Ada" })
+    .click();
+  const conversationHeading = clearPage.getByRole("heading", {
+    name: "Conversation with Ada",
+    exact: true,
+  });
+  await conversationHeading.waitFor();
+  const profileTrigger = clearPage.getByRole("button", {
+    name: "Open Ada's profile",
+    exact: true,
+  });
+  await profileTrigger.click();
+  const profileDrawer = clearPage.getByRole("complementary", {
+    name: "Ada",
+    exact: true,
+  });
+  await profileDrawer.waitFor();
+  await profileDrawer
+    .getByText("Status (not presence)", { exact: true })
+    .waitFor();
+  await profileDrawer
+    .getByText("Distributed systems", { exact: true })
+    .waitFor();
+  await profileDrawer.getByText("Ready", { exact: true }).waitFor();
+  await profileDrawer.getByText(peerAccountId, { exact: true }).waitFor();
+  assert.equal(
+    await profileDrawer.locator("img").count(),
+    0,
+    "profile drawer invented avatar bytes",
+  );
+  await clearPage.screenshot({
+    path: path.join(artifacts, "profile-drawer.png"),
+  });
+  await profileDrawer
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
+  await assertFocused(clearPage, profileTrigger, "profile drawer close");
+
+  await profileTrigger.click();
+  await clearPage
+    .getByRole("button", {
+      name: "Clear history on this device",
+      exact: true,
+    })
+    .click();
+  const clearDialog = clearPage.getByRole("dialog", {
+    name: "Clear history on this device?",
+    exact: true,
+  });
+  await clearDialog.waitFor();
+  await clearDialog
+    .getByText(
+      "This removes this conversation history and read state from this device only.",
+      { exact: true },
+    )
+    .waitFor();
+  await clearDialog
+    .getByText(
+      "It does not remove the other person's copy or history stored on another device.",
+      { exact: true },
+    )
+    .waitFor();
+  await clearPage.screenshot({
+    path: path.join(artifacts, "clear-this-device.png"),
+  });
+  await clearDialog
+    .getByRole("button", { name: "Clear this device", exact: true })
+    .click();
+  await clearPage
+    .getByText("No messages in this device's history.", { exact: true })
+    .waitFor();
+  assert.deepEqual(
+    await clearPage.evaluate(() => window.__HUB_TEST__.conversationClearCalls()),
+    [{ peerAccountId }],
+    "local clear changed peer identity",
+  );
+  await assertFocused(
+    clearPage,
+    profileTrigger,
+    "local clear profile trigger",
+  );
+  await clearContext.close();
+
+  const blockContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await blockContext.addInitScript(installTauriMock, mockState());
+  const blockPage = await blockContext.newPage();
+  await blockPage.goto(url);
+  await blockPage.getByRole("link", { name: "Messages", exact: true }).click();
+  await blockPage
+    .getByRole("link", { name: "Open conversation with Ada" })
+    .click();
+  await blockPage
+    .getByRole("heading", {
+      name: "Conversation with Ada",
+      exact: true,
+    })
+    .waitFor();
+  const archiveCount = await blockPage.evaluate(
+    () => window.__HUB_TEST__.conversationMessageCount(),
+  );
+  await blockPage
+    .getByRole("button", {
+      name: "Open Ada's profile",
+      exact: true,
+    })
+    .click();
+  await blockPage
+    .getByRole("button", { name: "Block person", exact: true })
+    .click();
+  const peopleHeading = blockPage.getByRole("heading", {
+    name: "People",
+    exact: true,
+  });
+  await peopleHeading.waitFor();
+  await assertFocused(blockPage, peopleHeading, "post-block safe route");
+  assert.equal(
+    (await productRouterState(blockPage)).pathname,
+    "/people",
+    "block left conversation route eligible",
+  );
+  assert.equal(
+    await blockPage.evaluate(
+      () => window.__HUB_TEST__.conversationMessageCount(),
+    ),
+    archiveCount,
+    "block erased backend conversation archive",
+  );
+  await blockPage.screenshot({
+    path: path.join(artifacts, "messages-block-safe-route.png"),
+  });
+  await blockContext.close();
 }
 
 function conversationPageFixtures(peerAccountId, newestSequence) {

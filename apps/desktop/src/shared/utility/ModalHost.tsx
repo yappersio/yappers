@@ -14,6 +14,7 @@ import { ProfileDialog } from "../../features/profile/ProfileDialog";
 import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
 import { RevokeDeviceModal } from "../../features/devices/RevokeModal";
+import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
@@ -114,6 +115,28 @@ export function ModalHost() {
         accountId={account.accountId}
         target={target}
         onSnapshot={acceptSnapshot}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "clear-conversation") {
+    const account = loadState.snapshot.account;
+    const target = modal.descriptor.target;
+    const contact = account.contacts.find(
+      (candidate) =>
+        candidate.accountId === target.peerAccountId &&
+        candidate.state === "accepted",
+    );
+    if (account.accountId !== target.accountId || contact === undefined) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <ClearConversationModal
+        key={modal.sessionId}
+        accountId={target.accountId}
+        peerAccountId={target.peerAccountId}
+        displayName={contact.profile?.displayName ?? null}
         onClose={() => void closeModal(modal.sessionId)}
       />
     );

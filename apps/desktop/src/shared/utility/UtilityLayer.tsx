@@ -60,6 +60,12 @@ function focusTarget(origin: FocusOrigin): HTMLElement | null {
       `[data-focus-origin="${origin}"]`,
     );
     if (opener?.isConnected) return opener;
+    if (origin === "conversation-clear-trigger") {
+      const profileTrigger = document.querySelector<HTMLElement>(
+        '[data-focus-origin="conversation-profile-trigger"]',
+      );
+      if (profileTrigger?.isConnected) return profileTrigger;
+    }
   }
   return document.querySelector<HTMLElement>("[data-route-focus-fallback]");
 }
