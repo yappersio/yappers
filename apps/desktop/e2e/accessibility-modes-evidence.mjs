@@ -27,6 +27,29 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
     );
   }
 
+  const devicesLink = page.getByRole("link", {
+    name: "Devices",
+    exact: true,
+  });
+  await devicesLink.focus();
+  const customFocus = await devicesLink.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      outlineStyle: style.outlineStyle,
+      filter: style.filter,
+    };
+  });
+  assert.equal(
+    customFocus.outlineStyle,
+    "none",
+    "default browser focus outline remained visible",
+  );
+  assert.notEqual(
+    customFocus.filter,
+    "none",
+    "custom non-outline focus treatment was missing",
+  );
+
   await openAndDismiss(page, "Network activity", "Network activity");
   await openAndDismiss(page, "Edit profile", "Edit profile", "dialog");
 
@@ -45,6 +68,14 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ forcedColors: "active" });
   await assertBoundaries(page, "forced colors");
+  await devicesLink.focus();
+  assert.equal(
+    await devicesLink.evaluate(
+      (element) => getComputedStyle(element).outlineStyle,
+    ),
+    "solid",
+    "forced colors lost its visible focus outline",
+  );
   assert.equal(
     await page
       .locator("[data-app-background-noise]")

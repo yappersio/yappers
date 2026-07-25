@@ -53,21 +53,31 @@ h6 {
   line-height: var(--hub-type-heading-line);
 }
 
-button:focus-visible,
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible,
-[tabindex]:focus-visible {
+:where(
+  a,
+  button,
+  input,
+  select,
+  textarea,
+  summary,
+  [tabindex]
+):focus-visible {
   outline: none;
+  filter: drop-shadow(0 0 2px var(--hub-border-focus));
 }
 
 @media (forced-colors: active) {
-  button:focus-visible,
-  input:focus-visible,
-  select:focus-visible,
-  textarea:focus-visible,
-  [tabindex]:focus-visible {
+  :where(
+    a,
+    button,
+    input,
+    select,
+    textarea,
+    summary,
+    [tabindex]
+  ):focus-visible {
     outline: 2px solid Highlight;
+    filter: none;
     forced-color-adjust: auto;
   }
 }
