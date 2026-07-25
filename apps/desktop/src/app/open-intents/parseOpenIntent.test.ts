@@ -1,0 +1,82 @@
+import { describe, expect, it } from "vitest";
+
+import { parseOpenIntent } from "./parseOpenIntent";
+
+const accountId = "a".repeat(64);
+const friendCode = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
+
+describe("validated app-open intents", () => {
+  it.each([
+    [
+      "iroh-hub://devices",
+      { kind: "navigate", route: { kind: "devices" } },
+    ],
+    [
+      "iroh-hub://activity/",
+      { kind: "navigate", route: { kind: "activity" } },
+    ],
+    [
+      `iroh-hub://people/${accountId}`,
+      { kind: "open-person", accountId },
+    ],
+    [
+      `iroh-hub://messages/${accountId}`,
+      { kind: "open-message", accountId },
+    ],
+    [
+      `iroh-hub://people/add?code=${friendCode}`,
+      { kind: "add-friend", code: friendCode },
+    ],
+  ])("parses %s into one typed intent", (url, intent) => {
+    expect(parseOpenIntent(url)).toEqual({ ok: true, intent });
+  });
+
+  it.each([
+    ["", "url-too-long"],
+    [`iroh-hub://devices/${"a".repeat(2_048)}`, "url-too-long"],
+    ["https://people/add", "invalid-scheme"],
+    ["IROH-HUB://devices", "invalid-scheme"],
+    ["iroh-hub://Devices", "invalid-authority"],
+    ["iroh-hub://user@devices", "invalid-authority"],
+    ["iroh-hub://devices:80", "invalid-authority"],
+    ["iroh-hub://devices#fragment", "invalid-authority"],
+    ["iroh-hub://people/%ZZ", "invalid-encoding"],
+    ["iroh-hub://people/%0A", "invalid-path"],
+    ["iroh-hub://people/..", "invalid-path"],
+    ["iroh-hub://people/%2e%2e", "invalid-path"],
+    [`iroh-hub://people/${accountId}/extra`, "invalid-path"],
+    [`iroh-hub://people//${accountId}`, "invalid-path"],
+    [`iroh-hub://people/${accountId}/`, "invalid-path"],
+    [`iroh-hub://people/${"A".repeat(64)}`, "invalid-id"],
+    [`iroh-hub://people/${"g".repeat(64)}`, "invalid-id"],
+    [`iroh-hub://people/${"a".repeat(63)}`, "invalid-id"],
+    [`iroh-hub://messages/${accountId}?token=secret`, "invalid-query"],
+    ["iroh-hub://devices?", "invalid-query"],
+    [`iroh-hub://devices?path=C%3A%5Cprivate`, "invalid-query"],
+    [
+      `iroh-hub://people/add?code=${friendCode}&code=${friendCode}`,
+      "invalid-query",
+    ],
+    [`iroh-hub://people/add?unknown=${friendCode}`, "invalid-query"],
+    ["iroh-hub://people/add?code=hub1-secret", "invalid-query"],
+    [`iroh-hub://people/add?code=${friendCode}%00`, "invalid-query"],
+    [`iroh-hub://people/${accountId}%2Fextra`, "invalid-path"],
+    ["iroh-hub://canvases/canvas-a", "unsupported-destination"],
+    ["iroh-hub://spaces/space-a", "unsupported-destination"],
+    ["iroh-hub://files/C%3A%5Csecret", "invalid-path"],
+    ["iroh-hub://unknown", "invalid-authority"],
+  ])("rejects hostile input %s", (url, error) => {
+    expect(parseOpenIntent(url)).toEqual({ ok: false, error });
+  });
+
+  it("never returns the raw URL or forbidden secret fields", () => {
+    const parsed = parseOpenIntent(
+      `iroh-hub://people/add?code=${friendCode}`,
+    );
+    expect(parsed.ok).toBe(true);
+    expect(Object.keys(parsed.ok ? parsed.intent : {})).not.toContain("url");
+    expect(JSON.stringify(parsed)).not.toContain("seed");
+    expect(JSON.stringify(parsed)).not.toContain("messageBody");
+    expect(JSON.stringify(parsed)).not.toContain("filesystemPath");
+  });
+});

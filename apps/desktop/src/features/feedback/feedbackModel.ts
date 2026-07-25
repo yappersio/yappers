@@ -36,7 +36,8 @@ export interface FeedbackNotice {
   message:
     | "profile-refresh-pending"
     | "device-refresh-degraded"
-    | "device-revoke-committed-degraded";
+    | "device-revoke-committed-degraded"
+    | "open-intent-rejected";
   code: string | null;
   retry: RetryIntent | null;
 }

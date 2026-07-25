@@ -22,11 +22,13 @@ export function FriendRequestModal({
   displayName,
   onSnapshot,
   onClose,
+  initialCode = "",
 }: {
   accountId: string;
   displayName: string | null;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
+  initialCode?: string;
 }) {
   const request = usePeopleSessionStore((state) => state.request);
   const activeGeneration = useRef<number | null>(null);
@@ -85,6 +87,7 @@ export function FriendRequestModal({
       errorCode={request.phase === "failed" ? request.errorCode : null}
       onClose={close}
       onSubmit={submit}
+      initialCode={initialCode}
     />
   );
 }
@@ -150,11 +153,13 @@ export function AddFriendDialog({
   errorCode,
   onClose,
   onSubmit,
+  initialCode = "",
 }: DialogStateProps & {
   onSubmit(code: string): Promise<void>;
+  initialCode?: string;
 }) {
   const { messages } = useI18n();
-  const [code, setCode] = useState("");
+  const [code, setCode] = useState(initialCode);
   const dialog = useRef<HTMLElement>(null);
   useModalKeyboard(dialog, onClose, false);
 

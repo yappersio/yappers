@@ -1,0 +1,150 @@
+import { describe, expect, it, vi } from "vitest";
+
+import type { ContactSnapshot } from "../../bridge/backend";
+import {
+  OpenIntentCoordinator,
+  type OpenIntentHandlers,
+} from "./OpenIntentCoordinator";
+import type { AppOpenIntent } from "./types";
+
+const contact = acceptedContact("a".repeat(64));
+
+describe("open-intent coordinator", () => {
+  it("joins cold intake and readiness into one ordered dispatcher", () => {
+    const coordinator = new OpenIntentCoordinator();
+    const handlers = handlerFixture();
+    const devices: AppOpenIntent = {
+      kind: "navigate",
+      route: { kind: "devices" },
+    };
+    const person: AppOpenIntent = {
+      kind: "open-person",
+      accountId: contact.accountId,
+    };
+
+    expect(coordinator.accept(devices, 100)).toBe("queued");
+    expect(coordinator.accept(person, 101)).toBe("queued");
+    coordinator.registerHandlers(handlers);
+    coordinator.setGate({
+      mode: "ready",
+      accountId: "owner-a",
+      contacts: [contact],
+    });
+
+    expect(handlers.onIntent).toHaveBeenNthCalledWith(1, devices);
+    expect(handlers.onIntent).toHaveBeenNthCalledWith(2, person);
+    expect(coordinator.pendingCount()).toBe(0);
+  });
+
+  it("deduplicates rapid activation and admits it after the bounded window", () => {
+    const coordinator = readyCoordinator();
+    const intent: AppOpenIntent = {
+      kind: "navigate",
+      route: { kind: "activity" },
+    };
+    expect(coordinator.coordinator.accept(intent, 100)).toBe("dispatched");
+    expect(coordinator.coordinator.accept(intent, 101)).toBe("duplicate");
+    expect(coordinator.coordinator.accept(intent, 2_101)).toBe("dispatched");
+    expect(coordinator.handlers.onIntent).toHaveBeenCalledTimes(2);
+  });
+
+  it("rejects unavailable entities without exposing relationship detail", () => {
+    const { coordinator, handlers } = readyCoordinator();
+    expect(
+      coordinator.accept(
+        { kind: "open-message", accountId: "b".repeat(64) },
+        100,
+      ),
+    ).toBe("rejected");
+    expect(handlers.onIntent).not.toHaveBeenCalled();
+    expect(handlers.onRejected).toHaveBeenCalledWith("target-unavailable");
+  });
+
+  it("does not bypass onboarding, backup, or recovery", () => {
+    for (const mode of [
+      "uninitialized",
+      "backup-pending",
+      "recovery",
+    ] as const) {
+      const coordinator = new OpenIntentCoordinator();
+      const handlers = handlerFixture();
+      coordinator.registerHandlers(handlers);
+      coordinator.setGate({ mode });
+      expect(
+        coordinator.accept(
+          { kind: "navigate", route: { kind: "devices" } },
+          100,
+        ),
+      ).toBe("rejected");
+      expect(handlers.onIntent).not.toHaveBeenCalled();
+      expect(handlers.onRejected).toHaveBeenCalledWith("account-not-ready");
+    }
+  });
+
+  it("clears pending and ephemeral state on account change", () => {
+    const coordinator = new OpenIntentCoordinator();
+    const handlers = handlerFixture();
+    coordinator.registerHandlers(handlers);
+    coordinator.setGate({
+      mode: "ready",
+      accountId: "owner-a",
+      contacts: [contact],
+    });
+    coordinator.setGate({ mode: "launching" });
+    coordinator.accept({ kind: "navigate", route: { kind: "devices" } }, 100);
+    coordinator.setGate({
+      mode: "ready",
+      accountId: "owner-b",
+      contacts: [],
+    });
+    expect(coordinator.pendingCount()).toBe(0);
+    expect(handlers.onClearEphemeral).toHaveBeenCalled();
+    expect(handlers.onIntent).not.toHaveBeenCalled();
+  });
+
+  it("bounds queued activations and reports overflow", () => {
+    const coordinator = new OpenIntentCoordinator();
+    const handlers = handlerFixture();
+    coordinator.registerHandlers(handlers);
+    for (let index = 0; index < 12; index += 1) {
+      coordinator.accept(
+        { kind: "open-person", accountId: index.toString(16).padStart(64, "0") },
+        index,
+      );
+    }
+    expect(coordinator.pendingCount()).toBe(8);
+    expect(handlers.onRejected).toHaveBeenCalledWith("queue-overflow");
+  });
+});
+
+function readyCoordinator() {
+  const coordinator = new OpenIntentCoordinator();
+  const handlers = handlerFixture();
+  coordinator.registerHandlers(handlers);
+  coordinator.setGate({
+    mode: "ready",
+    accountId: "owner-a",
+    contacts: [contact],
+  });
+  return { coordinator, handlers };
+}
+
+function handlerFixture(): OpenIntentHandlers {
+  return {
+    onIntent: vi.fn(),
+    onRejected: vi.fn(),
+    onClearEphemeral: vi.fn(),
+  };
+}
+
+function acceptedContact(accountId: string): ContactSnapshot {
+  return {
+    accountId,
+    state: "accepted",
+    requestId: null,
+    profile: null,
+    canAccept: false,
+    canIgnore: false,
+    canBlock: true,
+  };
+}

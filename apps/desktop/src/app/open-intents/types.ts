@@ -1,0 +1,30 @@
+export type AppRouteDescriptor =
+  | { kind: "devices" }
+  | { kind: "activity" };
+
+export type AppOpenIntent =
+  | { kind: "navigate"; route: AppRouteDescriptor }
+  | { kind: "add-friend"; code: string }
+  | { kind: "open-person"; accountId: string }
+  | { kind: "open-message"; accountId: string };
+
+export type OpenIntentParseError =
+  | "url-too-long"
+  | "invalid-scheme"
+  | "invalid-url"
+  | "invalid-authority"
+  | "invalid-encoding"
+  | "invalid-path"
+  | "invalid-query"
+  | "invalid-id"
+  | "unsupported-destination";
+
+export type OpenIntentRejection =
+  | OpenIntentParseError
+  | "account-not-ready"
+  | "target-unavailable"
+  | "queue-overflow";
+
+export type ParseOpenIntentResult =
+  | { ok: true; intent: AppOpenIntent }
+  | { ok: false; error: OpenIntentParseError };

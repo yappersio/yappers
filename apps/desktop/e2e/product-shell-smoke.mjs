@@ -320,6 +320,7 @@ try {
     assertFocused,
   });
   await captureCommandEvidence({ browser, url, artifacts });
+  await captureOpenIntentEvidence({ browser, url, artifacts });
   await captureSnapshotCoordinatorEvidence({ browser, url, artifacts });
   await captureRouteGateEvidence({ browser, url, artifacts });
   await captureRecoveryEvidence({ browser, url, artifacts });
@@ -3135,6 +3136,190 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
     )}\n`,
   );
   await context.close();
+}
+
+async function captureOpenIntentEvidence({ browser, url, artifacts }) {
+  const friendCode = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
+  const readyContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await readyContext.addInitScript(installTauriMock, mockState());
+  const readyPage = await readyContext.newPage();
+  await readyPage.goto(url);
+  await readyPage.getByRole("heading", { name: "Home", exact: true }).waitFor();
+
+  const addResult = await readyPage.evaluate(async ({ friendCode }) => {
+    const { parseOpenIntent } = await import(
+      "/src/app/open-intents/parseOpenIntent.ts"
+    );
+    const { openIntentCoordinator } = await import(
+      "/src/app/open-intents/OpenIntentCoordinator.ts"
+    );
+    const parsed = parseOpenIntent(
+      `iroh-hub://people/add?code=${friendCode}`,
+    );
+    if (!parsed.ok) throw new Error(parsed.error);
+    return openIntentCoordinator.accept(parsed.intent, 10_000);
+  }, { friendCode });
+  assert.equal(addResult, "dispatched");
+  await readyPage.getByRole("dialog", { name: "Add person" }).waitFor();
+  const codeInput = readyPage.getByRole("textbox", { name: "Friend code" });
+  assert.equal(await codeInput.inputValue(), friendCode);
+  assert.equal(
+    await readyPage.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
+    0,
+    "deep link submitted Add Person without explicit confirmation",
+  );
+  const storageWhileOpen = await readyPage.evaluate(() => ({
+    local: JSON.stringify(
+      Array.from({ length: localStorage.length }, (_, index) => [
+        localStorage.key(index),
+        localStorage.getItem(localStorage.key(index)),
+      ]),
+    ),
+    session: JSON.stringify(
+      Array.from({ length: sessionStorage.length }, (_, index) => [
+        sessionStorage.key(index),
+        sessionStorage.getItem(sessionStorage.key(index)),
+      ]),
+    ),
+  }));
+  assert.equal(storageWhileOpen.local.includes(friendCode), false);
+  assert.equal(storageWhileOpen.session.includes(friendCode), false);
+
+  await readyPage.keyboard.press("Escape");
+  await readyPage.getByRole("dialog", { name: "Add person" }).waitFor({
+    state: "detached",
+  });
+  assert.equal((await readyPage.locator("body").innerText()).includes(friendCode), false);
+  await readyPage.getByRole("button", { name: "Add person" }).click();
+  const reopenedInput = readyPage.getByRole("textbox", { name: "Friend code" });
+  assert.equal(await reopenedInput.inputValue(), "", "friend-code prefill survived modal close");
+  await readyPage.keyboard.press("Escape");
+
+  const invalidResult = await readyPage.evaluate(async () => {
+    const { parseOpenIntent } = await import(
+      "/src/app/open-intents/parseOpenIntent.ts"
+    );
+    const { openIntentCoordinator } = await import(
+      "/src/app/open-intents/OpenIntentCoordinator.ts"
+    );
+    const parsed = parseOpenIntent(
+      "iroh-hub://messages/../../seed?token=private",
+    );
+    if (parsed.ok) throw new Error("hostile URL was accepted");
+    openIntentCoordinator.reject(parsed.error);
+    return parsed.error;
+  });
+  assert.ok(["invalid-path", "invalid-query"].includes(invalidResult));
+  await readyPage
+    .getByRole("alert")
+    .getByText(
+      "This open request is invalid, unavailable, or not allowed in the current account state.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(
+    (await readyPage.locator("body").innerText()).includes("token=private"),
+    false,
+    "raw invalid URL reached trusted UI",
+  );
+  await readyPage.screenshot({
+    path: path.join(artifacts, "open-intent-rejected.png"),
+  });
+
+  const removedResult = await readyPage.evaluate(async () => {
+    const { openIntentCoordinator } = await import(
+      "/src/app/open-intents/OpenIntentCoordinator.ts"
+    );
+    return openIntentCoordinator.accept(
+      { kind: "open-person", accountId: "9".repeat(64) },
+      20_000,
+    );
+  });
+  assert.equal(removedResult, "rejected");
+  assert.deepEqual(await productRouterState(readyPage), {
+    pathname: "/people",
+    accountId: "a".repeat(64),
+  });
+  await readyContext.close();
+
+  const coldState = mockState();
+  coldState.holdSnapshot = true;
+  const coldContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await coldContext.addInitScript(installTauriMock, coldState);
+  const coldPage = await coldContext.newPage();
+  await coldPage.goto(url);
+  await coldPage.getByText("Opening Hub", { exact: true }).waitFor();
+  assert.equal(
+    await coldPage.evaluate(async () => {
+      const { openIntentCoordinator } = await import(
+        "/src/app/open-intents/OpenIntentCoordinator.ts"
+      );
+      return openIntentCoordinator.accept(
+        { kind: "navigate", route: { kind: "devices" } },
+        30_000,
+      );
+    }),
+    "queued",
+  );
+  await coldPage.evaluate(() => window.__HUB_TEST__.releaseSnapshot());
+  await coldPage.getByRole("heading", { name: "Devices", exact: true }).waitFor();
+  await coldContext.close();
+
+  const recoveryState = mockState();
+  recoveryState.snapshot.account = {
+    state: "recovery_required",
+    accountId: recoveryState.snapshot.account.accountId,
+    deviceId: recoveryState.snapshot.account.deviceId,
+    deviceGeneration: recoveryState.snapshot.account.deviceGeneration,
+    backupPending: false,
+  };
+  const recoveryContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+  });
+  await recoveryContext.addInitScript(installTauriMock, recoveryState);
+  const recoveryPage = await recoveryContext.newPage();
+  await recoveryPage.goto(url);
+  await recoveryPage
+    .getByRole("heading", { name: "Account recovery required" })
+    .waitFor();
+  assert.equal(
+    await recoveryPage.evaluate(async () => {
+      const { openIntentCoordinator } = await import(
+        "/src/app/open-intents/OpenIntentCoordinator.ts"
+      );
+      return openIntentCoordinator.accept(
+        { kind: "navigate", route: { kind: "devices" } },
+        40_000,
+      );
+    }),
+    "rejected",
+  );
+  assert.equal(
+    await recoveryPage.getByRole("heading", { name: "Devices", exact: true }).count(),
+    0,
+    "deep link bypassed recovery gate",
+  );
+  await recoveryContext.close();
+
+  await writeFile(
+    path.join(artifacts, "open-intent-trace.json"),
+    `${JSON.stringify(
+      {
+        addFriendPrefill: "memory-only and cleared",
+        explicitSubmitCalls: 0,
+        invalidUrlTrustedEffect: false,
+        removedTargetTrustedEffect: false,
+        coldDispatch: "devices",
+        recoveryBypass: false,
+      },
+      null,
+      2,
+    )}\n`,
+  );
 }
 
 async function captureSnapshotCoordinatorEvidence({ browser, url, artifacts }) {

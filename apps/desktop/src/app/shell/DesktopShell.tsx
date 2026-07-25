@@ -25,12 +25,14 @@ import {
   readProductLocationAccount,
 } from "../router/routeDescriptors";
 import { GlobalStatusEdge } from "./GlobalStatusEdge";
+import { OpenIntentDispatcher } from "../open-intents/OpenIntentOwners";
 
 type ReadyAccount = Extract<AccountSnapshot, { state: "ready" }>;
 
 interface ReadyDesktopShellProps {
   backend: AppSnapshot["backend"];
   account: ReadyAccount;
+  revision: number;
 }
 
 export function DesktopShell() {
@@ -46,6 +48,7 @@ export function DesktopShell() {
     <ReadyDesktopShell
       backend={loadState.snapshot.backend}
       account={loadState.snapshot.account}
+      revision={loadState.snapshot.revision}
     />
   );
 }
@@ -53,6 +56,7 @@ export function DesktopShell() {
 function ReadyDesktopShell({
   backend,
   account,
+  revision,
 }: ReadyDesktopShellProps) {
   const { messages } = useI18n();
   const coordinator = useSnapshotCoordinator();
@@ -188,6 +192,10 @@ function ReadyDesktopShell({
       }
     >
       <PreferenceEffects accountId={account.accountId} />
+      <OpenIntentDispatcher
+        accountId={account.accountId}
+        revision={revision}
+      />
       <div
         className={`product-shell${inspectorOpen ? " utility-inspector-open" : ""}`}
       >

@@ -78,6 +78,7 @@ function noticeMessage(
     profileRefreshPending: string;
     deviceRefreshDegraded: string;
     deviceRevokeCommittedDegraded: string;
+    openIntentRejected: string;
   },
 ): string {
   switch (notice.message) {
@@ -87,5 +88,7 @@ function noticeMessage(
       return messages.deviceRefreshDegraded;
     case "device-revoke-committed-degraded":
       return messages.deviceRevokeCommittedDegraded;
+    case "open-intent-rejected":
+      return messages.openIntentRejected;
   }
 }

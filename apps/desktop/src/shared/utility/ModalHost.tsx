@@ -19,6 +19,10 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
+import {
+  clearFriendRequestPrefill,
+  readFriendRequestPrefill,
+} from "../../app/open-intents/friendRequestPrefill";
 
 export function ModalHost() {
   const modal = useUtilityStore((state) => state.modal);
@@ -36,17 +40,24 @@ export function ModalHost() {
 
   if (modal.descriptor.kind === "friend-request") {
     const account = loadState.snapshot.account;
+    const targetAccountId = modal.descriptor.target.accountId;
     const displayName =
-      account.accountId === modal.descriptor.target.accountId
+      account.accountId === targetAccountId
         ? account.profile?.displayName ?? null
         : null;
     return (
       <FriendRequestModal
         key={modal.sessionId}
-        accountId={modal.descriptor.target.accountId}
+        accountId={targetAccountId}
         displayName={displayName}
+        initialCode={readFriendRequestPrefill(
+          targetAccountId,
+        )}
         onSnapshot={acceptSnapshot}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => {
+          clearFriendRequestPrefill(targetAccountId);
+          void closeModal(modal.sessionId);
+        }}
       />
     );
   }
