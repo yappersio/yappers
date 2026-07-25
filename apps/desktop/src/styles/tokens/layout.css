@@ -25,5 +25,6 @@
   --hub-layer-backdrop: 80;
   --hub-layer-modal: 90;
   --hub-layer-modal-child: 100;
+  --hub-layer-texture: 110;
   --hub-layer-transition: 120;
 }

@@ -45,12 +45,25 @@ export async function exerciseAccessibilityModes({ page, artifacts }) {
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ forcedColors: "active" });
   await assertBoundaries(page, "forced colors");
+  assert.equal(
+    await page
+      .locator("[data-app-background-noise]")
+      .evaluate((element) => getComputedStyle(element).display),
+    "none",
+    "forced colors retained decorative Noise",
+  );
   await page.screenshot({
     path: path.join(artifacts, "phase-01-final-forced-colors.png"),
   });
   await page.emulateMedia({ forcedColors: "none" });
 
   await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.waitForFunction(
+    () =>
+      document.querySelector("[data-app-background-noise]")?.getAttribute(
+        "data-noise-motion",
+      ) === "static",
+  );
   assert.equal(
     await page.evaluate(() =>
       getComputedStyle(document.documentElement)

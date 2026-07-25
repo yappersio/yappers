@@ -1110,6 +1110,10 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
   await context.addInitScript(installTauriMock, state);
   const page = await context.newPage();
   await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  const visibilityListenersBeforeOrbit = (
+    await page.evaluate(() => window.__HUB_TEST__.resources())
+  ).documentVisibilitychange;
   await page.getByRole("link", { name: "Devices", exact: true }).click();
   await page.getByRole("heading", { name: "Devices", exact: true }).waitFor();
   const orbit = page.locator(".hub-orbit");
@@ -1117,8 +1121,8 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
   assert.equal(
     (await page.evaluate(() => window.__HUB_TEST__.resources()))
       .documentVisibilitychange,
-    1,
-    "device orbit did not own exactly one visibility listener",
+    visibilityListenersBeforeOrbit,
+    "route transition leaked a visibility listener",
   );
   await page.evaluate(() => window.__setHubVisualHidden(true));
   await page.locator('.hub-orbit[data-motion-paused="hidden"]').waitFor();
@@ -1223,7 +1227,7 @@ async function captureDeviceOrbitOverflow({ browser, url, artifacts }) {
   assert.equal(
     (await page.evaluate(() => window.__HUB_TEST__.resources()))
       .documentVisibilitychange,
-    0,
+    visibilityListenersBeforeOrbit - 1,
     "device orbit visibility listener survived route unmount",
   );
   await context.close();
@@ -1591,6 +1595,9 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   const page = await context.newPage();
   await page.goto(url);
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  const visibilityListenersBeforeActivity = (
+    await page.evaluate(() => window.__HUB_TEST__.resources())
+  ).documentVisibilitychange;
   await page.getByRole("button", { name: "Open activity" }).click();
   await page
     .getByRole("button", {
@@ -1637,8 +1644,8 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   assert.equal(
     (await page.evaluate(() => window.__HUB_TEST__.resources()))
       .documentVisibilitychange,
-    1,
-    "TrafficCurrent did not own exactly one visibility listener",
+    visibilityListenersBeforeActivity,
+    "Activity route leaked a visibility listener",
   );
   await page.evaluate(() => window.__setHubVisualHidden(true));
   await page.locator('.traffic-current[data-motion-paused="hidden"]').waitFor();
@@ -1822,7 +1829,7 @@ async function captureActivityRouteEvidence({ browser, url, artifacts }) {
   assert.equal(
     (await page.evaluate(() => window.__HUB_TEST__.resources()))
       .documentVisibilitychange,
-    0,
+    visibilityListenersBeforeActivity - 1,
     "TrafficCurrent visibility listener survived route unmount",
   );
   await context.close();
@@ -4883,6 +4890,17 @@ async function assertLayout(page, label) {
 
 async function assertTruthfulHome(page) {
   const text = await page.locator(".home-surface").innerText();
+  const noise = page.locator("[data-app-background-noise]");
+  assert.equal(
+    await noise.count(),
+    1,
+    "product shell did not own exactly one Noise background",
+  );
+  assert.equal(
+    await noise.evaluate((element) => getComputedStyle(element).opacity),
+    "0.05",
+    "product Noise background opacity drifted from five percent",
+  );
   for (const unsupported of ["Spaces", "Files", "Apps"]) {
     assert.equal(
       text.includes(unsupported),

@@ -12,6 +12,7 @@ import {
   hubMotionTransitions,
   hubShellHandoffAnimation,
 } from "../../shared/ui/motion/motionConfig";
+import Noise from "../../shared/ui/effects/Noise";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { uiLayoutStore } from "../../state/layout/uiLayoutStore";
 import { PreferenceEffects } from "../../state/preferences/PreferenceEffects";
@@ -191,6 +192,7 @@ function ReadyDesktopShell({
           : hubMotionTransitions.utility
       }
     >
+      <Noise />
       <PreferenceEffects accountId={account.accountId} />
       <OpenIntentDispatcher
         accountId={account.accountId}

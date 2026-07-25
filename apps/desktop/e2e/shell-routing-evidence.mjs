@@ -113,7 +113,9 @@ async function captureHandoffEvidence(
     `${label} handoff retained the onboarding surface`,
   );
   assert.equal(
-    await page.locator("video, canvas").count(),
+    await page
+      .locator("video, canvas:not([data-app-background-noise])")
+      .count(),
     0,
     `${label} handoff retained media or GPU surfaces`,
   );
