@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  cancelCanvasContactDrag,
   dispatchCanvasContactIntent,
+  endCanvasContactDrag,
   executeMessagesContactIntent,
+  moveCanvasContactDrag,
   registerCanvasContactHandoff,
+  startCanvasContactDrag,
 } from "./messagesContactHandoff";
 
 describe("Canvas contact handoff", () => {
@@ -51,5 +55,35 @@ describe("Canvas contact handoff", () => {
       "/messages/classic/peer%2Fa",
       { state: { accountId: "account-a" } },
     );
+  });
+
+  it("keeps contact drag dispatch account-scoped and session-owned", () => {
+    const drag = {
+      start: vi.fn(() => true),
+      move: vi.fn(),
+      end: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const close = registerCanvasContactHandoff(
+      "account-a",
+      () => false,
+      drag,
+    );
+    const point = { pointerId: 7, x: 10, y: 20, timestamp: 30 };
+    const intent = { kind: "open-message", accountId: "peer-a" } as const;
+
+    expect(startCanvasContactDrag("account-b", intent, point)).toBe(false);
+    expect(startCanvasContactDrag("account-a", intent, point)).toBe(true);
+    moveCanvasContactDrag("account-b", point);
+    moveCanvasContactDrag("account-a", point);
+    endCanvasContactDrag("account-a", point);
+    cancelCanvasContactDrag("account-a", point);
+
+    expect(drag.start).toHaveBeenCalledOnce();
+    expect(drag.move).toHaveBeenCalledOnce();
+    expect(drag.end).toHaveBeenCalledOnce();
+    expect(drag.cancel).toHaveBeenCalledOnce();
+    close();
+    expect(startCanvasContactDrag("account-a", intent, point)).toBe(false);
   });
 });

@@ -9,7 +9,9 @@ export const dockMessages = {
   settings: "Settings",
   activity: "Network activity",
   openActivityFromDock: "Open Network activity from Dock",
-  devices: "Account devices",
+  devices: "People and devices",
+  contact: (name: string) => `Message ${name} from Dock`,
+  acceptedContact: "Accepted person",
   localDevice: "This device",
   device: (generation: number, id: string) =>
     `Device generation ${generation}, ${id}`,

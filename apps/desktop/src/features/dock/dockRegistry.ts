@@ -20,6 +20,7 @@ export const dockSystemTargets = [
 ] as const;
 
 export interface DeviceDockTarget {
+  kind: "device";
   ref: Extract<PersistedEntityRef, { kind: "device" }>;
   device: Pick<
     DeviceSnapshot,
@@ -28,23 +29,47 @@ export interface DeviceDockTarget {
   target: { kind: "route"; route: "devices" };
 }
 
-export function deriveDeviceDockTargets({
-  contacts: _contacts,
+export interface ContactDockTarget {
+  kind: "contact";
+  ref: Extract<PersistedEntityRef, { kind: "contact" }>;
+  contact: Pick<ContactSnapshot, "accountId" | "profile">;
+  target: { kind: "intent"; intent: "open-message" };
+}
+
+export type DockEntityTarget = ContactDockTarget | DeviceDockTarget;
+
+export function deriveDockEntityTargets({
+  contacts,
   devices,
 }: {
   contacts: readonly ContactSnapshot[];
   devices: readonly DeviceSnapshot[];
-}): Map<string, DeviceDockTarget> {
-  return new Map(
-    devices.map((device) => {
+}): Map<string, DockEntityTarget> {
+  const targets = new Map<string, DockEntityTarget>();
+  for (const contact of contacts) {
+    if (contact.state !== "accepted") continue;
+    const ref: ContactDockTarget["ref"] = {
+      kind: "contact",
+      accountId: contact.accountId,
+    };
+    targets.set(entityRefKey(ref), {
+      kind: "contact",
+      ref,
+      contact: {
+        accountId: contact.accountId,
+        profile: contact.profile,
+      },
+      target: { kind: "intent", intent: "open-message" },
+    });
+  }
+  for (const device of devices) {
       const ref: DeviceDockTarget["ref"] = {
         kind: "device",
         deviceId: device.deviceId,
         deviceGeneration: device.deviceGeneration,
       };
-      return [
-        entityRefKey(ref),
-        {
+      targets.set(entityRefKey(ref), {
+          kind: "device",
           ref,
           device: {
             deviceId: device.deviceId,
@@ -53,8 +78,7 @@ export function deriveDeviceDockTargets({
             isLocal: device.isLocal,
           },
           target: { kind: "route", route: "devices" },
-        },
-      ];
-    }),
-  );
+      });
+  }
+  return targets;
 }

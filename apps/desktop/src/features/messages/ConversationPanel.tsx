@@ -1,5 +1,5 @@
 import { RotateCcw } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 
 import type {
   AppSnapshot,
@@ -18,7 +18,7 @@ import { MessageComposer } from "./MessageComposer";
 import { compareDecimalStrings } from "./messagesModel";
 import { MessageTimeline } from "./MessageTimeline";
 
-export function ConversationPanel({
+export const ConversationPanel = memo(function ConversationPanel({
   accountId,
   contact,
   canonicalRevision,
@@ -30,6 +30,8 @@ export function ConversationPanel({
   onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
+  const renderCount = useRef(0);
+  renderCount.current += 1;
   const key = conversationKey(accountId, contact.accountId);
   const entry = useConversationEntry(key);
   const lastRefreshRevision = useRef(-1);
@@ -154,6 +156,7 @@ export function ConversationPanel({
   return (
     <div
       className="conversation-panel"
+      data-render-count={renderCount.current}
       aria-busy={entry.status === "refreshing" || undefined}
     >
       {entry.errorCode !== null && (
@@ -197,4 +200,4 @@ export function ConversationPanel({
       />
     </div>
   );
-}
+});

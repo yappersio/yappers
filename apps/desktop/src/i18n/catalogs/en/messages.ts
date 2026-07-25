@@ -43,6 +43,21 @@ export const messagesMessages = {
   closePanel: "Close panel",
   canvasConstraintRejected:
     "That layout would make a conversation unreadable. The Canvas was not changed.",
+  dragPanel: (name: string) => `Drag ${name} panel`,
+  dragStarted: (name: string) => `Dragging ${name} panel.`,
+  dragInvalid: "No valid Canvas drop target.",
+  dragTargetCenter: (_panelId: string) => "Swap with the target panel.",
+  dragTargetEdge: (
+    edge: "left" | "right" | "above" | "below",
+    _panelId: string,
+  ) =>
+    `Move panel ${
+      edge === "left" || edge === "right" ? `to the ${edge} of` : edge
+    } the target panel.`,
+  dragTargetOuterEdge: (edge: "left" | "right" | "above" | "below") =>
+    `Move panel to the Canvas ${edge} edge.`,
+  dragCommitted: "Panel move committed.",
+  dragCancelled: "Panel move cancelled. The committed layout was restored.",
   deleteCanvasTitle: "Delete this Canvas?",
   deleteCanvasDetail:
     "This removes the Canvas layout and its local presentation settings.",

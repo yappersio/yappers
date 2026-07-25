@@ -342,6 +342,7 @@ export function PeopleLibrary({
               : messages.people.noAccepted
           }
           relationship={relationship}
+          messageOwnerAccountId={accountId}
           onAction={(contact, action) =>
             void runRelationshipAction(contact, action)
           }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
-import { deriveDeviceDockTargets, dockSystemTargets } from "./dockRegistry";
+import { deriveDockEntityTargets, dockSystemTargets } from "./dockRegistry";
 
 describe("Dock target registry", () => {
   it("registers only current system destinations and Activity utility", () => {
@@ -16,7 +16,7 @@ describe("Dock target registry", () => {
     expect(JSON.stringify(dockSystemTargets)).not.toMatch(/spaces|files|apps/i);
   });
 
-  it("keys device targets by id and generation without contact destinations", () => {
+  it("registers accepted contacts and generation-bound devices only", () => {
     const contacts: ContactSnapshot[] = [
       {
         accountId: "pending",
@@ -46,10 +46,12 @@ describe("Dock target registry", () => {
         irohEndpointId: "endpoint-is-not-a-target",
       },
     ];
-    const targets = deriveDeviceDockTargets({ contacts, devices });
-    expect([...targets.keys()]).toEqual(["device:device:2"]);
+    const targets = deriveDockEntityTargets({ contacts, devices });
+    expect([...targets.keys()]).toEqual([
+      "contact:accepted",
+      "device:device:2",
+    ]);
     expect(JSON.stringify([...targets.values()])).not.toContain("endpoint-is-not-a-target");
-    expect(JSON.stringify([...targets.values()])).not.toContain("accepted");
     expect(JSON.stringify([...targets.values()])).not.toContain("pending");
   });
 });

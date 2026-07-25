@@ -15,6 +15,7 @@ import type {
   RelationshipAction,
   RelationshipMutationSession,
 } from "./peopleSessionStore";
+import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
 
 export function ContactSection({
   state,
@@ -26,6 +27,7 @@ export function ContactSection({
   showProfileDetails = true,
   collapsed = false,
   relationship,
+  messageOwnerAccountId,
   onAction,
   onMessage,
 }: {
@@ -38,6 +40,7 @@ export function ContactSection({
   showProfileDetails?: boolean;
   collapsed?: boolean;
   relationship: RelationshipMutationSession;
+  messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
   onMessage?(contact: ContactSnapshot): void;
 }) {
@@ -57,6 +60,7 @@ export function ContactSection({
       empty={empty}
       showProfileDetails={showProfileDetails}
       relationship={relationship}
+      messageOwnerAccountId={messageOwnerAccountId}
       onAction={onAction}
       onMessage={onMessage}
     />
@@ -89,6 +93,7 @@ function ContactList({
   empty,
   showProfileDetails,
   relationship,
+  messageOwnerAccountId,
   onAction,
   onMessage,
 }: {
@@ -97,6 +102,7 @@ function ContactList({
   empty?: string;
   showProfileDetails: boolean;
   relationship: RelationshipMutationSession;
+  messageOwnerAccountId?: string;
   onAction(contact: ContactSnapshot, action: RelationshipAction): void;
   onMessage?(contact: ContactSnapshot): void;
 }) {
@@ -147,16 +153,13 @@ function ContactList({
             </div>
             <div className="contact-actions">
               {contact.state === "accepted" && onMessage !== undefined && (
-                <button
-                  className="contact-action"
-                  type="button"
-                  onClick={() => onMessage(contact)}
-                  aria-label={messages.people.messagePerson(displayName)}
-                  title={messages.people.message}
+                <ContactMessageAction
+                  contact={contact}
+                  displayName={displayName}
                   disabled={busy}
-                >
-                  <MessageCircle aria-hidden="true" size={16} />
-                </button>
+                  ownerAccountId={messageOwnerAccountId}
+                  onMessage={onMessage}
+                />
               )}
               {contact.canAccept && contact.requestId !== null && (
                 <button
@@ -223,5 +226,43 @@ function ContactList({
         );
       })}
     </ul>
+  );
+}
+
+function ContactMessageAction({
+  contact,
+  displayName,
+  disabled,
+  ownerAccountId,
+  onMessage,
+}: {
+  contact: ContactSnapshot;
+  displayName: string;
+  disabled: boolean;
+  ownerAccountId?: string;
+  onMessage(contact: ContactSnapshot): void;
+}) {
+  const { messages } = useI18n();
+  const pointerSource = useMessagesContactPointerSource(
+    ownerAccountId ?? "",
+    contact.accountId,
+    () => onMessage(contact),
+  );
+  return (
+    <button
+      className="contact-action"
+      type="button"
+      {...(ownerAccountId === undefined ? {} : pointerSource)}
+      onClick={
+        ownerAccountId === undefined
+          ? () => onMessage(contact)
+          : pointerSource.onClick
+      }
+      aria-label={messages.people.messagePerson(displayName)}
+      title={messages.people.message}
+      disabled={disabled}
+    >
+      <MessageCircle aria-hidden="true" size={16} />
+    </button>
   );
 }

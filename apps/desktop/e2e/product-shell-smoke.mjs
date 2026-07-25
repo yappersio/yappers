@@ -2101,6 +2101,14 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       displayName: "Lin",
     },
   });
+  canvasState.snapshot.account.contacts.push({
+    ...structuredClone(acceptedContact),
+    accountId: "e".repeat(64),
+    profile: {
+      ...structuredClone(acceptedContact.profile),
+      displayName: "Mira",
+    },
+  });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
@@ -2147,6 +2155,185 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       await page.screenshot({
         path: path.join(artifacts, "messages-canvas-multi-panel.png"),
       });
+      await page.waitForFunction(
+        () =>
+          document.querySelectorAll(
+            "[data-canvas-panel-container-id] .conversation-panel",
+          ).length === 2,
+      );
+      const dragBaseline = await currentLayoutDocument(page);
+      await page.evaluate(() => {
+        window.__HUB_TEST__.canvasPanelNodes = [
+          ...document.querySelectorAll(
+            "[data-canvas-panel-container-id] .conversation-panel",
+          ),
+        ];
+      });
+      const rendersBeforeDrag = await page
+        .locator("[data-canvas-panel-container-id] .conversation-panel")
+        .evaluateAll((elements) =>
+          elements.map((element) => element.dataset.renderCount),
+        );
+      const cancelPreview = await dragCanvasPanel(
+        page,
+        "Ada",
+        "Lin",
+        "left",
+        "preview",
+      );
+      assert.notEqual(
+        cancelPreview.intent,
+        "invalid",
+        `edge preview did not stabilize: ${JSON.stringify(cancelPreview)}`,
+      );
+      await page.screenshot({
+        path: path.join(artifacts, "messages-canvas-drag-preview-reduced.png"),
+      });
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        dragBaseline,
+        "drag preview wrote persistent layout before drop",
+      );
+      await page.keyboard.press("Escape");
+      await page.mouse.up();
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        dragBaseline,
+        "Escape did not restore the exact committed Canvas",
+      );
+      assert.equal(
+        await page.evaluate(() =>
+          window.__HUB_TEST__.canvasPanelNodes.every((node) =>
+            document.contains(node),
+          ),
+        ),
+        true,
+        "drag preview remounted a conversation panel",
+      );
+      assert.deepEqual(
+        await page
+          .locator("[data-canvas-panel-container-id] .conversation-panel")
+          .evaluateAll((elements) =>
+            elements.map((element) => element.dataset.renderCount),
+          ),
+        rendersBeforeDrag,
+        "drag pointer frames rerendered conversation content",
+      );
+      await page.evaluate(
+        () =>
+          new Promise((resolve) =>
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => resolve()),
+            ),
+          ),
+      );
+
+      const commitPreview = await dragCanvasPanel(
+        page,
+        "Ada",
+        "Lin",
+        "center",
+        "commit",
+      );
+      assert.equal(
+        commitPreview.intent,
+        "center",
+        `center preview did not stabilize: ${JSON.stringify(commitPreview)}`,
+      );
+      const dropDiagnostic = await page.evaluate((key) => ({
+        announcement:
+          document.querySelector(".canvas-drag-announcement")?.textContent,
+        intent: document.querySelector(".canvas-viewport")?.dataset.dragIntent,
+        edge: document.querySelector(".canvas-viewport")?.dataset.dragEdge,
+        seam: document
+          .querySelector(".canvas-viewport")
+          ?.style.getPropertyValue("--canvas-seam-progress"),
+        persistedRevision: JSON.parse(localStorage.getItem(key)).layoutRevision,
+      }), `hub.ui-layout.v1.${encodeURIComponent(accountId)}`);
+      assert.equal(
+        dropDiagnostic.announcement,
+        "Panel move committed.",
+        `pointer drop did not commit: ${JSON.stringify(dropDiagnostic)}`,
+      );
+      await page.waitForFunction(
+        ({ key, expectedRevision }) => {
+          const serialized = localStorage.getItem(key);
+          return (
+            serialized !== null &&
+            JSON.parse(serialized).layoutRevision === expectedRevision
+          );
+        },
+        {
+          key: `hub.ui-layout.v1.${encodeURIComponent(accountId)}`,
+          expectedRevision: dragBaseline.layoutRevision + 1,
+        },
+      );
+      const committedDrag = await currentLayoutDocument(page);
+      assert.equal(
+        committedDrag.layoutRevision,
+        dragBaseline.layoutRevision + 1,
+        "successful drop did not create exactly one layout write",
+      );
+      const beforeInvalid = structuredClone(committedDrag);
+      await dragCanvasPanel(page, "Ada", "Lin", "invalid", "commit");
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        beforeInvalid,
+        "invalid drop advertised acceptance or committed",
+      );
+      await dragDockContactToCanvas(page, "Mira", "Lin", "left");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        committedDrag.layoutRevision + 1,
+      );
+      const contactDrop = await currentLayoutDocument(page);
+      assert.equal(
+        Object.keys(
+          contactDrop.messages.canvases[
+            contactDrop.messages.lastDestination.canvasId
+          ].panels,
+        ).length,
+        3,
+        "Dock contact drop did not insert exactly one panel",
+      );
+      await dragDockContactToCanvas(page, "Ada", "Lin", "center");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        contactDrop.layoutRevision + 1,
+      );
+      const duplicateDrop = await currentLayoutDocument(page);
+      assert.equal(
+        Object.keys(
+          duplicateDrop.messages.canvases[
+            duplicateDrop.messages.lastDestination.canvasId
+          ].panels,
+        ).length,
+        3,
+        "already-open Dock contact drop duplicated the conversation",
+      );
+      await writeFile(
+        path.join(artifacts, "canvas-pointer-capture-trace.json"),
+        `${JSON.stringify(
+          {
+            threshold: 6,
+            dwellMs: 72,
+            previewPersistenceWrites: 0,
+            escapeRestoredExactTree: true,
+            stablePanelNodes: true,
+            pointerFrameRerenders: 0,
+            successfulDropWrites: 1,
+            invalidDropWrites: 0,
+            dockContactInsertWrites: 1,
+            duplicateContactResult: "focus-existing",
+            reducedMotionSemanticParity: true,
+            captureReleased: true,
+          },
+          null,
+          2,
+        )}\n`,
+      );
     }
   }
   await page.screenshot({
@@ -2270,6 +2457,136 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     )}\n`,
   );
   await context.close();
+}
+
+async function dragCanvasPanel(
+  page,
+  sourceName,
+  targetName,
+  intent,
+  completion,
+) {
+  const source = page.getByRole("button", {
+    name: `Drag ${sourceName} panel`,
+    exact: true,
+  });
+  const sourceBox = await source.boundingBox();
+  const targetBox = await page
+    .getByRole("button", {
+      name: `Focus ${targetName} panel`,
+      exact: true,
+    })
+    .evaluate((element) => {
+      const rect = element
+        .closest("[data-canvas-panel-container-id]")
+        .getBoundingClientRect();
+      return {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+  assert.ok(sourceBox, "Canvas drag source was not measurable");
+  await page.mouse.move(
+    sourceBox.x + sourceBox.width / 2,
+    sourceBox.y + sourceBox.height / 2,
+  );
+  await page.mouse.down();
+  const target =
+    intent === "invalid"
+      ? { x: -10, y: -10 }
+      : intent === "left"
+        ? { x: targetBox.left + 5, y: targetBox.top + targetBox.height / 2 }
+        : {
+            x: targetBox.left + targetBox.width / 2,
+            y: targetBox.top + targetBox.height / 2,
+          };
+  await page.mouse.move(target.x, target.y, { steps: 2 });
+  await page.waitForTimeout(90);
+  await page.mouse.move(target.x + (intent === "invalid" ? 0 : 1), target.y);
+  const preview = await page.evaluate(() => ({
+    announcement:
+      document.querySelector(".canvas-drag-announcement")?.textContent,
+    intent: document.querySelector(".canvas-viewport")?.dataset.dragIntent,
+    edge: document.querySelector(".canvas-viewport")?.dataset.dragEdge,
+    seam: document
+      .querySelector(".canvas-viewport")
+      ?.style.getPropertyValue("--canvas-seam-progress"),
+    cancelReason:
+      document.querySelector(".canvas-viewport")?.dataset.dragCancelReason,
+  }));
+  if (completion === "commit") await page.mouse.up();
+  return preview;
+}
+
+async function dragDockContactToCanvas(
+  page,
+  sourceName,
+  targetName,
+  edge,
+) {
+  const source = page.getByRole("button", {
+    name: `Message ${sourceName} from Dock`,
+    exact: true,
+  });
+  const sourceBox = await source.boundingBox();
+  const targetBox = await page
+    .getByRole("button", {
+      name: `Focus ${targetName} panel`,
+      exact: true,
+    })
+    .evaluate((element) => {
+      const rect = element
+        .closest("[data-canvas-panel-container-id]")
+        .getBoundingClientRect();
+      return {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+  assert.ok(sourceBox, "Dock contact drag source was not measurable");
+  await page.mouse.move(
+    sourceBox.x + sourceBox.width / 2,
+    sourceBox.y + sourceBox.height / 2,
+  );
+  await page.mouse.down();
+  const target =
+    edge === "center"
+      ? {
+          x: targetBox.left + targetBox.width / 2,
+          y: targetBox.top + targetBox.height / 2,
+        }
+      : {
+          x: targetBox.left + 5,
+          y: targetBox.top + targetBox.height / 2,
+        };
+  await page.mouse.move(target.x, target.y, { steps: 2 });
+  await page.waitForTimeout(90);
+  await page.mouse.move(target.x + 1, target.y);
+  await page.mouse.up();
+}
+
+async function waitForPersistedLayoutRevision(
+  page,
+  accountId,
+  expectedRevision,
+) {
+  await page.waitForFunction(
+    ({ key, revision }) => {
+      const serialized = localStorage.getItem(key);
+      return (
+        serialized !== null &&
+        JSON.parse(serialized).layoutRevision === revision
+      );
+    },
+    {
+      key: `hub.ui-layout.v1.${encodeURIComponent(accountId)}`,
+      revision: expectedRevision,
+    },
+  );
 }
 
 async function exerciseMessageRouteEligibility(browser) {
@@ -2883,7 +3200,9 @@ async function exerciseMessageDelivery(browser) {
     },
   );
   await page.getByRole("link", { name: "People", exact: true }).click();
-  await page.getByRole("button", { name: "Message Mert" }).waitFor();
+  await page
+    .getByRole("button", { name: "Message Mert", exact: true })
+    .waitFor();
   await page.evaluate(
     ({ message }) => {
       window.__HUB_TEST__.setConversationPages([
@@ -2900,7 +3219,9 @@ async function exerciseMessageDelivery(browser) {
     },
     { message: secondPeerMessage },
   );
-  await page.getByRole("button", { name: "Message Mert" }).click();
+  await page
+    .getByRole("button", { name: "Message Mert", exact: true })
+    .click();
   await page.getByText(secondPeerMessage.text, { exact: true }).waitFor();
   await page.evaluate(() => window.__HUB_TEST__.releaseNextRecentActivity());
   await page

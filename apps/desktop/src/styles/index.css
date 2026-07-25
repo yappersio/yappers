@@ -3690,6 +3690,45 @@
   background: var(--hub-surface-content-muted);
 }
 
+.canvas-viewport::after {
+  content: "";
+  position: absolute;
+  z-index: var(--hub-layer-drag);
+  pointer-events: none;
+  opacity: var(--canvas-seam-progress, 0);
+  background: var(--hub-accent-primary);
+}
+
+.canvas-viewport[data-drag-edge="left"]::after,
+.canvas-viewport[data-drag-edge="right"]::after {
+  top: 0;
+  bottom: 0;
+  width: var(--hub-space-1);
+}
+
+.canvas-viewport[data-drag-edge="left"]::after {
+  left: 0;
+}
+
+.canvas-viewport[data-drag-edge="right"]::after {
+  right: 0;
+}
+
+.canvas-viewport[data-drag-edge="above"]::after,
+.canvas-viewport[data-drag-edge="below"]::after {
+  right: 0;
+  left: 0;
+  height: var(--hub-space-1);
+}
+
+.canvas-viewport[data-drag-edge="above"]::after {
+  top: 0;
+}
+
+.canvas-viewport[data-drag-edge="below"]::after {
+  bottom: 0;
+}
+
 .canvas-viewport > .messages-canvas-blank {
   margin: var(--hub-space-4);
 }
@@ -3705,6 +3744,41 @@
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   padding: var(--hub-space-1);
+  transition:
+    inset-inline-start var(--hub-motion-control) var(--hub-ease-settle),
+    inset-block-start var(--hub-motion-control) var(--hub-ease-settle),
+    inline-size var(--hub-motion-control) var(--hub-ease-settle),
+    block-size var(--hub-motion-control) var(--hub-ease-settle);
+}
+
+.canvas-panel-drag-handle {
+  touch-action: none;
+  cursor: grab;
+}
+
+.canvas-panel-drag-handle:active {
+  cursor: grabbing;
+}
+
+.canvas-drag-placeholder {
+  position: absolute;
+  z-index: var(--hub-layer-drag);
+  inset-inline-start: var(--canvas-inline-start);
+  inset-block-start: var(--canvas-block-start);
+  inline-size: var(--canvas-inline-size);
+  block-size: var(--canvas-block-size);
+  border: 1px dashed var(--hub-border-focus);
+  border-radius: var(--hub-radius-panel);
+  pointer-events: none;
+}
+
+.canvas-drag-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .canvas-panel-host > header {
