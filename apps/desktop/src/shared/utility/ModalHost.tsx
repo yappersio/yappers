@@ -15,6 +15,7 @@ import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
 import { RevokeDeviceModal } from "../../features/devices/RevokeModal";
 import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
+import { DeleteCanvasModal } from "../../features/messages/DeleteCanvasModal";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import { feedbackStore } from "../../state/utility/feedbackStore";
@@ -148,6 +149,22 @@ export function ModalHost() {
         accountId={target.accountId}
         peerAccountId={target.peerAccountId}
         displayName={contact.profile?.displayName ?? null}
+        onClose={() => void closeModal(modal.sessionId)}
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "delete-canvas") {
+    const account = loadState.snapshot.account;
+    const target = modal.descriptor.target;
+    if (account.accountId !== target.accountId) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <DeleteCanvasModal
+        key={modal.sessionId}
+        accountId={target.accountId}
+        canvasId={target.canvasId}
         onClose={() => void closeModal(modal.sessionId)}
       />
     );

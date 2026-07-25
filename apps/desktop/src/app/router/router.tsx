@@ -36,8 +36,16 @@ export const productRouter = createMemoryRouter(
           element: <PeopleRoute />,
         },
         {
-          path: `${productRoutePaths.messages.slice(1)}/:peerAccountId?`,
-          element: <MessagesProductRoute />,
+          path: productRoutePaths.messages.slice(1),
+          element: <MessagesProductRoute view="bare" />,
+        },
+        {
+          path: `${productRoutePaths.messages.slice(1)}/classic/:peerAccountId?`,
+          element: <MessagesProductRoute view="classic" />,
+        },
+        {
+          path: `${productRoutePaths.messages.slice(1)}/canvases/:canvasId`,
+          element: <MessagesProductRoute view="canvas" />,
         },
         {
           path: productRoutePaths.devices.slice(1),

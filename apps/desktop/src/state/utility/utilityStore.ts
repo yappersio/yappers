@@ -12,6 +12,7 @@ export type FocusOrigin =
   | "device-revoke-trigger"
   | "conversation-profile-trigger"
   | "conversation-clear-trigger"
+  | "canvas-delete-trigger"
   | "command-shortcut"
   | "inspector-help-trigger"
   | "route-fallback";
@@ -67,6 +68,11 @@ export type ModalDescriptor =
   | {
       kind: "clear-conversation";
       target: { accountId: string; peerAccountId: string };
+      origin: FocusOrigin;
+    }
+  | {
+      kind: "delete-canvas";
+      target: { accountId: string; canvasId: string };
       origin: FocusOrigin;
     };
 

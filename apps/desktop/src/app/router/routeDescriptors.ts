@@ -50,7 +50,19 @@ export function buildProductRoute(route: BackedProductRoute): string {
 }
 
 export function buildConversationRoute(peerAccountId: string): string {
-  return `${productRoutePaths.messages}/${encodeURIComponent(peerAccountId)}`;
+  return buildMessagesClassicRoute(peerAccountId);
+}
+
+export function buildMessagesClassicRoute(
+  peerAccountId: string | null,
+): string {
+  return peerAccountId === null
+    ? `${productRoutePaths.messages}/classic`
+    : `${productRoutePaths.messages}/classic/${encodeURIComponent(peerAccountId)}`;
+}
+
+export function buildMessagesCanvasRoute(canvasId: string): string {
+  return `${productRoutePaths.messages}/canvases/${encodeURIComponent(canvasId)}`;
 }
 
 export function buildSettingsRoute(

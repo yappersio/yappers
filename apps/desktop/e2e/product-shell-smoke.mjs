@@ -92,6 +92,7 @@ try {
     path: path.join(artifacts, "shell-product-people-desktop.png"),
   });
   await exerciseMessageRouteEligibility(browser);
+  await exerciseMessagesCanvasLifecycle(browser);
   await exerciseMessageDelivery(browser);
   await exerciseMessageControls(browser);
   await page.evaluate(() => {
@@ -2086,6 +2087,141 @@ async function currentLayoutDocument(page) {
   });
 }
 
+async function exerciseMessagesCanvasLifecycle(browser) {
+  const accountId = "a".repeat(64);
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: "reduce",
+  });
+  await context.addInitScript(installTauriMock, mockState());
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Choose an accepted person", exact: true })
+    .waitFor();
+  assert.equal(
+    (await currentLayoutDocument(page)).messages.canvasOrder.length,
+    0,
+    "bare Messages route created a Canvas implicitly",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-zero.png"),
+  });
+
+  for (const name of [
+    "Planning",
+    "Operations",
+    "Support",
+    "Research",
+    "Personal",
+    "Archive",
+  ]) {
+    await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+    await page.getByPlaceholder("Name this Canvas").fill(name);
+    await page.getByRole("button", { name: "Create", exact: true }).click();
+    await page.getByRole("heading", { name, exact: true }).waitFor();
+  }
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-many.png"),
+  });
+
+  await page.getByRole("button", { name: "Rename Canvas", exact: true }).click();
+  const renameInput = page.getByLabel("Canvas name", { exact: true });
+  await renameInput.fill("Archive desk");
+  await page.getByRole("button", { name: "Save name", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Archive desk", exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-rename.png"),
+  });
+
+  const beforeMove = await currentLayoutDocument(page);
+  const activeCanvasId = beforeMove.messages.lastDestination.canvasId;
+  await page
+    .getByRole("button", { name: "Move Canvas backward", exact: true })
+    .click();
+  const afterMove = await currentLayoutDocument(page);
+  assert.equal(
+    afterMove.messages.canvasOrder.indexOf(activeCanvasId),
+    beforeMove.messages.canvasOrder.indexOf(activeCanvasId) - 1,
+    "completed Canvas reorder did not persist",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-reorder.png"),
+  });
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByLabel("More Canvases", { exact: true }).click();
+  await page.getByPlaceholder("Search Canvases").fill("Personal");
+  await page.getByRole("link", { name: "Personal", exact: true }).waitFor();
+  await assertLayout(page, "Messages Canvas compact overflow");
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-overflow-compact.png"),
+    fullPage: true,
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  await page.getByRole("button", { name: "Delete Canvas", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Delete this Canvas?", exact: true })
+    .waitFor();
+  await page
+    .getByText("Messages and conversation history are not deleted.", {
+      exact: true,
+    })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-delete-confirmation.png"),
+  });
+  await page
+    .getByRole("button", { name: "Delete Canvas", exact: true })
+    .last()
+    .click();
+  await page
+    .getByRole("heading", { name: "Archive desk", exact: true })
+    .waitFor({ state: "detached" });
+  assert.equal(
+    (await currentLayoutDocument(page)).messages.canvases[activeCanvasId],
+    undefined,
+    "confirmed Canvas deletion did not persist",
+  );
+
+  await page.reload();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page.getByText("This Canvas is blank", { exact: true }).waitFor();
+  assert.match(
+    (await productRouterState(page)).pathname,
+    /^\/messages\/canvases\/canvas-/u,
+    "bare Messages route did not restore safe Canvas destination",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "messages-canvas-restart.png"),
+  });
+
+  await page.evaluate(async (peerAccountId) => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    await uiLayoutStore.getState().rememberClassicAccount(peerAccountId);
+  }, "b".repeat(64));
+  await navigateProductRouter(page, "/messages/classic", {
+    state: { accountId },
+  });
+  await page
+    .getByRole("heading", { name: "Choose an accepted person", exact: true })
+    .waitFor();
+  assert.equal(
+    (await productRouterState(page)).pathname,
+    "/messages/classic",
+    "explicit Classic route lost to restoration preference",
+  );
+  await context.close();
+}
+
 async function exerciseMessageRouteEligibility(browser) {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
@@ -2114,7 +2250,7 @@ async function exerciseMessageRouteEligibility(browser) {
     "accepted conversation heading",
   );
   assert.deepEqual(await productRouterState(page), {
-    pathname: `/messages/${"b".repeat(64)}`,
+    pathname: `/messages/classic/${"b".repeat(64)}`,
     accountId: "a".repeat(64),
   });
   assert.equal(
@@ -2285,7 +2421,7 @@ async function exerciseMessageRouteEligibility(browser) {
     );
     conversationStore.getState().reset();
   });
-  await navigateProductRouter(page, `/messages/${"b".repeat(64)}`, {
+  await navigateProductRouter(page, `/messages/classic/${"b".repeat(64)}`, {
     state: { accountId: "a".repeat(64) },
   });
   await page
@@ -2318,7 +2454,7 @@ async function exerciseMessageRouteEligibility(browser) {
     },
     { pages: conversationPageFixtures("b".repeat(64), 14) },
   );
-  await navigateProductRouter(page, `/messages/${"b".repeat(64)}`, {
+  await navigateProductRouter(page, `/messages/classic/${"b".repeat(64)}`, {
     state: { accountId: "a".repeat(64) },
   });
   await page
@@ -2340,7 +2476,7 @@ async function exerciseMessageRouteEligibility(browser) {
     ["blocked", "9".repeat(64)],
     ["removed", "7".repeat(64)],
   ]) {
-    await navigateProductRouter(page, `/messages/${peerAccountId}`, {
+    await navigateProductRouter(page, `/messages/classic/${peerAccountId}`, {
       state: { accountId: "a".repeat(64) },
     });
     await peopleHeading.waitFor();
@@ -2354,7 +2490,7 @@ async function exerciseMessageRouteEligibility(browser) {
     });
   }
 
-  await navigateProductRouter(page, `/messages/${"b".repeat(64)}`, {
+  await navigateProductRouter(page, `/messages/classic/${"b".repeat(64)}`, {
     state: { accountId: "a".repeat(64) },
   });
   await conversationHeading.waitFor();
@@ -2365,7 +2501,7 @@ async function exerciseMessageRouteEligibility(browser) {
   await conversationHeading.waitFor();
   assert.equal(
     (await productRouterState(page)).pathname,
-    `/messages/${"b".repeat(64)}`,
+    `/messages/classic/${"b".repeat(64)}`,
     "coarse network state blocked device-local conversation eligibility",
   );
 
@@ -2628,7 +2764,9 @@ async function exerciseMessageDelivery(browser) {
     window.__HUB_TEST__.emitStateChanged(11);
   });
   await page.getByRole("link", { name: "Messages", exact: true }).click();
-  await page.getByRole("link", { name: "Open conversation with Ada" }).click();
+  await page
+    .getByRole("heading", { name: "Conversation with Ada", exact: true })
+    .waitFor();
   await page.getByText(verifiedMessage.text, { exact: true }).waitFor();
   assert.equal(
     await page

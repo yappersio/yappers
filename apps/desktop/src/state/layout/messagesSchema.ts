@@ -179,7 +179,7 @@ function parseCanvas(
     return null;
   }
   if (
-    !isCanvasName(input.name) ||
+    !isValidCanvasName(input.name) ||
     !isRecord(input.panels) ||
     Object.keys(input.panels).length > UI_LAYOUT_MAX_PANELS_PER_CANVAS
   ) {
@@ -336,7 +336,7 @@ function parseDestination(input: unknown): MessagesDestination | null {
   return null;
 }
 
-function isCanvasName(input: unknown): input is string {
+export function isValidCanvasName(input: unknown): input is string {
   return (
     typeof input === "string" &&
     input.trim().length > 0 &&

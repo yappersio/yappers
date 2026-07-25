@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   buildConversationRoute,
+  buildMessagesCanvasRoute,
+  buildMessagesClassicRoute,
   buildProductRoute,
   buildSettingsRoute,
   parseBackedProductRoute,
@@ -29,7 +31,13 @@ describe("product route descriptors", () => {
   });
 
   it("builds an encoded conversation route without treating the parameter as authority", () => {
-    expect(buildConversationRoute("peer/id")).toBe("/messages/peer%2Fid");
+    expect(buildConversationRoute("peer/id")).toBe(
+      "/messages/classic/peer%2Fid",
+    );
+    expect(buildMessagesClassicRoute(null)).toBe("/messages/classic");
+    expect(buildMessagesCanvasRoute("canvas-a")).toBe(
+      "/messages/canvases/canvas-a",
+    );
     expect(parseBackedProductRoute("/messages/unknown")).toEqual({
       kind: "messages",
     });

@@ -67,7 +67,11 @@ export function PeopleRoute() {
   );
 }
 
-export function MessagesProductRoute() {
+export function MessagesProductRoute({
+  view,
+}: {
+  view: "bare" | "classic" | "canvas";
+}) {
   const state = useCanonicalStore((canonical) => canonical.loadState);
   const acceptSnapshot = useCanonicalStore(
     (canonical) => canonical.acceptSnapshot,
@@ -81,6 +85,7 @@ export function MessagesProductRoute() {
   }
   return (
     <MessagesRoute
+      view={view}
       accountId={state.snapshot.account.accountId}
       contacts={state.snapshot.account.contacts}
       canonicalRevision={state.snapshot.revision}

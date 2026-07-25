@@ -12,6 +12,16 @@ import {
   type DockMoveDirection,
 } from "./dockMutations";
 import { migrateUiLayout } from "./migrations";
+import {
+  createMessagesCanvas,
+  deleteMessagesCanvas,
+  moveMessagesCanvas,
+  rememberClassicAccount,
+  renameMessagesCanvas,
+  selectMessagesDestination,
+  type CanvasMoveDirection,
+} from "./messagesMutations";
+import type { MessagesDestination } from "./messagesSchema";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
@@ -37,6 +47,15 @@ export interface UiLayoutState {
   createFolder(folderId: string, label: string): Promise<void>;
   moveToFolder(ref: PersistedEntityRef, folderId: string): Promise<void>;
   removeFromFolder(ref: PersistedEntityRef): Promise<void>;
+  createCanvas(canvasId: string, name: string): Promise<void>;
+  renameCanvas(canvasId: string, name: string): Promise<void>;
+  moveCanvas(
+    canvasId: string,
+    direction: CanvasMoveDirection,
+  ): Promise<void>;
+  deleteCanvas(canvasId: string): Promise<void>;
+  setMessagesDestination(destination: MessagesDestination): Promise<void>;
+  rememberClassicAccount(accountId: string | null): Promise<void>;
   reset(): Promise<void>;
 }
 
@@ -155,6 +174,20 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) => moveDockEntityToFolder(document, ref, folderId)),
       removeFromFolder: (ref) =>
         commit((document) => removeDockEntityFromFolder(document, ref)),
+      createCanvas: (canvasId, name) =>
+        commit((document) => createMessagesCanvas(document, canvasId, name)),
+      renameCanvas: (canvasId, name) =>
+        commit((document) => renameMessagesCanvas(document, canvasId, name)),
+      moveCanvas: (canvasId, direction) =>
+        commit((document) => moveMessagesCanvas(document, canvasId, direction)),
+      deleteCanvas: (canvasId) =>
+        commit((document) => deleteMessagesCanvas(document, canvasId)),
+      setMessagesDestination: (destination) =>
+        commit((document) =>
+          selectMessagesDestination(document, destination),
+        ),
+      rememberClassicAccount: (accountId) =>
+        commit((document) => rememberClassicAccount(document, accountId)),
       async reset() {
         const accountId = get().accountId;
         if (accountId === null) return;
