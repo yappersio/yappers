@@ -380,12 +380,43 @@
 }
 
 @media (max-width: 640px) {
+  .product-view > .home-surface {
+    padding: var(--hub-space-3) var(--hub-space-4) var(--hub-space-4);
+  }
+
+  .home-heading {
+    margin-bottom: var(--hub-space-2);
+  }
+
+  .home-composition {
+    gap: var(--hub-space-2);
+  }
+
+  .home-identity-zone {
+    gap: var(--hub-space-2);
+    padding-block: var(--hub-space-2);
+  }
+
   .identity-constellation {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: calc(var(--hub-space-20) + var(--hub-space-16)) minmax(
+        0,
+        1fr
+      );
+    gap: var(--hub-space-3);
+    padding-block: 0;
   }
 
   .identity-constellation-spatial {
-    min-height: 232px;
+    min-height: calc(var(--hub-space-20) * 2);
+  }
+
+  .identity-constellation-spatial .hub-orbit {
+    width: min(100%, calc(var(--hub-space-20) + var(--hub-space-16)));
+  }
+
+  .identity-account-node {
+    width: var(--hub-space-16);
+    height: var(--hub-space-16);
   }
 
   .identity-constellation-copy h2 {
@@ -397,12 +428,31 @@
     -webkit-line-clamp: 2;
   }
 
+  .identity-constellation-copy > span {
+    margin-top: var(--hub-space-2);
+  }
+
   .identity-device-list {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .home-runtime {
+    gap: var(--hub-space-2);
+    padding: var(--hub-space-2) 0;
+  }
+
+  .home-runtime h2,
+  .home-runtime span {
+    margin-top: 0;
+  }
+
   .home-flow {
     flex-direction: column;
+  }
+
+  .home-attention,
+  .home-continue {
+    padding: var(--hub-space-2) 0;
   }
 
   .home-attention {
@@ -412,6 +462,13 @@
   }
 
   .home-continue nav {
-    grid-template-columns: minmax(0, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--hub-space-3);
+  }
+
+  .home-continue a {
+    min-height: var(--hub-control-default);
+    gap: var(--hub-space-2);
+    padding-block: var(--hub-space-1);
   }
 }

@@ -8,7 +8,7 @@
   }
 
   .product-view > .home-surface {
-    padding: var(--hub-space-6);
+    padding: var(--hub-space-4);
   }
 
   .product-topbar-title span {
@@ -298,10 +298,6 @@
     padding: 20px 16px 36px;
   }
 
-  .product-view > .home-surface {
-    padding: var(--hub-space-5) var(--hub-space-4) var(--hub-space-8);
-  }
-
   .devices-route {
     padding: var(--hub-space-5) var(--hub-space-4) var(--hub-space-8);
   }
@@ -328,33 +324,6 @@
 
   .device-ledger-endpoint {
     display: none;
-  }
-
-  .identity-constellation {
-    grid-template-columns: minmax(0, 1fr);
-    padding-block: var(--hub-space-5);
-  }
-
-  .identity-constellation-spatial {
-    min-height: 320px;
-  }
-
-  .identity-device-list {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .home-flow {
-    flex-direction: column;
-  }
-
-  .home-attention {
-    width: 100%;
-    margin-right: 0;
-    border-bottom: 1px solid var(--hub-border-quiet);
-  }
-
-  .home-continue nav {
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .devices-header {

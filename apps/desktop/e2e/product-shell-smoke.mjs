@@ -276,6 +276,27 @@ try {
   await page.getByRole("link", { name: "Home", exact: true }).click();
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await assertTruthfulHome(page);
+  const compactHome = await page.evaluate(() => {
+    const view = document.querySelector(".product-view");
+    const spatial = document.querySelector(".identity-constellation-spatial");
+    if (!(view instanceof HTMLElement) || !(spatial instanceof HTMLElement)) {
+      return null;
+    }
+    return {
+      viewClientHeight: view.clientHeight,
+      viewScrollHeight: view.scrollHeight,
+      spatialHeight: spatial.getBoundingClientRect().height,
+    };
+  });
+  assert.ok(compactHome, "compact Home geometry missing");
+  assert.ok(
+    compactHome.spatialHeight <= 176,
+    `compact Home orbit reserved ${compactHome.spatialHeight}px`,
+  );
+  assert.ok(
+    compactHome.viewScrollHeight <= compactHome.viewClientHeight + 1,
+    `compact Home triggered initial scroll: ${compactHome.viewScrollHeight}px / ${compactHome.viewClientHeight}px`,
+  );
   assert.ok(
     await page.locator("#home-identity-title").evaluate((heading) => {
       const style = getComputedStyle(heading);
