@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdir, rm } from "node:fs/promises";
+import { access, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -12,19 +12,25 @@ import {
   validateVisualManifest,
   VisualManifestError,
 } from "./manifest.mjs";
+import {
+  removeSafeVisualArtifactTree,
+  resolveSafeVisualArtifactPath,
+  visualReportRoot,
+} from "./artifact-paths.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const desktopDir = path.resolve(here, "..", "..");
-const repoRoot = path.resolve(desktopDir, "..", "..");
-const reportDir =
+const requestedReportDir =
   process.env.HUB_VISUAL_SELF_TEST_REPORT_DIR === undefined
-    ? path.join(repoRoot, "target", "desktop-visual-report")
+    ? path.join(visualReportRoot, "self-test")
     : path.resolve(process.env.HUB_VISUAL_SELF_TEST_REPORT_DIR);
+const reportDir = await resolveSafeVisualArtifactPath(requestedReportDir);
 const fixtureDir = path.join(reportDir, "self-test-fixtures");
 const manifestPath = path.join(here, "visual-baseline-manifest.json");
 const strictThresholds = { maxDifferingPixels: 0, maxChannelDelta: 0 };
-await rm(reportDir, { recursive: true, force: true });
-await mkdir(fixtureDir, { recursive: true });
+await removeSafeVisualArtifactTree(reportDir);
+await mkdir(await resolveSafeVisualArtifactPath(fixtureDir), {
+  recursive: true,
+});
 const manifest = await readVisualManifest(manifestPath);
 assert.equal(manifest.mode, "baseline");
 assert.ok(manifest.scenarios.length > 0);

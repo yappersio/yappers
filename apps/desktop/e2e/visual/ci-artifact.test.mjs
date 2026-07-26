@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import os from "node:os";
+import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -9,6 +8,11 @@ import {
   finalizeCiArtifactEvidence,
   validateCiArtifactReport,
 } from "./ci-artifact.mjs";
+import {
+  removeSafeVisualArtifactTree,
+  resolveSafeVisualArtifactPath,
+  visualReportRoot,
+} from "./artifact-paths.mjs";
 
 const temporaryDirectories = [];
 const environment = {
@@ -35,7 +39,7 @@ const manifest = {
 afterEach(async () => {
   await Promise.all(
     temporaryDirectories.splice(0).map((directory) =>
-      rm(directory, { recursive: true, force: true }),
+      removeSafeVisualArtifactTree(directory),
     ),
   );
 });
@@ -148,7 +152,11 @@ describe("CI visual artifact evidence", () => {
 });
 
 async function temporaryRoot() {
-  const directory = await mkdtemp(path.join(os.tmpdir(), "hub-visual-ci-"));
+  const sandboxRoot = path.join(visualReportRoot, "unit-test-sandboxes");
+  await mkdir(await resolveSafeVisualArtifactPath(sandboxRoot), {
+    recursive: true,
+  });
+  const directory = await mkdtemp(path.join(sandboxRoot, "hub-visual-ci-"));
   temporaryDirectories.push(directory);
   return directory;
 }

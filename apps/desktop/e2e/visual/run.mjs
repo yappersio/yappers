@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile } from "node:fs/promises";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { installTauriMock, mockState } from "../product-shell-mock.mjs";
+import {
+  removeSafeVisualArtifactTree,
+  resolveSafeVisualArtifactPath,
+  visualReportRoot,
+} from "./artifact-paths.mjs";
 import {
   bundledChromiumMetadata,
   comparePngFiles,
@@ -26,8 +31,8 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
-const repoRoot = path.resolve(desktopDir, "..", "..");
-const reportDir = path.join(repoRoot, "target", "desktop-visual-report");
+const reportDir = visualReportRoot;
+const localReportDir = path.join(reportDir, "local");
 const currentReportDir = path.join(reportDir, "current");
 const manifestPath = path.join(here, "visual-baseline-manifest.json");
 const stabilizeCss = await readFile(path.join(here, "stabilize.css"), "utf8");
@@ -36,7 +41,7 @@ const port = 1437;
 const origin = `http://127.0.0.1:${port}`;
 const fixtureTimestamp = 1_784_900_900_000;
 const runMode = parseMode(process.argv.slice(2));
-const outputRoot = runMode.ciArtifact ? currentReportDir : reportDir;
+const outputRoot = runMode.ciArtifact ? currentReportDir : localReportDir;
 const actualDir = path.join(outputRoot, "actual");
 const comparisonDir = path.join(outputRoot, "comparisons");
 const manifest = await readVisualManifest(manifestPath);
@@ -192,8 +197,10 @@ assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
 if (!runMode.ciArtifact) {
   assertEnvironment(manifest.environment, browserMetadata);
 }
-await rm(outputRoot, { recursive: true, force: true });
-await mkdir(actualDir, { recursive: true });
+await removeSafeVisualArtifactTree(outputRoot);
+await mkdir(await resolveSafeVisualArtifactPath(actualDir), {
+  recursive: true,
+});
 
 let server = null;
 let browser = null;
