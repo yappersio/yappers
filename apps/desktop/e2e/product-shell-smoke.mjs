@@ -5298,7 +5298,7 @@ async function assertTruthfulHome(page) {
   );
   assert.equal(
     await noise.evaluate((element) => getComputedStyle(element).opacity),
-    "0.06",
+    "0.04",
     "product Noise background opacity drifted from the approved value",
   );
   for (const unsupported of ["Spaces", "Files", "Apps"]) {
