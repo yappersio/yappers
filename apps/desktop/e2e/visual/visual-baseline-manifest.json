@@ -123,6 +123,69 @@
       "viewport": { "width": 1280, "height": 800 },
       "colorMode": "dark",
       "reducedMotion": true
+    },
+    {
+      "id": "home-ready-calm",
+      "baselinePath": "baselines/home-ready-calm.png",
+      "fixture": "ready-account-without-attention",
+      "route": "/home",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "people-accepted-row-focused",
+      "baselinePath": "baselines/people-accepted-row-focused.png",
+      "fixture": "ready-account-accepted-row-focused",
+      "route": "/people",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "messages-canvas-four-panels",
+      "baselinePath": "baselines/messages-canvas-four-panels.png",
+      "fixture": "four-contact-local-canvas",
+      "route": "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "messages-canvas-sixteen-panels",
+      "baselinePath": "baselines/messages-canvas-sixteen-panels.png",
+      "fixture": "sixteen-contact-local-canvas",
+      "route": "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "utility-friend-request-modal",
+      "baselinePath": "baselines/utility-friend-request-modal.png",
+      "fixture": "ready-account-friend-request-modal",
+      "route": "/people",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "utility-network-activity-inspector",
+      "baselinePath": "baselines/utility-network-activity-inspector.png",
+      "fixture": "ready-account-network-activity-inspector",
+      "route": "/home",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "utility-profile-refresh-feedback",
+      "baselinePath": "baselines/utility-profile-refresh-feedback.png",
+      "fixture": "ready-account-profile-refresh-feedback",
+      "route": "/home",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
     }
   ]
 }

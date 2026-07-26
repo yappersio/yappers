@@ -94,6 +94,41 @@ const visualFixtures = {
     createState: createEmptyConversationState,
     arrange: arrangeMessagesClassicEmpty,
   },
+  "ready-account-without-attention": {
+    routeOwner: "product-router",
+    createState: createNoAttentionState,
+    arrange: arrangeHomeWithoutAttention,
+  },
+  "ready-account-accepted-row-focused": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangePeopleAcceptedRowFocused,
+  },
+  "four-contact-local-canvas": {
+    routeOwner: "product-router",
+    createState: () => createCanvasState(4),
+    arrange: (page) => arrangeMessagesCanvasPanels(page, 4),
+  },
+  "sixteen-contact-local-canvas": {
+    routeOwner: "product-router",
+    createState: () => createCanvasState(16),
+    arrange: (page) => arrangeMessagesCanvasPanels(page, 16),
+  },
+  "ready-account-friend-request-modal": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeFriendRequestModal,
+  },
+  "ready-account-network-activity-inspector": {
+    routeOwner: "product-router",
+    createState: createPopulatedActivityState,
+    arrange: arrangeNetworkActivityInspector,
+  },
+  "ready-account-profile-refresh-feedback": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeProfileRefreshFeedback,
+  },
 };
 
 assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
@@ -372,6 +407,228 @@ async function arrangeMessagesClassicEmpty(page) {
     .waitFor();
 }
 
+async function arrangeHomeWithoutAttention(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  assert.equal(
+    await page.locator(".home-attention").count(),
+    0,
+    "Home without attention retained filler geometry",
+  );
+}
+
+async function arrangePeopleAcceptedRowFocused(page) {
+  await arrangePeoplePopulated(page);
+  const row = page.locator(
+    `.friends-main [data-contact-state="accepted"] [data-contact-account-id="${"b".repeat(64)}"]`,
+  );
+  const action = row.getByRole("button", {
+    name: "Message Ada",
+    exact: true,
+  });
+  await action.focus();
+  await row.locator(".connection-row-highlight").waitFor();
+  assert.equal(
+    await action.evaluate((element) => element === document.activeElement),
+    true,
+    "accepted contact action did not retain keyboard focus",
+  );
+}
+
+async function arrangeMessagesCanvasPanels(page, panelCount) {
+  const names = canvasContactNames(panelCount);
+  await page.setViewportSize({ width: 2560, height: 2400 });
+  await createCanvasWithFirstPanel(page, names[0]);
+  if (panelCount === 4) {
+    await addCanvasPanel(page, names[1], "right");
+    await focusCanvasPanel(page, names[0]);
+    await addCanvasPanel(page, names[2], "below");
+    await focusCanvasPanel(page, names[1]);
+    await addCanvasPanel(page, names[3], "below");
+  } else if (panelCount === 16) {
+    for (const name of names.slice(1, 4)) {
+      await addCanvasPanel(page, name, "right");
+    }
+    let nextName = 4;
+    for (const columnName of names.slice(0, 4)) {
+      await focusCanvasPanel(page, columnName);
+      for (let row = 1; row < 4; row += 1) {
+        await addCanvasPanel(page, names[nextName], "below");
+        nextName += 1;
+      }
+    }
+  } else {
+    throw new Error(`Unsupported visual Canvas panel count: ${panelCount}`);
+  }
+  await page.waitForFunction(
+    (expected) =>
+      document.querySelectorAll("[data-canvas-panel-container-id]").length ===
+      expected,
+    panelCount,
+  );
+  assert.equal(
+    await currentCanvasPanelCount(page),
+    panelCount,
+    `Canvas did not commit exactly ${panelCount} panels`,
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
+}
+
+async function createCanvasWithFirstPanel(page, name) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Choose an accepted person", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.getByPlaceholder("Name this Canvas").fill("Workspace");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("heading", { name: "Workspace", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.locator(".canvas-empty-picker select").selectOption({ label: name });
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await focusCanvasPanel(page, name);
+}
+
+async function addCanvasPanel(page, name, edge) {
+  await page.getByLabel("Manage Canvas panels", { exact: true }).click();
+  const tools = page.locator(".canvas-panel-tools-popover");
+  await tools.getByRole("combobox").selectOption({ label: name });
+  await tools
+    .getByRole("button", {
+      name: `Split ${edge}`,
+      exact: true,
+    })
+    .click();
+  await focusCanvasPanel(page, name);
+}
+
+async function focusCanvasPanel(page, name) {
+  const control = page.getByRole("button", {
+    name: `Focus ${name} panel`,
+    exact: true,
+  });
+  await control.waitFor();
+  await control.click();
+}
+
+async function currentCanvasPanelCount(page) {
+  return page.evaluate(async () => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    const document = uiLayoutStore.getState().document;
+    const destination = document.messages.lastDestination;
+    return destination.type !== "canvas"
+      ? 0
+      : Object.keys(
+          document.messages.canvases[destination.canvasId]?.panels ?? {},
+        ).length;
+  });
+}
+
+async function arrangeFriendRequestModal(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Add person", exact: true }).click();
+  await assertOpenUtilityOwner(page, "modal", "friend-request", {
+    accountId: "a".repeat(64),
+  }, "add-person-trigger");
+  const dialog = page.getByRole("dialog", {
+    name: "Add person",
+    exact: true,
+  });
+  await dialog.waitFor();
+  await dialog.getByRole("button", { name: "Send request" }).waitFor();
+}
+
+async function arrangeNetworkActivityInspector(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page
+    .locator('.product-topbar [data-focus-origin="activity-trigger"]')
+    .click();
+  const host = page.locator(
+    '.utility-inspector-host[data-utility-kind="network-activity"][data-utility-target="recent"]',
+  );
+  await host.waitFor({ state: "attached" });
+  assert.equal(await host.count(), 1, "network inspector host was duplicated");
+  await assertOpenUtilityOwner(page, "inspector", "network-activity", {
+    scope: "recent",
+  }, "activity-trigger");
+  const sidebar = page.locator("#activity-sidebar");
+  await sidebar
+    .getByRole("heading", { name: "Network activity", exact: true })
+    .waitFor();
+  await sidebar
+    .getByRole("button", { name: "Show all activity", exact: true })
+    .waitFor();
+}
+
+async function arrangeProfileRefreshFeedback(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Edit profile", exact: true }).click();
+  await page.getByRole("dialog", { name: "Edit profile", exact: true }).waitFor();
+  await page.evaluate(() =>
+    window.__HUB_TEST__.failNext(
+      "update_profile",
+      "profile_refresh_pending",
+    ),
+  );
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const owner = `${"a".repeat(64)}:profile:${"a".repeat(64)}:2`;
+  const ribbon = page.locator(
+    `.feedback-ribbon[data-feedback-owner="${owner}"][data-feedback-placement="entity"]`,
+  );
+  await ribbon.waitFor({ state: "attached" });
+  await assertOpenFeedbackOwner(page, owner, {
+    placement: "entity",
+    message: "profile-refresh-pending",
+  });
+  await ribbon
+    .getByText("Profile saved. The local view has not refreshed yet.", {
+      exact: true,
+    })
+    .waitFor();
+  assert.equal(
+    await page.getByRole("dialog", { name: "Edit profile" }).count(),
+    0,
+    "feedback fixture retained the owning modal",
+  );
+}
+
+async function assertOpenFeedbackOwner(page, ownerKey, expected) {
+  const notice = await page.evaluate(
+    async ({ key }) => {
+      const { feedbackStore } = await import(
+        "/src/state/utility/feedbackStore.ts"
+      );
+      return feedbackStore.getState().notices[key] ?? null;
+    },
+    { key: ownerKey },
+  );
+  assert.ok(notice, "feedback did not expose its semantic owner");
+  assert.equal(notice.placement, expected.placement);
+  assert.equal(notice.message, expected.message);
+}
+
+async function assertOpenUtilityOwner(page, slot, kind, target, origin) {
+  const descriptor = await page.evaluate(
+    async ({ slotName }) => {
+      const { utilityStore } = await import(
+        "/src/state/utility/utilityStore.ts"
+      );
+      const owner = utilityStore.getState()[slotName];
+      return owner.status === "open" ? owner.descriptor : null;
+    },
+    { slotName: slot },
+  );
+  assert.deepEqual(
+    descriptor,
+    { kind, target, origin },
+    `${slot} did not expose the expected semantic owner`,
+  );
+}
+
 async function openActivityRoute(page) {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page
@@ -428,6 +685,44 @@ function createEmptyConversationState() {
   return state;
 }
 
+function createNoAttentionState() {
+  const state = mockState();
+  state.snapshot.account.contacts =
+    state.snapshot.account.contacts.filter(
+      (contact) => contact.state !== "pending",
+    );
+  return state;
+}
+
+function createCanvasState(panelCount) {
+  const state = mockState();
+  state.conversationPages = [];
+  const accepted = state.snapshot.account.contacts.find(
+    (contact) => contact.state === "accepted",
+  );
+  assert.ok(accepted, "visual Canvas fixture requires an accepted contact");
+  const names = canvasContactNames(panelCount);
+  for (let index = 1; index < names.length; index += 1) {
+    state.snapshot.account.contacts.push({
+      ...structuredClone(accepted),
+      accountId: (index + 12).toString(16).padStart(64, "0"),
+      profile: {
+        ...structuredClone(accepted.profile),
+        displayName: names[index],
+        about: `Local contact ${String(index + 1).padStart(2, "0")}`,
+        revision: accepted.profile.revision + index,
+      },
+    });
+  }
+  return state;
+}
+
+function canvasContactNames(panelCount) {
+  return Array.from({ length: panelCount }, (_, index) =>
+    index === 0 ? "Ada" : `Person ${String(index + 1).padStart(2, "0")}`,
+  );
+}
+
 async function renderedRoute(page, owner) {
   if (owner === "document") return new URL(page.url()).pathname;
   if (owner === "product-router") {
@@ -476,13 +771,20 @@ async function inspectPage(page, scenario) {
       document.body.getBoundingClientRect().width *
       document.body.getBoundingClientRect().height,
   }));
+  const inspectedText =
+    scenario.id === "utility-profile-refresh-feedback"
+      ? result.text.replace(
+          "Diagnostic code: profile_refresh_pending",
+          "",
+        )
+      : result.text;
   assert.ok(result.visiblePixels > 0, `${scenario.id} rendered a blank page`);
   assert.ok(
     result.documentWidth <= result.viewportWidth + 1,
     `${scenario.id} overflowed horizontally: ${result.documentWidth}/${result.viewportWidth}`,
   );
   assert.equal(
-    /Hub could not be opened|Diagnostic code:/u.test(result.text),
+    /Hub could not be opened|Diagnostic code:/u.test(inspectedText),
     false,
     `${scenario.id} rendered an error surface`,
   );
