@@ -32,6 +32,7 @@ import {
   createManagedImageBackground,
   type ManagedBackgroundImportError,
 } from "./managedBackgroundAssets";
+import { settleManagedBackgroundImport } from "./managedBackgroundImportHandoff";
 import { managedBackgroundLifecycle } from "./managedBackgroundLifecycle";
 
 interface UndoEntry {
@@ -262,15 +263,22 @@ export function MessagesAppearanceInspector({
     };
     if (!preview(next)) {
       await result.lease.release();
-      setImportState({ status: "error", error: "storage-failed" });
+      if (
+        requestGeneration === importGeneration.current &&
+        ownsAppearanceSession(sessionId, target)
+      ) {
+        setImportState({ status: "error", error: "storage-failed" });
+      }
       return;
     }
-    try {
-      const committed = await commit(next, true);
-      if (!committed) setImportState({ status: "idle" });
-    } finally {
-      await result.lease.release();
-    }
+    await settleManagedBackgroundImport({
+      requestGeneration,
+      currentGeneration: () => importGeneration.current,
+      ownsSession: () => ownsAppearanceSession(sessionId, target),
+      commit: () => commit(next, true),
+      release: () => result.lease.release(),
+      onUncommitted: () => setImportState({ status: "idle" }),
+    });
   }
 
   async function persistIntent(
