@@ -1,0 +1,27 @@
+*,
+*::before,
+*::after {
+  animation-delay: 0ms !important;
+  animation-duration: 0ms !important;
+  caret-color: transparent !important;
+  scroll-behavior: auto !important;
+  transition-delay: 0ms !important;
+  transition-duration: 0ms !important;
+}
+
+html {
+  color-scheme: dark !important;
+}
+
+.onboarding-grain {
+  animation: none !important;
+  background-position: 0 0 !important;
+}
+
+.noise-overlay {
+  visibility: hidden !important;
+}
+
+.onboarding-handoff-video {
+  visibility: hidden !important;
+}

@@ -23,8 +23,8 @@ const strictThresholds = { maxDifferingPixels: 0, maxChannelDelta: 0 };
 await rm(reportDir, { recursive: true, force: true });
 await mkdir(fixtureDir, { recursive: true });
 const manifest = await readVisualManifest(manifestPath);
-assert.equal(manifest.mode, "bootstrap");
-assert.deepEqual(manifest.scenarios, []);
+assert.equal(manifest.mode, "baseline");
+assert.ok(manifest.scenarios.length > 0);
 exerciseInvalidManifests(manifest);
 const { browser, metadata } = await launchBundledChromium();
 try {
@@ -131,17 +131,16 @@ async function renderFixture(browser, outputPath, { width, boxX }) {
 function exerciseInvalidManifests(manifest) {
   const nonBootstrap = structuredClone(manifest);
   nonBootstrap.mode = "baseline";
-  assert.throws(
-    () => validateVisualManifest(nonBootstrap),
-    (error) =>
-      error instanceof VisualManifestError &&
-      error.issues.includes('scenarios may be empty only when mode is "bootstrap"'),
+  nonBootstrap.scenarios = [];
+  assert.throws(() => validateVisualManifest(nonBootstrap), (error) =>
+    error instanceof VisualManifestError &&
+    error.issues.includes('scenarios may be empty only when mode is "bootstrap"'),
   );
   const duplicate = structuredClone(manifest);
   duplicate.mode = "baseline";
   duplicate.scenarios = [
-    { id: "home-desktop", baselinePath: "baselines/home.png" },
-    { id: "home-desktop", baselinePath: "baselines/home.png" },
+    structuredClone(manifest.scenarios[0]),
+    structuredClone(manifest.scenarios[0]),
   ];
   assert.throws(
     () => validateVisualManifest(duplicate),

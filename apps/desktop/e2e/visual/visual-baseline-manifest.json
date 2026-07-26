@@ -1,7 +1,7 @@
 {
-  "schemaVersion": 1,
-  "mode": "bootstrap",
-  "sourceCommit": "8b3c441",
+  "schemaVersion": 2,
+  "mode": "baseline",
+  "sourceCommit": "3c32d76",
   "environment": {
     "os": {
       "platform": "win32",
@@ -24,5 +24,51 @@
     "maxDifferingPixels": 0,
     "maxChannelDelta": 0
   },
-  "scenarios": []
+  "scenarios": [
+    {
+      "id": "onboarding-welcome",
+      "baselinePath": "baselines/onboarding-welcome.png",
+      "fixture": "uninitialized-account-entry",
+      "route": "/",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "home-ready-attention",
+      "baselinePath": "baselines/home-ready-attention.png",
+      "fixture": "ready-account-with-pending-relationship",
+      "route": "/",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "people-populated",
+      "baselinePath": "baselines/people-populated.png",
+      "fixture": "ready-account-populated-contacts",
+      "route": "/people",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "messages-classic-populated",
+      "baselinePath": "baselines/messages-classic-populated.png",
+      "fixture": "accepted-contact-local-conversation-page",
+      "route": "/messages/classic/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "messages-canvas-one-panel",
+      "baselinePath": "baselines/messages-canvas-one-panel.png",
+      "fixture": "one-local-canvas-with-accepted-contact-panel",
+      "route": "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    }
+  ]
 }

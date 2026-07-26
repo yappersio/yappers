@@ -1,4 +1,5 @@
 import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/;
 const VERSION_PATTERN = /^\d+(?:\.\d+){2,3}(?:[-+][0-9A-Za-z.-]+)?$/;
@@ -46,7 +47,7 @@ export function validateVisualManifest(value) {
     "root",
     issues,
   );
-  if (value.schemaVersion !== 1) issues.push("schemaVersion must equal 1");
+  if (value.schemaVersion !== 2) issues.push("schemaVersion must equal 2");
   if (value.mode !== "bootstrap" && value.mode !== "baseline") {
     issues.push('mode must be "bootstrap" or "baseline"');
   }
@@ -155,7 +156,20 @@ function validateScenarios(value, mode, issues) {
       issues.push(`${label} must be an object`);
       return;
     }
-    exactKeys(scenario, ["id", "baselinePath"], label, issues);
+    exactKeys(
+      scenario,
+      [
+        "id",
+        "baselinePath",
+        "fixture",
+        "route",
+        "viewport",
+        "colorMode",
+        "reducedMotion",
+      ],
+      label,
+      issues,
+    );
     if (typeof scenario.id !== "string" || !SCENARIO_ID_PATTERN.test(scenario.id)) {
       issues.push(`${label}.id must be a lowercase kebab-case identifier`);
     } else if (ids.has(scenario.id)) {
@@ -164,13 +178,62 @@ function validateScenarios(value, mode, issues) {
       ids.add(scenario.id);
     }
     if (!isSafeBaselinePath(scenario.baselinePath)) {
-      issues.push(`${label}.baselinePath must be a relative .png path without traversal`);
+      issues.push(
+        `${label}.baselinePath must be a .png beneath baselines/ without traversal`,
+      );
     } else if (baselines.has(scenario.baselinePath)) {
       issues.push(`${label}.baselinePath must be unique`);
     } else {
       baselines.add(scenario.baselinePath);
     }
+    nonEmptyString(scenario.fixture, `${label}.fixture`, issues);
+    if (
+      typeof scenario.route !== "string" ||
+      !scenario.route.startsWith("/") ||
+      scenario.route.startsWith("//")
+    ) {
+      issues.push(`${label}.route must be an absolute application path`);
+    }
+    if (!isRecord(scenario.viewport)) {
+      issues.push(`${label}.viewport must be an object`);
+    } else {
+      exactKeys(scenario.viewport, ["width", "height"], `${label}.viewport`, issues);
+      for (const dimension of ["width", "height"]) {
+        if (
+          !Number.isInteger(scenario.viewport[dimension]) ||
+          scenario.viewport[dimension] < 320 ||
+          scenario.viewport[dimension] > 4096
+        ) {
+          issues.push(`${label}.viewport.${dimension} must be an integer from 320 to 4096`);
+        }
+      }
+    }
+    if (!["light", "dark"].includes(scenario.colorMode)) {
+      issues.push(`${label}.colorMode must be "light" or "dark"`);
+    }
+    if (scenario.reducedMotion !== true) {
+      issues.push(`${label}.reducedMotion must equal true`);
+    }
   });
+}
+
+export function resolveDeclaredBaselinePath(visualDir, baselinePath) {
+  if (!isSafeBaselinePath(baselinePath)) {
+    throw new VisualManifestError([
+      "baselinePath must be a .png beneath baselines/ without traversal",
+    ]);
+  }
+  const baselineRoot = path.resolve(visualDir, "baselines");
+  const resolved = path.resolve(visualDir, baselinePath);
+  if (
+    resolved === baselineRoot ||
+    !resolved.startsWith(`${baselineRoot}${path.sep}`)
+  ) {
+    throw new VisualManifestError([
+      "baselinePath resolved outside the visual baselines directory",
+    ]);
+  }
+  return resolved;
 }
 function exactKeys(value, allowed, label, issues) {
   const allowedSet = new Set(allowed);
@@ -194,10 +257,12 @@ function nonEmptyString(value, label, issues) {
 function isSafeBaselinePath(value) {
   return (
     typeof value === "string" &&
+    value.startsWith("baselines/") &&
     value.endsWith(".png") &&
     !value.startsWith("/") &&
     !value.startsWith("\\") &&
     !value.includes("..") &&
+    !value.includes("\\") &&
     !/^[A-Za-z]:/.test(value)
   );
 }

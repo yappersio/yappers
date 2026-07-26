@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  resolveDeclaredBaselinePath,
   validateVisualManifest,
   VisualManifestError,
 } from "./manifest.mjs";
 const validManifest = {
-  schemaVersion: 1,
+  schemaVersion: 2,
   mode: "baseline",
   sourceCommit: "8b3c441",
   environment: {
@@ -24,7 +25,15 @@ const validManifest = {
   },
   comparison: { maxDifferingPixels: 0, maxChannelDelta: 0 },
   scenarios: [
-    { id: "home-desktop", baselinePath: "baselines/home-desktop.png" },
+    {
+      id: "home-desktop",
+      baselinePath: "baselines/home-desktop.png",
+      fixture: "ready-with-attention",
+      route: "/",
+      viewport: { width: 1280, height: 800 },
+      colorMode: "dark",
+      reducedMotion: true,
+    },
   ],
 };
 describe("visual baseline manifest", () => {
@@ -63,7 +72,48 @@ describe("visual baseline manifest", () => {
       expect.objectContaining({
         issues: expect.arrayContaining([
           "environment.fallbackBrowser is not supported",
-          "scenarios[0].baselinePath must be a relative .png path without traversal",
+          "scenarios[0].baselinePath must be a .png beneath baselines/ without traversal",
+        ]),
+      }),
+    );
+  });
+
+  it("resolves only declared paths beneath the baseline directory", () => {
+    expect(
+      resolveDeclaredBaselinePath(
+        "C:\\repo\\apps\\desktop\\e2e\\visual",
+        "baselines/home-desktop.png",
+      ),
+    ).toBe(
+      "C:\\repo\\apps\\desktop\\e2e\\visual\\baselines\\home-desktop.png",
+    );
+    for (const unsafe of [
+      "../secret.png",
+      "home.png",
+      "baselines\\home.png",
+      "baselines/../secret.png",
+      "C:/secret.png",
+    ]) {
+      expect(() =>
+        resolveDeclaredBaselinePath(
+          "C:\\repo\\apps\\desktop\\e2e\\visual",
+          unsafe,
+        ),
+      ).toThrow(VisualManifestError);
+    }
+  });
+
+  it("rejects incomplete scenario environment metadata", () => {
+    const invalid = structuredClone(validManifest);
+    invalid.scenarios[0].viewport.width = 200;
+    invalid.scenarios[0].route = "messages";
+    invalid.scenarios[0].reducedMotion = false;
+    expect(() => validateVisualManifest(invalid)).toThrowError(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          "scenarios[0].route must be an absolute application path",
+          "scenarios[0].viewport.width must be an integer from 320 to 4096",
+          "scenarios[0].reducedMotion must equal true",
         ]),
       }),
     );
