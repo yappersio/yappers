@@ -6,6 +6,7 @@ import { useI18n } from "../../../i18n/I18nProvider";
 import { HubButton, HubIconButton } from "../../../shared/ui/primitive/HubButton";
 import {
   createDefaultAppearance,
+  sameAppearanceLayer,
   sameMessagesAppearanceTarget,
   type AppearanceConfig,
   type AppearanceOverrides,
@@ -19,6 +20,7 @@ import type { UiLayoutDocument } from "../../../state/layout/schema";
 import {
   uiLayoutStore,
   useUiLayoutStore,
+  type UiLayoutRetryToken,
 } from "../../../state/layout/uiLayoutStore";
 import { utilityStore } from "../../../state/utility/utilityStore";
 import {
@@ -39,12 +41,16 @@ interface UndoEntry {
   appearance: AppearanceConfig | AppearanceOverrides;
 }
 
-interface PendingAppearanceIntent {
+interface AppearanceCommitIntent {
   target: MessagesAppearanceTarget;
   expectedLayer: AppearanceConfig | AppearanceOverrides;
   undoAfterCommit: UndoEntry | null;
   importReadyAfterCommit: boolean;
 }
+
+type PendingAppearanceIntent = AppearanceCommitIntent & {
+  retryToken: UiLayoutRetryToken;
+};
 
 type ImportState =
   | { status: "idle" | "importing" | "ready" }
@@ -226,18 +232,17 @@ export function MessagesAppearanceInspector({
   }
 
   async function persistIntent(
-    intent: PendingAppearanceIntent,
+    intent: AppearanceCommitIntent,
   ): Promise<boolean> {
-    if (
-      pendingIntent.current !== null ||
-      uiLayoutStore.getState().errorCode !== null
-    ) {
-      return false;
-    }
     const result = await commitAppearance(intent.target, intent.expectedLayer);
     if (!ownsAppearanceSession(sessionId, target)) return false;
     if (result.status === "failed") {
-      pendingIntent.current ??= intent;
+      if (result.retryToken !== undefined) {
+        pendingIntent.current ??= {
+          ...intent,
+          retryToken: result.retryToken,
+        };
+      }
       return false;
     }
     if (result.status !== "committed") return false;
@@ -256,7 +261,7 @@ export function MessagesAppearanceInspector({
   }
 
   function finishCommittedIntent(
-    intent: PendingAppearanceIntent,
+    intent: AppearanceCommitIntent,
     committed: UiLayoutDocument,
   ) {
     if (!ownsAppearanceSession(sessionId, target)) return;
@@ -617,13 +622,6 @@ function backgroundChoice(appearance: AppearanceConfig): string {
   return appearance.background.kind === "safe-color"
     ? appearance.background.token
     : appearance.background.kind;
-}
-
-function sameAppearanceLayer(
-  left: AppearanceConfig | AppearanceOverrides | null,
-  right: AppearanceConfig | AppearanceOverrides,
-): boolean {
-  return left !== null && JSON.stringify(left) === JSON.stringify(right);
 }
 
 function appearanceTargetKey(target: MessagesAppearanceTarget): string {

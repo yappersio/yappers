@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import { createDefaultUiLayout } from "../../../state/layout/schema";
 import {
+  createDefaultAppearance,
+  sameAppearanceLayer,
+} from "../../../state/layout/appearanceSchema";
+import {
   appearanceOverridesBetween,
   readAppearanceLayer,
   resolveAppearanceTarget,
@@ -50,5 +54,35 @@ describe("appearance targets", () => {
       }),
     ).toEqual({ frameTint: "accent" });
     expect(appearanceOverridesBetween(inherited, inherited)).toEqual({});
+  });
+
+  it("compares canonical full and sparse layers without property-order coupling", () => {
+    const defaults = createDefaultAppearance();
+    const reordered = {
+      bubbleRadius: defaults.bubbleRadius,
+      outgoingBubbleSurface: defaults.outgoingBubbleSurface,
+      incomingBubbleSurface: defaults.incomingBubbleSurface,
+      panelRadius: defaults.panelRadius,
+      frameTint: defaults.frameTint,
+      frameStrength: defaults.frameStrength,
+      surfaceOpacity: defaults.surfaceOpacity,
+      background: { kind: "none" as const },
+      material: defaults.material,
+    };
+
+    expect(sameAppearanceLayer(defaults, reordered)).toBe(true);
+    expect(
+      sameAppearanceLayer(
+        { frameTint: "accent", panelRadius: 8 },
+        { panelRadius: 8, frameTint: "accent" },
+      ),
+    ).toBe(true);
+    expect(
+      sameAppearanceLayer(
+        { background: { kind: "safe-color", token: "canvas" } },
+        { background: { token: "canvas", kind: "safe-color" } },
+      ),
+    ).toBe(true);
+    expect(sameAppearanceLayer({}, { material: "solid" })).toBe(false);
   });
 });

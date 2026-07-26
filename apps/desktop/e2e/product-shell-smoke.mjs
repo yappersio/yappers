@@ -3320,7 +3320,21 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           exact: true,
         })
         .click();
-      await failNextLayoutWrite(page, "test_appearance_write_failed");
+      await failNextLayoutWrite(page, "test_unrelated_layout_write_failed");
+      const unrelatedAppearanceFailure = await page.evaluate(async () => {
+        const { uiLayoutStore } = await import(
+          "/src/state/layout/uiLayoutStore.ts"
+        );
+        return uiLayoutStore
+          .getState()
+          .rememberClassicAccount("d".repeat(64));
+      });
+      assert.equal(unrelatedAppearanceFailure.status, "failed");
+      assert.match(
+        unrelatedAppearanceFailure.retryToken,
+        /^ui-layout-retry-\d+$/u,
+        "unrelated storage failure did not own its retry token",
+      );
       await appearanceInspector
         .getByLabel("Material", { exact: true })
         .selectOption("soft-glass");
@@ -3333,7 +3347,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       assert.deepEqual(
         await currentLayoutDocument(page),
         appearanceBaseline,
-        "failed appearance commit changed committed layout",
+        "appearance blocked behind an unrelated failure changed layout",
       );
       assert.equal(
         await appearanceInspector
@@ -3347,33 +3361,39 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           .getByRole("button", { name: "Undo", exact: true })
           .isDisabled(),
         true,
-        "failed appearance commit created a false undo entry",
+        "blocked appearance commit created a false retry/undo owner",
       );
-      await page.reload();
-      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-      await page.getByRole("link", { name: "Messages", exact: true }).click();
-      await page
-        .getByRole("heading", { name: "Planning", exact: true })
-        .waitFor();
       await page
         .getByRole("button", {
-          name: "Customize Ada panel",
+          name: "Retry saving local layout",
           exact: true,
         })
         .click();
-      await appearanceInspector
-        .getByLabel("Material", { exact: true })
-        .selectOption("soft-glass");
       await waitForPersistedLayoutRevision(
         page,
         accountId,
         appearanceBaseline.layoutRevision + 1,
       );
+      await appearanceInspector
+        .getByLabel("Frame tint", { exact: true })
+        .selectOption("accent");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        appearanceBaseline.layoutRevision + 2,
+      );
       const committedAppearance = await currentLayoutDocument(page);
       assert.equal(
         committedAppearance.layoutRevision,
-        appearanceBaseline.layoutRevision + 1,
-        "one appearance selection did not create exactly one write",
+        appearanceBaseline.layoutRevision + 2,
+        "appearance stayed blocked after unrelated retry completed",
+      );
+      assert.equal(
+        await appearanceInspector
+          .getByLabel("Material", { exact: true })
+          .inputValue(),
+        "soft-glass",
+        "retrying unrelated layout work discarded appearance draft",
       );
       await appearanceInspector
         .getByRole("button", {
@@ -4248,13 +4268,15 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       .getState()
       .createCanvas("retry-owner-canvas", "Retry owner");
   });
-  assert.deepEqual(
-    unrelatedFailure,
-    {
-      status: "failed",
-      error: { code: "ui_layout_write_failed" },
-    },
+  assert.equal(
+    unrelatedFailure.status,
+    "failed",
     "unrelated layout failure did not remain pending before Canvas deletion",
+  );
+  assert.match(
+    unrelatedFailure.retryToken,
+    /^ui-layout-retry-\d+$/u,
+    "storage failure did not expose its session-local retry identity",
   );
   await page
     .getByRole("button", { name: "Delete Canvas", exact: true })

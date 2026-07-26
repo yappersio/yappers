@@ -88,6 +88,33 @@ export function createDefaultAppearance(): AppearanceConfig {
   };
 }
 
+export function sameAppearanceLayer(
+  left: AppearanceConfig | AppearanceOverrides | null,
+  right: AppearanceConfig | AppearanceOverrides,
+): boolean {
+  if (left === null) return false;
+  const keys = [
+    "material",
+    "background",
+    "surfaceOpacity",
+    "frameStrength",
+    "frameTint",
+    "panelRadius",
+    "incomingBubbleSurface",
+    "outgoingBubbleSurface",
+    "bubbleRadius",
+  ] as const;
+  return keys.every((key) => {
+    const leftHasKey = Object.hasOwn(left, key);
+    const rightHasKey = Object.hasOwn(right, key);
+    if (leftHasKey !== rightHasKey) return false;
+    if (!leftHasKey) return true;
+    return key === "background"
+      ? sameBackground(left.background, right.background)
+      : left[key] === right[key];
+  });
+}
+
 export function parseAppearance(
   input: unknown,
   partial: false,
@@ -205,6 +232,31 @@ function parseBackground(
     blur: input.blur,
     tint: input.tint,
   };
+}
+
+function sameBackground(
+  left: AppearanceBackground | undefined,
+  right: AppearanceBackground | undefined,
+): boolean {
+  if (left === undefined || right === undefined) return left === right;
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "none" || right.kind === "none") return true;
+  if (left.kind === "safe-color" || right.kind === "safe-color") {
+    return (
+      left.kind === "safe-color" &&
+      right.kind === "safe-color" &&
+      left.token === right.token
+    );
+  }
+  return (
+    left.assetId === right.assetId &&
+    left.fit === right.fit &&
+    left.positionX === right.positionX &&
+    left.positionY === right.positionY &&
+    left.dim === right.dim &&
+    left.blur === right.blur &&
+    left.tint === right.tint
+  );
 }
 
 function isBoundedNumber(
