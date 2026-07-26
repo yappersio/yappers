@@ -823,6 +823,7 @@ impl AuthorityTransferResources {
     pub fn begin_transfer(&self) -> AuthorityTransferPermit {
         AuthorityTransferPermit {
             resources: self.clone(),
+            retained_bytes: 0,
             _bytes: Vec::new(),
         }
     }
@@ -843,12 +844,24 @@ impl Default for AuthorityTransferResources {
 #[derive(Debug)]
 pub struct AuthorityTransferPermit {
     resources: AuthorityTransferResources,
+    retained_bytes: usize,
     _bytes: Vec<OwnedSemaphorePermit>,
 }
 
 impl AuthorityTransferPermit {
     /// Reserves the already-declared complete frame size before body allocation.
     pub fn reserve_frame_bytes(&mut self, bytes: usize) -> Result<(), ProtocolResourceError> {
+        let retained_bytes = self
+            .retained_bytes
+            .checked_add(bytes)
+            .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
+        if u64::try_from(retained_bytes)
+            .ok()
+            .filter(|total| *total <= AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT)
+            .is_none()
+        {
+            return Err(ProtocolResourceError::AuthorityTransferByteLimit);
+        }
         let permits = u32::try_from(bytes)
             .ok()
             .filter(|permits| *permits > 0)
@@ -860,6 +873,7 @@ impl AuthorityTransferPermit {
             .try_acquire_many_owned(permits)
             .map_err(|_| ProtocolResourceError::AuthorityTransferByteLimit)?;
         self._bytes.push(permit);
+        self.retained_bytes = retained_bytes;
         Ok(())
     }
 }

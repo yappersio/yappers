@@ -319,6 +319,7 @@ pub(crate) async fn read_authority_pages(
     let mut reader = ManifestAuthorityPageReader::new(authority)?;
     let mut pages = Vec::new();
     loop {
+        reader.ensure_next_page_admissible()?;
         let page: ManifestAuthorityPage =
             crate::read_wire_body(stream.recv_mut(), AUTHORITY_PAGE_FRAME_TIMEOUT).await?;
         let complete = reader.accept(&page)?;
@@ -342,6 +343,7 @@ pub(crate) async fn read_inbound_authority_pages(
     let mut reader = ManifestAuthorityPageReader::new(authority)?;
     let mut pages = Vec::new();
     loop {
+        reader.ensure_next_page_admissible()?;
         let page: ManifestAuthorityPage = read_frame_with_authority_admission(
             stream.recv_mut(),
             &[MessageType::ManifestAuthority],
@@ -437,6 +439,21 @@ impl<'a> ManifestAuthorityPageReader<'a> {
         self.prior_cursor = page.next_cursor;
         self.complete = page.complete;
         Ok(self.complete)
+    }
+
+    pub(crate) fn ensure_next_page_admissible(&self) -> Result<(), FrameIoError> {
+        let commitment = &self.authority.binding.unsigned.commitment;
+        if self.complete
+            || self.page_index as usize >= MAX_MANIFEST_AUTHORITY_PAGES
+            || self.record_count >= commitment.operation_count as usize
+            || self.closure_bytes >= commitment.aggregate_closure_byte_count as usize
+            || self.closure_bytes >= MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES
+            || self.session_bytes >= MAX_MANIFEST_AUTHORITY_PAGE_SESSION_BYTES
+        {
+            Err(invalid_authority_pages())
+        } else {
+            Ok(())
+        }
     }
 }
 

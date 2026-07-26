@@ -77,9 +77,32 @@ pub const ROOM_ATTACHMENT_REF_BYTES: usize = 1_024;
 pub const ROOM_ATTACHMENT_REFS: usize = 8;
 pub const ROOM_REACTION_BYTES: usize = 128;
 pub const ROOM_MESSAGE_ACTION_BYTES: usize = 32_768;
-pub const ROOM_SESSION_HELLO_BYTES: usize =
-    MANIFEST_PROOF_BYTES + (DOCUMENT_SYNC_HEADS * 32) + ROOM_JOIN_CONTROL_BYTES + 512;
-pub const ROOM_SESSION_TRANSCRIPT_BYTES: usize = (ROOM_SESSION_HELLO_BYTES * 2) + 64;
+const ROOM_SESSION_HEADS_BYTES: usize = DOCUMENT_SYNC_HEADS
+    .checked_mul(32)
+    .expect("room session heads byte budget overflowed");
+const ROOM_SESSION_DIRECT_ADDRESS_BYTES: usize = ENDPOINT_DIRECT_ADDRESSES
+    .checked_mul(DIRECT_ADDRESS_STRING_BYTES)
+    .expect("room session direct-address byte budget overflowed");
+const ROOM_SESSION_RELAY_URL_BYTES: usize = RELAY_URLS
+    .checked_mul(RELAY_URL_BYTES)
+    .expect("room session relay-url byte budget overflowed");
+pub const ROOM_SESSION_AUTHORITY_SUBJECT_BYTES: usize = ROOM_SESSION_HEADS_BYTES
+    .checked_add(ROOM_JOIN_CONTROL_BYTES)
+    .expect("room session subject/scope byte budget overflowed")
+    .checked_add(ROOM_SESSION_DIRECT_ADDRESS_BYTES)
+    .expect("room session subject/scope byte budget overflowed")
+    .checked_add(ROOM_SESSION_RELAY_URL_BYTES)
+    .expect("room session subject/scope byte budget overflowed")
+    .checked_add(512)
+    .expect("room session subject/scope byte budget overflowed");
+pub const ROOM_SESSION_HELLO_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
+    .checked_add(ROOM_SESSION_AUTHORITY_SUBJECT_BYTES)
+    .expect("room session hello byte budget overflowed");
+pub const ROOM_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SESSION_HELLO_BYTES
+    .checked_mul(2)
+    .expect("room session transcript byte budget overflowed")
+    .checked_add(64)
+    .expect("room session transcript byte budget overflowed");
 pub const ROOM_SESSION_PROOF_BYTES: usize = 192;
 pub const ROOM_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 pub const ROOM_SESSION_CLOCK_SKEW_MS: u64 = 5_000;

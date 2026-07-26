@@ -7,7 +7,7 @@ use std::{
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedString},
-    codec::encode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
@@ -18,9 +18,16 @@ use hub_core::{
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, TransportBinding,
         TransportBindingUnsigned, derive_manifest_id,
     },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthorityPage, ManifestAuthoritySubject, paginate_manifest_authority_pages,
+    },
     room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
     room_join::RoomJoinGranted,
-    room_session::{RoomSessionAuthorityHeads, RoomSessionHello, RoomSessionProtocol},
+    room_session::{
+        RoomSessionAuthorityHeads, RoomSessionAuthoritySubject, RoomSessionHello,
+        RoomSessionProtocol, derive_room_session_authority_subject_id,
+    },
     wire::{DeviceOperationKind, DocumentKind, RoomSessionNonce, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
@@ -98,7 +105,6 @@ pub fn session_fixture(
     let device_a = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(10)).unwrap());
     let device_b = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(20)).unwrap());
     let proof = manifest_proof(&root, &device_a, &device_b, endpoint_a, endpoint_b);
-    let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
     let now = u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -106,26 +112,20 @@ pub fn session_fixture(
             .as_millis(),
     )
     .unwrap();
-    let hello = |device: &DeviceKeyBundle,
-                 endpoint_id: IrohEndpointId,
-                 nonce: u8,
-                 heads: Vec<[u8; 32]>| RoomSessionHello {
-        version: WireVersion::new(),
-        protocol,
-        room_id: RoomId::from_bytes([90; 32]),
-        account_id: root.account_id(),
-        device_id: device.device_id(),
-        device_generation: device.generation(),
-        endpoint_id,
-        manifest_id: proof.manifest.manifest_id,
-        nonce: RoomSessionNonce::from_bytes([nonce; 32]),
-        issued_at_ms: now,
-        expires_at_ms: now + 30_000,
-        room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
-        room_sync_inventory_cursor: None,
-        bootstrap_grant: None,
-        manifest_governance_proof: proof_bytes.clone(),
-    };
+    let hello =
+        |device: &DeviceKeyBundle, endpoint_id: IrohEndpointId, nonce: u8, heads: Vec<[u8; 32]>| {
+            session_hello(
+                protocol,
+                RoomId::from_bytes([90; 32]),
+                device,
+                endpoint_id,
+                &proof,
+                nonce,
+                now,
+                heads,
+                None,
+            )
+        };
     let hello_a = hello(&device_a, endpoint_a, 50, heads_a);
     let hello_b = hello(&device_b, endpoint_b, 51, heads_b);
     (device_a, device_b, hello_a, hello_b)
@@ -178,23 +178,18 @@ pub fn bootstrap_session_fixture(
                  endpoint_id: IrohEndpointId,
                  proof: &ManifestGovernanceProof,
                  nonce: u8,
-                 heads: Vec<[u8; 32]>| RoomSessionHello {
-        version: WireVersion::new(),
-        protocol: RoomSessionProtocol::BOOTSTRAP,
-        room_id: grant.room_id,
-        account_id: proof.manifest.id_body.account_id,
-        device_id: device.device_id(),
-        device_generation: device.generation(),
-        endpoint_id,
-        manifest_id: proof.manifest.manifest_id,
-        nonce: RoomSessionNonce::from_bytes([nonce; 32]),
-        issued_at_ms: now,
-        expires_at_ms: now + 30_000,
-        room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
-        room_sync_inventory_cursor: None,
-        bootstrap_grant: Some(grant.clone()),
-        manifest_governance_proof: ManifestProofBytes::new(encode_canonical_body(proof).unwrap())
-            .unwrap(),
+                 heads: Vec<[u8; 32]>| {
+        session_hello(
+            RoomSessionProtocol::BOOTSTRAP,
+            grant.room_id,
+            device,
+            endpoint_id,
+            proof,
+            nonce,
+            now,
+            heads,
+            Some(grant.clone()),
+        )
     };
     let member_hello = hello(&member_device, endpoint_member, &member_proof, 60, vec![]);
     let provider_hello = hello(
@@ -211,6 +206,118 @@ pub fn bootstrap_session_fixture(
         provider_hello,
         genesis,
     )
+}
+
+fn session_hello(
+    protocol: RoomSessionProtocol,
+    room_id: RoomId,
+    device: &DeviceKeyBundle,
+    endpoint_id: IrohEndpointId,
+    proof: &ManifestGovernanceProof,
+    nonce: u8,
+    now: u64,
+    heads: Vec<[u8; 32]>,
+    bootstrap_grant: Option<RoomJoinGranted>,
+) -> RoomSessionHello {
+    let entry = proof
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device.device_id())
+        .unwrap();
+    let subject = RoomSessionAuthoritySubject {
+        version: WireVersion::new(),
+        protocol,
+        room_id,
+        account_id: proof.manifest.id_body.account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        endpoint_id,
+        manifest_id: proof.manifest.manifest_id,
+        device_signing_public_key: entry.signing_public_key,
+        baseline_transport_binding: entry.transport_binding.clone(),
+        nonce: RoomSessionNonce::from_bytes([nonce; 32]),
+        issued_at_ms: now,
+        expires_at_ms: now + 30_000,
+        room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
+        room_sync_inventory_cursor: None,
+        bootstrap_grant,
+    };
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &proof.manifest,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap();
+    let binding = device
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::RoomSession(
+                derive_room_session_authority_subject_id(&subject).unwrap(),
+            ),
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            commitment,
+        })
+        .unwrap();
+    RoomSessionHello {
+        version: WireVersion::new(),
+        protocol: subject.protocol,
+        room_id: subject.room_id,
+        account_id: subject.account_id,
+        device_id: subject.device_id,
+        device_generation: subject.device_generation,
+        endpoint_id: subject.endpoint_id,
+        manifest_id: subject.manifest_id,
+        device_signing_public_key: subject.device_signing_public_key,
+        baseline_transport_binding: subject.baseline_transport_binding,
+        nonce: subject.nonce,
+        issued_at_ms: subject.issued_at_ms,
+        expires_at_ms: subject.expires_at_ms,
+        room_core_heads: subject.room_core_heads,
+        room_sync_inventory_cursor: subject.room_sync_inventory_cursor,
+        bootstrap_grant: subject.bootstrap_grant,
+        manifest_authority: ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+            ),
+        },
+    }
+}
+
+pub fn page_session_authority(hello: &mut RoomSessionHello) -> Vec<ManifestAuthorityPage> {
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(
+        hello
+            .manifest_authority
+            .inline_manifest_proof
+            .as_ref()
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    hello.manifest_authority.inline_manifest_proof = None;
+    paginate_manifest_authority_pages(
+        &hello.manifest_authority,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap()
+}
+
+pub fn rebind_session_authority(hello: &mut RoomSessionHello, device: &DeviceKeyBundle) {
+    let subject_id = derive_room_session_authority_subject_id(&hello.authority_subject()).unwrap();
+    let commitment = hello.manifest_authority.binding.unsigned.commitment.clone();
+    hello.manifest_authority.binding = device
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::RoomSession(subject_id),
+            signer_device_id: hello.device_id,
+            signer_device_generation: hello.device_generation,
+            commitment,
+        })
+        .unwrap();
 }
 
 fn signed_room_genesis(

@@ -4,7 +4,7 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, PairingSessionId,
-        PeerGovernanceRequestId,
+        PeerGovernanceRequestId, RoomSessionAuthoritySubjectId,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
     manifest::{
@@ -424,6 +424,33 @@ impl CurrentManifestAuthority {
         request_id: PeerGovernanceRequestId,
     ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
         self.for_subject(device, ManifestAuthoritySubject::PeerGovernance(request_id))
+    }
+
+    pub fn for_room_session(
+        &self,
+        device: &DeviceKeyBundle,
+        subject_id: RoomSessionAuthoritySubjectId,
+    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
+        self.for_subject(device, ManifestAuthoritySubject::RoomSession(subject_id))
+    }
+
+    pub(crate) fn pages_for_carrier(
+        &self,
+        carrier: &ManifestAuthorityCarrier,
+    ) -> Result<Vec<ManifestAuthorityPage>, ManifestAuthorityError> {
+        if carrier.binding.unsigned.commitment != self.commitment {
+            return Err(ManifestAuthorityError::SubjectMismatch);
+        }
+        if let Some(proof) = &carrier.inline_manifest_proof {
+            if Some(proof) != self.inline_manifest_proof.as_ref() {
+                return Err(ManifestAuthorityError::SubjectMismatch);
+            }
+            return Ok(Vec::new());
+        }
+        Ok(paginate_manifest_authority_pages(
+            carrier,
+            &self.operations,
+        )?)
     }
 
     fn for_subject(

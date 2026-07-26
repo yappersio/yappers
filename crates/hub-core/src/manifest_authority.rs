@@ -21,6 +21,7 @@ use crate::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId,
         ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
         PairingSessionId, PeerGovernanceRequestId, ReceiptAuthoritySubjectId,
+        RoomSessionAuthoritySubjectId,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes},
     message::MessageType,
@@ -46,6 +47,7 @@ pub enum ManifestAuthoritySubject {
     Pairing(PairingSessionId),
     Catalog(CatalogRequestId),
     PeerGovernance(PeerGovernanceRequestId),
+    RoomSession(RoomSessionAuthoritySubjectId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +229,11 @@ impl ManifestAuthorityBindingUnsigned {
             }
             ManifestAuthoritySubject::PeerGovernance(request_id) => {
                 if all_zero(request_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
+            ManifestAuthoritySubject::RoomSession(subject_id) => {
+                if all_zero(subject_id.as_bytes()) {
                     return Err(ManifestAuthorityShapeError::InvalidSubject);
                 }
             }

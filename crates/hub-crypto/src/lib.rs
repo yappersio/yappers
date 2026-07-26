@@ -96,7 +96,7 @@ pub use pairing_recovery::{
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
 pub use room_session::{
     ROOM_SESSION_EXPORTER_LABEL, RoomSessionExporterSecret, create_room_session_proof,
-    room_session_exporter_context, verify_room_session_proof,
+    room_session_exporter_context, verify_room_session_proof_signature_only,
 };
 pub use root::RootSigningKey;
 pub use seed::AccountMnemonic;
