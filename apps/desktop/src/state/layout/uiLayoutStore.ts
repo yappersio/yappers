@@ -352,7 +352,6 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           }
           const document = createDefaultUiLayout(targetAccountId);
           try {
-            await storage.remove(targetAccountId);
             await storage.replace(targetAccountId, JSON.stringify(document));
             if (
               get().accountId === targetAccountId &&

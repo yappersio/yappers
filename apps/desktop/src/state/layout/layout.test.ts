@@ -279,6 +279,7 @@ describe("account-scoped layout store", () => {
       document: committed,
       errorCode: "ui_layout_write_failed",
     });
+    expect(storage.values.get("account-a")).toBe(JSON.stringify(committed));
     await expect(store.getState().retryWrite()).resolves.toEqual({
       status: "committed",
     });
