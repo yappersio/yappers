@@ -296,6 +296,37 @@ describe("feedback store", () => {
     expect(store.getState().announcement?.text).toBe("Invalid query");
   });
 
+  it("bounds explicit-only device network degradation per account", () => {
+    const store = createFeedbackStore();
+    const first: FeedbackNotice = {
+      owner: {
+        accountId: "account-a",
+        surface: "account",
+        targetId: "device-network-refresh",
+        generation: 8,
+      },
+      placement: "account",
+      tone: "degraded",
+      message: "device-network-refresh-degraded",
+      code: "device_network_refresh_degraded",
+      retry: null,
+      policy: explicitOnlyPolicy,
+    };
+    const latest: FeedbackNotice = {
+      ...first,
+      owner: { ...first.owner, generation: 10 },
+    };
+    store.getState().publish(first, "First device");
+    store.getState().publish(latest, "Second device");
+
+    expect(Object.values(store.getState().notices)).toEqual([latest]);
+    expect(latest.retry).toBeNull();
+    expect(store.getState().resolveIfGeneration(
+      feedbackSemanticKey(latest),
+      10,
+    )).toBe(false);
+  });
+
   it("never expires explicit-only persistent feedback", () => {
     const store = createFeedbackStore();
     const notice = makeNotice({

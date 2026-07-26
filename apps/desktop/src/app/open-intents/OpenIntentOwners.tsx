@@ -192,7 +192,7 @@ function publishRejection(
       retry: null,
       policy: {
         durability: "persistent",
-        dismissal: "explicit-or-canonical-resolution",
+        dismissal: "explicit-only",
       },
     },
     announcement,

@@ -32,3 +32,14 @@ export function revokeCommittedDegraded(
     freshSnapshotFailed
   );
 }
+
+export function revokeProjectionDegraded(
+  response: DeviceRevokeResponse,
+  freshSnapshotFailed: boolean,
+): boolean {
+  return (
+    response.viewRefreshDegraded ||
+    response.snapshotRefreshFailed ||
+    freshSnapshotFailed
+  );
+}

@@ -7,6 +7,7 @@ import type {
 import {
   canRevokeDevice,
   revokeCommittedDegraded,
+  revokeProjectionDegraded,
   revokeResponseMatchesTarget,
 } from "./governanceModel";
 
@@ -52,6 +53,29 @@ describe("device governance model", () => {
       ).toBe(true);
     }
     expect(revokeCommittedDegraded(revokeResponse(), true)).toBe(true);
+  });
+
+  it("keeps network degradation out of snapshot projection recovery", () => {
+    expect(revokeProjectionDegraded(revokeResponse(), false)).toBe(false);
+    expect(
+      revokeProjectionDegraded(
+        { ...revokeResponse(), networkRefreshFailed: true },
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      revokeProjectionDegraded(
+        { ...revokeResponse(), viewRefreshDegraded: true },
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      revokeProjectionDegraded(
+        { ...revokeResponse(), snapshotRefreshFailed: true },
+        false,
+      ),
+    ).toBe(true);
+    expect(revokeProjectionDegraded(revokeResponse(), true)).toBe(true);
   });
 });
 
