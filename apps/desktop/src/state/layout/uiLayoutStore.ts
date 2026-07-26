@@ -32,6 +32,7 @@ import type {
 } from "./appearanceSchema";
 import type { MessagesDestination } from "./messagesSchema";
 import type { CanvasRecord } from "./messagesSchema";
+import { collectManagedBackgroundAssetIds } from "./managedAssetRefs";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
 import {
   createDefaultUiLayout,
@@ -65,6 +66,7 @@ export interface UiLayoutState {
   document: UiLayoutDocument | null;
   hydration: LayoutHydrationState;
   errorCode: string | null;
+  getManagedAssetProtection(accountId: string): ReadonlySet<string> | null;
   hydrate(accountId: string): Promise<void>;
   reconcile(
     eligibleRefs: readonly PersistedEntityRef[],
@@ -210,6 +212,25 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
       document: null,
       hydration: "idle",
       errorCode: null,
+      getManagedAssetProtection(accountId) {
+        const current = get();
+        if (
+          current.accountId !== accountId ||
+          current.hydration !== "ready" ||
+          current.document === null
+        ) {
+          return null;
+        }
+        const protectedIds = collectManagedBackgroundAssetIds(current.document);
+        if (failedWrite?.accountId === accountId) {
+          for (const assetId of collectManagedBackgroundAssetIds(
+            failedWrite.nextDocument,
+          )) {
+            protectedIds.add(assetId);
+          }
+        }
+        return protectedIds;
+      },
       async hydrate(accountId) {
         if (get().accountId === accountId && get().hydration === "ready") {
           return;

@@ -200,6 +200,101 @@ describe("layout eligibility reconciliation", () => {
 });
 
 describe("account-scoped layout store", () => {
+  it("exposes managed asset protection only for the ready exact account", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+
+    expect(store.getState().getManagedAssetProtection("account-a")).toBeNull();
+    await store.getState().hydrate("account-a");
+    await store.getState().commitAppearance(
+      { scope: "classic", accountId: "account-a" },
+      {
+        ...createDefaultAppearance(),
+        background: managedBackground("current"),
+      },
+    );
+    const documentBefore = structuredClone(store.getState().document);
+    const protection = store
+      .getState()
+      .getManagedAssetProtection("account-a");
+
+    expect(protection).toEqual(new Set([assetId("current")]));
+    expect(store.getState().getManagedAssetProtection("account-b")).toBeNull();
+    (protection as Set<string>).add(assetId("caller"));
+    expect(store.getState().getManagedAssetProtection("account-a")).toEqual(
+      new Set([assetId("current")]),
+    );
+    expect(store.getState().document).toEqual(documentBefore);
+
+    const readStarted = deferred<void>();
+    const releaseRead = deferred<void>();
+    const read = storage.read.bind(storage);
+    storage.read = async (accountId) => {
+      if (accountId === "account-b") {
+        readStarted.resolve();
+        await releaseRead.promise;
+      }
+      return read(accountId);
+    };
+    const switched = store.getState().hydrate("account-b");
+    await readStarted.promise;
+    expect(store.getState().getManagedAssetProtection("account-a")).toBeNull();
+    expect(store.getState().getManagedAssetProtection("account-b")).toBeNull();
+    releaseRead.resolve();
+    await switched;
+    expect(store.getState().getManagedAssetProtection("account-b")).toEqual(
+      new Set(),
+    );
+  });
+
+  it("protects failed-write assets until retry transfers them to current state", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    await store.getState().commitAppearance(
+      { scope: "classic", accountId: "account-a" },
+      {
+        ...createDefaultAppearance(),
+        background: managedBackground("current"),
+      },
+    );
+    storage.failNextReplacement = true;
+    const failure = await store.getState().commitAppearance(
+      { scope: "classic", accountId: "account-a" },
+      {
+        ...createDefaultAppearance(),
+        background: managedBackground("pending"),
+      },
+    );
+
+    expect(failure).toMatchObject({
+      status: "failed",
+      retryToken: expect.stringMatching(/^ui-layout-retry-\d+$/u),
+    });
+    expect(store.getState().getManagedAssetProtection("account-a")).toEqual(
+      new Set([assetId("current"), assetId("pending")]),
+    );
+
+    storage.failNextReplacement = true;
+    await expect(store.getState().retryWrite()).resolves.toMatchObject({
+      status: "failed",
+      retryToken:
+        failure.status === "failed" ? failure.retryToken : undefined,
+    });
+    expect(store.getState().getManagedAssetProtection("account-a")).toEqual(
+      new Set([assetId("current"), assetId("pending")]),
+    );
+
+    await expect(store.getState().retryWrite()).resolves.toMatchObject({
+      status: "committed",
+      retryToken:
+        failure.status === "failed" ? failure.retryToken : undefined,
+    });
+    expect(store.getState().getManagedAssetProtection("account-a")).toEqual(
+      new Set([assetId("pending")]),
+    );
+  });
+
   it("reports unavailable before hydration", async () => {
     const store = createUiLayoutStore(createMemoryStorage());
 
@@ -573,6 +668,28 @@ function conversationPanel(accountId: string) {
     source: { type: "contact" as const, accountId },
     appearanceOverrides: {},
   };
+}
+
+function managedBackground(seed: string) {
+  return {
+    kind: "managed-image" as const,
+    assetId: assetId(seed),
+    fit: "cover" as const,
+    positionX: 0.5,
+    positionY: 0.5,
+    dim: 0.35,
+    blur: 0,
+    tint: "dark" as const,
+  };
+}
+
+function assetId(seed: string): string {
+  const hex = [...seed]
+    .map((character) => character.charCodeAt(0).toString(16))
+    .join("")
+    .padEnd(48, "0")
+    .slice(0, 48);
+  return `asset-${hex}`;
 }
 
 function deferred<T>() {

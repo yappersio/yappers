@@ -9,7 +9,7 @@ import {
   MANAGED_IMAGE_THUMBNAIL_DIMENSION,
 } from "../../../state/layout/limits";
 import type { AppearanceBackground } from "../../../state/layout/appearanceSchema";
-import type { UiLayoutDocument } from "../../../state/layout/schema";
+export { collectManagedBackgroundAssetIds } from "../../../state/layout/managedAssetRefs";
 
 const DATABASE_NAME = "hub-managed-backgrounds-v1";
 const OBJECT_STORE = "assets";
@@ -221,26 +221,6 @@ export async function garbageCollectManagedBackgrounds(
     }
   }
   return deleted;
-}
-
-export function collectManagedBackgroundAssetIds(
-  document: UiLayoutDocument,
-): Set<string> {
-  const assetIds = new Set<string>();
-  const collect = (background: AppearanceBackground | undefined) => {
-    if (background?.kind === "managed-image") {
-      assetIds.add(background.assetId);
-    }
-  };
-  collect(document.messages.defaults.appearance.background);
-  collect(document.messages.classic.appearance.background);
-  for (const canvas of Object.values(document.messages.canvases)) {
-    collect(canvas.appearance.background);
-    for (const panel of Object.values(canvas.panels)) {
-      collect(panel.appearanceOverrides.background);
-    }
-  }
-  return assetIds;
 }
 
 export const indexedDbManagedBackgroundStorage: ManagedBackgroundStorage = {
