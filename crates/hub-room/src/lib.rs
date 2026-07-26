@@ -1,5 +1,8 @@
 //! Space governance, documents, moderation, and durability boundary.
 
+mod account_authority;
+#[cfg(test)]
+mod account_authority_tests;
 mod admission;
 #[cfg(test)]
 mod admission_tests;
@@ -45,6 +48,7 @@ mod sync_document;
 #[cfg(test)]
 mod sync_document_tests;
 
+pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 pub use admission::{
     AcceptedRoomCoreCandidate, AcceptedRoomLaneCatalog, AcceptedRoomLaneHead,
     AcceptedRoomLaneIndex, AcceptedRoomRecovery, MAX_ROOM_ACCOUNT_AUTHORITIES,
