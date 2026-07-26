@@ -103,6 +103,51 @@ jobs:
         shell: pwsh
         run: cargo test --workspace -- --test-threads=2
 
+  frontend-visual:
+    name: Windows frontend visual evidence
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm ci
+
+      - name: Install package-owned Chromium
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npx playwright-core install chromium
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run build:web
+
+      - name: Produce visual regression evidence
+        working-directory: apps/desktop
+        shell: pwsh
+        run: npm run test:visual:ci
+
+      - name: Upload visual regression evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: frontend-visual-evidence-${{ github.sha }}
+          path: target/desktop-visual-report/current
+          if-no-files-found: warn
+          retention-days: 14
+
   windows-package:
     name: Windows package
     needs: [windows-lint, windows-test]

@@ -13,6 +13,11 @@ import {
   launchBundledChromium,
 } from "./compare.mjs";
 import {
+  expectedVisualFingerprint,
+  finalizeCiArtifactEvidence,
+  writeCiArtifactFailureReport,
+} from "./ci-artifact.mjs";
+import {
   assertDeclaredVisualRoute,
   readVisualManifest,
   resolveDeclaredBaselinePath,
@@ -23,17 +28,20 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const reportDir = path.join(repoRoot, "target", "desktop-visual-report");
-const actualDir = path.join(reportDir, "actual");
-const comparisonDir = path.join(reportDir, "comparisons");
+const currentReportDir = path.join(reportDir, "current");
 const manifestPath = path.join(here, "visual-baseline-manifest.json");
 const stabilizeCss = await readFile(path.join(here, "stabilize.css"), "utf8");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const port = 1437;
 const origin = `http://127.0.0.1:${port}`;
 const fixtureTimestamp = 1_784_900_900_000;
-const capture = parseMode(process.argv.slice(2));
+const runMode = parseMode(process.argv.slice(2));
+const outputRoot = runMode.ciArtifact ? currentReportDir : reportDir;
+const actualDir = path.join(outputRoot, "actual");
+const comparisonDir = path.join(outputRoot, "comparisons");
 const manifest = await readVisualManifest(manifestPath);
 const browserMetadata = bundledChromiumMetadata();
+const expectedFingerprint = expectedVisualFingerprint(manifest.environment);
 const visualFixtures = {
   "uninitialized-account-entry": {
     routeOwner: "document",
@@ -181,20 +189,31 @@ const visualFixtures = {
 };
 
 assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
-assertEnvironment(manifest.environment, browserMetadata);
-await assertPortAvailable(port);
-await rm(reportDir, { recursive: true, force: true });
+if (!runMode.ciArtifact) {
+  assertEnvironment(manifest.environment, browserMetadata);
+}
+await rm(outputRoot, { recursive: true, force: true });
 await mkdir(actualDir, { recursive: true });
 
-const server = spawn(
-  process.execPath,
-  [vite, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
-  { cwd: desktopDir, stdio: "ignore", windowsHide: true },
-);
+let server = null;
 let browser = null;
 const summaries = [];
+let actualFingerprint = createActualVisualFingerprint(browserMetadata, null);
+let ciReportWritten = false;
+let runFailure = null;
 
 try {
+  if (runMode.ciArtifact) {
+    await runVisualComparisonSelfTest(
+      path.join(currentReportDir, "self-test"),
+    );
+  }
+  await assertPortAvailable(port);
+  server = spawn(
+    process.execPath,
+    [vite, "--host", "127.0.0.1", "--port", String(port), "--strictPort"],
+    { cwd: desktopDir, stdio: "ignore", windowsHide: true },
+  );
   await pollUntil("visual Vite server", 30_000, async () => {
     if (server.exitCode !== null) {
       throw new Error(`visual Vite exited with code ${server.exitCode}`);
@@ -218,10 +237,10 @@ try {
       scenario,
       actualPath,
     });
-    if (capture) {
+    if (runMode.capture) {
       await mkdir(path.dirname(baselinePath), { recursive: true });
       await copyFile(actualPath, baselinePath);
-    } else {
+    } else if (!runMode.ciArtifact) {
       const result = await comparePngFiles({
         browser,
         expectedPath: baselinePath,
@@ -238,19 +257,79 @@ try {
     }
     summaries.push(summary);
   }
+  if (runMode.ciArtifact) {
+    actualFingerprint = createActualVisualFingerprint(
+      browserMetadata,
+      summaries[0]?.runtimeFingerprint ?? null,
+    );
+    try {
+      const report = await finalizeCiArtifactEvidence({
+        currentRoot: currentReportDir,
+        manifest,
+        expectedFingerprint,
+        actualFingerprint,
+        scenarios: summaries.map(ciScenarioEvidence),
+        compareScenario: async (scenario) => {
+          const declared = manifest.scenarios.find(
+            (candidate) => candidate.id === scenario.id,
+          );
+          assert.ok(declared, `CI visual scenario is undeclared: ${scenario.id}`);
+          return comparePngFiles({
+            browser,
+            expectedPath: resolveDeclaredBaselinePath(
+              here,
+              declared.baselinePath,
+            ),
+            actualPath: path.join(currentReportDir, scenario.currentPng),
+            reportDir: comparisonDir,
+            reportName: scenario.id,
+            thresholds: manifest.comparison,
+          });
+        },
+      });
+      ciReportWritten = true;
+      process.stdout.write(
+        `CI visual comparison=${report.comparison}; mismatches=${report.fingerprint.mismatches.length}\n`,
+      );
+    } catch (error) {
+      ciReportWritten = true;
+      throw error;
+    }
+  }
+} catch (error) {
+  runFailure = error;
+  if (runMode.ciArtifact && !ciReportWritten) {
+    actualFingerprint = createActualVisualFingerprint(
+      browserMetadata,
+      summaries[0]?.runtimeFingerprint ?? null,
+    );
+    await writeCiArtifactFailureReport({
+      currentRoot: currentReportDir,
+      manifest,
+      expectedFingerprint,
+      actualFingerprint,
+      scenarios: summaries.map(ciScenarioEvidence),
+      failure: error,
+    });
+    ciReportWritten = true;
+  }
 } finally {
   await browser?.close().catch(() => undefined);
-  await stopServer(server);
+  if (server !== null) await stopServer(server);
 }
+
+if (runFailure !== null) throw runFailure;
 
 process.stdout.write(
   [
-    `Visual ${capture ? "capture" : "comparison"} passed.`,
+    `Visual ${runMode.capture ? "capture" : runMode.ciArtifact ? "CI artifact" : "comparison"} passed.`,
     ...summaries.map(
       ({ id, width, height, title }) =>
         `${id}: ${width}x${height} - ${title}`,
     ),
-    capture ? `baselines: ${path.join(here, "baselines")}` : `report: ${reportDir}`,
+    runMode.capture
+      ? `baselines: ${path.join(here, "baselines")}`
+      : `report: ${outputRoot}`,
     "",
   ].join("\n"),
 );
@@ -310,7 +389,9 @@ async function renderScenario({ browser, scenario, actualPath }) {
     await fixture.arrange(page);
     await assertVisualScenarioContract(page, scenario, accountId);
     await page.addStyleTag({ content: stabilizeCss });
-    await stabilizePage(page);
+    const runtimeFingerprint = await stabilizePage(page, {
+      strictFonts: !runMode.ciArtifact,
+    });
     assertDeclaredVisualRoute(
       scenario.route,
       await renderedRoute(page, fixture.routeOwner),
@@ -327,7 +408,7 @@ async function renderScenario({ browser, scenario, actualPath }) {
       animations: "disabled",
       fullPage: false,
     });
-    return measurements;
+    return { ...measurements, runtimeFingerprint };
   } finally {
     await context.close();
   }
@@ -1268,7 +1349,7 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
   );
 }
 
-async function stabilizePage(page) {
+async function stabilizePage(page, { strictFonts }) {
   await page.evaluate(async () => {
     for (const video of document.querySelectorAll("video")) {
       video.pause();
@@ -1288,11 +1369,28 @@ async function stabilizePage(page) {
     );
   });
   await page.waitForFunction(
-    () =>
-      document.fonts.check('16px "Monda"') &&
-      document.fonts.check('16px "Fira Code"') &&
-      [...document.images].every((image) => image.complete),
+    () => [...document.images].every((image) => image.complete),
   );
+  const runtime = await page.evaluate((fonts) => {
+    const resolved = Intl.DateTimeFormat().resolvedOptions();
+    return {
+      deviceScaleFactor: window.devicePixelRatio,
+      locale: resolved.locale,
+      timezoneId: resolved.timeZone,
+      fonts: fonts.map((name) => ({
+        name,
+        ready: document.fonts.check(`16px "${name}"`),
+      })),
+    };
+  }, manifest.environment.fonts);
+  if (strictFonts) {
+    assert.equal(
+      runtime.fonts.every((font) => font.ready),
+      true,
+      `visual fonts are not ready: ${JSON.stringify(runtime.fonts)}`,
+    );
+  }
+  return runtime;
 }
 
 async function inspectPage(page, scenario) {
@@ -1421,9 +1519,79 @@ function assertEnvironment(environment, metadata) {
 }
 
 function parseMode(args) {
-  if (args.length === 0) return false;
-  if (args.length === 1 && args[0] === "--capture") return true;
-  throw new Error("Usage: node e2e/visual/run.mjs [--capture]");
+  if (args.length === 0) {
+    return { capture: false, ciArtifact: false };
+  }
+  if (args.length === 1 && args[0] === "--capture") {
+    return { capture: true, ciArtifact: false };
+  }
+  if (args.length === 1 && args[0] === "--ci-artifact") {
+    return { capture: false, ciArtifact: true };
+  }
+  throw new Error(
+    "Usage: node e2e/visual/run.mjs [--capture|--ci-artifact]",
+  );
+}
+
+function createActualVisualFingerprint(metadata, runtime) {
+  return {
+    os: {
+      platform: process.platform,
+      architecture: process.arch,
+      contract: `${os.version()} ${process.arch}`,
+    },
+    nodeVersion: process.versions.node,
+    playwrightCoreVersion: metadata.playwrightCoreVersion,
+    chromium: {
+      revision: metadata.revision,
+      version: metadata.browserVersion,
+    },
+    headless: true,
+    deviceScaleFactor: runtime?.deviceScaleFactor ?? null,
+    locale: runtime?.locale ?? null,
+    timezoneId: runtime?.timezoneId ?? null,
+    fonts:
+      runtime?.fonts ??
+      manifest.environment.fonts.map((name) => ({ name, ready: false })),
+  };
+}
+
+function ciScenarioEvidence(summary) {
+  return {
+    id: summary.id,
+    currentPng: path.posix.join("actual", `${summary.id}.png`),
+    semanticAssertions: "passed",
+  };
+}
+
+async function runVisualComparisonSelfTest(selfTestReportDir) {
+  await new Promise((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      [path.join(here, "self-test.mjs")],
+      {
+        cwd: desktopDir,
+        stdio: "inherit",
+        windowsHide: true,
+        env: {
+          ...process.env,
+          HUB_VISUAL_SELF_TEST_REPORT_DIR: selfTestReportDir,
+        },
+      },
+    );
+    child.once("error", reject);
+    child.once("exit", (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `visual comparator self-test failed (${signal ?? `exit ${code}`})`,
+          ),
+        );
+      }
+    });
+  });
 }
 
 async function assertPortAvailable(targetPort) {

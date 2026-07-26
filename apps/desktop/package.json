@@ -11,6 +11,7 @@
     "check": "tsc --noEmit",
     "test:unit": "vitest run",
     "test:visual": "node e2e/visual/self-test.mjs && node e2e/visual/run.mjs",
+    "test:visual:ci": "node e2e/visual/run.mjs --ci-artifact",
     "test:ui-shell": "node e2e/product-shell-smoke.mjs",
     "test:runtime": "node e2e/runtime-smoke.mjs",
     "test:onboarding-runtime": "node e2e/onboarding-runtime-smoke.mjs",

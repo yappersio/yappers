@@ -16,7 +16,10 @@ import {
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
-const reportDir = path.join(repoRoot, "target", "desktop-visual-report");
+const reportDir =
+  process.env.HUB_VISUAL_SELF_TEST_REPORT_DIR === undefined
+    ? path.join(repoRoot, "target", "desktop-visual-report")
+    : path.resolve(process.env.HUB_VISUAL_SELF_TEST_REPORT_DIR);
 const fixtureDir = path.join(reportDir, "self-test-fixtures");
 const manifestPath = path.join(here, "visual-baseline-manifest.json");
 const strictThresholds = { maxDifferingPixels: 0, maxChannelDelta: 0 };
