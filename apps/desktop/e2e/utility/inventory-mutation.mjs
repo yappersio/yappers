@@ -33,4 +33,13 @@ const commentOnlySource = commandSource.replace('aria-modal="true"', "").concat(
 const commentErrors = await validateInventory(structuredClone(baseline), { [commandPath]: commentOnlySource });
 if (!commentErrors.some((error) => error.includes("marker missing") || error.includes("stale coverage"))) throw new Error("comment-only marker was accepted as production coverage");
 
-console.log(`Utility inventory mutation checks passed (${mutations.length + 2}).`);
+const contentSettingsPath = "src/styles/features/content-settings.css";
+const contentSettingsSource = await readFile(path.join(desktopRoot, contentSettingsPath), "utf8");
+const unrelatedVisibleSource = contentSettingsSource.replace(
+  /(\.content-contribution-section\s+\.content-settings-form\s*\{[^{}]*?)overflow\s*:\s*visible\s*;/,
+  "$1overflow: hidden;",
+).concat("\n.unrelated-scroll-test { overflow: visible; }\n");
+const overrideErrors = await validateInventory(structuredClone(baseline), { [contentSettingsPath]: unrelatedVisibleSource });
+if (!overrideErrors.some((error) => error.includes("content settings override rule drift"))) throw new Error("unrelated overflow: visible satisfied content settings override");
+
+console.log(`Utility inventory mutation checks passed (${mutations.length + 3}).`);

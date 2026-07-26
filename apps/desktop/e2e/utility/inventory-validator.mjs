@@ -66,8 +66,14 @@ export async function validateInventory(candidate = undefined, sourceOverrides =
   }
   const contentSettings = (inventory.entries ?? []).find((entry) => entry.id === "scroll.content-settings");
   if (contentSettings?.targetPrimitive !== "DeadStyleCleanupCandidate" || contentSettings.scrollOwner !== null) errors.push("content settings dead overflow classification drift");
-  await requireMarker("src/styles/features/content-settings.css", ".content-contribution-section .content-settings-form", "content settings override", errors, sourceOverrides);
-  await requireMarker("src/styles/features/content-settings.css", "overflow: visible;", "content settings override", errors, sourceOverrides);
+  await requireCssDeclaration(
+    "src/styles/features/content-settings.css",
+    ".content-contribution-section .content-settings-form",
+    /overflow\s*:\s*visible\s*;/,
+    "content settings override rule drift",
+    errors,
+    sourceOverrides,
+  );
   const actual = await discoverProductionMarkers(sourceOverrides);
   for (const [key, count] of actual) if (declared.get(key) !== count) errors.push(`coverage drift: ${formatKey(key)} expected ${count}, inventoried ${declared.get(key) ?? 0}`);
   for (const [key, count] of declared) if (actual.get(key) !== count) errors.push(`stale coverage: ${formatKey(key)} inventoried ${count}, found ${actual.get(key) ?? 0}`);
@@ -104,6 +110,18 @@ async function discoverProductionMarkers(sourceOverrides) {
     }
   }
   return found;
+}
+
+async function requireCssDeclaration(relativePath, selector, declaration, label, errors, sourceOverrides) {
+  try {
+    const source = stripComments(await readSource(relativePath, sourceOverrides));
+    const rule = [...source.matchAll(/([^{}]+)\{([^{}]*)\}/g)].find(
+      (match) => normalizeSyntax(match[1]) === normalizeSyntax(selector),
+    );
+    if (rule === undefined || !declaration.test(rule[2])) errors.push(label);
+  } catch {
+    errors.push(`${label}: path missing ${relativePath}`);
+  }
 }
 
 async function validateDescriptorKinds(entries, errors, sourceOverrides) {
