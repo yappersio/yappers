@@ -2,7 +2,7 @@ import {
   MessageCircle,
   UserRound,
 } from "lucide-react";
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, type RefObject } from "react";
 import { Link, Navigate, useParams } from "react-router";
 
 import {
@@ -64,7 +64,6 @@ export function MessagesRoute({
   const appearancePreview = useUtilityStore(
     (state) => state.appearancePreview,
   );
-  const classicOnly = useClassicOnlyMessages();
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
@@ -93,7 +92,6 @@ export function MessagesRoute({
         void rememberClassicAccount(peerAccountId);
       }
     } else if (
-      !classicOnly &&
       view === "canvas" &&
       canvasId !== undefined &&
       canvas !== undefined
@@ -109,7 +107,6 @@ export function MessagesRoute({
     rememberClassicAccount,
     setDestination,
     view,
-    classicOnly,
   ]);
 
   if (document === null || document.accountId !== accountId) return null;
@@ -117,7 +114,6 @@ export function MessagesRoute({
   if (view === "bare") {
     const destination = document.messages.lastDestination;
     if (
-      !classicOnly &&
       destination.type === "canvas" &&
       document.messages.canvases[destination.canvasId] !== undefined
     ) {
@@ -129,21 +125,6 @@ export function MessagesRoute({
         />
       );
     }
-    const lastAccountId = document.messages.classic.lastAccountId;
-    return (
-      <Navigate
-        replace
-        to={buildMessagesClassicRoute(
-          lastAccountId !== null && acceptedIds.has(lastAccountId)
-            ? lastAccountId
-            : null,
-        )}
-        state={productLocationState(accountId)}
-      />
-    );
-  }
-
-  if (classicOnly && view === "canvas") {
     const lastAccountId = document.messages.classic.lastAccountId;
     return (
       <Navigate
@@ -410,18 +391,6 @@ function ClassicConversation({
       />
     </section>
   );
-}
-
-function useClassicOnlyMessages(): boolean {
-  const [classicOnly, setClassicOnly] = useState(false);
-  useEffect(() => {
-    const query = window.matchMedia("(max-width: 640px)");
-    const update = () => setClassicOnly(query.matches);
-    update();
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return classicOnly;
 }
 
 function markAppearanceFocusReturn(trigger: HTMLElement) {

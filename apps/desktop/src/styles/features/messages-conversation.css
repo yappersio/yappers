@@ -511,7 +511,7 @@
   z-index: var(--hub-layer-sticky);
 }
 
-@media (max-width: 640px) {
+@media (max-width: 639px) {
   .conversation-profile-drawer {
     top: 50%;
     right: auto;

@@ -30,7 +30,19 @@ try {
     viewport: { width: 1280, height: 800 },
     reducedMotion: "reduce",
   });
-  await context.addInitScript(installTauriMock, mockState());
+  const initialState = mockState();
+  const acceptedContact = initialState.snapshot.account.contacts.find(
+    (contact) => contact.state === "accepted",
+  );
+  initialState.snapshot.account.contacts.push({
+    ...structuredClone(acceptedContact),
+    accountId: "d".repeat(64),
+    profile: {
+      ...structuredClone(acceptedContact.profile),
+      displayName: "Lin",
+    },
+  });
+  await context.addInitScript(installTauriMock, initialState);
   const page = await context.newPage();
   const pageErrors = [];
   const externalRequests = [];
@@ -80,6 +92,8 @@ try {
     });
   }
 
+  await exerciseCompactCanvas(page);
+
   assert.deepEqual(pageErrors, []);
   assert.deepEqual(externalRequests, []);
   await context.close();
@@ -87,6 +101,155 @@ try {
 } finally {
   await browser?.close().catch(() => undefined);
   server.kill();
+}
+
+async function exerciseCompactCanvas(page) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.getByPlaceholder("Name this Canvas").fill("Compact planning");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Compact planning", exact: true })
+    .waitFor();
+
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.locator(".canvas-empty-picker select").selectOption({
+    label: "Ada",
+  });
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
+  await page.getByLabel("Manage Canvas panels", { exact: true }).click();
+  await page.getByRole("combobox").selectOption({ label: "Lin" });
+  await page.getByRole("button", { name: "Split right", exact: true }).click();
+  await page.getByRole("button", { name: "Focus Lin panel" }).waitFor();
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll("[data-canvas-panel-container-id]").length === 2,
+  );
+
+  const desktopBaseline = await currentLayoutDocument(page);
+  const canvasId = desktopBaseline.messages.lastDestination.canvasId;
+  const canvasBaseline = structuredClone(
+    desktopBaseline.messages.canvases[canvasId],
+  );
+  const route = `/messages/canvases/${canvasId}`;
+
+  for (const width of [390, 639]) {
+    const beforeResize = await currentLayoutDocument(page);
+    await page.setViewportSize({ width, height: 800 });
+    await page.getByLabel("Canvas panel", { exact: true }).waitFor();
+    assert.equal(
+      await currentRoute(page),
+      route,
+      `${width}px replaced the Canvas route`,
+    );
+    assert.equal(
+      await page.locator("[data-canvas-panel-container-id]").count(),
+      1,
+      `${width}px did not render exactly one Canvas panel`,
+    );
+    const compactGeometry = await page.evaluate(() => {
+      const viewport = document
+        .querySelector(".canvas-viewport")
+        ?.getBoundingClientRect();
+      const panel = document
+        .querySelector("[data-canvas-panel-container-id]")
+        ?.getBoundingClientRect();
+      return viewport && panel
+        ? {
+            inlineDelta:
+              Math.abs(viewport.left - panel.left) +
+              Math.abs(viewport.right - panel.right),
+            blockDelta:
+              Math.abs(viewport.top - panel.top) +
+              Math.abs(viewport.bottom - panel.bottom),
+          }
+        : null;
+    });
+    assert.ok(compactGeometry, `${width}px compact panel geometry missing`);
+    assert.ok(
+      compactGeometry.inlineDelta <= 2 && compactGeometry.blockDelta <= 2,
+      `${width}px compact panel did not fill workspace`,
+    );
+    assert.deepEqual(
+      await page.getByLabel("Canvas panel", { exact: true }).locator("option").allTextContents(),
+      ["Ada", "Lin"],
+      `${width}px panel switcher lost tree leaf order`,
+    );
+    assert.deepEqual(
+      await currentLayoutDocument(page),
+      beforeResize,
+      `${width}px viewport change wrote persisted layout`,
+    );
+  }
+
+  const beforeFocus = await currentLayoutDocument(page);
+  const compactSwitcher = page.getByLabel("Canvas panel", { exact: true });
+  await compactSwitcher.focus();
+  await page.keyboard.press("Home");
+  await page.waitForFunction(
+    async ({ expectedRevision, expectedCanvasId }) => {
+      const { uiLayoutStore } = await import(
+        "/src/state/layout/uiLayoutStore.ts"
+      );
+      const document = uiLayoutStore.getState().document;
+      return (
+        document?.layoutRevision === expectedRevision &&
+        document.messages.canvases[expectedCanvasId]?.focusedPanelId ===
+          Object.entries(
+            document.messages.canvases[expectedCanvasId]?.panels ?? {},
+          ).find(([, panel]) => panel.source.accountId === "b".repeat(64))?.[0]
+      );
+    },
+    {
+      expectedRevision: beforeFocus.layoutRevision + 1,
+      expectedCanvasId: canvasId,
+    },
+  );
+  const focusedCompact = await currentLayoutDocument(page);
+  assert.deepEqual(
+    focusedCompact.messages.canvases[canvasId].root,
+    canvasBaseline.root,
+    "compact panel selection rewrote Canvas tree or weights",
+  );
+  assert.deepEqual(
+    focusedCompact.messages.canvases[canvasId].panels,
+    canvasBaseline.panels,
+    "compact panel selection rewrote Canvas panel ids",
+  );
+
+  await page.setViewportSize({ width: 640, height: 800 });
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll("[data-canvas-panel-container-id]").length === 2,
+  );
+  assert.equal(
+    await page.getByLabel("Canvas panel", { exact: true }).count(),
+    0,
+    "640px incorrectly used compact Canvas composition",
+  );
+  assert.equal(await currentRoute(page), route);
+  assert.deepEqual(
+    await currentLayoutDocument(page),
+    focusedCompact,
+    "compact-to-desktop transition wrote persisted layout",
+  );
+}
+
+async function currentLayoutDocument(page) {
+  return page.evaluate(async () => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    return structuredClone(uiLayoutStore.getState().document);
+  });
+}
+
+async function currentRoute(page) {
+  return page.evaluate(async () => {
+    const { productRouter } = await import("/src/app/router/router.tsx");
+    return productRouter.state.location.pathname;
+  });
 }
 
 async function assertLayout(page, width) {

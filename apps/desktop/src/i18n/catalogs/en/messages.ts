@@ -25,6 +25,7 @@ export const messagesMessages = {
   canvasActions: "Canvas panel actions",
   manageCanvasPanels: "Manage Canvas panels",
   canvasWorkspace: (name: string) => `${name} Canvas workspace`,
+  compactPanelSwitcher: "Canvas panel",
   conversationPanel: "Conversation",
   addPanel: "Add panel",
   allConversationsOpen: "Every accepted conversation is already open here.",
