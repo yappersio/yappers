@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertDeclaredVisualRoute,
   resolveDeclaredBaselinePath,
+  resolveRegisteredVisualFixture,
   validateVisualManifest,
   VisualManifestError,
+  VisualScenarioContractError,
 } from "./manifest.mjs";
 const validManifest = {
   schemaVersion: 2,
@@ -117,5 +120,37 @@ describe("visual baseline manifest", () => {
         ]),
       }),
     );
+  });
+
+  it("rejects an unregistered fixture before rendering", () => {
+    const registry = {
+      "ready-with-attention": { routeOwner: "product-router" },
+    };
+    expect(() =>
+      resolveRegisteredVisualFixture(registry, "missing-fixture"),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "UNREGISTERED_VISUAL_FIXTURE",
+      }),
+    );
+    expect(
+      resolveRegisteredVisualFixture(registry, "ready-with-attention"),
+    ).toBe(registry["ready-with-attention"]);
+  });
+
+  it("rejects a rendered route that differs from the manifest", () => {
+    expect(() =>
+      assertDeclaredVisualRoute("/people", "/home"),
+    ).toThrowError(
+      expect.objectContaining({
+        code: "VISUAL_ROUTE_MISMATCH",
+      }),
+    );
+    expect(() =>
+      assertDeclaredVisualRoute("/people", "/people"),
+    ).not.toThrow();
+    expect(
+      new VisualScenarioContractError("TEST", "test").code,
+    ).toBe("TEST");
   });
 });

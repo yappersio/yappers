@@ -12,6 +12,13 @@ export class VisualManifestError extends Error {
     this.issues = issues;
   }
 }
+export class VisualScenarioContractError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "VisualScenarioContractError";
+    this.code = code;
+  }
+}
 export async function readVisualManifest(manifestPath) {
   let source;
   try {
@@ -234,6 +241,27 @@ export function resolveDeclaredBaselinePath(visualDir, baselinePath) {
     ]);
   }
   return resolved;
+}
+export function resolveRegisteredVisualFixture(registry, fixture) {
+  if (
+    !isRecord(registry) ||
+    typeof fixture !== "string" ||
+    !Object.hasOwn(registry, fixture)
+  ) {
+    throw new VisualScenarioContractError(
+      "UNREGISTERED_VISUAL_FIXTURE",
+      `visual fixture is not registered: ${String(fixture)}`,
+    );
+  }
+  return registry[fixture];
+}
+export function assertDeclaredVisualRoute(declaredRoute, actualRoute) {
+  if (declaredRoute !== actualRoute) {
+    throw new VisualScenarioContractError(
+      "VISUAL_ROUTE_MISMATCH",
+      `visual route mismatch: declared ${declaredRoute}, rendered ${actualRoute}`,
+    );
+  }
 }
 function exactKeys(value, allowed, label, issues) {
   const allowedSet = new Set(allowed);

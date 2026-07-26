@@ -38,7 +38,7 @@
       "id": "home-ready-attention",
       "baselinePath": "baselines/home-ready-attention.png",
       "fixture": "ready-account-with-pending-relationship",
-      "route": "/",
+      "route": "/home",
       "viewport": { "width": 1280, "height": 800 },
       "colorMode": "dark",
       "reducedMotion": true

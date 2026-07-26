@@ -13,8 +13,10 @@ import {
   launchBundledChromium,
 } from "./compare.mjs";
 import {
+  assertDeclaredVisualRoute,
   readVisualManifest,
   resolveDeclaredBaselinePath,
+  resolveRegisteredVisualFixture,
 } from "./manifest.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -31,6 +33,37 @@ const origin = `http://127.0.0.1:${port}`;
 const capture = parseMode(process.argv.slice(2));
 const manifest = await readVisualManifest(manifestPath);
 const browserMetadata = bundledChromiumMetadata();
+const visualFixtures = {
+  "uninitialized-account-entry": {
+    routeOwner: "document",
+    createState() {
+      const state = mockState();
+      state.snapshot.account = { state: "uninitialized", pairing: null };
+      return state;
+    },
+    arrange: arrangeOnboardingWelcome,
+  },
+  "ready-account-with-pending-relationship": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeHomeReadyAttention,
+  },
+  "ready-account-populated-contacts": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangePeoplePopulated,
+  },
+  "accepted-contact-local-conversation-page": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeMessagesClassic,
+  },
+  "one-local-canvas-with-accepted-contact-panel": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeMessagesCanvas,
+  },
+};
 
 assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
 assertEnvironment(manifest.environment, browserMetadata);
@@ -108,7 +141,11 @@ process.stdout.write(
 );
 
 async function renderScenario({ browser, scenario, actualPath }) {
-  const state = scenarioState(scenario.id);
+  const fixture = resolveRegisteredVisualFixture(
+    visualFixtures,
+    scenario.fixture,
+  );
+  const state = fixture.createState();
   const context = await browser.newContext({
     viewport: scenario.viewport,
     deviceScaleFactor: manifest.environment.deviceScaleFactor,
@@ -137,9 +174,13 @@ async function renderScenario({ browser, scenario, actualPath }) {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   try {
     await page.goto(origin, { waitUntil: "domcontentloaded" });
-    await arrangeScenario(page, scenario.id);
+    await fixture.arrange(page);
     await page.addStyleTag({ content: stabilizeCss });
     await stabilizePage(page);
+    assertDeclaredVisualRoute(
+      scenario.route,
+      await renderedRoute(page, fixture.routeOwner),
+    );
     const measurements = await inspectPage(page, scenario);
     assert.deepEqual(pageErrors, [], `${scenario.id} emitted page errors`);
     assert.deepEqual(
@@ -158,74 +199,75 @@ async function renderScenario({ browser, scenario, actualPath }) {
   }
 }
 
-function scenarioState(id) {
-  const state = mockState();
-  if (id === "onboarding-welcome") {
-    state.snapshot.account = { state: "uninitialized", pairing: null };
-  }
-  return state;
+async function arrangeOnboardingWelcome(page) {
+  await page
+    .getByRole("heading", { name: "Your Hub account", exact: true })
+    .waitFor();
 }
 
-async function arrangeScenario(page, id) {
-  if (id === "onboarding-welcome") {
-    await page
-      .getByRole("heading", { name: "Your Hub account", exact: true })
-      .waitFor();
-    return;
-  }
-
+async function arrangeHomeReadyAttention(page) {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  if (id === "home-ready-attention") {
-    await page
-      .locator(".home-attention")
-      .getByText(/pending relationship record/iu)
-      .waitFor();
-    return;
-  }
-  if (id === "people-populated") {
-    await page.getByRole("link", { name: "People", exact: true }).click();
-    await page.getByRole("heading", { name: "People", exact: true }).waitFor();
-    await page
-      .locator('.friends-main [data-contact-state="accepted"] .contact-row')
-      .getByText("Ada", { exact: true })
-      .waitFor();
-    return;
-  }
+  await page
+    .locator(".home-attention")
+    .getByText(/pending relationship record/iu)
+    .waitFor();
+}
 
+async function arrangePeoplePopulated(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor();
+  await page
+    .locator('.friends-main [data-contact-state="accepted"] .contact-row')
+    .getByText("Ada", { exact: true })
+    .waitFor();
+}
+
+async function arrangeMessagesClassic(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page.getByRole("link", { name: "Messages", exact: true }).click();
-  if (id === "messages-classic-populated") {
-    await page
-      .getByRole("link", { name: "Open conversation with Ada", exact: true })
-      .click();
-    await page
-      .locator(".messages-workspace")
-      .getByText("Private message 12 from encrypted local history", {
-        exact: true,
-      })
-      .waitFor();
-    return;
+  await page
+    .getByRole("link", { name: "Open conversation with Ada", exact: true })
+    .click();
+  await page
+    .locator(".messages-workspace")
+    .getByText("Private message 12 from encrypted local history", {
+      exact: true,
+    })
+    .waitFor();
+}
+
+async function arrangeMessagesCanvas(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Choose an accepted person", exact: true })
+    .waitFor();
+  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.getByPlaceholder("Name this Canvas").fill("Planning");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("heading", { name: "Planning", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.locator(".canvas-empty-picker select").selectOption({ label: "Ada" });
+  await page.getByRole("button", { name: "Add panel", exact: true }).click();
+  await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
+  await page
+    .locator(".messages-workspace")
+    .getByText("Private message 12 from encrypted local history", {
+      exact: true,
+    })
+    .waitFor();
+}
+
+async function renderedRoute(page, owner) {
+  if (owner === "document") return new URL(page.url()).pathname;
+  if (owner === "product-router") {
+    return page.evaluate(async () => {
+      const { productRouter } = await import("/src/app/router/router.tsx");
+      return productRouter.state.location.pathname;
+    });
   }
-  if (id === "messages-canvas-one-panel") {
-    await page
-      .getByRole("heading", { name: "Choose an accepted person", exact: true })
-      .waitFor();
-    await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
-    await page.getByPlaceholder("Name this Canvas").fill("Planning");
-    await page.getByRole("button", { name: "Create", exact: true }).click();
-    await page.getByRole("heading", { name: "Planning", exact: true }).waitFor();
-    await page.getByRole("button", { name: "Add panel", exact: true }).click();
-    await page.locator(".canvas-empty-picker select").selectOption({ label: "Ada" });
-    await page.getByRole("button", { name: "Add panel", exact: true }).click();
-    await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
-    await page
-      .locator(".messages-workspace")
-      .getByText("Private message 12 from encrypted local history", {
-        exact: true,
-      })
-      .waitFor();
-    return;
-  }
-  throw new Error(`No visual scenario arranger for ${id}`);
+  throw new Error(`Unsupported visual route owner: ${String(owner)}`);
 }
 
 async function stabilizePage(page) {
