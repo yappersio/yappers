@@ -149,6 +149,35 @@ const visualFixtures = {
     createState: createPopulatedActivityState,
     arrange: arrangeCompactNetworkActivitySheet,
   },
+  "ready-account-light-compact-density": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeHomeReadyAttention,
+  },
+  "uninitialized-account-reduced-motion": {
+    routeOwner: "document",
+    createState() {
+      const state = mockState();
+      state.snapshot.account = { state: "uninitialized", pairing: null };
+      return state;
+    },
+    arrange: arrangeOnboardingWelcome,
+  },
+  "ready-account-reduced-transparency-inspector": {
+    routeOwner: "product-router",
+    createState: createPopulatedActivityState,
+    arrange: arrangeReducedTransparencyNetworkActivityInspector,
+  },
+  "ready-account-forced-colors-settings-general": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeSettingsRoot,
+  },
+  "ready-account-zoomed-settings-appearance": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeZoomedSettingsAppearance,
+  },
 };
 
 assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
@@ -232,14 +261,31 @@ async function renderScenario({ browser, scenario, actualPath }) {
     scenario.fixture,
   );
   const state = fixture.createState();
+  const accountId =
+    state.snapshot.account.state === "ready"
+      ? state.snapshot.account.accountId
+      : null;
+  assert.equal(
+    Boolean(fixture.longText),
+    scenario.longText,
+    `${scenario.id} longText contract does not match its registered fixture`,
+  );
   const context = await browser.newContext({
     viewport: scenario.viewport,
     deviceScaleFactor: manifest.environment.deviceScaleFactor,
     locale: manifest.environment.locale,
     timezoneId: manifest.environment.timezoneId,
-    colorScheme: scenario.colorMode,
+    colorScheme: scenario.colorScheme,
     reducedMotion: scenario.reducedMotion ? "reduce" : "no-preference",
+    forcedColors: scenario.forcedColors ? "active" : "none",
   });
+  if (accountId !== null) {
+    await context.addInitScript(installVisualPreferences, {
+      accountId,
+      density: scenario.density,
+      reducedTransparency: scenario.reducedTransparency,
+    });
+  }
   await context.addInitScript(installTauriMock, state);
   await context.addInitScript(freezeRuntime, {
     timestamp: fixtureTimestamp,
@@ -260,7 +306,9 @@ async function renderScenario({ browser, scenario, actualPath }) {
   page.on("pageerror", (error) => pageErrors.push(error.message));
   try {
     await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await applyVisualScenarioContract(page, scenario);
     await fixture.arrange(page);
+    await assertVisualScenarioContract(page, scenario, accountId);
     await page.addStyleTag({ content: stabilizeCss });
     await stabilizePage(page);
     assertDeclaredVisualRoute(
@@ -372,6 +420,57 @@ async function arrangeSettingsAppearance(page) {
     .getByRole("heading", { name: "Appearance & motion", exact: true })
     .waitFor();
   await page.getByLabel("Appearance preview", { exact: true }).waitFor();
+}
+
+async function arrangeZoomedSettingsAppearance(page) {
+  await arrangeSettingsAppearance(page);
+  const pane = page.locator(".settings-pane");
+  const controls = pane.locator("select, button");
+  const controlCount = await controls.count();
+  assert.ok(
+    controlCount >= 9,
+    "zoomed Appearance fixture did not render its preference controls",
+  );
+  for (let index = 0; index < controlCount; index += 1) {
+    const control = controls.nth(index);
+    await control.scrollIntoViewIfNeeded();
+    await assertScrollableControlWithinViewport(
+      control,
+      `zoomed Appearance control ${index + 1}`,
+    );
+  }
+  await pane.evaluate((element) => {
+    element.scrollTop = 0;
+    element.scrollLeft = 0;
+  });
+  const outerScroll = await page.evaluate(() => {
+    const productView = document.querySelector(".product-view");
+    if (productView instanceof HTMLElement) {
+      productView.scrollTop = 0;
+      productView.scrollLeft = 0;
+    }
+    window.scrollTo(0, 0);
+    if (document.scrollingElement !== null) {
+      document.scrollingElement.scrollTop = 0;
+      document.scrollingElement.scrollLeft = 0;
+    }
+    return productView instanceof HTMLElement
+      ? { top: productView.scrollTop, left: productView.scrollLeft }
+      : null;
+  });
+  assert.deepEqual(
+    outerScroll,
+    { top: 0, left: 0 },
+    "zoomed Appearance did not return the product viewport to its origin",
+  );
+  assert.deepEqual(
+    await pane.evaluate((element) => ({
+      top: element.scrollTop,
+      left: element.scrollLeft,
+    })),
+    { top: 0, left: 0 },
+    "zoomed Appearance did not return to its stable origin",
+  );
 }
 
 async function arrangeActivityEmpty(page) {
@@ -583,6 +682,22 @@ async function arrangeNetworkActivityInspector(page) {
     .getByRole("button", { name: "Show all activity", exact: true })
     .waitFor();
 }
+
+async function arrangeReducedTransparencyNetworkActivityInspector(page) {
+  await arrangeNetworkActivityInspector(page);
+  const sidebar = page.locator("#activity-sidebar");
+  assert.equal(
+    await sidebar.evaluate((element) => getComputedStyle(element).backdropFilter),
+    "none",
+    "reduced-transparency preference did not remove inspector backdrop filtering",
+  );
+  assert.equal(
+    await page.locator("html").getAttribute("data-hub-reduced-transparency"),
+    "true",
+    "reduced-transparency preference did not reach the document root",
+  );
+}
+
 
 async function arrangeProfileRefreshFeedback(page) {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
@@ -876,6 +991,27 @@ async function assertVisibleControlsWithinViewport(root, label) {
   assert.deepEqual(failures, [], `${label} has unreachable controls`);
 }
 
+async function assertScrollableControlWithinViewport(control, label) {
+  const geometry = await control.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      viewportWidth: window.innerWidth,
+      viewportHeight: window.innerHeight,
+    };
+  });
+  assert.ok(
+    geometry.left >= -1 &&
+      geometry.top >= -1 &&
+      geometry.right <= geometry.viewportWidth + 1 &&
+      geometry.bottom <= geometry.viewportHeight + 1,
+    `${label} could not be reached by scrolling: ${JSON.stringify(geometry)}`,
+  );
+}
+
 async function openActivityRoute(page) {
   await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
   await page
@@ -981,6 +1117,151 @@ async function renderedRoute(page, owner) {
   throw new Error(`Unsupported visual route owner: ${String(owner)}`);
 }
 
+async function applyVisualScenarioContract(page, scenario) {
+  await page.evaluate(({ zoom }) => {
+    document.documentElement.style.zoom = zoom === 1 ? "" : String(zoom);
+  }, { zoom: scenario.zoom });
+}
+
+async function assertVisualScenarioContract(page, scenario, accountId) {
+  if (accountId !== null) {
+    await page.waitForFunction(
+      ({ density, reducedTransparency }) =>
+        document.documentElement.dataset.hubDensity === density &&
+        document.documentElement.dataset.hubReducedTransparency ===
+          String(reducedTransparency),
+      {
+        density: scenario.density,
+        reducedTransparency: scenario.reducedTransparency,
+      },
+    );
+  }
+  const actual = await page.evaluate(async ({ readyAccountId }) => {
+    const root = document.documentElement;
+    const computed = getComputedStyle(root);
+    let stored = null;
+    let committed = null;
+    if (readyAccountId !== null) {
+      const [{ preferencesStorageKey }, { preferencesStore }] =
+        await Promise.all([
+          import("/src/state/preferences/storage.ts"),
+          import("/src/state/preferences/preferencesStore.ts"),
+        ]);
+      const serialized = localStorage.getItem(
+        preferencesStorageKey(readyAccountId),
+      );
+      stored = serialized === null ? null : JSON.parse(serialized);
+      committed = preferencesStore.getState().committed;
+    }
+    return {
+      colorSchemeLight: matchMedia(
+        "(prefers-color-scheme: light)",
+      ).matches,
+      reducedMotion: matchMedia(
+        "(prefers-reduced-motion: reduce)",
+      ).matches,
+      forcedColors: matchMedia("(forced-colors: active)").matches,
+      density: root.dataset.hubDensity ?? null,
+      reducedTransparency:
+        root.dataset.hubReducedTransparency ?? null,
+      routeMotion: computed
+        .getPropertyValue("--hub-motion-route")
+        .trim(),
+      comfortableControlHeight: computed
+        .getPropertyValue("--hub-control-default")
+        .trim(),
+      computedColorScheme: computed.colorScheme,
+      zoom: Number.parseFloat(computed.zoom),
+      inlineZoom: root.style.zoom,
+      stored,
+      committed,
+    };
+  }, { readyAccountId: accountId });
+  assert.equal(
+    actual.colorSchemeLight,
+    scenario.colorScheme === "light",
+    `${scenario.id} colorScheme media contract was not applied`,
+  );
+  assert.ok(
+    actual.computedColorScheme.includes(scenario.colorScheme),
+    `${scenario.id} colorScheme did not reach computed document state`,
+  );
+  assert.equal(
+    actual.reducedMotion,
+    scenario.reducedMotion,
+    `${scenario.id} reducedMotion media contract was not applied`,
+  );
+  assert.equal(
+    actual.routeMotion === "0ms",
+    scenario.reducedMotion,
+    `${scenario.id} reducedMotion did not reach motion tokens`,
+  );
+  assert.equal(
+    actual.forcedColors,
+    scenario.forcedColors,
+    `${scenario.id} forcedColors media contract was not applied`,
+  );
+  assert.equal(
+    actual.zoom,
+    scenario.zoom,
+    `${scenario.id} zoom contract did not reach computed layout`,
+  );
+  assert.equal(
+    actual.inlineZoom,
+    scenario.zoom === 1 ? "" : String(scenario.zoom),
+    `${scenario.id} zoom contract did not reach the document root`,
+  );
+  if (accountId === null) {
+    assert.equal(
+      scenario.density,
+      "comfortable",
+      `${scenario.id} cannot apply a non-default density without a ready account`,
+    );
+    assert.equal(
+      scenario.reducedTransparency,
+      false,
+      `${scenario.id} cannot apply reduced transparency without a ready account`,
+    );
+    assert.equal(
+      actual.density,
+      null,
+      `${scenario.id} fabricated a persisted density before account setup`,
+    );
+    assert.equal(
+      actual.reducedTransparency,
+      null,
+      `${scenario.id} fabricated a material preference before account setup`,
+    );
+    assert.equal(
+      actual.comfortableControlHeight,
+      "44px",
+      `${scenario.id} did not retain the comfortable density fallback`,
+    );
+    return;
+  }
+  assert.equal(actual.density, scenario.density);
+  assert.equal(
+    actual.reducedTransparency,
+    String(scenario.reducedTransparency),
+  );
+  assert.equal(actual.stored?.accountId, accountId);
+  assert.equal(actual.stored?.density, scenario.density);
+  assert.equal(
+    actual.stored?.material,
+    scenario.reducedTransparency
+      ? "reduced-transparency"
+      : "soft-glass",
+  );
+  assert.equal(actual.committed?.accountId, accountId);
+  assert.equal(actual.committed?.density, scenario.density);
+  assert.equal(
+    actual.committed?.material,
+    scenario.reducedTransparency
+      ? "reduced-transparency"
+      : "soft-glass",
+  );
+}
+
 async function stabilizePage(page) {
   await page.evaluate(async () => {
     for (const video of document.querySelectorAll("video")) {
@@ -1080,6 +1361,29 @@ function freezeRuntime({ timestamp, uuidSeed }) {
     },
   });
   Reflect.set(window, "__HUB_VISUAL_FIXTURE__", uuidSeed);
+}
+
+function installVisualPreferences({
+  accountId,
+  density,
+  reducedTransparency,
+}) {
+  const preferences = {
+    version: 1,
+    accountId,
+    theme: "system",
+    material: reducedTransparency
+      ? "reduced-transparency"
+      : "soft-glass",
+    motion: "system",
+    ambientEffects: "low",
+    density,
+    backgroundPreset: null,
+  };
+  localStorage.setItem(
+    `hub.preferences.v1.${encodeURIComponent(accountId)}`,
+    JSON.stringify(preferences),
+  );
 }
 
 function assertEnvironment(environment, metadata) {

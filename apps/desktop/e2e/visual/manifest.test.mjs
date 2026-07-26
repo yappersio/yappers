@@ -40,8 +40,46 @@ const b2c1ScenarioContracts = new Map([
   ["utility-friend-request-modal-compact", ["/people", 390, 844]],
   ["utility-network-activity-sheet-compact", ["/home", 390, 844]],
 ]);
+const b2c2ScenarioContracts = new Map([
+  [
+    "home-light-compact-density",
+    {
+      route: "/home",
+      colorScheme: "light",
+      density: "compact",
+    },
+  ],
+  [
+    "onboarding-welcome-reduced-motion",
+    {
+      route: "/",
+      reducedMotion: true,
+    },
+  ],
+  [
+    "utility-network-activity-reduced-transparency",
+    {
+      route: "/home",
+      reducedTransparency: true,
+    },
+  ],
+  [
+    "settings-general-forced-colors",
+    {
+      route: "/settings/general",
+      forcedColors: true,
+    },
+  ],
+  [
+    "settings-appearance-zoom-200",
+    {
+      route: "/settings/appearance",
+      zoom: 2,
+    },
+  ],
+]);
 const validManifest = {
-  schemaVersion: 2,
+  schemaVersion: 3,
   mode: "baseline",
   sourceCommit: "8b3c441",
   environment: {
@@ -60,6 +98,7 @@ const validManifest = {
     fonts: ["Monda", "Fira Code"],
   },
   comparison: { maxDifferingPixels: 0, maxChannelDelta: 0 },
+  gaps: [],
   scenarios: [
     {
       id: "home-desktop",
@@ -67,8 +106,13 @@ const validManifest = {
       fixture: "ready-with-attention",
       route: "/",
       viewport: { width: 1280, height: 800 },
-      colorMode: "dark",
+      colorScheme: "dark",
+      density: "comfortable",
       reducedMotion: true,
+      reducedTransparency: false,
+      forcedColors: false,
+      zoom: 1,
+      longText: false,
     },
   ],
 };
@@ -143,13 +187,13 @@ describe("visual baseline manifest", () => {
     const invalid = structuredClone(validManifest);
     invalid.scenarios[0].viewport.width = 200;
     invalid.scenarios[0].route = "messages";
-    invalid.scenarios[0].reducedMotion = false;
+    invalid.scenarios[0].reducedMotion = "sometimes";
     expect(() => validateVisualManifest(invalid)).toThrowError(
       expect.objectContaining({
         issues: expect.arrayContaining([
           "scenarios[0].route must be an absolute application path",
           "scenarios[0].viewport.width must be an integer from 320 to 4096",
-          "scenarios[0].reducedMotion must equal true",
+          "scenarios[0].reducedMotion must be a boolean",
         ]),
       }),
     );
@@ -260,6 +304,70 @@ describe("visual baseline manifest", () => {
         height,
         baselinePath: `baselines/${id}.png`,
       })),
+    );
+  });
+
+  it("declares exactly five supported accessibility and preference contracts", async () => {
+    const manifest = await readVisualManifest(
+      new URL("./visual-baseline-manifest.json", import.meta.url),
+    );
+    const scenarios = new Map(
+      manifest.scenarios.map((scenario) => [scenario.id, scenario]),
+    );
+    expect(
+      [...b2c2ScenarioContracts].map(([id, expected]) => ({
+        id,
+        ...Object.fromEntries(
+          Object.keys(expected).map((key) => [
+            key,
+            scenarios.get(id)?.[key],
+          ]),
+        ),
+        baselinePath: scenarios.get(id)?.baselinePath,
+      })),
+    ).toEqual(
+      [...b2c2ScenarioContracts].map(([id, expected]) => ({
+        id,
+        ...expected,
+        baselinePath: `baselines/${id}.png`,
+      })),
+    );
+    expect(
+      manifest.scenarios.filter((scenario) =>
+        b2c2ScenarioContracts.has(scenario.id),
+      ),
+    ).toHaveLength(5);
+  });
+
+  it("records the unsupported People long-text mode without a baseline path", async () => {
+    const manifest = await readVisualManifest(
+      new URL("./visual-baseline-manifest.json", import.meta.url),
+    );
+    expect(manifest.gaps).toContainEqual({
+      id: "people.accepted_row.long_text_overflow",
+      status: "open",
+      sourceCommit: "d31ece3",
+      owner: "Plan 007 People regression/polish",
+      evidence: {
+        selector: ".contact-about",
+        viewport: { width: 1280, height: 800 },
+        clientWidth: 902,
+        scrollWidth: 936,
+      },
+    });
+    const invalid = structuredClone(validManifest);
+    invalid.gaps = [
+      {
+        ...manifest.gaps[0],
+        baselinePath: "baselines/people-accepted-row-long-text.png",
+      },
+    ];
+    expect(() => validateVisualManifest(invalid)).toThrowError(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          "gaps[0].baselinePath is not supported",
+        ]),
+      }),
     );
   });
 });

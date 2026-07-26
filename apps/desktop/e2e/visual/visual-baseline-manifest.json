@@ -1,7 +1,7 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "mode": "baseline",
-  "sourceCommit": "3c32d76",
+  "sourceCommit": "d31ece3",
   "environment": {
     "os": {
       "platform": "win32",
@@ -24,6 +24,20 @@
     "maxDifferingPixels": 0,
     "maxChannelDelta": 0
   },
+  "gaps": [
+    {
+      "id": "people.accepted_row.long_text_overflow",
+      "status": "open",
+      "sourceCommit": "d31ece3",
+      "owner": "Plan 007 People regression/polish",
+      "evidence": {
+        "selector": ".contact-about",
+        "viewport": { "width": 1280, "height": 800 },
+        "clientWidth": 902,
+        "scrollWidth": 936
+      }
+    }
+  ],
   "scenarios": [
     {
       "id": "onboarding-welcome",
@@ -31,8 +45,13 @@
       "fixture": "uninitialized-account-entry",
       "route": "/",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "home-ready-attention",
@@ -40,8 +59,13 @@
       "fixture": "ready-account-with-pending-relationship",
       "route": "/home",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "people-populated",
@@ -49,8 +73,13 @@
       "fixture": "ready-account-populated-contacts",
       "route": "/people",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "messages-classic-populated",
@@ -58,8 +87,13 @@
       "fixture": "accepted-contact-local-conversation-page",
       "route": "/messages/classic/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "messages-canvas-one-panel",
@@ -67,8 +101,13 @@
       "fixture": "one-local-canvas-with-accepted-contact-panel",
       "route": "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "settings-root",
@@ -76,8 +115,13 @@
       "fixture": "ready-account-settings-general",
       "route": "/settings/general",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "settings-appearance",
@@ -85,8 +129,13 @@
       "fixture": "ready-account-settings-appearance",
       "route": "/settings/appearance",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "activity-empty",
@@ -94,8 +143,13 @@
       "fixture": "ready-account-empty-activity-page",
       "route": "/activity",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "activity-populated",
@@ -103,8 +157,13 @@
       "fixture": "ready-account-populated-activity-page",
       "route": "/activity",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "activity-detail-open",
@@ -112,8 +171,13 @@
       "fixture": "ready-account-open-activity-detail",
       "route": "/activity",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "messages-classic-empty",
@@ -121,8 +185,13 @@
       "fixture": "accepted-contact-empty-local-conversation",
       "route": "/messages/classic/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "home-ready-calm",
@@ -130,8 +199,13 @@
       "fixture": "ready-account-without-attention",
       "route": "/home",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "people-accepted-row-focused",
@@ -139,8 +213,13 @@
       "fixture": "ready-account-accepted-row-focused",
       "route": "/people",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "messages-canvas-four-panels",
@@ -148,8 +227,13 @@
       "fixture": "four-contact-local-canvas",
       "route": "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "messages-canvas-sixteen-panels",
@@ -157,8 +241,13 @@
       "fixture": "sixteen-contact-local-canvas",
       "route": "/messages/canvases/canvas-00000000-0000-4000-8000-000000000001",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "utility-friend-request-modal",
@@ -166,8 +255,13 @@
       "fixture": "ready-account-friend-request-modal",
       "route": "/people",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "utility-network-activity-inspector",
@@ -175,8 +269,13 @@
       "fixture": "ready-account-network-activity-inspector",
       "route": "/home",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "utility-profile-refresh-feedback",
@@ -184,8 +283,13 @@
       "fixture": "ready-account-profile-refresh-feedback",
       "route": "/home",
       "viewport": { "width": 1280, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "home-compact-640x800",
@@ -193,8 +297,13 @@
       "fixture": "ready-account-compact-home",
       "route": "/home",
       "viewport": { "width": 640, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "messages-classic-populated-compact-640x800",
@@ -202,8 +311,13 @@
       "fixture": "accepted-contact-compact-classic",
       "route": "/messages/classic/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "viewport": { "width": 640, "height": 800 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "utility-friend-request-modal-compact",
@@ -211,8 +325,13 @@
       "fixture": "ready-account-compact-friend-request-modal",
       "route": "/people",
       "viewport": { "width": 390, "height": 844 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
     },
     {
       "id": "utility-network-activity-sheet-compact",
@@ -220,8 +339,83 @@
       "fixture": "ready-account-compact-network-activity-sheet",
       "route": "/home",
       "viewport": { "width": 390, "height": 844 },
-      "colorMode": "dark",
-      "reducedMotion": true
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
+    },
+    {
+      "id": "home-light-compact-density",
+      "baselinePath": "baselines/home-light-compact-density.png",
+      "fixture": "ready-account-light-compact-density",
+      "route": "/home",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorScheme": "light",
+      "density": "compact",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
+    },
+    {
+      "id": "onboarding-welcome-reduced-motion",
+      "baselinePath": "baselines/onboarding-welcome-reduced-motion.png",
+      "fixture": "uninitialized-account-reduced-motion",
+      "route": "/",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
+    },
+    {
+      "id": "utility-network-activity-reduced-transparency",
+      "baselinePath": "baselines/utility-network-activity-reduced-transparency.png",
+      "fixture": "ready-account-reduced-transparency-inspector",
+      "route": "/home",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": true,
+      "forcedColors": false,
+      "zoom": 1,
+      "longText": false
+    },
+    {
+      "id": "settings-general-forced-colors",
+      "baselinePath": "baselines/settings-general-forced-colors.png",
+      "fixture": "ready-account-forced-colors-settings-general",
+      "route": "/settings/general",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": true,
+      "zoom": 1,
+      "longText": false
+    },
+    {
+      "id": "settings-appearance-zoom-200",
+      "baselinePath": "baselines/settings-appearance-zoom-200.png",
+      "fixture": "ready-account-zoomed-settings-appearance",
+      "route": "/settings/appearance",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorScheme": "dark",
+      "density": "comfortable",
+      "reducedMotion": true,
+      "reducedTransparency": false,
+      "forcedColors": false,
+      "zoom": 2,
+      "longText": false
     }
   ]
 }

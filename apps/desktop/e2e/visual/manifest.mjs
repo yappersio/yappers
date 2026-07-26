@@ -4,6 +4,7 @@ import path from "node:path";
 const SHA_PATTERN = /^[0-9a-f]{7,40}$/;
 const VERSION_PATTERN = /^\d+(?:\.\d+){2,3}(?:[-+][0-9A-Za-z.-]+)?$/;
 const SCENARIO_ID_PATTERN = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const GAP_ID_PATTERN = /^[a-z0-9]+(?:[._-][a-z0-9]+)*$/;
 export class VisualManifestError extends Error {
   constructor(issues) {
     super(`Invalid visual manifest:\n- ${issues.join("\n- ")}`);
@@ -50,11 +51,12 @@ export function validateVisualManifest(value) {
       "environment",
       "comparison",
       "scenarios",
+      "gaps",
     ],
     "root",
     issues,
   );
-  if (value.schemaVersion !== 2) issues.push("schemaVersion must equal 2");
+  if (value.schemaVersion !== 3) issues.push("schemaVersion must equal 3");
   if (value.mode !== "bootstrap" && value.mode !== "baseline") {
     issues.push('mode must be "bootstrap" or "baseline"');
   }
@@ -65,9 +67,94 @@ export function validateVisualManifest(value) {
   validateEnvironment(value.environment, issues);
   validateComparison(value.comparison, issues);
   validateScenarios(value.scenarios, value.mode, issues);
+  validateGaps(value.gaps, issues);
 
   if (issues.length > 0) throw new VisualManifestError(issues);
   return value;
+}
+function validateGaps(value, issues) {
+  if (!Array.isArray(value)) {
+    issues.push("gaps must be an array");
+    return;
+  }
+  const ids = new Set();
+  value.forEach((gap, index) => {
+    const label = `gaps[${index}]`;
+    if (!isRecord(gap)) {
+      issues.push(`${label} must be an object`);
+      return;
+    }
+    exactKeys(
+      gap,
+      ["id", "status", "sourceCommit", "owner", "evidence"],
+      label,
+      issues,
+    );
+    if (typeof gap.id !== "string" || !GAP_ID_PATTERN.test(gap.id)) {
+      issues.push(`${label}.id must be a lowercase dotted identifier`);
+    } else if (ids.has(gap.id)) {
+      issues.push(`${label}.id must be unique`);
+    } else {
+      ids.add(gap.id);
+    }
+    if (gap.status !== "open") issues.push(`${label}.status must equal "open"`);
+    if (
+      typeof gap.sourceCommit !== "string" ||
+      !SHA_PATTERN.test(gap.sourceCommit)
+    ) {
+      issues.push(`${label}.sourceCommit must be a lowercase git SHA`);
+    }
+    nonEmptyString(gap.owner, `${label}.owner`, issues);
+    if (!isRecord(gap.evidence)) {
+      issues.push(`${label}.evidence must be an object`);
+      return;
+    }
+    exactKeys(
+      gap.evidence,
+      ["selector", "viewport", "clientWidth", "scrollWidth"],
+      `${label}.evidence`,
+      issues,
+    );
+    nonEmptyString(
+      gap.evidence.selector,
+      `${label}.evidence.selector`,
+      issues,
+    );
+    if (!isRecord(gap.evidence.viewport)) {
+      issues.push(`${label}.evidence.viewport must be an object`);
+    } else {
+      exactKeys(
+        gap.evidence.viewport,
+        ["width", "height"],
+        `${label}.evidence.viewport`,
+        issues,
+      );
+      for (const dimension of ["width", "height"]) {
+        if (
+          !Number.isInteger(gap.evidence.viewport[dimension]) ||
+          gap.evidence.viewport[dimension] <= 0
+        ) {
+          issues.push(
+            `${label}.evidence.viewport.${dimension} must be a positive integer`,
+          );
+        }
+      }
+    }
+    if (
+      !Number.isInteger(gap.evidence.clientWidth) ||
+      gap.evidence.clientWidth <= 0
+    ) {
+      issues.push(`${label}.evidence.clientWidth must be a positive integer`);
+    }
+    if (
+      !Number.isInteger(gap.evidence.scrollWidth) ||
+      gap.evidence.scrollWidth <= gap.evidence.clientWidth
+    ) {
+      issues.push(
+        `${label}.evidence.scrollWidth must be an integer greater than clientWidth`,
+      );
+    }
+  });
 }
 function validateEnvironment(value, issues) {
   if (!isRecord(value)) {
@@ -171,8 +258,13 @@ function validateScenarios(value, mode, issues) {
         "fixture",
         "route",
         "viewport",
-        "colorMode",
+        "colorScheme",
+        "density",
         "reducedMotion",
+        "reducedTransparency",
+        "forcedColors",
+        "zoom",
+        "longText",
       ],
       label,
       issues,
@@ -215,11 +307,26 @@ function validateScenarios(value, mode, issues) {
         }
       }
     }
-    if (!["light", "dark"].includes(scenario.colorMode)) {
-      issues.push(`${label}.colorMode must be "light" or "dark"`);
+    if (!["light", "dark"].includes(scenario.colorScheme)) {
+      issues.push(`${label}.colorScheme must be "light" or "dark"`);
     }
-    if (scenario.reducedMotion !== true) {
-      issues.push(`${label}.reducedMotion must equal true`);
+    if (!["comfortable", "compact"].includes(scenario.density)) {
+      issues.push(`${label}.density must be "comfortable" or "compact"`);
+    }
+    if (typeof scenario.reducedMotion !== "boolean") {
+      issues.push(`${label}.reducedMotion must be a boolean`);
+    }
+    if (typeof scenario.reducedTransparency !== "boolean") {
+      issues.push(`${label}.reducedTransparency must be a boolean`);
+    }
+    if (typeof scenario.forcedColors !== "boolean") {
+      issues.push(`${label}.forcedColors must be a boolean`);
+    }
+    if (![1, 2].includes(scenario.zoom)) {
+      issues.push(`${label}.zoom must equal 1 or 2`);
+    }
+    if (typeof scenario.longText !== "boolean") {
+      issues.push(`${label}.longText must be a boolean`);
     }
   });
 }
