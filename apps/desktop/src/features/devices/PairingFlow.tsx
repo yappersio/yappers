@@ -10,6 +10,7 @@ import {
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import {
   GovernanceModalFrame,
@@ -18,10 +19,12 @@ import {
 } from "./GovernanceModalFrame";
 
 export function PairDeviceModal({
+  sessionId,
   accountId,
   onSnapshot,
   onClose,
 }: {
+  sessionId: number;
   accountId: string;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
@@ -41,6 +44,8 @@ export function PairDeviceModal({
     event.preventDefault();
     const pairingCode = payload.trim();
     if (pairingCode === "" || busy) return;
+    const operation = beginModalAsyncOperation(sessionId);
+    if (operation === null) return;
     setPayload("");
     setBusy(true);
     setErrorCode(null);
@@ -51,6 +56,7 @@ export function PairDeviceModal({
         response.snapshot.account.accountId !== accountId
       ) {
         setErrorCode("pairing_response_target_mismatch");
+        operation.invalidate();
         return;
       }
       onSnapshot(response.snapshot);
@@ -61,6 +67,7 @@ export function PairDeviceModal({
     } catch (error) {
       setErrorCode(commandErrorCode(error));
     } finally {
+      operation.release();
       setBusy(false);
     }
   }

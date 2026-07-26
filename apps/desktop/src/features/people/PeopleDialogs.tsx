@@ -9,6 +9,7 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { peopleSessionStore, usePeopleSessionStore } from "./peopleSessionStore";
 
 interface DialogStateProps {
@@ -18,17 +19,21 @@ interface DialogStateProps {
 }
 
 export function FriendRequestModal({
+  sessionId,
   accountId,
   displayName,
   onSnapshot,
   onClose,
+  onInvalidTarget,
   initialCode = "",
   origin,
 }: {
+  sessionId: number;
   accountId: string;
   displayName: string | null;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
+  onInvalidTarget(): void;
   initialCode?: string;
   origin?: string;
 }) {
@@ -47,13 +52,15 @@ export function FriendRequestModal({
   );
 
   useEffect(() => {
-    if (displayName === null) onClose();
-  }, [displayName, onClose]);
+    if (displayName === null) onInvalidTarget();
+  }, [displayName, onInvalidTarget]);
 
   if (displayName === null) return null;
   const requestDisplayName = displayName;
 
   async function submit(code: string) {
+    const operation = beginModalAsyncOperation(sessionId);
+    if (operation === null) return;
     const session = peopleSessionStore.getState();
     const generation = session.begin(accountId);
     activeGeneration.current = generation;
@@ -64,12 +71,14 @@ export function FriendRequestModal({
       onSnapshot(response.snapshot);
       current.settle(accountId, generation, response);
       activeGeneration.current = null;
-      onClose();
+      operation.complete();
     } catch (error) {
       const current = peopleSessionStore.getState();
       if (!current.isCurrent(accountId, generation)) return;
       current.fail(accountId, generation, commandErrorCode(error));
       activeGeneration.current = null;
+    } finally {
+      operation.release();
     }
   }
 
@@ -171,7 +180,7 @@ export function AddFriendDialog({
   const { messages } = useI18n();
   const [code, setCode] = useState(initialCode);
   const dialog = useRef<HTMLElement>(null);
-  useModalKeyboard(dialog, onClose, false);
+  useModalKeyboard(dialog, onClose, busy);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -186,7 +195,7 @@ export function AddFriendDialog({
       className="dialog-backdrop"
       role="presentation"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose();
+        if (event.target === event.currentTarget && !busy) onClose();
       }}
     >
       <section
@@ -201,7 +210,7 @@ export function AddFriendDialog({
         <DialogHeader
           id="add-title"
           title={messages.people.addFriend}
-          busy={false}
+          busy={busy}
           onClose={onClose}
         />
         <form onSubmit={submit}>

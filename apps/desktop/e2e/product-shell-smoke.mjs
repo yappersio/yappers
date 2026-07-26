@@ -2774,6 +2774,9 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
 
   const staleSecret = "stale-target-secret";
   const currentSecret = "current-target-secret";
+  const staleCallsBefore = await page.evaluate(
+    () => window.__HUB_TEST__.friendRequestCalls(),
+  );
   await page.evaluate(() => {
     window.__HUB_TEST__.setNextFriendOutcome({
       deliveryPath: "deferred",
@@ -2795,11 +2798,84 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
     exact: true,
   });
   await staleInput.fill(staleSecret);
-  await staleDialog
-    .getByRole("button", { name: "Send request", exact: true })
-    .click();
+  const staleSubmit = staleDialog.getByRole("button", {
+    name: "Send request",
+    exact: true,
+  });
+  await staleSubmit.evaluate((button) => {
+    button.click();
+    button.click();
+  });
   assert.equal(await staleInput.inputValue(), "", "submitted input was retained");
+  const lockedSession = await page.evaluate(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    const modal = utilityStore.getState().modal;
+    if (modal.status !== "open") throw new Error("held modal missing");
+    const duplicate = utilityStore.getState().openModal({
+      kind: "friend-code-qr",
+      target: { accountId: "a".repeat(64) },
+      origin: "friend-code-qr-trigger",
+    });
+    return {
+      sessionId: modal.sessionId,
+      dismissBlocked: modal.dismissBlocked,
+      duplicate,
+    };
+  });
+  assert.equal(lockedSession.dismissBlocked, true, "held request did not lock");
+  assert.equal(lockedSession.duplicate, false, "held request allowed second modal");
+  await page.keyboard.press("Escape");
+  await page.locator(".dialog-backdrop").dispatchEvent("mousedown");
   await staleDialog
+    .getByRole("button", { name: "Close", exact: true })
+    .click({ force: true });
+  assert.equal(await staleDialog.count(), 1, "busy request allowed user dismissal");
+  assert.equal(
+    await page.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
+    staleCallsBefore + 1,
+    "duplicate busy submit started a second request",
+  );
+  const privilegedClose = await page.evaluate(async (sessionId) => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    return utilityStore
+      .getState()
+      .closeModal(sessionId, "invalid-target-or-system");
+  }, lockedSession.sessionId);
+  assert.deepEqual(privilegedClose, {
+    status: "closed",
+    reason: "invalid-target-or-system",
+  });
+  await staleDialog.waitFor({ state: "detached" });
+
+  await page.getByRole("button", { name: "Add person", exact: true }).click();
+  const replacementDialog = page.getByRole("dialog", {
+    name: "Add person",
+    exact: true,
+  });
+  await replacementDialog.waitFor();
+  await page.evaluate(() => window.__HUB_TEST__.releaseNextFriendRequest());
+  await page.waitForTimeout(50);
+  assert.equal(
+    await replacementDialog.count(),
+    1,
+    "stale request completion closed replacement modal",
+  );
+  assert.equal(
+    await page.evaluate(async () => {
+      const { utilityStore } = await import(
+        "/src/state/utility/utilityStore.ts"
+      );
+      const modal = utilityStore.getState().modal;
+      return modal.status === "open" && modal.dismissBlocked;
+    }),
+    false,
+    "stale request completion locked replacement modal",
+  );
+  await replacementDialog
     .getByRole("button", { name: "Close", exact: true })
     .click();
 
@@ -2825,8 +2901,6 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
     .getByRole("button", { name: "Send request", exact: true })
     .click();
   await page.locator('[data-outcome="direct_verified"]').waitFor();
-  await page.evaluate(() => window.__HUB_TEST__.releaseNextFriendRequest());
-  await page.waitForTimeout(50);
   await page.locator('[data-outcome="direct_verified"]').waitFor();
   assert.equal(
     await page.locator('[data-outcome="deferred"]').count(),
@@ -4258,10 +4332,12 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     );
     const original = utilityStore.getState().closeModal;
     globalThis.__canvasDeleteCloseCount = 0;
+    globalThis.__canvasDeleteCloseReasons = [];
     globalThis.__canvasDeleteOriginalClose = original;
     utilityStore.setState({
       closeModal(sessionId, reason) {
         globalThis.__canvasDeleteCloseCount += 1;
+        globalThis.__canvasDeleteCloseReasons.push(reason);
         return original(sessionId, reason);
       },
     });
@@ -4335,17 +4411,23 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       "/src/state/utility/utilityStore.ts"
     );
     const count = globalThis.__canvasDeleteCloseCount;
+    const reasons = globalThis.__canvasDeleteCloseReasons;
     utilityStore.setState({
       closeModal: globalThis.__canvasDeleteOriginalClose,
     });
     delete globalThis.__canvasDeleteCloseCount;
+    delete globalThis.__canvasDeleteCloseReasons;
     delete globalThis.__canvasDeleteOriginalClose;
-    return { count, modalStatus: utilityStore.getState().modal.status };
+    return {
+      count,
+      reasons,
+      modalStatus: utilityStore.getState().modal.status,
+    };
   });
   assert.deepEqual(
     closeEvidence,
-    { count: 1, modalStatus: "closed" },
-    "successful Canvas deletion did not use exactly one modal close owner",
+    { count: 1, reasons: ["completed"], modalStatus: "closed" },
+    "successful Canvas deletion did not use one completed modal close",
   );
 
   await page.reload();

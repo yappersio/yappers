@@ -8,6 +8,7 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { shortId } from "../../shared/format/shortId";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { GovernanceModalFrame } from "../devices/GovernanceModalFrame";
@@ -17,11 +18,13 @@ import {
 } from "./conversationStore";
 
 export function ClearConversationModal({
+  sessionId,
   accountId,
   peerAccountId,
   displayName,
   onClose,
 }: {
+  sessionId: number;
   accountId: string;
   peerAccountId: string;
   displayName: string | null;
@@ -36,6 +39,8 @@ export function ClearConversationModal({
 
   async function confirm() {
     if (busy) return;
+    const operation = beginModalAsyncOperation(sessionId);
+    if (operation === null) return;
     const generation = conversationStore.getState().beginClear(key);
     setBusy(true);
     setErrorCode(null);
@@ -46,13 +51,15 @@ export function ClearConversationModal({
           .getState()
           .applyClear(key, generation, response.revision)
       ) {
+        operation.invalidate();
         return;
       }
-      onClose();
+      operation.complete();
     } catch (error) {
       conversationStore.getState().failClear(key, generation);
       setErrorCode(commandErrorCode(error));
     } finally {
+      operation.release();
       setBusy(false);
     }
   }

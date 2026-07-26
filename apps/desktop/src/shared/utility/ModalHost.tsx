@@ -24,6 +24,7 @@ import {
   clearFriendRequestPrefill,
   readFriendRequestPrefill,
 } from "../../app/open-intents/friendRequestPrefill";
+import { beginModalAsyncOperation } from "./modalAsyncOperation";
 
 export function ModalHost() {
   const modal = useUtilityStore((state) => state.modal);
@@ -49,6 +50,7 @@ export function ModalHost() {
     return (
       <FriendRequestModal
         key={modal.sessionId}
+        sessionId={modal.sessionId}
         accountId={targetAccountId}
         displayName={displayName}
         initialCode={readFriendRequestPrefill(
@@ -59,6 +61,10 @@ export function ModalHost() {
         onClose={() => {
           clearFriendRequestPrefill(targetAccountId);
           closeModal(modal.sessionId, "user");
+        }}
+        onInvalidTarget={() => {
+          clearFriendRequestPrefill(targetAccountId);
+          closeModal(modal.sessionId, "invalid-target-or-system");
         }}
       />
     );
@@ -93,6 +99,7 @@ export function ModalHost() {
     return modal.descriptor.kind === "pair-device" ? (
       <PairDeviceModal
         key={modal.sessionId}
+        sessionId={modal.sessionId}
         accountId={account.accountId}
         onSnapshot={acceptSnapshot}
         onClose={() => void closeModal(modal.sessionId, "user")}
@@ -100,6 +107,7 @@ export function ModalHost() {
     ) : (
       <AdminEnableModal
         key={modal.sessionId}
+        sessionId={modal.sessionId}
         accountId={account.accountId}
         onSnapshot={acceptSnapshot}
         onClose={() => void closeModal(modal.sessionId, "user")}
@@ -126,6 +134,7 @@ export function ModalHost() {
     return (
       <RevokeDeviceModal
         key={modal.sessionId}
+        sessionId={modal.sessionId}
         accountId={account.accountId}
         target={target}
         onSnapshot={acceptSnapshot}
@@ -148,6 +157,7 @@ export function ModalHost() {
     return (
       <ClearConversationModal
         key={modal.sessionId}
+        sessionId={modal.sessionId}
         accountId={target.accountId}
         peerAccountId={target.peerAccountId}
         displayName={contact.profile?.displayName ?? null}
@@ -165,9 +175,13 @@ export function ModalHost() {
     return (
       <DeleteCanvasModal
         key={modal.sessionId}
+        sessionId={modal.sessionId}
         accountId={target.accountId}
         canvasId={target.canvasId}
         onClose={() => void closeModal(modal.sessionId, "user")}
+        onInvalidTarget={() =>
+          void closeModal(modal.sessionId, "invalid-target-or-system")
+        }
       />
     );
   }
@@ -233,11 +247,13 @@ function ProfileModal({
     status: string,
   ) {
     if (busy) return;
+    const operation = beginModalAsyncOperation(sessionId);
+    if (operation === null) return;
     setBusy(true);
     setError(null);
     try {
       onSnapshot(await updateProfile(displayName, about, status));
-      onClose();
+      operation.complete();
     } catch (cause) {
       const code = commandErrorCode(cause);
       const classification = classifyFeedback("profile-save", code);
@@ -264,7 +280,7 @@ function ProfileModal({
           },
           messages.feedback.profileRefreshPending,
         );
-        onClose();
+        operation.complete();
       } else {
         setError({
           message:
@@ -275,6 +291,7 @@ function ProfileModal({
         });
       }
     } finally {
+      operation.release();
       setBusy(false);
     }
   }

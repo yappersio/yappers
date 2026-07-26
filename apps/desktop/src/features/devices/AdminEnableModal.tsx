@@ -9,6 +9,7 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { useModalKeyboard } from "../../shared/hooks/useModalKeyboard";
+import { beginModalAsyncOperation } from "../../shared/utility/modalAsyncOperation";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import {
   GovernanceModalFrame,
@@ -16,10 +17,12 @@ import {
 } from "./GovernanceModalFrame";
 
 export function AdminEnableModal({
+  sessionId,
   accountId,
   onSnapshot,
   onClose,
 }: {
+  sessionId: number;
   accountId: string;
   onSnapshot(snapshot: AppSnapshot): void;
   onClose(): void;
@@ -35,6 +38,8 @@ export function AdminEnableModal({
     event.preventDefault();
     const seedWords = words.trim();
     if (seedWords === "" || busy) return;
+    const operation = beginModalAsyncOperation(sessionId);
+    if (operation === null) return;
     setWords("");
     setBusy(true);
     setErrorCode(null);
@@ -45,13 +50,15 @@ export function AdminEnableModal({
         snapshot.account.accountId !== accountId
       ) {
         setErrorCode("device_admin_response_target_mismatch");
+        operation.invalidate();
         return;
       }
       onSnapshot(snapshot);
-      onClose();
+      operation.complete();
     } catch (error) {
       setErrorCode(commandErrorCode(error));
     } finally {
+      operation.release();
       setBusy(false);
     }
   }
