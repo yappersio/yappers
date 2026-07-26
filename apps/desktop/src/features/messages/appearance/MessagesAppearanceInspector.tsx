@@ -29,12 +29,10 @@ import {
   resolveAppearanceTarget,
 } from "./appearanceTarget";
 import {
-  collectManagedBackgroundAssetIds,
   createManagedImageBackground,
-  deleteManagedBackground,
-  importManagedBackground,
   type ManagedBackgroundImportError,
 } from "./managedBackgroundAssets";
+import { managedBackgroundLifecycle } from "./managedBackgroundLifecycle";
 
 interface UndoEntry {
   target: MessagesAppearanceTarget;
@@ -77,25 +75,47 @@ export function MessagesAppearanceInspector({
   const draftRef = useRef(draft);
   const generation = useRef(0);
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const undoRef = useRef<UndoEntry | null>(null);
   const pendingIntent = useRef<PendingAppearanceIntent | null>(null);
   const [importState, setImportState] = useState<ImportState>({
     status: "idle",
   });
+  const [imageImportOpening, setImageImportOpening] = useState(true);
   const importGeneration = useRef(0);
   const targetKey = appearanceTargetKey(target);
 
   useEffect(() => {
+    let active = true;
     const next =
       resolveAppearanceTarget(document, target) ?? createDefaultAppearance();
     draftRef.current = next;
     setDraft(next);
     generation.current = 0;
+    undoRef.current = null;
     setUndoEntry(null);
     pendingIntent.current = null;
     setImportState({ status: "idle" });
+    setImageImportOpening(true);
     importGeneration.current += 1;
+    void managedBackgroundLifecycle
+      .openSession(
+        { accountId: target.accountId, sessionId },
+        { draft: next, undo: null, pending: null },
+      )
+      .then((result) => {
+        if (!active || !ownsAppearanceSession(sessionId, target)) return;
+        setImageImportOpening(false);
+        if (result.status === "unavailable") {
+          setImportState({ status: "error", error: "storage-failed" });
+        }
+      });
     return () => {
+      active = false;
       utilityStore.getState().clearAppearancePreview(sessionId);
+      void managedBackgroundLifecycle.closeSession({
+        accountId: target.accountId,
+        sessionId,
+      });
     };
   }, [sessionId, targetKey]);
 
@@ -118,7 +138,23 @@ export function MessagesAppearanceInspector({
     finishCommittedIntent(pending, document);
   }, [document, sessionId, targetKey]);
 
-  function preview(next: AppearanceConfig) {
+  function publishSessionProtection(
+    nextDraft: AppearanceConfig,
+    nextUndo = undoRef.current,
+    nextPending = pendingIntent.current,
+  ): boolean {
+    return managedBackgroundLifecycle.updateSessionProtection(
+      { accountId: target.accountId, sessionId },
+      {
+        draft: nextDraft,
+        undo: nextUndo?.appearance ?? null,
+        pending: nextPending?.undoAfterCommit?.appearance ?? null,
+      },
+    );
+  }
+
+  function preview(next: AppearanceConfig): boolean {
+    if (!publishSessionProtection(next)) return false;
     draftRef.current = next;
     setDraft(next);
     generation.current += 1;
@@ -128,6 +164,7 @@ export function MessagesAppearanceInspector({
       target,
       appearance: next,
     });
+    return true;
   }
 
   async function commit(
@@ -154,7 +191,7 @@ export function MessagesAppearanceInspector({
     const current = readAppearanceLayer(document, target);
     const canvas = document.messages.canvases[target.canvasId];
     if (current === null || canvas === undefined) return;
-    preview(canvas.appearance);
+    if (!preview(canvas.appearance)) return;
     await persistIntent({
       target,
       expectedLayer: {},
@@ -201,23 +238,20 @@ export function MessagesAppearanceInspector({
   async function importBackground(file: File) {
     const requestGeneration = ++importGeneration.current;
     setImportState({ status: "importing" });
-    const result = await importManagedBackground(target.accountId, file);
+    const result = await managedBackgroundLifecycle.importForSession(
+      { accountId: target.accountId, sessionId },
+      file,
+    );
     if (
       requestGeneration !== importGeneration.current ||
       !ownsAppearanceSession(sessionId, target)
     ) {
-      if (result.status !== "rejected") {
-        const current = uiLayoutStore.getState().document;
-        await deleteManagedBackground(
-          target.accountId,
-          result.asset.assetId,
-          current === null
-            ? new Set()
-            : collectManagedBackgroundAssetIds(current),
-        );
+      if (result.status === "imported" || result.status === "duplicate") {
+        await result.lease.release();
       }
       return;
     }
+    if (result.status === "abandoned") return;
     if (result.status === "rejected") {
       setImportState({ status: "error", error: result.error });
       return;
@@ -226,38 +260,66 @@ export function MessagesAppearanceInspector({
       ...draftRef.current,
       background: createManagedImageBackground(result.asset.assetId),
     };
-    preview(next);
-    const committed = await commit(next, true);
-    if (!committed) setImportState({ status: "idle" });
+    if (!preview(next)) {
+      await result.lease.release();
+      setImportState({ status: "error", error: "storage-failed" });
+      return;
+    }
+    try {
+      const committed = await commit(next, true);
+      if (!committed) setImportState({ status: "idle" });
+    } finally {
+      await result.lease.release();
+    }
   }
 
   async function persistIntent(
     intent: AppearanceCommitIntent,
   ): Promise<boolean> {
-    const result = await commitAppearance(intent.target, intent.expectedLayer);
-    if (!ownsAppearanceSession(sessionId, target)) return false;
-    if (result.status === "failed") {
-      if (result.retryToken !== undefined) {
-        pendingIntent.current ??= {
-          ...intent,
-          retryToken: result.retryToken,
-        };
-      }
-      return false;
-    }
-    if (result.status !== "committed") return false;
-    const committed = uiLayoutStore.getState().document;
-    if (
-      committed === null ||
-      !sameAppearanceLayer(
-        readAppearanceLayer(committed, intent.target),
+    const operation = managedBackgroundLifecycle.acquireOperationFromSession(
+      { accountId: target.accountId, sessionId },
+      [
         intent.expectedLayer,
-      )
-    ) {
-      return false;
+        ...(intent.undoAfterCommit === null
+          ? []
+          : [intent.undoAfterCommit.appearance]),
+      ],
+    );
+    if (operation.status === "rejected") return false;
+    try {
+      const result = await commitAppearance(
+        intent.target,
+        intent.expectedLayer,
+      );
+      if (!ownsAppearanceSession(sessionId, target)) return false;
+      if (result.status === "failed") {
+        if (result.retryToken !== undefined) {
+          pendingIntent.current ??= {
+            ...intent,
+            retryToken: result.retryToken,
+          };
+          publishSessionProtection(draftRef.current);
+        }
+        return false;
+      }
+      if (result.status !== "committed") return false;
+      const committed = uiLayoutStore.getState().document;
+      if (
+        committed === null ||
+        !sameAppearanceLayer(
+          readAppearanceLayer(committed, intent.target),
+          intent.expectedLayer,
+        )
+      ) {
+        return false;
+      }
+      finishCommittedIntent(intent, committed);
+      return true;
+    } finally {
+      if (operation.status === "leased") {
+        await operation.lease.release();
+      }
     }
-    finishCommittedIntent(intent, committed);
-    return true;
   }
 
   function finishCommittedIntent(
@@ -271,10 +333,12 @@ export function MessagesAppearanceInspector({
     ) {
       return;
     }
-    pendingIntent.current = null;
-    setUndoEntry(intent.undoAfterCommit);
     const next =
       resolveAppearanceTarget(committed, target) ?? draftRef.current;
+    if (!publishSessionProtection(next, intent.undoAfterCommit, null)) return;
+    pendingIntent.current = null;
+    undoRef.current = intent.undoAfterCommit;
+    setUndoEntry(intent.undoAfterCommit);
     draftRef.current = next;
     setDraft(next);
     utilityStore.getState().clearAppearancePreview(sessionId);
@@ -288,7 +352,7 @@ export function MessagesAppearanceInspector({
     value: AppearanceConfig[Key],
   ) {
     const next = { ...draftRef.current, [key]: value };
-    preview(next);
+    if (!preview(next)) return;
     void commit(next);
   }
 
@@ -369,7 +433,9 @@ export function MessagesAppearanceInspector({
             className="messages-background-file-input"
             type="file"
             accept="image/jpeg,image/png,image/webp"
-            disabled={importState.status === "importing"}
+            disabled={
+              imageImportOpening || importState.status === "importing"
+            }
             onChange={(event) => {
               const file = event.currentTarget.files?.[0];
               event.currentTarget.value = "";
