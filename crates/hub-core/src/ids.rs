@@ -265,6 +265,21 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Random identity of one room-scoped authority transfer.
+    RoomAuthorityTransferId,
+    16
+);
+fixed_id!(
+    /// Domain-separated hash of one room authority transfer's author commitments.
+    RoomAuthorityTransferCommitmentsHash,
+    32
+);
+fixed_id!(
+    /// Domain-separated hash of one room authority transfer author carrier.
+    RoomAuthorityTransferAuthorDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one logical room message.
     RoomMessageId,
     32
