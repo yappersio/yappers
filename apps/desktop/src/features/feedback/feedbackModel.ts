@@ -24,7 +24,9 @@ export type RetryIntent =
 export type FeedbackPolicy =
   | {
       durability: "persistent";
-      dismissal: "explicit-or-canonical-resolution";
+      dismissal:
+        | "explicit-only"
+        | "explicit-or-canonical-resolution";
     }
   | {
       durability: "transient";
@@ -60,6 +62,8 @@ export interface FeedbackClassification {
 
 const SAFE_CODE = /^[a-z0-9][a-z0-9_.:-]{0,127}$/i;
 
+export type FeedbackSemanticKey = string;
+
 export function safeDiagnosticCode(code: unknown): string {
   return typeof code === "string" && SAFE_CODE.test(code)
     ? code
@@ -70,12 +74,18 @@ export function feedbackOwnerKey(owner: FeedbackOwner): string {
   return `${owner.accountId}:${owner.surface}:${owner.targetId}:${owner.generation}`;
 }
 
-export function feedbackSemanticKey(notice: FeedbackNotice): string {
+export function feedbackSemanticKey(
+  notice: FeedbackNotice,
+): FeedbackSemanticKey {
+  const outcome =
+    notice.message === "open-intent-rejected"
+      ? notice.message
+      : notice.code ?? notice.message;
   return JSON.stringify([
     notice.owner.accountId,
     notice.owner.surface,
     notice.owner.targetId,
-    notice.code ?? notice.message,
+    outcome,
   ]);
 }
 

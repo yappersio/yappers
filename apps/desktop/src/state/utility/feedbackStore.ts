@@ -5,25 +5,30 @@ import {
   feedbackSemanticKey,
   type FeedbackNotice,
   type FeedbackOwner,
+  type FeedbackSemanticKey,
 } from "../../features/feedback/feedbackModel";
 
 export interface LiveAnnouncement {
   id: number;
   owner: FeedbackOwner;
-  noticeKey: string;
+  noticeKey: FeedbackSemanticKey;
   text: string;
   expiresAt: number;
 }
 
 export interface FeedbackState {
-  notices: Record<string, FeedbackNotice>;
-  order: string[];
-  expiresAt: Record<string, number>;
+  notices: Record<FeedbackSemanticKey, FeedbackNotice>;
+  order: FeedbackSemanticKey[];
+  expiresAt: Record<FeedbackSemanticKey, number>;
   announcement: LiveAnnouncement | null;
   nextAnnouncementId: number;
   publish(notice: FeedbackNotice, announcement: string): void;
   dismiss(notice: FeedbackNotice): void;
   resolve(notice: FeedbackNotice): void;
+  resolveIfGeneration(
+    key: FeedbackSemanticKey,
+    generation: number,
+  ): boolean;
   clearAnnouncement(id: number): void;
   pruneExpired(now?: number): void;
   reset(): void;
@@ -36,7 +41,7 @@ export const FEEDBACK_ANNOUNCEMENT_TTL_MS = 5_000;
 
 function removeNotice(
   state: FeedbackState,
-  key: string,
+  key: FeedbackSemanticKey,
 ): Pick<FeedbackState, "notices" | "order" | "expiresAt" | "announcement"> {
   const notices = { ...state.notices };
   const expiresAt = { ...state.expiresAt };
@@ -121,7 +126,30 @@ export function createFeedbackStore(): FeedbackStore {
     dismiss: (notice) =>
       set((state) => removeNotice(state, feedbackSemanticKey(notice))),
     resolve: (notice) =>
-      set((state) => removeNotice(state, feedbackSemanticKey(notice))),
+      set((state) => {
+        const key = feedbackSemanticKey(notice);
+        return state.notices[key]?.policy.dismissal ===
+          "explicit-or-canonical-resolution"
+          ? removeNotice(state, key)
+          : state;
+      }),
+    resolveIfGeneration: (key, generation) => {
+      let resolved = false;
+      set((state) => {
+        const current = state.notices[key];
+        if (
+          current === undefined ||
+          current.owner.generation !== generation ||
+          current.policy.dismissal !==
+            "explicit-or-canonical-resolution"
+        ) {
+          return state;
+        }
+        resolved = true;
+        return removeNotice(state, key);
+      });
+      return resolved;
+    },
     clearAnnouncement: (id) =>
       set((state) =>
         state.announcement?.id === id ? { announcement: null } : state,

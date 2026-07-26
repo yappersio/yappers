@@ -4,6 +4,7 @@ import type {
   FeedbackNotice,
   FeedbackPolicy,
 } from "./feedbackModel";
+import { feedbackSemanticKey } from "./feedbackModel";
 import {
   createFeedbackStore,
   FEEDBACK_ANNOUNCEMENT_TTL_MS,
@@ -18,6 +19,10 @@ const persistentPolicy: FeedbackPolicy = {
 const transientPolicy: FeedbackPolicy = {
   durability: "transient",
   dismissal: "explicit-or-expiry",
+};
+const explicitOnlyPolicy: FeedbackPolicy = {
+  durability: "persistent",
+  dismissal: "explicit-only",
 };
 
 function makeNotice({
@@ -231,6 +236,87 @@ describe("feedback store", () => {
     store.getState().dismiss(first);
     expect(Object.values(store.getState().notices)).toEqual([sibling]);
     expect(store.getState().announcement?.text).toBe("Sibling");
+  });
+
+  it("resolves only the current exact semantic generation", () => {
+    const store = createFeedbackStore();
+    const first = makeNotice({ generation: 2, code: "same-code" });
+    const latest = makeNotice({ generation: 3, code: "same-code" });
+    store.getState().publish(first, "First");
+    store.getState().publish(latest, "Latest");
+    const key = feedbackSemanticKey(latest);
+
+    expect(store.getState().resolveIfGeneration(key, 2)).toBe(false);
+    expect(Object.values(store.getState().notices)).toEqual([latest]);
+    expect(store.getState().resolveIfGeneration(key, 3)).toBe(true);
+    expect(store.getState().notices).toEqual({});
+  });
+
+  it("leaves sibling codes when generation-safe resolution succeeds", () => {
+    const store = createFeedbackStore();
+    const resolved = makeNotice({ generation: 4, code: "resolved" });
+    const sibling = makeNotice({ generation: 4, code: "sibling" });
+    store.getState().publish(resolved, "Resolved");
+    store.getState().publish(sibling, "Sibling");
+
+    expect(
+      store
+        .getState()
+        .resolveIfGeneration(feedbackSemanticKey(resolved), 4),
+    ).toBe(true);
+    expect(Object.values(store.getState().notices)).toEqual([sibling]);
+    expect(store.getState().announcement?.text).toBe("Sibling");
+  });
+
+  it("coalesces different open-intent reasons into one latest notice", () => {
+    const store = createFeedbackStore();
+    const first: FeedbackNotice = {
+      owner: {
+        accountId: "account-a",
+        surface: "route",
+        targetId: "open-intent",
+        generation: 5,
+      },
+      placement: "route",
+      tone: "danger",
+      message: "open-intent-rejected",
+      code: "invalid-path",
+      retry: null,
+      policy: explicitOnlyPolicy,
+    };
+    const latest: FeedbackNotice = {
+      ...first,
+      owner: { ...first.owner, generation: 6 },
+      code: "invalid-query",
+    };
+    store.getState().publish(first, "Invalid path");
+    store.getState().publish(latest, "Invalid query");
+
+    expect(Object.values(store.getState().notices)).toEqual([latest]);
+    expect(store.getState().announcement?.text).toBe("Invalid query");
+  });
+
+  it("never expires explicit-only persistent feedback", () => {
+    const store = createFeedbackStore();
+    const notice = makeNotice({
+      policy: explicitOnlyPolicy,
+      code: "explicit-only",
+    });
+    store.getState().publish(notice, "Explicit only");
+    vi.advanceTimersByTime(TRANSIENT_FEEDBACK_NOTICE_TTL_MS * 10);
+    store.getState().pruneExpired();
+
+    expect(Object.values(store.getState().notices)).toEqual([notice]);
+    expect(store.getState().expiresAt).toEqual({});
+    expect(
+      store
+        .getState()
+        .resolveIfGeneration(feedbackSemanticKey(notice), 2),
+    ).toBe(false);
+    store.getState().resolve(notice);
+    expect(Object.values(store.getState().notices)).toEqual([notice]);
+    store.getState().dismiss(notice);
+    expect(store.getState().notices).toEqual({});
   });
 
   it("sequences repeated announcements and ignores stale clears", () => {

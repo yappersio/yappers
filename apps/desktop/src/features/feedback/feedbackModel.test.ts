@@ -78,6 +78,33 @@ describe("feedback model", () => {
       feedbackSemanticKey({ ...notice, code: "different_code" }),
     );
   });
+
+  it("coalesces open-intent reasons by route message semantics", () => {
+    const notice: FeedbackNotice = {
+      owner: {
+        accountId: "account-a",
+        surface: "route",
+        targetId: "open-intent",
+        generation: 2,
+      },
+      placement: "route",
+      tone: "danger",
+      message: "open-intent-rejected",
+      code: "invalid-path",
+      retry: null,
+      policy: {
+        durability: "persistent",
+        dismissal: "explicit-only",
+      },
+    };
+    expect(feedbackSemanticKey(notice)).toBe(
+      feedbackSemanticKey({
+        ...notice,
+        owner: { ...notice.owner, generation: 3 },
+        code: "invalid-query",
+      }),
+    );
+  });
 });
 
 describe("target request coordinator", () => {
