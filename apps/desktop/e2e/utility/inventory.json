@@ -149,14 +149,14 @@
       "semanticKind": "inspector",
       "descriptorKind": "network-activity",
       "sourceComponent": "src/features/activity/ActivitySidebar.tsx",
-      "styleOwners": ["src/styles/app/utility-activity-sidebar.css"],
-      "classification": "frame-only",
+      "styleOwners": ["src/styles/components/utility-frames.css","src/styles/app/utility-activity-sidebar.css"],
+      "classification": "conforming",
       "targetPrimitive": "InspectorFrame",
       "compactBehavior": "same-session-sheet",
       "scrollOwner": ".activity-scroll",
       "phase002Invariant": "preserve-utility-slot-focus",
       "nonGoals": ["activity query behavior"],
-      "coverage": [["fixed","src/styles/app/utility-activity-sidebar.css","position: fixed;",1],["scroll","src/styles/app/utility-activity-sidebar.css","overflow-y: auto;",1]]
+      "coverage": [["fixed","src/styles/components/utility-frames.css","position: fixed;",1],["scroll","src/styles/components/utility-frames.css","overflow-y: auto;",1]]
     },
     {
       "id": "inspector.conversation-profile",

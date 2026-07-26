@@ -12,9 +12,9 @@ import {
 } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import { GlassSurface } from "../../shared/ui/material/Surfaces";
 import { HubButton } from "../../shared/ui/primitive/HubButton";
 import { HubSkeleton } from "../../shared/ui/primitive/HubSkeleton";
+import { InspectorFrame } from "../../shared/ui/utility/InspectorFrame";
 import { ActivityItem, ProviderActivityItem } from "./ActivityItems";
 import { activityQueryAdapter } from "./ActivityQueryAdapter";
 import { useActivityStore } from "./activityStore";
@@ -48,51 +48,51 @@ export function ActivitySidebar({
   }, [revision]);
 
   return (
-    <GlassSurface
-      as="aside"
-      material="floating"
+    <InspectorFrame
       id="activity-sidebar"
+      kind="network-activity"
       className="activity-sidebar"
-      aria-labelledby="activity-sidebar-title"
+      labelledBy="activity-sidebar-title"
+      header={
+        <header className="activity-sidebar-header">
+          <div>
+            <h2 id="activity-sidebar-title">{messages.activity.title}</h2>
+            <span>{messages.activity.recentPackets(MAX_ACTIVITY_ITEMS)}</span>
+          </div>
+          <div className="activity-sidebar-header-actions">
+            <button
+              className="icon-button compact-icon-button"
+              type="button"
+              onClick={onHelp}
+              aria-label={messages.activity.help}
+              title={messages.activity.help}
+              data-focus-origin="inspector-help-trigger"
+            >
+              <CircleHelp aria-hidden="true" size={18} />
+            </button>
+            <button
+              className="icon-button compact-icon-button"
+              type="button"
+              onClick={onViewAll}
+              aria-label={messages.activity.showAll}
+              title={messages.activity.allActivity}
+            >
+              <History aria-hidden="true" size={18} />
+            </button>
+            <button
+              className="icon-button compact-icon-button"
+              type="button"
+              onClick={onClose}
+              aria-label={messages.activity.closeActivity}
+              title={messages.common.close}
+              autoFocus
+            >
+              <CloseIcon aria-hidden="true" size={18} />
+            </button>
+          </div>
+        </header>
+      }
     >
-      <header className="activity-sidebar-header">
-        <div>
-          <h2 id="activity-sidebar-title">{messages.activity.title}</h2>
-          <span>{messages.activity.recentPackets(MAX_ACTIVITY_ITEMS)}</span>
-        </div>
-        <div className="activity-sidebar-header-actions">
-          <button
-            className="icon-button compact-icon-button"
-            type="button"
-            onClick={onHelp}
-            aria-label={messages.activity.help}
-            title={messages.activity.help}
-            data-focus-origin="inspector-help-trigger"
-          >
-            <CircleHelp aria-hidden="true" size={18} />
-          </button>
-          <button
-            className="icon-button compact-icon-button"
-            type="button"
-            onClick={onViewAll}
-            aria-label={messages.activity.showAll}
-            title={messages.activity.allActivity}
-          >
-            <History aria-hidden="true" size={18} />
-          </button>
-          <button
-            className="icon-button compact-icon-button"
-            type="button"
-            onClick={onClose}
-            aria-label={messages.activity.closeActivity}
-            title={messages.common.close}
-            autoFocus
-          >
-            <CloseIcon aria-hidden="true" size={18} />
-          </button>
-        </div>
-      </header>
-
       <ActivityBody
         items={recent.items}
         providerItems={recent.providerItems}
@@ -101,7 +101,7 @@ export function ActivitySidebar({
         onChanged={() => void activityQueryAdapter.retryRecent(revision)}
         onRetryLoad={() => void activityQueryAdapter.retryRecent(revision)}
       />
-    </GlassSurface>
+    </InspectorFrame>
   );
 }
 
@@ -211,7 +211,7 @@ export function ActivityBody({
   }
 
   return (
-    <div className="activity-scroll">
+    <div className="activity-scroll" data-utility-scroll-owner="true">
       {items === null && errorCode === null && (
         <div
           className="activity-skeleton-row"

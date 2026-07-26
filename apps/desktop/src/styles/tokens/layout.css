@@ -13,6 +13,30 @@
   --hub-layout-message-timeline-min: 320px;
   --hub-layout-message-timeline-fluid: 60vh;
   --hub-layout-message-timeline-max: 640px;
+  --hub-utility-frame-inset: 2vh;
+  --hub-utility-safe-block-start: max(
+    var(--hub-utility-frame-inset),
+    env(safe-area-inset-top, 0px)
+  );
+  --hub-utility-safe-inline-end: max(
+    var(--hub-utility-frame-inset),
+    env(safe-area-inset-right, 0px)
+  );
+  --hub-utility-safe-block-end: max(
+    var(--hub-utility-frame-inset),
+    env(safe-area-inset-bottom, 0px)
+  );
+  --hub-utility-safe-inline-start: max(
+    var(--hub-utility-frame-inset),
+    env(safe-area-inset-left, 0px)
+  );
+  --hub-utility-inspector-width: calc(
+    var(--hub-layout-inspector-width) - var(--hub-space-12)
+  );
+  --hub-utility-body-min-size: 0px;
+  --hub-scrollbar-size: 10px;
+  --hub-scrollbar-gutter: stable;
+  --hub-scroll-overscroll: contain;
   --hub-layer-ambient: 0;
   --hub-layer-local-behind: -1;
   --hub-layer-local-base: 0;

@@ -1546,6 +1546,48 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
     .locator('.product-topbar [data-focus-origin="activity-trigger"]')
     .click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
+  const activityFrame = page.locator("#activity-sidebar");
+  assert.equal(
+    await activityFrame.getAttribute("role"),
+    "complementary",
+    "Activity frame lost complementary semantics",
+  );
+  assert.equal(
+    await activityFrame.getAttribute("aria-labelledby"),
+    "activity-sidebar-title",
+    "Activity frame lost its title association",
+  );
+  assert.deepEqual(
+    await activityFrame.evaluate((element) => ({
+      kind: element.dataset.utilityFrameKind,
+      presentation: element.dataset.utilityPresentation,
+      compactPresentation: element.dataset.utilityCompactPresentation,
+      edge: element.dataset.utilityEdge,
+      size: element.dataset.utilitySize,
+      position: getComputedStyle(element).position,
+      right: Math.round(Number.parseFloat(getComputedStyle(element).right)),
+      width: Math.round(element.getBoundingClientRect().width),
+    })),
+    {
+      kind: "network-activity",
+      presentation: "rail",
+      compactPresentation: "sheet",
+      edge: "right",
+      size: "standard",
+      position: "fixed",
+      right: 16,
+      width: 372,
+    },
+    "Activity did not use shared desktop frame geometry",
+  );
+  assert.deepEqual(
+    await activityFrame.locator(".activity-scroll").evaluate((element) => ({
+      owner: element.dataset.utilityScrollOwner,
+      overflowY: getComputedStyle(element).overflowY,
+    })),
+    { owner: "true", overflowY: "auto" },
+    "Activity query body stopped owning its scroll",
+  );
   assert.equal(
     await page.locator(".activity-sidebar").evaluate(
       (sidebar) => getComputedStyle(sidebar).opacity,
@@ -1618,6 +1660,46 @@ async function captureActivityRevisionEvidence({ browser, url, artifacts }) {
     callsBeforeRetry + 1,
     "explicit Activity retry did not issue exactly one query",
   );
+
+  const activityHost = page.locator(
+    '.utility-inspector-host[data-utility-kind="network-activity"]',
+  );
+  const desktopSession = await activityHost.getAttribute(
+    "data-utility-session",
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.equal(
+    await activityHost.getAttribute("data-utility-session"),
+    desktopSession,
+    "compact Activity sheet replaced its Utility Store session",
+  );
+  const compactFrame = await activityFrame.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    return {
+      edge: element.dataset.utilityEdge,
+      presentation: element.dataset.utilityPresentation,
+      compactPresentation: element.dataset.utilityCompactPresentation,
+      rightInset: window.innerWidth - bounds.right,
+      leftInset: bounds.left,
+      width: bounds.width,
+    };
+  });
+  assert.equal(compactFrame.edge, "right");
+  assert.equal(compactFrame.presentation, "rail");
+  assert.equal(compactFrame.compactPresentation, "sheet");
+  assert.ok(
+    Math.abs(compactFrame.rightInset - 16.88) < 1,
+    `compact Activity right safe-area inset drifted: ${compactFrame.rightInset}`,
+  );
+  assert.ok(
+    Math.abs(compactFrame.leftInset - 16.88) < 1,
+    `compact Activity left safe-area inset drifted: ${compactFrame.leftInset}`,
+  );
+  assert.ok(
+    Math.abs(compactFrame.width - 356.25) < 1,
+    `compact Activity sheet width drifted: ${compactFrame.width}`,
+  );
+  await page.setViewportSize({ width: 1280, height: 800 });
 
   await page.getByRole("button", { name: "Close activity" }).click();
   const callsAfterClose = await page.evaluate(

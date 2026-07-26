@@ -451,7 +451,6 @@
   z-index: var(--hub-layer-inspector);
 }
 
-.activity-sidebar,
 .device-inspector,
 .conversation-profile-drawer,
 .messages-appearance-inspector {
