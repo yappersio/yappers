@@ -122,6 +122,7 @@ export function FriendCodeQrDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="friend-code-qr-title"
+        tabIndex={-1}
       >
         <div className="dialog-title-row">
           <h2 id="friend-code-qr-title">{messages.people.friendCodeQr}</h2>
@@ -130,6 +131,7 @@ export function FriendCodeQrDialog({
             type="button"
             onClick={onClose}
             aria-label={messages.common.close}
+            data-hub-initial-focus
           >
             <CloseIcon aria-hidden="true" size={18} />
           </button>
@@ -194,6 +196,7 @@ export function AddFriendDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="add-title"
+        tabIndex={-1}
       >
         <DialogHeader
           id="add-title"
@@ -205,7 +208,7 @@ export function AddFriendDialog({
           <label className="field">
             <span>{messages.people.friendCode}</span>
             <input
-              autoFocus
+              data-hub-initial-focus
               value={code}
               onChange={(event) => setCode(event.target.value)}
               autoComplete="off"

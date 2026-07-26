@@ -74,17 +74,120 @@ export async function capturePrimitiveEvidence({
 
   const modalButton = page.getByRole("button", { name: "Open focus modal" });
   await modalButton.click();
-  await page.getByRole("dialog", { name: "Foundation focus modal" }).waitFor();
+  const explicitDialog = page.getByRole("dialog", {
+    name: "Foundation focus modal",
+  });
+  await explicitDialog.waitFor();
+  await assertFocused(
+    page,
+    explicitDialog.getByRole("button", { name: "Close focus modal" }).first(),
+    "explicit modal initial target",
+  );
   await page.keyboard.press("Tab");
   await page.keyboard.press("Escape");
-  await page
-    .getByRole("dialog", { name: "Foundation focus modal" })
-    .waitFor({ state: "detached" });
+  await explicitDialog.waitFor({ state: "detached" });
   await assertFocused(page, modalButton, "modal trigger");
   keyboardTrace.push({
     primitive: "modal",
     key: "Tab Escape",
-    result: "dismissed; focus restored",
+    result: "explicit initial focus; dismissed; focus restored",
+  });
+
+  const fallbackTrigger = page.getByRole("button", {
+    name: "Open fallback focus modal",
+  });
+  await fallbackTrigger.click();
+  const fallbackDialog = page.getByRole("dialog", {
+    name: "Fallback focus modal",
+  });
+  await fallbackDialog.waitFor();
+  await assertFocused(
+    page,
+    fallbackDialog.getByRole("button", { name: "Close focus modal" }).first(),
+    "first-focusable modal fallback",
+  );
+  await page.keyboard.press("Escape");
+  await fallbackDialog.waitFor({ state: "detached" });
+  await assertFocused(page, fallbackTrigger, "fallback modal trigger");
+  keyboardTrace.push({
+    primitive: "modal-fallback",
+    key: "open Escape",
+    result: "first enabled focusable selected; focus restored",
+  });
+
+  const emptyTrigger = page.getByRole("button", {
+    name: "Open empty focus modal",
+  });
+  await emptyTrigger.click();
+  const emptyDialog = page.getByRole("dialog", { name: "Empty focus modal" });
+  await emptyDialog.waitFor();
+  assert.equal(
+    await emptyDialog.evaluate((dialog) => document.activeElement === dialog),
+    true,
+    "empty modal did not focus its programmatic container fallback",
+  );
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await emptyDialog.evaluate((dialog) => document.activeElement === dialog),
+    true,
+    "empty modal Tab escaped its container fallback",
+  );
+  await page.keyboard.press("Escape");
+  await emptyDialog.waitFor({ state: "detached" });
+  await assertFocused(page, emptyTrigger, "empty modal trigger");
+  keyboardTrace.push({
+    primitive: "modal-empty",
+    key: "Tab Escape",
+    result: "container focused and retained; focus restored",
+  });
+
+  await page.getByRole("button", { name: "Open busy focus modal" }).click();
+  const busyDialog = page.getByRole("dialog", { name: "Busy focus modal" });
+  await busyDialog.waitFor();
+  const busyFirst = busyDialog.getByRole("button", { name: "Busy first action" });
+  const busyLast = busyDialog.getByRole("button", { name: "Busy last action" });
+  await assertFocused(page, busyFirst, "busy modal initial fallback");
+  await busyLast.focus();
+  await page.keyboard.press("Tab");
+  await assertFocused(page, busyFirst, "busy modal forward Tab wrap");
+  await page.keyboard.press("Shift+Tab");
+  await assertFocused(page, busyLast, "busy modal reverse Tab wrap");
+  await page.keyboard.press("Escape");
+  assert.equal(await busyDialog.count(), 1, "busy modal dismissed through Escape");
+  keyboardTrace.push({
+    primitive: "modal-busy",
+    key: "Tab Shift+Tab Escape",
+    result: "focus wrapped while dismissal remained blocked",
+  });
+
+  await page.reload();
+  await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
+  await page
+    .getByRole("button", { name: "Open removed-origin modal" })
+    .click();
+  const removedOriginDialog = page.getByRole("dialog", {
+    name: "Removed-origin modal",
+  });
+  await removedOriginDialog.waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "Open removed-origin modal" }).count(),
+    0,
+    "removed-origin fixture retained its opener",
+  );
+  await removedOriginDialog
+    .getByRole("button", { name: "Close focus modal" })
+    .first()
+    .click();
+  await removedOriginDialog.waitFor({ state: "detached" });
+  assert.equal(
+    await page.evaluate(() => document.activeElement?.isConnected ?? false),
+    true,
+    "removed opener left focus on a detached element",
+  );
+  keyboardTrace.push({
+    primitive: "modal-removed-origin",
+    key: "close",
+    result: "detached opener skipped safely",
   });
 
   await page.evaluate(() => {
@@ -114,9 +217,15 @@ export async function capturePrimitiveEvidence({
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.emulateMedia({ forcedColors: "active" });
-  await menuButton.focus();
+  const currentMenuButton = page.getByRole("button", {
+    name: "Open action menu",
+  });
+  await page.keyboard.press("Tab");
+  await currentMenuButton.focus();
   assert.notEqual(
-    await menuButton.evaluate((element) => getComputedStyle(element).outlineStyle),
+    await currentMenuButton.evaluate(
+      (element) => getComputedStyle(element).outlineStyle,
+    ),
     "none",
     "forced-colors focus ring missing",
   );

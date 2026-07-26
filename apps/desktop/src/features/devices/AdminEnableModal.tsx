@@ -73,7 +73,7 @@ export function AdminEnableModal({
         <label className="field">
           <span>{messages.devices.seedWords}</span>
           <textarea
-            autoFocus
+            data-hub-initial-focus
             value={words}
             onChange={(event) => setWords(event.target.value)}
             maxLength={512}

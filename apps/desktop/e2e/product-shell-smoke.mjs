@@ -1430,7 +1430,13 @@ async function captureGovernanceEvidence({ browser, url, artifacts }) {
   await page
     .getByRole("heading", { name: "Revoke device generation", exact: true })
     .waitFor();
-  const modalText = await page.getByRole("dialog").innerText();
+  const revokeDialog = page.getByRole("dialog");
+  await assertFocused(
+    page,
+    revokeDialog.getByRole("button", { name: "Close", exact: true }),
+    "revoke safe initial action",
+  );
+  const modalText = await revokeDialog.innerText();
   assert.ok(modalText.includes("generation 2"), "revoke modal omitted generation");
   assert.ok(modalText.includes("Strict-freeze"), "strict-freeze consequence absent");
   const fetchesBeforeRevoke = await page.evaluate(
@@ -4234,6 +4240,15 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       exact: true,
     })
     .waitFor();
+  const deleteDialog = page.getByRole("dialog", {
+    name: "Delete this Canvas?",
+    exact: true,
+  });
+  await assertFocused(
+    page,
+    deleteDialog.getByRole("button", { name: "Close", exact: true }),
+    "Canvas delete safe initial action",
+  );
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-delete-confirmation.png"),
   });
@@ -5424,6 +5439,11 @@ async function exerciseMessageControls(browser) {
     exact: true,
   });
   await clearDialog.waitFor();
+  await assertFocused(
+    clearPage,
+    clearDialog.getByRole("button", { name: "Close", exact: true }),
+    "clear conversation safe initial action",
+  );
   await clearDialog
     .getByText(
       "This removes this conversation history and read state from this device only.",

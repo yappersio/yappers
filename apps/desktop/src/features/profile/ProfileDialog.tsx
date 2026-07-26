@@ -56,6 +56,7 @@ export function ProfileDialog({
           role="dialog"
           aria-modal="true"
           aria-labelledby="profile-title"
+          tabIndex={-1}
         >
           <div className="dialog-title-row">
             <h2 id="profile-title">{messages.profile.editProfile}</h2>
@@ -73,7 +74,7 @@ export function ProfileDialog({
             <HubFieldGroup>
               <HubField label={messages.profile.displayName}>
                 <input
-                  autoFocus
+                  data-hub-initial-focus
                   autoComplete="name"
                   value={displayName}
                   onChange={(event) => setDisplayName(event.target.value)}

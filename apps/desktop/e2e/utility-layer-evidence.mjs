@@ -106,8 +106,20 @@ export async function exerciseUtilityLayer({
 
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
+  await profileButton.evaluate((button) => {
+    globalThis.__hubProfileRestoreCount = 0;
+    button.addEventListener("focus", () => {
+      globalThis.__hubProfileRestoreCount += 1;
+    });
+  });
   await profileButton.evaluate((button) => button.click());
-  await page.getByRole("dialog", { name: "Edit profile" }).waitFor();
+  const profileDialog = page.getByRole("dialog", { name: "Edit profile" });
+  await profileDialog.waitFor();
+  await assertFocused(
+    page,
+    profileDialog.getByLabel("Display name"),
+    "profile dialog initial field",
+  );
   assert.equal(
     await page.locator("#activity-sidebar").count(),
     0,
@@ -122,6 +134,12 @@ export async function exerciseUtilityLayer({
     state: "detached",
   });
   await assertFocused(page, profileButton, "profile trigger");
+  assert.equal(
+    await page.evaluate(() => globalThis.__hubProfileRestoreCount),
+    1,
+    "global modal restored focus more than once",
+  );
+  trace.push("modal:profile-edit:single-focus-restore");
 
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();

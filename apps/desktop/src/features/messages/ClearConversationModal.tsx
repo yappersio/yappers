@@ -64,6 +64,7 @@ export function ClearConversationModal({
       title={messages.messages.clearThisDeviceTitle}
       subtitle={displayName ?? shortId(peerAccountId)}
       busy={busy}
+      initialFocusClose
       onClose={onClose}
     >
       <div className="conversation-clear-confirmation">

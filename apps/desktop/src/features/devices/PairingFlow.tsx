@@ -83,7 +83,7 @@ export function PairDeviceModal({
           <label className="field">
             <span>{messages.devices.pairingCode}</span>
             <textarea
-              autoFocus
+              data-hub-initial-focus
               value={payload}
               onChange={(event) => setPayload(event.target.value)}
               maxLength={2_048}

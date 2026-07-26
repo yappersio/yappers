@@ -24,9 +24,11 @@ import { useDismissibleLayer } from "../shared/ui/primitive/useDismissibleLayer"
 import "./primitiveFixture.css";
 import { primitiveFixtureMessages as copy } from "./primitiveFixtureMessages";
 
+type ModalVariant = "explicit" | "fallback" | "empty" | "busy" | "removed-origin";
+
 export function PrimitiveFixture() {
   const [selection, setSelection] = useState<string>(copy.menuFirst);
-  const [modalOpen, setModalOpen] = useState(false);
+  const [modalVariant, setModalVariant] = useState<ModalVariant | null>(null);
   const [motionVisible, setMotionVisible] = useState(false);
   const menuItems: HubMenuItem[] = [
     {
@@ -138,10 +140,27 @@ export function PrimitiveFixture() {
           >
             <p>{copy.ribbonDetail}</p>
           </HubRibbon>
-          <HubButton type="button" onClick={() => setModalOpen(true)}>
+          <HubButton type="button" onClick={() => setModalVariant("explicit")}>
             <Info aria-hidden="true" size={16} />
             {copy.modalTrigger}
           </HubButton>
+          <HubButton type="button" onClick={() => setModalVariant("fallback")}>
+            {copy.fallbackModalTrigger}
+          </HubButton>
+          <HubButton type="button" onClick={() => setModalVariant("empty")}>
+            {copy.emptyModalTrigger}
+          </HubButton>
+          <HubButton type="button" onClick={() => setModalVariant("busy")}>
+            {copy.busyModalTrigger}
+          </HubButton>
+          {modalVariant !== "removed-origin" && (
+            <HubButton
+              type="button"
+              onClick={() => setModalVariant("removed-origin")}
+            >
+              {copy.removedOriginModalTrigger}
+            </HubButton>
+          )}
           <HubButton
             type="button"
             aria-expanded={motionVisible}
@@ -174,18 +193,40 @@ export function PrimitiveFixture() {
         />
       </SolidSurface>
 
-      {modalOpen && <FixtureModal onClose={() => setModalOpen(false)} />}
+      {modalVariant !== null && (
+        <FixtureModal
+          variant={modalVariant}
+          onClose={() => setModalVariant(null)}
+        />
+      )}
     </main>
   );
 }
 
-function FixtureModal({ onClose }: { onClose(): void }) {
+function FixtureModal({
+  variant,
+  onClose,
+}: {
+  variant: ModalVariant;
+  onClose(): void;
+}) {
   const dialog = useRef<HTMLElement>(null);
   useDismissibleLayer({
     container: dialog,
     onDismiss: onClose,
+    disabled: variant === "busy",
     modal: true,
   });
+  const title =
+    variant === "fallback"
+      ? copy.fallbackModalTitle
+      : variant === "empty"
+        ? copy.emptyModalTitle
+        : variant === "busy"
+          ? copy.busyModalTitle
+          : variant === "removed-origin"
+            ? copy.removedOriginModalTitle
+            : copy.modalTitle;
 
   return (
     <HubPortal>
@@ -204,23 +245,37 @@ function FixtureModal({ onClose }: { onClose(): void }) {
           role="dialog"
           aria-modal="true"
           aria-labelledby="primitive-modal-title"
+          tabIndex={-1}
         >
           <div className="primitive-modal-title">
-            <h2 id="primitive-modal-title">{copy.modalTitle}</h2>
-            <HubIconButton
-              type="button"
-              size="compact"
-              label={copy.modalClose}
-              onClick={onClose}
-              autoFocus
-            >
-              <CloseIcon aria-hidden="true" size={18} />
-            </HubIconButton>
+            <h2 id="primitive-modal-title">{title}</h2>
+            {variant !== "empty" && variant !== "busy" && (
+              <HubIconButton
+                type="button"
+                size="compact"
+                label={copy.modalClose}
+                onClick={onClose}
+                data-hub-initial-focus={
+                  variant === "explicit" || variant === "removed-origin"
+                    ? ""
+                    : undefined
+                }
+              >
+                <CloseIcon aria-hidden="true" size={18} />
+              </HubIconButton>
+            )}
           </div>
           <p>{copy.modalDetail}</p>
-          <HubButton variant="primary" type="button" onClick={onClose}>
-            {copy.modalClose}
-          </HubButton>
+          {variant === "busy" ? (
+            <>
+              <HubButton type="button">{copy.busyFirst}</HubButton>
+              <HubButton type="button">{copy.busyLast}</HubButton>
+            </>
+          ) : variant !== "empty" ? (
+            <HubButton variant="primary" type="button" onClick={onClose}>
+              {copy.modalClose}
+            </HubButton>
+          ) : null}
         </GlassSurface>
       </div>
     </HubPortal>
