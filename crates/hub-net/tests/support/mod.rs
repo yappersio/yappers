@@ -12,7 +12,7 @@ use hub_core::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
         SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
-    ids::{IrohEndpointId, MailboxInboxId, RoomId, RoomOperationId},
+    ids::{IrohEndpointId, MailboxInboxId, RoomAuthorityTransferId, RoomId, RoomOperationId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, TransportBinding,
@@ -27,6 +27,9 @@ use hub_core::{
     room_session::{
         RoomSessionAuthorityHeads, RoomSessionAuthoritySubject, RoomSessionHello,
         RoomSessionProtocol, derive_room_session_authority_subject_id,
+    },
+    room_sync::{
+        RoomAuthorityTransferAuthor, RoomAuthorityTransferPlan, plan_room_authority_transfer,
     },
     wire::{DeviceOperationKind, DocumentKind, RoomSessionNonce, WireVersion},
 };
@@ -84,6 +87,66 @@ pub fn manifest_authority(marker: u8) -> hub_core::manifest_authority::ManifestA
             ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
         ),
     }
+}
+
+pub fn room_authority_transfer_plan(
+    room_id: RoomId,
+    marker: u8,
+    operation_count: usize,
+) -> RoomAuthorityTransferPlan {
+    let root = AccountMnemonic::import(SECOND_MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let device = DeviceKeyBundle::generate(1, &mut MarkerEntropy(marker)).unwrap();
+    let mailbox = MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]);
+    let transport_binding = binding(
+        &root,
+        &device,
+        IrohEndpointId::from_bytes([marker.wrapping_add(2); 32]),
+    );
+    let mut previous = None;
+    let mut operations = Vec::with_capacity(operation_count);
+    for logical_height in 0..operation_count {
+        let operation = root
+            .authorize_device(
+                &device,
+                transport_binding.clone(),
+                mailbox,
+                GovernanceRefs::new(previous.into_iter().collect()).unwrap(),
+                logical_height as u64,
+            )
+            .unwrap();
+        previous = Some(operation.unsigned.governance_op_id);
+        operations.push(operation);
+    }
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id: root.account_id(),
+        generation: 1,
+        governance_heads: GovernanceRefs::new(vec![previous.unwrap()]).unwrap(),
+        active_devices: ActiveDevices::new(vec![entry(&device, transport_binding)]).unwrap(),
+        mailbox_inbox_id: mailbox,
+    };
+    let manifest = DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    };
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let author = RoomAuthorityTransferAuthor {
+        version: WireVersion::new(),
+        room_id,
+        transfer_id: RoomAuthorityTransferId::from_bytes([marker; 16]),
+        author_index: 0,
+        author_account_id: root.account_id(),
+        manifest_commitment: ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &manifest,
+            &operations,
+        )
+        .unwrap(),
+    };
+    plan_room_authority_transfer(&[author], &[operations]).unwrap()
 }
 
 pub fn session_fixture(
