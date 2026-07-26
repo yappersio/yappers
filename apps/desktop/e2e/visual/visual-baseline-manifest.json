@@ -186,6 +186,42 @@
       "viewport": { "width": 1280, "height": 800 },
       "colorMode": "dark",
       "reducedMotion": true
+    },
+    {
+      "id": "home-compact-640x800",
+      "baselinePath": "baselines/home-compact-640x800.png",
+      "fixture": "ready-account-compact-home",
+      "route": "/home",
+      "viewport": { "width": 640, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "messages-classic-populated-compact-640x800",
+      "baselinePath": "baselines/messages-classic-populated-compact-640x800.png",
+      "fixture": "accepted-contact-compact-classic",
+      "route": "/messages/classic/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "viewport": { "width": 640, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "utility-friend-request-modal-compact",
+      "baselinePath": "baselines/utility-friend-request-modal-compact.png",
+      "fixture": "ready-account-compact-friend-request-modal",
+      "route": "/people",
+      "viewport": { "width": 390, "height": 844 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "utility-network-activity-sheet-compact",
+      "baselinePath": "baselines/utility-network-activity-sheet-compact.png",
+      "fixture": "ready-account-compact-network-activity-sheet",
+      "route": "/home",
+      "viewport": { "width": 390, "height": 844 },
+      "colorMode": "dark",
+      "reducedMotion": true
     }
   ]
 }

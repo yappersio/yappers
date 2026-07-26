@@ -31,6 +31,15 @@ const b2bScenarioRoutes = new Map([
   ["utility-network-activity-inspector", "/home"],
   ["utility-profile-refresh-feedback", "/home"],
 ]);
+const b2c1ScenarioContracts = new Map([
+  ["home-compact-640x800", ["/home", 640, 800]],
+  [
+    "messages-classic-populated-compact-640x800",
+    [`/messages/classic/${"b".repeat(64)}`, 640, 800],
+  ],
+  ["utility-friend-request-modal-compact", ["/people", 390, 844]],
+  ["utility-network-activity-sheet-compact", ["/home", 390, 844]],
+]);
 const validManifest = {
   schemaVersion: 2,
   mode: "baseline",
@@ -226,5 +235,31 @@ describe("visual baseline manifest", () => {
           scenarios.get(id)?.baselinePath === `baselines/${id}.png`,
       ),
     ).toBe(true);
+  });
+
+  it("declares exactly four compact shell and utility contracts", async () => {
+    const manifest = await readVisualManifest(
+      new URL("./visual-baseline-manifest.json", import.meta.url),
+    );
+    const scenarios = new Map(
+      manifest.scenarios.map((scenario) => [scenario.id, scenario]),
+    );
+    expect(
+      [...b2c1ScenarioContracts].map(([id, [route, width, height]]) => ({
+        id,
+        route: scenarios.get(id)?.route,
+        width: scenarios.get(id)?.viewport.width,
+        height: scenarios.get(id)?.viewport.height,
+        baselinePath: scenarios.get(id)?.baselinePath,
+      })),
+    ).toEqual(
+      [...b2c1ScenarioContracts].map(([id, [route, width, height]]) => ({
+        id,
+        route,
+        width,
+        height,
+        baselinePath: `baselines/${id}.png`,
+      })),
+    );
   });
 });

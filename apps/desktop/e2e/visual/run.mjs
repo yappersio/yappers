@@ -129,6 +129,26 @@ const visualFixtures = {
     createState: mockState,
     arrange: arrangeProfileRefreshFeedback,
   },
+  "ready-account-compact-home": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeCompactHome,
+  },
+  "accepted-contact-compact-classic": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeCompactMessagesClassic,
+  },
+  "ready-account-compact-friend-request-modal": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeCompactFriendRequestModal,
+  },
+  "ready-account-compact-network-activity-sheet": {
+    routeOwner: "product-router",
+    createState: createPopulatedActivityState,
+    arrange: arrangeCompactNetworkActivitySheet,
+  },
 };
 
 assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
@@ -627,6 +647,233 @@ async function assertOpenUtilityOwner(page, slot, kind, target, origin) {
     { kind, target, origin },
     `${slot} did not expose the expected semantic owner`,
   );
+}
+
+async function arrangeCompactHome(page) {
+  await arrangeHomeReadyAttention(page);
+  await assertCompactShell(page, 640, 800);
+}
+
+async function arrangeCompactMessagesClassic(page) {
+  await arrangeMessagesClassic(page);
+  await assertCompactShell(page, 640, 800);
+  assert.equal(
+    await page.locator(".messages-view-rail").evaluate(
+      (element) => getComputedStyle(element).display,
+    ),
+    "none",
+    "compact Messages exposed Canvas controls",
+  );
+  assert.equal(
+    await page.locator(".canvas-functional").count(),
+    0,
+    "compact Classic route rendered a Canvas workspace",
+  );
+  const viewBounds = await page.locator(".product-view").boundingBox();
+  const conversationBounds = await page
+    .locator(".messages-conversation")
+    .boundingBox();
+  assert.ok(
+    viewBounds !== null &&
+      conversationBounds !== null &&
+      Math.abs(conversationBounds.x - viewBounds.x) <= 1 &&
+      Math.abs(
+        conversationBounds.x +
+          conversationBounds.width -
+          (viewBounds.x + viewBounds.width),
+      ) <= 1,
+    "compact conversation retained unreachable horizontal padding",
+  );
+  await assertVisibleControlsWithinViewport(
+    page.locator(".message-composer"),
+    "compact Messages composer",
+  );
+}
+
+async function arrangeCompactFriendRequestModal(page) {
+  await arrangeFriendRequestModal(page);
+  const dialog = page.getByRole("dialog", {
+    name: "Add person",
+    exact: true,
+  });
+  assert.equal(
+    await dialog.getAttribute("aria-modal"),
+    "true",
+    "compact blocking surface stopped being a modal",
+  );
+  for (const selector of [".product-topbar", ".hub-dock", ".product-view"]) {
+    assert.equal(
+      await page.locator(selector).getAttribute("inert"),
+      "",
+      `${selector} was not inert behind the compact modal`,
+    );
+  }
+  await assertElementWithinViewport(dialog, "compact Add person modal", {
+    minimumWidthShare: 0.7,
+    minimumHeightShare: 0,
+  });
+  await assertVisibleControlsWithinViewport(
+    dialog,
+    "compact Add person modal",
+  );
+}
+
+async function arrangeCompactNetworkActivitySheet(page) {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await arrangeNetworkActivityInspector(page);
+  const host = page.locator(
+    '.utility-inspector-host[data-utility-kind="network-activity"][data-utility-target="recent"]',
+  );
+  const wideSession = await host.getAttribute("data-utility-session");
+  assert.ok(wideSession !== null, "wide inspector session was not rendered");
+  await page.setViewportSize({ width: 390, height: 844 });
+  const sidebar = page.locator("#activity-sidebar");
+  await sidebar
+    .getByRole("heading", { name: "Network activity", exact: true })
+    .waitFor();
+  assert.equal(
+    await host.getAttribute("data-utility-session"),
+    wideSession,
+    "responsive sheet adaptation changed utility session",
+  );
+  assert.equal(
+    await host.count(),
+    1,
+    "responsive sheet adaptation duplicated its rendered owner",
+  );
+  await assertOpenUtilityOwner(page, "inspector", "network-activity", {
+    scope: "recent",
+  }, "activity-trigger");
+  assert.equal(
+    await sidebar.evaluate((element) => getComputedStyle(element).position),
+    "fixed",
+    "compact Network Activity did not render as a sheet",
+  );
+  await assertElementWithinViewport(
+    sidebar,
+    "compact Network Activity sheet",
+    {
+      minimumWidthShare: 0.9,
+      minimumHeightShare: 0.9,
+    },
+  );
+  await assertVisibleControlsWithinViewport(
+    sidebar.locator(".activity-sidebar-header"),
+    "compact Network Activity sheet header",
+  );
+}
+
+async function assertCompactShell(page, width, height) {
+  const geometry = await page.evaluate(() => {
+    const shell = document.querySelector(".product-shell");
+    const dock = document.querySelector(".hub-dock");
+    const topbar = document.querySelector(".product-topbar");
+    const view = document.querySelector(".product-view");
+    if (
+      !(shell instanceof HTMLElement) ||
+      !(dock instanceof HTMLElement) ||
+      !(topbar instanceof HTMLElement) ||
+      !(view instanceof HTMLElement)
+    ) {
+      return null;
+    }
+    const bounds = (element) => {
+      const rect = element.getBoundingClientRect();
+      return {
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    return {
+      shell: bounds(shell),
+      dock: bounds(dock),
+      topbar: bounds(topbar),
+      view: bounds(view),
+      dockDirection: getComputedStyle(dock).flexDirection,
+    };
+  });
+  assert.ok(geometry, "compact shell geometry was not rendered");
+  assert.equal(geometry.dockDirection, "column");
+  assert.ok(
+    geometry.shell.width <= width + 1 &&
+      geometry.shell.height <= height + 1 &&
+      geometry.dock.width <= 49 &&
+      geometry.view.left >= geometry.dock.right - 1 &&
+      geometry.view.right <= width + 1 &&
+      geometry.view.bottom <= height + 1 &&
+      geometry.topbar.right <= width + 1,
+    `compact shell escaped ${width}x${height}: ${JSON.stringify(geometry)}`,
+  );
+  await assertVisibleControlsWithinViewport(
+    page.locator(".product-topbar"),
+    "compact topbar",
+  );
+}
+
+async function assertElementWithinViewport(locator, label, {
+  minimumWidthShare,
+  minimumHeightShare,
+}) {
+  const bounds = await locator.boundingBox();
+  const viewport = await locator.evaluate(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
+  assert.ok(bounds !== null && viewport !== null, `${label} bounds are missing`);
+  assert.ok(
+    bounds.x >= -1 &&
+      bounds.y >= -1 &&
+      bounds.x + bounds.width <= viewport.width + 1 &&
+      bounds.y + bounds.height <= viewport.height + 1 &&
+      bounds.width >= viewport.width * minimumWidthShare &&
+      bounds.height >= viewport.height * minimumHeightShare,
+    `${label} escaped the viewport: ${JSON.stringify({ bounds, viewport })}`,
+  );
+}
+
+async function assertVisibleControlsWithinViewport(root, label) {
+  const failures = await root
+    .locator("button, input, textarea, select, summary, a[href]")
+    .evaluateAll((controls) =>
+      controls.flatMap((control) => {
+        const style = getComputedStyle(control);
+        const rect = control.getBoundingClientRect();
+        if (
+          style.display === "none" ||
+          style.visibility === "hidden" ||
+          rect.width === 0 ||
+          rect.height === 0
+        ) {
+          return [];
+        }
+        const reachable =
+          rect.left >= -1 &&
+          rect.top >= -1 &&
+          rect.right <= window.innerWidth + 1 &&
+          rect.bottom <= window.innerHeight + 1;
+        return reachable
+          ? []
+          : [
+              {
+                name:
+                  control.getAttribute("aria-label") ??
+                  control.textContent?.trim() ??
+                  control.tagName,
+                rect: {
+                  left: rect.left,
+                  top: rect.top,
+                  right: rect.right,
+                  bottom: rect.bottom,
+                },
+              },
+            ];
+      }),
+    );
+  assert.deepEqual(failures, [], `${label} has unreachable controls`);
 }
 
 async function openActivityRoute(page) {
