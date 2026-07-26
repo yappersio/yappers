@@ -13,24 +13,15 @@ import {
   VisualManifestError,
 } from "./manifest.mjs";
 import {
-  removeSafeVisualArtifactTree,
-  resolveSafeVisualArtifactPath,
-  visualReportRoot,
-} from "./artifact-paths.mjs";
+  createVisualRunDirectory,
+} from "./artifact-run.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const requestedReportDir =
-  process.env.HUB_VISUAL_SELF_TEST_REPORT_DIR === undefined
-    ? path.join(visualReportRoot, "self-test")
-    : path.resolve(process.env.HUB_VISUAL_SELF_TEST_REPORT_DIR);
-const reportDir = await resolveSafeVisualArtifactPath(requestedReportDir);
+const reportDir = await createVisualRunDirectory("selfTest");
 const fixtureDir = path.join(reportDir, "self-test-fixtures");
 const manifestPath = path.join(here, "visual-baseline-manifest.json");
 const strictThresholds = { maxDifferingPixels: 0, maxChannelDelta: 0 };
-await removeSafeVisualArtifactTree(reportDir);
-await mkdir(await resolveSafeVisualArtifactPath(fixtureDir), {
-  recursive: true,
-});
+await mkdir(fixtureDir, { recursive: true });
 const manifest = await readVisualManifest(manifestPath);
 assert.equal(manifest.mode, "baseline");
 assert.ok(manifest.scenarios.length > 0);

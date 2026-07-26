@@ -8,10 +8,8 @@ import { fileURLToPath } from "node:url";
 
 import { installTauriMock, mockState } from "../product-shell-mock.mjs";
 import {
-  removeSafeVisualArtifactTree,
-  resolveSafeVisualArtifactPath,
-  visualReportRoot,
-} from "./artifact-paths.mjs";
+  createVisualRunDirectory,
+} from "./artifact-run.mjs";
 import {
   bundledChromiumMetadata,
   comparePngFiles,
@@ -31,9 +29,6 @@ import {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
-const reportDir = visualReportRoot;
-const localReportDir = path.join(reportDir, "local");
-const currentReportDir = path.join(reportDir, "current");
 const manifestPath = path.join(here, "visual-baseline-manifest.json");
 const stabilizeCss = await readFile(path.join(here, "stabilize.css"), "utf8");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
@@ -41,7 +36,9 @@ const port = 1437;
 const origin = `http://127.0.0.1:${port}`;
 const fixtureTimestamp = 1_784_900_900_000;
 const runMode = parseMode(process.argv.slice(2));
-const outputRoot = runMode.ciArtifact ? currentReportDir : localReportDir;
+const outputRoot = await createVisualRunDirectory(
+  runMode.ciArtifact ? "ci" : runMode.capture ? "capture" : "local",
+);
 const actualDir = path.join(outputRoot, "actual");
 const comparisonDir = path.join(outputRoot, "comparisons");
 const manifest = await readVisualManifest(manifestPath);
@@ -197,10 +194,7 @@ assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
 if (!runMode.ciArtifact) {
   assertEnvironment(manifest.environment, browserMetadata);
 }
-await removeSafeVisualArtifactTree(outputRoot);
-await mkdir(await resolveSafeVisualArtifactPath(actualDir), {
-  recursive: true,
-});
+await mkdir(actualDir, { recursive: true });
 
 let server = null;
 let browser = null;
@@ -211,9 +205,7 @@ let runFailure = null;
 
 try {
   if (runMode.ciArtifact) {
-    await runVisualComparisonSelfTest(
-      path.join(currentReportDir, "self-test"),
-    );
+    await runVisualComparisonSelfTest();
   }
   await assertPortAvailable(port);
   server = spawn(
@@ -271,7 +263,7 @@ try {
     );
     try {
       const report = await finalizeCiArtifactEvidence({
-        currentRoot: currentReportDir,
+        currentRoot: outputRoot,
         manifest,
         expectedFingerprint,
         actualFingerprint,
@@ -287,7 +279,7 @@ try {
               here,
               declared.baselinePath,
             ),
-            actualPath: path.join(currentReportDir, scenario.currentPng),
+            actualPath: path.join(outputRoot, scenario.currentPng),
             reportDir: comparisonDir,
             reportName: scenario.id,
             thresholds: manifest.comparison,
@@ -311,7 +303,7 @@ try {
       summaries[0]?.runtimeFingerprint ?? null,
     );
     await writeCiArtifactFailureReport({
-      currentRoot: currentReportDir,
+      currentRoot: outputRoot,
       manifest,
       expectedFingerprint,
       actualFingerprint,
@@ -1571,7 +1563,7 @@ function ciScenarioEvidence(summary) {
   };
 }
 
-async function runVisualComparisonSelfTest(selfTestReportDir) {
+async function runVisualComparisonSelfTest() {
   await new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
@@ -1580,10 +1572,7 @@ async function runVisualComparisonSelfTest(selfTestReportDir) {
         cwd: desktopDir,
         stdio: "inherit",
         windowsHide: true,
-        env: {
-          ...process.env,
-          HUB_VISUAL_SELF_TEST_REPORT_DIR: selfTestReportDir,
-        },
+        env: process.env,
       },
     );
     child.once("error", reject);

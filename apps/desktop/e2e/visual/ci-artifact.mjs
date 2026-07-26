@@ -1,6 +1,5 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { resolveSafeVisualArtifactPath } from "./artifact-paths.mjs";
 
 export const CI_VISUAL_REPORT_SCHEMA_VERSION = 1;
 
@@ -165,12 +164,9 @@ function createCiArtifactReport({
 }
 
 async function writeCiArtifactReport(currentRoot, report) {
-  const safeRoot = await resolveSafeVisualArtifactPath(currentRoot);
-  await mkdir(safeRoot, { recursive: true });
+  await mkdir(currentRoot, { recursive: true });
   await writeFile(
-    await resolveSafeVisualArtifactPath(
-      path.join(safeRoot, "run-report.json"),
-    ),
+    path.join(currentRoot, "run-report.json"),
     `${JSON.stringify(report, null, 2)}\n`,
     "utf8",
   );

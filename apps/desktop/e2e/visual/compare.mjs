@@ -3,7 +3,6 @@ import { access, copyFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { chromium } from "playwright-core";
-import { resolveSafeVisualArtifactPath } from "./artifact-paths.mjs";
 
 const require = createRequire(import.meta.url);
 const playwrightPackage = require("playwright-core/package.json");
@@ -79,9 +78,7 @@ export async function comparePngFiles({
   validateThresholds(thresholds);
 
   const scenarioDir = path.join(reportDir, reportName);
-  await mkdir(await resolveSafeVisualArtifactPath(scenarioDir), {
-    recursive: true,
-  });
+  await mkdir(scenarioDir, { recursive: true });
   const expectedArtifact = path.join(scenarioDir, "expected.png");
   const actualArtifact = path.join(scenarioDir, "actual.png");
   const diffArtifact = path.join(scenarioDir, "diff.png");
@@ -239,9 +236,5 @@ function validateThresholds(value) {
   }
 }
 async function writeJson(filePath, value) {
-  await writeFile(
-    await resolveSafeVisualArtifactPath(filePath),
-    `${JSON.stringify(value, null, 2)}\n`,
-    "utf8",
-  );
+  await writeFile(filePath, `${JSON.stringify(value, null, 2)}\n`, "utf8");
 }

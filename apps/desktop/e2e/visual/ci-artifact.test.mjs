@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it } from "vitest";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { describe, expect, it } from "vitest";
+import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -9,12 +9,9 @@ import {
   validateCiArtifactReport,
 } from "./ci-artifact.mjs";
 import {
-  removeSafeVisualArtifactTree,
-  resolveSafeVisualArtifactPath,
-  visualReportRoot,
-} from "./artifact-paths.mjs";
+  createVisualRunDirectory,
+} from "./artifact-run.mjs";
 
-const temporaryDirectories = [];
 const environment = {
   os: {
     platform: "win32",
@@ -35,14 +32,6 @@ const manifest = {
   sourceCommit: "a5dc6d2",
   scenarios: [{ id: "home" }],
 };
-
-afterEach(async () => {
-  await Promise.all(
-    temporaryDirectories.splice(0).map((directory) =>
-      removeSafeVisualArtifactTree(directory),
-    ),
-  );
-});
 
 describe("CI visual artifact evidence", () => {
   it("distinguishes matching and mismatching fingerprints", () => {
@@ -152,13 +141,7 @@ describe("CI visual artifact evidence", () => {
 });
 
 async function temporaryRoot() {
-  const sandboxRoot = path.join(visualReportRoot, "unit-test-sandboxes");
-  await mkdir(await resolveSafeVisualArtifactPath(sandboxRoot), {
-    recursive: true,
-  });
-  const directory = await mkdtemp(path.join(sandboxRoot, "hub-visual-ci-"));
-  temporaryDirectories.push(directory);
-  return directory;
+  return createVisualRunDirectory("unitTest");
 }
 
 function scenarioEvidence() {
