@@ -157,6 +157,18 @@ describe("canonical feedback resolution", () => {
     expect(
       canonicalFeedbackResolved(notice, snapshot({ accountId: "account-b" })),
     ).toBe(false);
+    expect(
+      canonicalFeedbackResolved(
+        {
+          ...notice,
+          retry: {
+            kind: "refresh-snapshot",
+            target: { accountId: "account-b", generation: 8 },
+          },
+        },
+        snapshot(),
+      ),
+    ).toBe(false);
   });
 
   it("never canonically resolves explicit-only or unsupported feedback", () => {

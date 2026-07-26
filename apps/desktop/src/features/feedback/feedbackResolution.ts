@@ -24,6 +24,7 @@ export function canonicalFeedbackResolved(
   if (
     notice.message !== "device-revoke-committed-degraded" ||
     notice.retry?.kind !== "refresh-snapshot" ||
+    notice.retry.target.accountId !== notice.owner.accountId ||
     snapshot.revision < notice.retry.target.generation
   ) {
     return false;
