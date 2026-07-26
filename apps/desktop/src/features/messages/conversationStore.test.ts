@@ -414,6 +414,30 @@ describe("conversation query adapter", () => {
     );
   });
 
+  it("keeps a loaded empty conversation usable after clear failure", async () => {
+    const bridge = bridgeMock();
+    bridge.getPage.mockResolvedValue(page([], null));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    expect(await adapter.loadNewest("account", "peer")).toBe(true);
+    expect(store.getState().entries[key]?.status).toBe("ready");
+    const clear = store.getState().beginClear(key);
+    expect(store.getState().entries[key]?.status).toBe("ready");
+
+    expect(store.getState().failClear(key, clear)).toBe(true);
+    expect(store.getState().entries[key]?.status).toBe("ready");
+    expect(await adapter.loadNewest("account", "peer")).toBe(true);
+    expect(bridge.getPage).toHaveBeenCalledTimes(2);
+
+    const neverLoaded = conversationKey("account", "never-loaded");
+    const neverLoadedClear = store.getState().beginClear(neverLoaded);
+    expect(store.getState().entries[neverLoaded]?.status).toBe("idle");
+    expect(store.getState().failClear(neverLoaded, neverLoadedClear)).toBe(true);
+    expect(store.getState().entries[neverLoaded]?.status).toBe("idle");
+  });
+
   it("rejects reset-to-same-account ABA with non-reused operation ids", async () => {
     const stale = deferred<ConversationPageResponse>();
     const bridge = bridgeMock();

@@ -374,7 +374,10 @@ export function createConversationStore(): ConversationStore {
           ...state.entries,
           [key]: {
             ...current,
-            status: current.messages.length === 0 ? "idle" : "ready",
+            status:
+              current.status === "ready" || current.messages.length > 0
+                ? "ready"
+                : "idle",
             newestGeneration: nextOperationId(),
             newestStrategy: null,
             olderGeneration: nextOperationId(),
@@ -434,7 +437,10 @@ export function createConversationStore(): ConversationStore {
           ...state.entries,
           [key]: {
             ...current,
-            status: current.messages.length === 0 ? "idle" : "ready",
+            status:
+              current.status === "ready" || current.messages.length > 0
+                ? "ready"
+                : "idle",
             newestGeneration: nextOperationId(),
             newestStrategy: null,
             olderGeneration: nextOperationId(),
