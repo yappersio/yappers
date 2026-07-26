@@ -4356,22 +4356,94 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     path: path.join(artifacts, "messages-canvas-reorder.png"),
   });
 
+  await page.getByRole("tab", { name: "Planning", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Planning", exact: true })
+    .waitFor();
+  const compactCanvasBaseline = await currentLayoutDocument(page);
+  const compactCanvasId =
+    compactCanvasBaseline.messages.lastDestination.canvasId;
+  const compactCanvasRoute = `/messages/canvases/${compactCanvasId}`;
+  const compactCanvasPanelOrder = [];
+  const collectCompactCanvasPanels = (node) => {
+    if (node === null) return;
+    if (node.type === "panel") {
+      compactCanvasPanelOrder.push(node.instanceId);
+      return;
+    }
+    node.children.forEach(collectCompactCanvasPanels);
+  };
+  collectCompactCanvasPanels(
+    compactCanvasBaseline.messages.canvases[compactCanvasId].root,
+  );
   await page.setViewportSize({ width: 390, height: 800 });
   await page
-    .getByRole("heading", { name: /Conversation with|Choose an accepted person/u })
+    .getByRole("heading", { name: "Planning", exact: true })
     .waitFor();
-  assert.equal(
-    await page.locator(".messages-view-rail").evaluate(
-      (element) => getComputedStyle(element).display,
-    ),
-    "none",
-    "Messages compact exposed Canvas controls",
+  assert.deepEqual(await productRouterState(page), {
+    pathname: compactCanvasRoute,
+    accountId,
+  });
+  assert.deepEqual(
+    await page
+      .getByLabel("Canvas panel", { exact: true })
+      .locator("option")
+      .evaluateAll((options) => options.map((option) => option.value)),
+    compactCanvasPanelOrder,
+    "Messages compact Canvas switcher lost tree leaf order",
   );
-  await assertLayout(page, "Messages compact Classic-only");
+  for (const name of [
+    "Create Canvas",
+    "Customize Canvas appearance",
+    "Rename Canvas",
+    "Delete Canvas",
+  ]) {
+    assert.equal(
+      await page.getByRole("button", { name, exact: true }).count(),
+      1,
+      `Messages compact Canvas lost ${name}`,
+    );
+  }
+  assert.equal(
+    await page.locator(".messages-view-rail").count(),
+    0,
+    "Messages compact retained the desktop Canvas rail owner",
+  );
+  assert.deepEqual(
+    await currentLayoutDocument(page),
+    compactCanvasBaseline,
+    "Messages compact Canvas transition wrote persisted layout",
+  );
+  await assertLayout(page, "Messages compact Canvas");
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-overflow-compact.png"),
     fullPage: false,
   });
+
+  await page.setViewportSize({ width: 640, height: 800 });
+  await page.waitForFunction(
+    () =>
+      document.querySelectorAll("[data-canvas-panel-container-id]").length === 2,
+  );
+  assert.equal(
+    await page.getByLabel("Canvas panel", { exact: true }).count(),
+    0,
+    "640px incorrectly retained compact Canvas composition",
+  );
+  assert.notEqual(
+    await page.locator(".messages-view-rail").evaluate(
+      (element) => getComputedStyle(element).display,
+    ),
+    "none",
+    "640px incorrectly hid the desktop Canvas rail",
+  );
+  assert.equal((await productRouterState(page)).pathname, compactCanvasRoute);
+  assert.deepEqual(
+    await currentLayoutDocument(page),
+    compactCanvasBaseline,
+    "640px Canvas transition wrote persisted layout",
+  );
+
   await page.setViewportSize({ width: 1280, height: 800 });
   const restoredCanvasTab = page.getByRole("tab", {
     name: "Archive desk",
@@ -4841,11 +4913,46 @@ async function exerciseMessageRouteEligibility(browser) {
   await page.setViewportSize({ width: 390, height: 800 });
   await assertLayout(page, "Messages compact");
   assert.equal(
-    await page.locator(".messages-view-rail").evaluate(
-      (element) => getComputedStyle(element).display,
-    ),
-    "none",
-    "Messages compact exposed Canvas controls instead of Classic-only chat",
+    await page.getByRole("button", {
+      name: "Create Canvas",
+      exact: true,
+    }).count(),
+    1,
+    "Messages compact Classic lost Canvas creation",
+  );
+  const compactClassicAppearance = page.getByRole("button", {
+    name: "Customize Classic appearance",
+    exact: true,
+  });
+  const beforeCompactClassicAppearance = await currentLayoutDocument(page);
+  await compactClassicAppearance.click();
+  await page
+    .getByRole("heading", { name: "Messages appearance", exact: true })
+    .waitFor();
+  assert.deepEqual(
+    await currentLayoutDocument(page),
+    beforeCompactClassicAppearance,
+    "opening compact Classic appearance wrote persisted layout",
+  );
+  await page
+    .getByRole("button", {
+      name: "Close Messages appearance",
+      exact: true,
+    })
+    .click();
+  await assertFocused(
+    page,
+    compactClassicAppearance,
+    "compact Classic appearance trigger",
+  );
+  assert.deepEqual(await productRouterState(page), {
+    pathname: `/messages/classic/${"b".repeat(64)}`,
+    accountId: "a".repeat(64),
+  });
+  assert.equal(
+    await page.locator(".messages-view-rail").count(),
+    0,
+    "Messages compact Classic retained the desktop Messages rail owner",
   );
   const compactViewBounds = await page.locator(".product-view").boundingBox();
   const compactConversationBounds = await page
