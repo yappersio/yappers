@@ -26,6 +26,7 @@ import {
 } from "./messagePresentation";
 import {
   EMPTY_NEW_MESSAGE_DELTA_STATE,
+  observePrependedMessageIdentities,
   reconcileNewMessageDelta,
 } from "./newMessageDelta";
 
@@ -112,6 +113,13 @@ export function MessageTimeline({
     if (timeline === null) return;
     const anchor = prependAnchor.current;
     if (anchor !== null) {
+      const observed = observePrependedMessageIdentities(
+        newMessageDelta.current,
+        scopeKey,
+        newestFirst,
+      );
+      newMessageDelta.current = observed;
+      setUnseen(observed.unseenIncomingArchiveSeqs.length);
       const delta = timeline.scrollHeight - anchor.height;
       timeline.scrollTop = anchor.top + delta;
       timeline.dataset.anchorDelta = String(
@@ -133,7 +141,11 @@ export function MessageTimeline({
     );
     newMessageDelta.current = transition.state;
     setUnseen(transition.state.unseenIncomingArchiveSeqs.length);
-    if (scopeChanged || transition.state.observedThroughSeq === null) {
+    if (
+      scopeChanged ||
+      transition.baselineEstablished ||
+      transition.state.observedThroughSeq === null
+    ) {
       timeline.scrollTop = timeline.scrollHeight;
       nearBottom.current = true;
     } else if (nearBottom.current && transition.archiveAdvanced) {

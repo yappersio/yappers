@@ -5067,6 +5067,34 @@ async function exerciseMessageRouteEligibility(browser) {
     path: path.join(artifacts, "messages-history-empty.png"),
   });
 
+  await page.evaluate(
+    async ({ accountId, pages, peerAccountId }) => {
+      window.__HUB_TEST__.setConversationPages(pages);
+      const { conversationQueryAdapter } = await import(
+        "/src/features/messages/ConversationQueryAdapter.ts"
+      );
+      await conversationQueryAdapter.loadNewest(accountId, peerAccountId);
+    },
+    {
+      accountId: "a".repeat(64),
+      pages: conversationTallPageFixture("b".repeat(64), 40),
+      peerAccountId: "b".repeat(64),
+    },
+  );
+  await page.getByText("Private message 40 from encrypted local history").waitFor();
+  assert.ok(
+    await page.locator(".message-timeline").evaluate(
+      (element) =>
+        element.scrollHeight - element.scrollTop - element.clientHeight <= 2,
+    ),
+    "first overflowing history batch did not follow the newest edge",
+  );
+  assert.equal(
+    await page.getByText(/new messages? · Jump/).count(),
+    0,
+    "first overflowing history batch showed an unseen-message Jump",
+  );
+
   await page.getByRole("link", { name: "People", exact: true }).click();
   await peopleHeading.waitFor();
   await page.evaluate(
@@ -5744,6 +5772,22 @@ function conversationPageFixturesWithIncomingBatch(
       : message,
   );
   return pages;
+}
+
+function conversationTallPageFixture(peerAccountId, newestSequence) {
+  return [
+    {
+      beforeSeq: null,
+      response: {
+        revision: 0,
+        messages: Array.from({ length: newestSequence }, (_, index) =>
+          messageHistoryFixture(peerAccountId, newestSequence - index),
+        ),
+        nextBeforeSeq: null,
+        readThroughSeq: null,
+      },
+    },
+  ];
 }
 
 function messageHistoryFixture(peerAccountId, sequence) {
