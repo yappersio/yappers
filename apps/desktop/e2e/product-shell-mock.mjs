@@ -829,6 +829,20 @@ export function installTauriMock(initial) {
         },
       };
     },
+    setProfileRevisions(displayName, revision, profileRevision) {
+      snapshot = {
+        ...snapshot,
+        revision,
+        account: {
+          ...snapshot.account,
+          profile: {
+            ...snapshot.account.profile,
+            displayName,
+            revision: profileRevision,
+          },
+        },
+      };
+    },
     setContacts(contacts, revision) {
       snapshot = {
         ...snapshot,

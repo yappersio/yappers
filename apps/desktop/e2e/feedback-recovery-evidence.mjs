@@ -74,6 +74,166 @@ export async function exerciseFeedback({
   });
   trace.push("ribbon:durable-result-refresh-degraded");
 
+  const profileFeedback = page
+    .locator(".feedback-ribbon")
+    .filter({ hasText: "Diagnostic code: profile_refresh_pending" });
+  let snapshotFetches = await page.evaluate(() =>
+    window.__HUB_TEST__.snapshotFetches(),
+  );
+  await profileFeedback.getByRole("button", { name: "Retry" }).click();
+  await page.waitForFunction(
+    (before) => window.__HUB_TEST__.snapshotFetches() === before + 1,
+    snapshotFetches,
+  );
+  await profileFeedback.waitFor();
+  trace.push("retry:equal-snapshot-retained");
+
+  const newerGeneration = await page.evaluate(async () => {
+    const { feedbackStore } = await import(
+      "/src/state/utility/feedbackStore.ts"
+    );
+    return (
+      Object.values(feedbackStore.getState().notices).find(
+        (notice) => notice.code === "profile_refresh_pending",
+      ).owner.generation + 1
+    );
+  });
+  await page.evaluate(() => window.__HUB_TEST__.holdNextSnapshot());
+  snapshotFetches = await page.evaluate(() =>
+    window.__HUB_TEST__.snapshotFetches(),
+  );
+  await profileFeedback.getByRole("button", { name: "Retry" }).evaluate(
+    (button) => {
+      button.click();
+      button.click();
+    },
+  );
+  await page.waitForFunction(
+    (before) => window.__HUB_TEST__.snapshotFetches() === before + 1,
+    snapshotFetches,
+  );
+  await page.evaluate(async (generation) => {
+    const { feedbackStore } = await import(
+      "/src/state/utility/feedbackStore.ts"
+    );
+    feedbackStore.getState().publish(
+      {
+        owner: {
+          accountId: "a".repeat(64),
+          surface: "profile",
+          targetId: "a".repeat(64),
+          generation,
+        },
+        placement: "entity",
+        tone: "degraded",
+        message: "profile-refresh-pending",
+        code: "profile_refresh_pending",
+        retry: {
+          kind: "refresh-snapshot",
+          target: { accountId: "a".repeat(64), generation: 7 },
+        },
+        policy: {
+          durability: "persistent",
+          dismissal: "explicit-or-canonical-resolution",
+        },
+      },
+      "Newer profile refresh",
+    );
+    window.__HUB_TEST__.setProfile("Ada", generation - 1);
+    window.__HUB_TEST__.releaseNextSnapshot();
+  }, newerGeneration);
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll("button")].find(
+      (candidate) => candidate.textContent?.includes("Retry"),
+    );
+    return button !== undefined && !button.disabled;
+  });
+  assert.equal(
+    await page.evaluate(async () => {
+      const { feedbackStore } = await import(
+        "/src/state/utility/feedbackStore.ts"
+      );
+      return Object.values(feedbackStore.getState().notices).find(
+        (notice) => notice.code === "profile_refresh_pending",
+      )?.owner.generation;
+    }),
+    newerGeneration,
+    "older held retry cleared a republished generation",
+  );
+  trace.push("retry:newer-generation-retained");
+  trace.push("retry:same-key-double-submit-rejected");
+
+  await page.evaluate(async (generation) => {
+    const { feedbackStore } = await import(
+      "/src/state/utility/feedbackStore.ts"
+    );
+    feedbackStore.getState().publish(
+      {
+        owner: {
+          accountId: "a".repeat(64),
+          surface: "profile",
+          targetId: "a".repeat(64),
+          generation,
+        },
+        placement: "entity",
+        tone: "degraded",
+        message: "profile-refresh-pending",
+        code: "profile_refresh_secondary",
+        retry: {
+          kind: "refresh-snapshot",
+          target: { accountId: "a".repeat(64), generation: 8 },
+        },
+        policy: {
+          durability: "persistent",
+          dismissal: "explicit-or-canonical-resolution",
+        },
+      },
+      "Secondary profile refresh",
+    );
+    window.__HUB_TEST__.holdNextSnapshot();
+  }, newerGeneration);
+  const siblingFeedback = page
+    .locator(".feedback-ribbon")
+    .filter({ hasText: "Diagnostic code: profile_refresh_secondary" });
+  snapshotFetches = await page.evaluate(() =>
+    window.__HUB_TEST__.snapshotFetches(),
+  );
+  await profileFeedback.getByRole("button", { name: "Retry" }).click();
+  await page.waitForFunction(
+    (before) => window.__HUB_TEST__.snapshotFetches() === before + 1,
+    snapshotFetches,
+  );
+  assert.equal(
+    await siblingFeedback.getByRole("button", { name: "Retry" }).isEnabled(),
+    true,
+    "one retry disabled an unrelated semantic target",
+  );
+  await siblingFeedback.getByRole("button", { name: "Retry" }).click();
+  await page.waitForFunction(
+    (before) => window.__HUB_TEST__.snapshotFetches() === before + 2,
+    snapshotFetches,
+  );
+  await page.evaluate(() => window.__HUB_TEST__.releaseNextSnapshot());
+  await page.waitForFunction(
+    () =>
+      [...document.querySelectorAll(".feedback-ribbon button")].filter(
+        (button) => button.textContent?.includes("Retry") && button.disabled,
+      ).length === 0,
+  );
+  trace.push("retry:different-keys-independent");
+
+  await page.evaluate((generation) => {
+    window.__HUB_TEST__.setProfileRevisions(
+      "Ada",
+      generation,
+      generation + 1,
+    );
+  }, newerGeneration);
+  await profileFeedback.getByRole("button", { name: "Retry" }).click();
+  await profileFeedback.waitFor({ state: "detached" });
+  await siblingFeedback.waitFor({ state: "detached" });
+  trace.push("retry:newer-canonical-profile-resolved");
+
   const requestResult = await page.evaluate(async () => {
     const { createTargetRequestCoordinator } = await import(
       "/src/features/feedback/targetRequestCoordinator.ts"
