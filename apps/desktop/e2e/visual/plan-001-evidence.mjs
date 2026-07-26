@@ -74,7 +74,7 @@ const verificationCommands = [
     result: "passed",
   },
   {
-    command: "node e2e/visual/plan-001-evidence.test.mjs",
+    command: "node e2e/visual/plan-001-evidence.mutation.mjs",
     result: "passed",
     detail: "Nine metadata mutations rejected",
   },
