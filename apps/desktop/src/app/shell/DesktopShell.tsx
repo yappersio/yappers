@@ -5,6 +5,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { HubDock } from "../../features/dock/HubDock";
+import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { useI18n } from "../../i18n/I18nProvider";
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
@@ -161,6 +162,7 @@ function ReadyDesktopShell({
     >
       <Noise />
       <PreferenceEffects accountId={account.accountId} />
+      <ManagedBackgroundLifecycleOwner />
       <OpenIntentDispatcher
         accountId={account.accountId}
         revision={revision}

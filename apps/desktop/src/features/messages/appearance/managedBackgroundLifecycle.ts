@@ -22,6 +22,7 @@ export interface ManagedBackgroundSession {
 export interface ManagedBackgroundSessionProtection {
   draft: AppearanceLayer | null;
   undo: AppearanceLayer | null;
+  pending?: AppearanceLayer | null;
 }
 
 export type ManagedBackgroundCleanupResult =
@@ -285,7 +286,10 @@ export function createManagedBackgroundLifecycle(
         return { status: "abandoned" };
       }
       if (!current.imageImportReady) {
-        return { status: "rejected", error: "storage-failed" };
+        const cleanup = await cleanupWithinQueue(session.accountId, current);
+        if (cleanup.status !== "ready") {
+          return { status: "rejected", error: "storage-failed" };
+        }
       }
       let imported: ManagedBackgroundImportResult;
       try {
@@ -327,7 +331,11 @@ function collectSessionProtection(
   protection: ManagedBackgroundSessionProtection,
 ): Set<string> {
   const assetIds = new Set<string>();
-  for (const appearance of [protection.draft, protection.undo]) {
+  for (const appearance of [
+    protection.draft,
+    protection.undo,
+    protection.pending ?? null,
+  ]) {
     if (appearance === null) continue;
     for (const assetId of collectAppearanceManagedBackgroundAssetIds(
       appearance,

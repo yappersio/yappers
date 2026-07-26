@@ -108,15 +108,16 @@ describe("managed background lifecycle", () => {
     expect(fixture.assetIds(accountA)).toEqual([]);
   });
 
-  it("unions layout, active draft, and Undo protection", async () => {
+  it("unions layout, active draft, Undo, and pending protection", async () => {
     const protection = new Map<string, ReadonlySet<string> | null>([
-      [accountA, new Set(["current", "draft", "undo"])],
+      [accountA, new Set(["current", "draft", "undo", "pending"])],
     ]);
     const fixture = lifecycleFixture({
       assets: [
         asset(accountA, "current"),
         asset(accountA, "draft"),
         asset(accountA, "undo"),
+        asset(accountA, "pending"),
         asset(accountA, "orphan"),
       ],
       protection,
@@ -126,6 +127,7 @@ describe("managed background lifecycle", () => {
       fixture.lifecycle.openSession(sessionA, {
         draft: appearance("draft"),
         undo: { background: managedBackground("undo") },
+        pending: appearance("pending"),
       }),
     ).resolves.toEqual({
       status: "ready",
@@ -135,6 +137,7 @@ describe("managed background lifecycle", () => {
     expect(fixture.assetIds(accountA)).toEqual([
       "current",
       "draft",
+      "pending",
       "undo",
     ]);
 
@@ -301,7 +304,7 @@ describe("managed background lifecycle", () => {
     ).toBe(false);
   });
 
-  it("fails closed after cleanup failure and recovers on later open", async () => {
+  it("fails closed after cleanup failure and retries before the next import", async () => {
     const fixture = lifecycleFixture({
       assets: [asset(accountA, "restart-orphan")],
     });
@@ -314,22 +317,14 @@ describe("managed background lifecycle", () => {
       reason: "storage-failed",
     });
     await expect(
-      fixture.lifecycle.importForSession(sessionA, file("blocked")),
-    ).resolves.toEqual({
-      status: "rejected",
-      error: "storage-failed",
-    });
-    expect(fixture.events).not.toContain("import:account-a:blocked");
-
-    await expect(
-      fixture.lifecycle.openSession(sessionA, emptyProtection()),
-    ).resolves.toEqual({
-      status: "ready",
-      deletedAssetIds: ["restart-orphan"],
-    });
-    await expect(
       fixture.lifecycle.importForSession(sessionA, file("recovered")),
     ).resolves.toMatchObject({ status: "imported" });
+    expect(fixture.events).toEqual([
+      "list:account-a",
+      "list:account-a",
+      "delete:account-a:restart-orphan",
+      "import:account-a:recovered",
+    ]);
   });
 
   it("does not inspect or delete storage while layout protection is unavailable", async () => {
