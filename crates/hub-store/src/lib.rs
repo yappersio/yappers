@@ -36,6 +36,7 @@ mod pins;
 mod profile_cache;
 mod relationship;
 mod repository_usage;
+mod room_account_authority;
 mod room_authority_guard;
 mod room_channel_catch_up;
 mod room_channel_index;
@@ -202,6 +203,13 @@ pub use relationship::{
     RelationshipPublicationPageRecord, RelationshipQuarantineOutcome, RelationshipRepository,
     RelationshipSelectorQuarantineSnapshot, RelationshipStoreError, RelationshipUsageSnapshot,
     StagedRelationshipPublication, SyncedRelationshipCommit,
+};
+pub use room_account_authority::{
+    MAX_ROOM_ACCOUNT_AUTHORITIES_PER_ROOM, MAX_ROOM_ACCOUNT_AUTHORITY_GOVERNANCE_ROWS_TOTAL,
+    MAX_ROOM_ACCOUNT_AUTHORITY_MANIFEST_ROWS_TOTAL, MAX_ROOM_ACCOUNT_AUTHORITY_STATE_ROWS,
+    MAX_ROOM_ACCOUNT_AUTHORITY_STORED_BYTES_TOTAL, PreparedRoomAccountAuthorityCommit,
+    RoomAccountAuthorityApplyOutcome, RoomAccountAuthorityRepository, RoomAccountAuthoritySnapshot,
+    RoomAccountAuthorityStoreError,
 };
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use room_channel_catch_up::{
