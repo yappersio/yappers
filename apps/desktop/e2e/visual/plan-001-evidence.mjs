@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -68,14 +69,53 @@ const sheetGroups = [
 ];
 
 const verificationCommands = [
-  "node e2e/visual/plan-001-evidence.mjs",
-  "npm run check",
-  "npm run build:web",
-  "npm run test:unit",
-  "npm run test:visual",
-  "npm run test:ui-shell",
-  "powershell -ExecutionPolicy Bypass -File scripts/docs-checks.ps1",
+  {
+    command: "node e2e/visual/plan-001-evidence.mjs",
+    result: "passed",
+  },
+  {
+    command: "node e2e/visual/plan-001-evidence.test.mjs",
+    result: "passed",
+    detail: "Nine metadata mutations rejected",
+  },
+  {
+    command: "npm run check",
+    result: "passed",
+  },
+  {
+    command: "npm run build:web",
+    result: "passed_with_warning",
+    detail: "Vite reported a pre-existing JavaScript chunk larger than 500 kB.",
+  },
+  {
+    command: "npm run test:unit",
+    result: "passed",
+    detail: "60 files, 356 tests",
+  },
+  {
+    command: "npm run test:visual",
+    result: "passed",
+    detail: "Visual self-test and 27 baseline scenarios",
+  },
+  {
+    command: "npm run test:ui-shell",
+    result: "failed_pre_existing",
+    detail:
+      "apps/desktop/e2e/product-shell-smoke.mjs:5299 expects Noise opacity 0.06 while source commit 51536e1 set 0.04.",
+  },
+  {
+    command: "powershell -ExecutionPolicy Bypass -File scripts/docs-checks.ps1",
+    result: "passed",
+    detail: "160 Markdown files",
+  },
 ];
+
+const reviewRecord = {
+  state: "approved_with_listed_follow_ups",
+  inspectedBy: ["builder", "main", "reviewer"],
+  historicalEvidence: "unchanged",
+  proofBoundary: "frontend_rendering_only",
+};
 
 function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
@@ -227,7 +267,7 @@ function sheetHtml(group, scenarios, images) {
     </html>`;
 }
 
-async function loadBaselineState() {
+export async function loadBaselineState() {
   const baselineManifestBuffer = await readFile(baselineManifestPath);
   const baselineManifest = JSON.parse(baselineManifestBuffer.toString("utf8"));
   const scenarios = new Map(baselineManifest.scenarios.map((scenario) => [scenario.id, scenario]));
@@ -282,7 +322,7 @@ async function generateContactSheets(state) {
   }
 }
 
-async function buildEvidenceManifest(state) {
+export async function buildEvidenceManifest(state) {
   const baselines = [];
   for (const scenario of state.baselineManifest.scenarios) {
     const buffer = state.images.get(scenario.id);
@@ -297,6 +337,16 @@ async function buildEvidenceManifest(state) {
       route: scenario.route,
       fixture: scenario.fixture,
       group: group.id,
+      mode: {
+        colorScheme: scenario.colorScheme,
+        density: scenario.density,
+        reducedMotion: scenario.reducedMotion,
+        reducedTransparency: scenario.reducedTransparency,
+        forcedColors: scenario.forcedColors,
+        zoom: scenario.zoom,
+        visualScale: scenario.visualScale,
+        longText: scenario.longText,
+      },
     });
   }
 
@@ -315,7 +365,7 @@ async function buildEvidenceManifest(state) {
   }
 
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     package: "plan-001-visual-baseline",
     generatedAt,
     sourceParentCommit,
@@ -326,26 +376,9 @@ async function buildEvidenceManifest(state) {
       sourceCommit: state.baselineManifest.sourceCommit,
     },
     environment: state.baselineManifest.environment,
-    commands: verificationCommands,
-    review: {
-      state: "approved_with_listed_follow_ups",
-      inspectedBy: ["builder", "main", "reviewer"],
-      historicalEvidence: "unchanged",
-      proofBoundary: "frontend_rendering_only",
-    },
-    openGaps: [
-      {
-        id: "people.accepted_row.long_text_overflow",
-        owner: "Plan 007 People regression/polish",
-        evidence: ".contact-about at 1280x800: clientWidth 902, scrollWidth 936",
-      },
-      {
-        id: "settings.appearance.browser_zoom_200",
-        owner: "Phase 07.8 runtime/accessibility evidence",
-        evidence:
-          "True 200% browser/WebView2 zoom is unproven; the committed scenario applies CSS root zoom only.",
-      },
-    ],
+    commands: structuredClone(verificationCommands),
+    review: structuredClone(reviewRecord),
+    openGaps: structuredClone(state.baselineManifest.gaps),
     baselines,
     contactSheets,
   };
@@ -361,70 +394,32 @@ async function writeEvidence() {
   );
 }
 
-function assertEqual(actual, expected, label) {
-  if (actual !== expected) {
-    throw new Error(`${label} mismatch: expected ${expected}, received ${actual}`);
-  }
+export function assertEvidenceMatches(recorded, expected) {
+  assert.deepStrictEqual(
+    recorded,
+    expected,
+    "Evidence manifest drifted from the authoritative generated model",
+  );
 }
 
 async function validateEvidence() {
   const state = await loadBaselineState();
   const recorded = JSON.parse(await readFile(evidenceManifestPath, "utf8"));
-  assertEqual(recorded.schemaVersion, 1, "evidence schema");
-  assertEqual(recorded.sourceParentCommit, sourceParentCommit, "source parent");
-  assertEqual(recorded.review.state, "approved_with_listed_follow_ups", "review state");
-  assertEqual(recorded.review.proofBoundary, "frontend_rendering_only", "proof boundary");
-  assertEqual(recorded.baselines.length, state.baselineManifest.scenarios.length, "baseline count");
-  assertEqual(recorded.contactSheets.length, sheetGroups.length, "contact-sheet count");
-  assertEqual(
-    recorded.baselineManifest.path,
-    repoRelative(baselineManifestPath),
-    "baseline manifest path",
-  );
-  assertEqual(
-    recorded.baselineManifest.sha256,
-    sha256(state.baselineManifestBuffer),
-    "baseline manifest hash",
-  );
-
-  const expectedById = new Map(recorded.baselines.map((entry) => [entry.scenarioId, entry]));
-  for (const scenario of state.baselineManifest.scenarios) {
-    const entry = expectedById.get(scenario.id);
-    if (!entry) {
-      throw new Error(`Missing baseline evidence for ${scenario.id}`);
-    }
-    const buffer = state.images.get(scenario.id);
-    const dimensions = pngDimensions(buffer, scenario.baselinePath);
-    assertEqual(entry.path, repoRelative(path.resolve(here, scenario.baselinePath)), `${scenario.id} path`);
-    assertEqual(entry.sha256, sha256(buffer), `${scenario.id} hash`);
-    assertEqual(entry.bytes, buffer.length, `${scenario.id} bytes`);
-    assertEqual(entry.width, dimensions.width, `${scenario.id} width`);
-    assertEqual(entry.height, dimensions.height, `${scenario.id} height`);
-  }
-
-  for (const group of sheetGroups) {
-    const entry = recorded.contactSheets.find((candidate) => candidate.id === group.id);
-    if (!entry) {
-      throw new Error(`Missing contact-sheet evidence for ${group.id}`);
-    }
-    assertEqual(JSON.stringify(entry.scenarioIds), JSON.stringify(group.scenarioIds), `${group.id} coverage`);
-    const sheetPath = path.join(evidenceRoot, group.file);
-    const buffer = await readFile(sheetPath);
-    const dimensions = pngDimensions(buffer, group.file);
-    assertEqual(entry.file, repoRelative(sheetPath), `${group.id} path`);
-    assertEqual(entry.sha256, sha256(buffer), `${group.id} hash`);
-    assertEqual(entry.bytes, buffer.length, `${group.id} bytes`);
-    assertEqual(entry.width, dimensions.width, `${group.id} width`);
-    assertEqual(entry.height, dimensions.height, `${group.id} height`);
-  }
+  const expected = await buildEvidenceManifest(state);
+  assertEvidenceMatches(recorded, expected);
 
   console.log(
     `Validated ${recorded.baselines.length} baselines and ${recorded.contactSheets.length} contact sheets against source ${recorded.sourceParentCommit}.`,
   );
 }
 
-if (process.argv.includes("--write")) {
-  await writeEvidence();
-} else {
-  await validateEvidence();
+const isDirectExecution =
+  process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+
+if (isDirectExecution) {
+  if (process.argv.includes("--write")) {
+    await writeEvidence();
+  } else {
+    await validateEvidence();
+  }
 }
