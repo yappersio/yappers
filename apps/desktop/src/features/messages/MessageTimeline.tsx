@@ -24,8 +24,13 @@ import {
   isEmojiOnlyMessage,
   messageGroupPosition,
 } from "./messagePresentation";
+import {
+  EMPTY_NEW_MESSAGE_DELTA_STATE,
+  reconcileNewMessageDelta,
+} from "./newMessageDelta";
 
 interface MessageTimelineProps {
+  scopeKey: string;
   messages: readonly ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
@@ -38,6 +43,7 @@ interface MessageTimelineProps {
 }
 
 export function MessageTimeline({
+  scopeKey,
   messages: newestFirst,
   nextBeforeSeq,
   readThroughSeq,
@@ -53,9 +59,9 @@ export function MessageTimeline({
   const boundaryRef = useRef<HTMLButtonElement>(null);
   const prependAnchor = useRef<{ height: number; top: number } | null>(null);
   const restoreBoundaryFocus = useRef(false);
-  const previousNewest = useRef<string | null>(null);
   const nearBottom = useRef(true);
   const visibilityFrame = useRef<number | null>(null);
+  const newMessageDelta = useRef(EMPTY_NEW_MESSAGE_DELTA_STATE);
   const [unseen, setUnseen] = useState(0);
   const chronological = useMemo(
     () => chronologicalMessages(newestFirst),
@@ -118,19 +124,22 @@ export function MessageTimeline({
       }
       return;
     }
-    const newest = chronological.at(-1)?.deliveryId ?? null;
-    if (previousNewest.current === null) {
+    const scopeChanged = newMessageDelta.current.scopeKey !== scopeKey;
+    const transition = reconcileNewMessageDelta(
+      newMessageDelta.current,
+      scopeKey,
+      newestFirst,
+      nearBottom.current,
+    );
+    newMessageDelta.current = transition.state;
+    setUnseen(transition.state.unseenIncomingArchiveSeqs.length);
+    if (scopeChanged || transition.state.observedThroughSeq === null) {
       timeline.scrollTop = timeline.scrollHeight;
-    } else if (newest !== previousNewest.current) {
-      if (nearBottom.current) {
-        timeline.scrollTop = timeline.scrollHeight;
-        setUnseen(0);
-      } else {
-        setUnseen((count) => Math.min(99, count + 1));
-      }
+      nearBottom.current = true;
+    } else if (nearBottom.current && transition.archiveAdvanced) {
+      timeline.scrollTop = timeline.scrollHeight;
     }
-    previousNewest.current = newest;
-  }, [chronological]);
+  }, [chronological, newestFirst, scopeKey]);
 
   useEffect(() => {
     scheduleVisibleIncoming();
@@ -145,8 +154,19 @@ export function MessageTimeline({
   function handleScroll() {
     const timeline = timelineRef.current;
     if (timeline === null) return;
-    nearBottom.current =
+    const isAtNewest =
       timeline.scrollHeight - timeline.scrollTop - timeline.clientHeight <= 48;
+    nearBottom.current = isAtNewest;
+    if (isAtNewest) {
+      const transition = reconcileNewMessageDelta(
+        newMessageDelta.current,
+        scopeKey,
+        newestFirst,
+        true,
+      );
+      newMessageDelta.current = transition.state;
+      setUnseen(0);
+    }
     scheduleVisibleIncoming();
   }
 
@@ -167,6 +187,12 @@ export function MessageTimeline({
     if (timeline === null) return;
     timeline.scrollTop = timeline.scrollHeight;
     nearBottom.current = true;
+    newMessageDelta.current = reconcileNewMessageDelta(
+      newMessageDelta.current,
+      scopeKey,
+      newestFirst,
+      true,
+    ).state;
     setUnseen(0);
   }
 

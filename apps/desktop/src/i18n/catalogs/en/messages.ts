@@ -174,7 +174,8 @@ export const messagesMessages = {
     "New history could not be refreshed. Existing messages remain available.",
   retryHistory: "Retry history",
   sentAt: (time: string) => `Sent at ${time}`,
-  jumpToNew: (count: number) => `${count} new messages · Jump`,
+  jumpToNew: (count: number) =>
+    `${count} new ${count === 1 ? "message" : "messages"} · Jump`,
   readOnThisDevice: (archiveSeq: string) =>
     `Read on this device through archive sequence ${archiveSeq}.`,
   messageDraft: "Message draft",

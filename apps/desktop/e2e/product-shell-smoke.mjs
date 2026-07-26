@@ -4860,6 +4860,11 @@ async function exerciseMessageRouteEligibility(browser) {
     1,
     "overlapping history page rendered duplicate delivery",
   );
+  assert.equal(
+    await page.getByText(/new messages? · Jump/).count(),
+    0,
+    "older history prepend counted as a new message",
+  );
   await assertFocused(
     page,
     page.getByLabel("Conversation history on this device", { exact: true }),
@@ -4885,15 +4890,19 @@ async function exerciseMessageRouteEligibility(browser) {
     },
   );
   await page.getByText("Private message 13 from encrypted local history").waitFor();
-  await page.getByRole("button", { name: "1 new messages · Jump" }).waitFor();
+  await page.getByRole("button", { name: "1 new message · Jump" }).waitFor();
   await page.screenshot({
     path: path.join(artifacts, "new-message-jump.png"),
   });
-  await page.getByRole("button", { name: "1 new messages · Jump" }).click();
+  await page.getByRole("button", { name: "1 new message · Jump" }).click();
   await page
-    .getByRole("button", { name: "1 new messages · Jump" })
+    .getByRole("button", { name: "1 new message · Jump" })
     .waitFor({ state: "detached" });
 
+  await page.locator(".message-timeline").evaluate((element) => {
+    element.scrollTop = 0;
+    element.dispatchEvent(new Event("scroll"));
+  });
   await page.evaluate(
     ({ pages, revision }) => {
       window.__HUB_TEST__.setConversationPages(pages);
@@ -4901,11 +4910,90 @@ async function exerciseMessageRouteEligibility(browser) {
       window.__HUB_TEST__.emitStateChanged(revision);
     },
     {
-      pages: conversationPageFixtures("b".repeat(64), 14),
+      pages: conversationPageFixturesWithIncomingBatch(
+        "b".repeat(64),
+        16,
+        14,
+      ),
       revision: 9,
     },
   );
-  await page.getByText("Private message 14 from encrypted local history").waitFor();
+  await page.getByText("Private message 16 from encrypted local history").waitFor();
+  await page.getByRole("button", { name: "3 new messages · Jump" }).waitFor();
+
+  await page.evaluate(
+    async ({ accountId, pages, peerAccountId }) => {
+      window.__HUB_TEST__.setConversationPages(pages);
+      const { conversationQueryAdapter } = await import(
+        "/src/features/messages/ConversationQueryAdapter.ts"
+      );
+      await conversationQueryAdapter.loadNewest(accountId, peerAccountId);
+    },
+    {
+      accountId: "a".repeat(64),
+      pages: conversationPageFixturesWithIncomingBatch(
+        "b".repeat(64),
+        16,
+        14,
+      ),
+      peerAccountId: "b".repeat(64),
+    },
+  );
+  assert.equal(
+    await page.getByRole("button", { name: "3 new messages · Jump" }).count(),
+    1,
+    "duplicate refresh changed the unseen message delta",
+  );
+
+  await page.evaluate(
+    async ({ accountId, pages, peerAccountId }) => {
+      pages[0].response.messages[0].text = "Edited message identity";
+      window.__HUB_TEST__.setConversationPages(pages);
+      const { conversationQueryAdapter } = await import(
+        "/src/features/messages/ConversationQueryAdapter.ts"
+      );
+      await conversationQueryAdapter.loadNewest(accountId, peerAccountId);
+    },
+    {
+      accountId: "a".repeat(64),
+      pages: conversationPageFixturesWithIncomingBatch(
+        "b".repeat(64),
+        16,
+        14,
+      ),
+      peerAccountId: "b".repeat(64),
+    },
+  );
+  await page.getByText("Edited message identity", { exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("button", { name: "3 new messages · Jump" }).count(),
+    1,
+    "message edit changed the unseen message delta",
+  );
+
+  await page.locator(".message-timeline").evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+    element.dispatchEvent(new Event("scroll"));
+  });
+  await page
+    .getByRole("button", { name: "3 new messages · Jump" })
+    .waitFor({ state: "detached" });
+
+  await page.evaluate(
+    async ({ accountId, pages, peerAccountId }) => {
+      window.__HUB_TEST__.setConversationPages(pages);
+      const { conversationQueryAdapter } = await import(
+        "/src/features/messages/ConversationQueryAdapter.ts"
+      );
+      await conversationQueryAdapter.loadNewest(accountId, peerAccountId);
+    },
+    {
+      accountId: "a".repeat(64),
+      pages: conversationPageFixtures("b".repeat(64), 17),
+      peerAccountId: "b".repeat(64),
+    },
+  );
+  await page.getByText("Private message 17 from encrypted local history").waitFor();
   assert.ok(
     await page.locator(".message-timeline").evaluate(
       (element) =>
@@ -4933,7 +5021,7 @@ async function exerciseMessageRouteEligibility(browser) {
       { exact: true },
     )
     .waitFor();
-  await page.getByText("Private message 14 from encrypted local history").waitFor();
+  await page.getByText("Private message 17 from encrypted local history").waitFor();
   await page.screenshot({
     path: path.join(artifacts, "history-refresh-degraded.png"),
   });
@@ -5642,6 +5730,20 @@ function conversationPageFixtures(peerAccountId, newestSequence) {
       },
     },
   ];
+}
+
+function conversationPageFixturesWithIncomingBatch(
+  peerAccountId,
+  newestSequence,
+  incomingFromSequence,
+) {
+  const pages = conversationPageFixtures(peerAccountId, newestSequence);
+  pages[0].response.messages = pages[0].response.messages.map((message) =>
+    Number(message.archiveSeq) >= incomingFromSequence
+      ? { ...message, direction: "incoming" }
+      : message,
+  );
+  return pages;
 }
 
 function messageHistoryFixture(peerAccountId, sequence) {
