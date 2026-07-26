@@ -167,9 +167,6 @@ async function exerciseCompactCanvas(page) {
 
   const desktopBaseline = await currentLayoutDocument(page);
   const canvasId = desktopBaseline.messages.lastDestination.canvasId;
-  const canvasBaseline = structuredClone(
-    desktopBaseline.messages.canvases[canvasId],
-  );
   const route = `/messages/canvases/${canvasId}`;
 
   for (const width of [390, 639]) {
@@ -227,39 +224,17 @@ async function exerciseCompactCanvas(page) {
     );
   }
 
-  const beforeFocus = await currentLayoutDocument(page);
+  const beforeCompactSelection = await currentLayoutDocument(page);
+  const persistedFocusBefore =
+    beforeCompactSelection.messages.canvases[canvasId].focusedPanelId;
   const compactSwitcher = page.getByLabel("Canvas panel", { exact: true });
   await compactSwitcher.focus();
   await page.keyboard.press("Home");
-  await page.waitForFunction(
-    async ({ expectedRevision, expectedCanvasId }) => {
-      const { uiLayoutStore } = await import(
-        "/src/state/layout/uiLayoutStore.ts"
-      );
-      const document = uiLayoutStore.getState().document;
-      return (
-        document?.layoutRevision === expectedRevision &&
-        document.messages.canvases[expectedCanvasId]?.focusedPanelId ===
-          Object.entries(
-            document.messages.canvases[expectedCanvasId]?.panels ?? {},
-          ).find(([, panel]) => panel.source.accountId === "b".repeat(64))?.[0]
-      );
-    },
-    {
-      expectedRevision: beforeFocus.layoutRevision + 1,
-      expectedCanvasId: canvasId,
-    },
-  );
-  const focusedCompact = await currentLayoutDocument(page);
+  await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
   assert.deepEqual(
-    focusedCompact.messages.canvases[canvasId].root,
-    canvasBaseline.root,
-    "compact panel selection rewrote Canvas tree or weights",
-  );
-  assert.deepEqual(
-    focusedCompact.messages.canvases[canvasId].panels,
-    canvasBaseline.panels,
-    "compact panel selection rewrote Canvas panel ids",
+    await currentLayoutDocument(page),
+    beforeCompactSelection,
+    "compact panel selection wrote persisted Canvas state",
   );
 
   await page.setViewportSize({ width: 640, height: 800 });
@@ -275,8 +250,15 @@ async function exerciseCompactCanvas(page) {
   assert.equal(await currentRoute(page), route);
   assert.deepEqual(
     await currentLayoutDocument(page),
-    focusedCompact,
-    "compact-to-desktop transition wrote persisted layout",
+    beforeCompactSelection,
+    "compact-to-desktop transition changed persisted Canvas state",
+  );
+  assert.equal(
+    await page
+      .locator('[data-canvas-panel-container-id][data-focused="true"]')
+      .getAttribute("data-canvas-panel-container-id"),
+    persistedFocusBefore,
+    "desktop did not restore the original persisted Canvas focus",
   );
 
   await page.setViewportSize({ width: 390, height: 800 });
