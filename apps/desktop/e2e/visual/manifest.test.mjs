@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
   assertDeclaredVisualRoute,
+  readVisualManifest,
   resolveDeclaredBaselinePath,
   resolveRegisteredVisualFixture,
   validateVisualManifest,
   VisualManifestError,
   VisualScenarioContractError,
 } from "./manifest.mjs";
+const b2aScenarioIds = [
+  "settings-root",
+  "settings-appearance",
+  "activity-empty",
+  "activity-populated",
+  "activity-detail-open",
+  "messages-classic-empty",
+];
 const validManifest = {
   schemaVersion: 2,
   mode: "baseline",
@@ -152,5 +161,29 @@ describe("visual baseline manifest", () => {
     expect(
       new VisualScenarioContractError("TEST", "test").code,
     ).toBe("TEST");
+  });
+
+  it("declares the bounded Settings, Activity, and empty Messages matrix", async () => {
+    const manifest = await readVisualManifest(
+      new URL("./visual-baseline-manifest.json", import.meta.url),
+    );
+    const scenarios = new Map(
+      manifest.scenarios.map((scenario) => [scenario.id, scenario]),
+    );
+    expect(
+      b2aScenarioIds.map((id) => scenarios.get(id)?.route),
+    ).toEqual([
+      "/settings/general",
+      "/settings/appearance",
+      "/activity",
+      "/activity",
+      "/activity",
+      `/messages/classic/${"b".repeat(64)}`,
+    ]);
+    expect(
+      b2aScenarioIds.every((id) =>
+        scenarios.get(id)?.baselinePath.startsWith("baselines/"),
+      ),
+    ).toBe(true);
   });
 });

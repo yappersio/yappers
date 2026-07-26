@@ -30,6 +30,7 @@ const stabilizeCss = await readFile(path.join(here, "stabilize.css"), "utf8");
 const vite = path.join(desktopDir, "node_modules", "vite", "bin", "vite.js");
 const port = 1437;
 const origin = `http://127.0.0.1:${port}`;
+const fixtureTimestamp = 1_784_900_900_000;
 const capture = parseMode(process.argv.slice(2));
 const manifest = await readVisualManifest(manifestPath);
 const browserMetadata = bundledChromiumMetadata();
@@ -62,6 +63,36 @@ const visualFixtures = {
     routeOwner: "product-router",
     createState: mockState,
     arrange: arrangeMessagesCanvas,
+  },
+  "ready-account-settings-general": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeSettingsRoot,
+  },
+  "ready-account-settings-appearance": {
+    routeOwner: "product-router",
+    createState: mockState,
+    arrange: arrangeSettingsAppearance,
+  },
+  "ready-account-empty-activity-page": {
+    routeOwner: "product-router",
+    createState: createEmptyActivityState,
+    arrange: arrangeActivityEmpty,
+  },
+  "ready-account-populated-activity-page": {
+    routeOwner: "product-router",
+    createState: createPopulatedActivityState,
+    arrange: arrangeActivityPopulated,
+  },
+  "ready-account-open-activity-detail": {
+    routeOwner: "product-router",
+    createState: createPopulatedActivityState,
+    arrange: arrangeActivityDetail,
+  },
+  "accepted-contact-empty-local-conversation": {
+    routeOwner: "product-router",
+    createState: createEmptyConversationState,
+    arrange: arrangeMessagesClassicEmpty,
   },
 };
 
@@ -156,7 +187,7 @@ async function renderScenario({ browser, scenario, actualPath }) {
   });
   await context.addInitScript(installTauriMock, state);
   await context.addInitScript(freezeRuntime, {
-    timestamp: 1_784_900_900_000,
+    timestamp: fixtureTimestamp,
     uuidSeed: scenario.id,
   });
   const externalRequests = [];
@@ -257,6 +288,144 @@ async function arrangeMessagesCanvas(page) {
       exact: true,
     })
     .waitFor();
+}
+
+async function arrangeSettingsRoot(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+  const pane = page.locator(".settings-route .settings-pane");
+  await pane
+    .getByRole("heading", { name: "General", exact: true })
+    .waitFor();
+  await pane
+    .getByText(
+      "English is the only bundled language. No language selector is shown until another catalog ships.",
+      { exact: true },
+    )
+    .waitFor();
+}
+
+async function arrangeSettingsAppearance(page) {
+  await arrangeSettingsRoot(page);
+  await page
+    .locator(".settings-navigator-wide")
+    .getByRole("link", { name: "Appearance & motion", exact: true })
+    .click();
+  await page
+    .locator(".settings-pane")
+    .getByRole("heading", { name: "Appearance & motion", exact: true })
+    .waitFor();
+  await page.getByLabel("Appearance preview", { exact: true }).waitFor();
+}
+
+async function arrangeActivityEmpty(page) {
+  await openActivityRoute(page);
+  await page
+    .locator(".activity-route")
+    .getByText("No activity yet.", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.locator(".activity-route .activity-item").count(),
+    0,
+    "empty activity fixture rendered delivery rows",
+  );
+}
+
+async function arrangeActivityPopulated(page) {
+  await openActivityRoute(page);
+  await page.locator(".activity-route .activity-item").first().waitFor();
+  await page
+    .locator(".activity-route .activity-item")
+    .first()
+    .getByText("Received", { exact: true })
+    .waitFor();
+}
+
+async function arrangeActivityDetail(page) {
+  await arrangeActivityPopulated(page);
+  const summary = page
+    .locator(".activity-route .activity-item summary")
+    .first();
+  await summary.click();
+  await page
+    .locator(".activity-route .activity-item")
+    .first()
+    .getByText("Packet ID", { exact: true })
+    .waitFor();
+  assert.equal(
+    await summary.evaluate((element) => element.parentElement?.open),
+    true,
+    "activity detail disclosure did not open",
+  );
+}
+
+async function arrangeMessagesClassicEmpty(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page
+    .getByRole("link", { name: "Open conversation with Ada", exact: true })
+    .click();
+  await page
+    .locator(".messages-workspace")
+    .getByText("No messages in this device's history.", { exact: true })
+    .waitFor();
+}
+
+async function openActivityRoute(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page
+    .locator('.product-topbar [data-focus-origin="activity-trigger"]')
+    .click();
+  await page
+    .getByRole("button", { name: "Show all activity", exact: true })
+    .click();
+  await page
+    .getByRole("heading", { name: "All network activity", exact: true })
+    .waitFor();
+}
+
+function createEmptyActivityState() {
+  const state = mockState();
+  state.activity = [];
+  state.providerActivity = [];
+  state.activityPages = [];
+  return state;
+}
+
+function createPopulatedActivityState() {
+  const state = mockState();
+  state.providerActivity = [];
+  state.activity = state.activity.map((item) => ({
+    ...item,
+    createdAtMs: fixtureTimestamp,
+    localDelivery:
+      item.localDelivery === null
+        ? null
+        : {
+            ...item.localDelivery,
+            lastAttemptAtMs: fixtureTimestamp,
+            terminalAtMs: fixtureTimestamp,
+          },
+  }));
+  state.activityPages = [];
+  return state;
+}
+
+function createEmptyConversationState() {
+  const state = mockState();
+  state.conversationPages = [
+    {
+      beforeSeq: null,
+      response: {
+        revision: state.snapshot.revision,
+        messages: [],
+        nextBeforeSeq: null,
+        readThroughSeq: null,
+      },
+    },
+  ];
+  return state;
 }
 
 async function renderedRoute(page, owner) {

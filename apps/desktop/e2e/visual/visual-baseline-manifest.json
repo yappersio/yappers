@@ -69,6 +69,60 @@
       "viewport": { "width": 1280, "height": 800 },
       "colorMode": "dark",
       "reducedMotion": true
+    },
+    {
+      "id": "settings-root",
+      "baselinePath": "baselines/settings-root.png",
+      "fixture": "ready-account-settings-general",
+      "route": "/settings/general",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "settings-appearance",
+      "baselinePath": "baselines/settings-appearance.png",
+      "fixture": "ready-account-settings-appearance",
+      "route": "/settings/appearance",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "activity-empty",
+      "baselinePath": "baselines/activity-empty.png",
+      "fixture": "ready-account-empty-activity-page",
+      "route": "/activity",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "activity-populated",
+      "baselinePath": "baselines/activity-populated.png",
+      "fixture": "ready-account-populated-activity-page",
+      "route": "/activity",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "activity-detail-open",
+      "baselinePath": "baselines/activity-detail-open.png",
+      "fixture": "ready-account-open-activity-detail",
+      "route": "/activity",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
+    },
+    {
+      "id": "messages-classic-empty",
+      "baselinePath": "baselines/messages-classic-empty.png",
+      "fixture": "accepted-contact-empty-local-conversation",
+      "route": "/messages/classic/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "viewport": { "width": 1280, "height": 800 },
+      "colorMode": "dark",
+      "reducedMotion": true
     }
   ]
 }
