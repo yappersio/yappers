@@ -73,6 +73,10 @@ export interface ManagedBackgroundStorage {
   delete(accountId: string, assetId: string): Promise<void>;
 }
 
+export type ManagedBackgroundImportResult =
+  | { status: "imported" | "duplicate"; asset: ManagedBackgroundAsset }
+  | { status: "rejected"; error: ManagedBackgroundImportError };
+
 export async function importManagedBackground(
   accountId: string,
   file: File,
@@ -80,10 +84,7 @@ export async function importManagedBackground(
   process: (
     file: File,
   ) => Promise<ProcessedManagedBackground> = processManagedBackground,
-): Promise<
-  | { status: "imported" | "duplicate"; asset: ManagedBackgroundAsset }
-  | { status: "rejected"; error: ManagedBackgroundImportError }
-> {
+): Promise<ManagedBackgroundImportResult> {
   if (!SUPPORTED_IMAGE_TYPES.has(file.type)) {
     return { status: "rejected", error: "unsupported-type" };
   }
