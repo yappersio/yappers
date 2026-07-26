@@ -177,6 +177,11 @@ async function exerciseCompactCanvas(page) {
     await page.setViewportSize({ width, height: 800 });
     await page.getByLabel("Canvas panel", { exact: true }).waitFor();
     await assertCompactActionTargets(page, width);
+    if (width === 390) {
+      await setPreviewDensity(page, "compact");
+      await assertCompactActionTargets(page, width);
+      await setPreviewDensity(page, "comfortable");
+    }
     assert.equal(
       await currentRoute(page),
       route,
@@ -383,6 +388,19 @@ async function assertCompactActionTargets(page, width) {
       `${width}px ${name} pointer target is smaller than 44px`,
     );
   }
+}
+
+async function setPreviewDensity(page, density) {
+  await page.evaluate(async (nextDensity) => {
+    const { preferencesStore } = await import(
+      "/src/state/preferences/preferencesStore.ts"
+    );
+    preferencesStore.getState().previewPatch({ density: nextDensity });
+  }, density);
+  await page.waitForFunction(
+    (expected) => document.documentElement.dataset.hubDensity === expected,
+    density,
+  );
 }
 
 async function currentLayoutDocument(page) {

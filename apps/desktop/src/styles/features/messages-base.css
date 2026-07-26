@@ -74,8 +74,8 @@
 }
 
 .compact-messages-actions > .hub-icon-button {
-  min-width: var(--hub-control-default);
-  min-height: var(--hub-control-default);
+  min-width: 44px;
+  min-height: 44px;
 }
 
 .canvas-panel-tools-slot {
@@ -606,8 +606,8 @@
 
   .canvas-panel-host-compact > header > button,
   .canvas-panel-host-compact > header > details > summary {
-    min-width: var(--hub-control-default);
-    min-height: var(--hub-control-default);
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .compact-messages-actions .messages-view-form {
