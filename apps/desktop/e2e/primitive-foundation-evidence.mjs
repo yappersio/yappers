@@ -162,9 +162,18 @@ export async function capturePrimitiveEvidence({
 
   await page.reload();
   await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
-  await page
-    .getByRole("button", { name: "Open removed-origin modal" })
-    .click();
+  const removedOriginTrigger = page.getByRole("button", {
+    name: "Open removed-origin modal",
+  });
+  await removedOriginTrigger.evaluate((button) => {
+    globalThis.__hubRemovedOriginFocusCount = 0;
+    const originalFocus = button.focus;
+    button.focus = function (...args) {
+      globalThis.__hubRemovedOriginFocusCount += 1;
+      return originalFocus.apply(this, args);
+    };
+  });
+  await removedOriginTrigger.click();
   const removedOriginDialog = page.getByRole("dialog", {
     name: "Removed-origin modal",
   });
@@ -179,10 +188,18 @@ export async function capturePrimitiveEvidence({
     .first()
     .click();
   await removedOriginDialog.waitFor({ state: "detached" });
-  assert.equal(
-    await page.evaluate(() => document.activeElement?.isConnected ?? false),
-    true,
-    "removed opener left focus on a detached element",
+  assert.deepEqual(
+    await page.evaluate(() => ({
+      restoreCalls: globalThis.__hubRemovedOriginFocusCount,
+      activeTag: document.activeElement?.tagName ?? null,
+      activeRole: document.activeElement?.getAttribute("role") ?? null,
+    })),
+    {
+      restoreCalls: 0,
+      activeTag: "BODY",
+      activeRole: null,
+    },
+    "removed opener received focus or failed to leave neutral body focus",
   );
   keyboardTrace.push({
     primitive: "modal-removed-origin",

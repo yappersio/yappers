@@ -108,9 +108,20 @@ export async function exerciseUtilityLayer({
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await profileButton.evaluate((button) => {
     globalThis.__hubProfileRestoreCount = 0;
-    button.addEventListener("focus", () => {
+    const ownFocusDescriptor = Object.getOwnPropertyDescriptor(button, "focus");
+    const originalFocus = button.focus;
+    button.focus = function (...args) {
       globalThis.__hubProfileRestoreCount += 1;
-    });
+      return originalFocus.apply(this, args);
+    };
+    globalThis.__hubRestoreProfileFocus = () => {
+      if (ownFocusDescriptor === undefined) {
+        delete button.focus;
+      } else {
+        Object.defineProperty(button, "focus", ownFocusDescriptor);
+      }
+      delete globalThis.__hubRestoreProfileFocus;
+    };
   });
   await profileButton.evaluate((button) => button.click());
   const profileDialog = page.getByRole("dialog", { name: "Edit profile" });
@@ -139,6 +150,7 @@ export async function exerciseUtilityLayer({
     1,
     "global modal restored focus more than once",
   );
+  await page.evaluate(() => globalThis.__hubRestoreProfileFocus?.());
   trace.push("modal:profile-edit:single-focus-restore");
 
   await activityButton.click();
