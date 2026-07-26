@@ -4245,9 +4245,9 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     globalThis.__canvasDeleteCloseCount = 0;
     globalThis.__canvasDeleteOriginalClose = original;
     utilityStore.setState({
-      closeModal(sessionId) {
+      closeModal(sessionId, reason) {
         globalThis.__canvasDeleteCloseCount += 1;
-        return original(sessionId);
+        return original(sessionId, reason);
       },
     });
   });
@@ -5817,6 +5817,58 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
   await page.screenshot({
     path: path.join(artifacts, "command-modal-blocked.png"),
   });
+  const lockedModalSession = await page.evaluate(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    const modal = utilityStore.getState().modal;
+    if (modal.status !== "open") throw new Error("test modal missing");
+    globalThis.__lockedEscapeObserved = {
+      count: 0,
+      defaultPrevented: false,
+    };
+    window.addEventListener(
+      "keydown",
+      (event) => {
+        if (event.key !== "Escape") return;
+        globalThis.__lockedEscapeObserved.count += 1;
+        globalThis.__lockedEscapeObserved.defaultPrevented =
+          event.defaultPrevented;
+      },
+      true,
+    );
+    const lock = utilityStore
+      .getState()
+      .setModalDismissBlocked(modal.sessionId, true);
+    if (lock.status !== "updated") throw new Error("modal lock rejected");
+    return modal.sessionId;
+  });
+  await page.keyboard.press("Escape");
+  assert.equal(await modal.count(), 1, "locked Escape dismissed modal");
+  assert.deepEqual(
+    await page.evaluate(() => globalThis.__lockedEscapeObserved),
+    { count: 1, defaultPrevented: true },
+    "locked Escape was not centrally consumed",
+  );
+  await page.locator(".dialog-backdrop").dispatchEvent("mousedown");
+  assert.equal(await modal.count(), 1, "locked backdrop dismissed modal");
+  await modal.getByRole("button", { name: "Close" }).click();
+  assert.equal(await modal.count(), 1, "locked close control dismissed modal");
+  const unlockResult = await page.evaluate(async (sessionId) => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    return utilityStore
+      .getState()
+      .setModalDismissBlocked(sessionId, false);
+  }, lockedModalSession);
+  assert.deepEqual(
+    unlockResult,
+    { status: "updated", dismissBlocked: false },
+    "exact modal session did not unlock",
+  );
+  await modal.getByRole("button", { name: "Close" }).click();
+  await modal.waitFor({ state: "detached" });
   await writeFile(
     path.join(artifacts, "command-focus-trace.json"),
     `${JSON.stringify(

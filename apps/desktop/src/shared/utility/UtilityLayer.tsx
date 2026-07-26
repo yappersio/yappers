@@ -24,8 +24,8 @@ export function UtilityLayer() {
     function dismissUtility(event: KeyboardEvent) {
       if (event.key !== "Escape") return;
       if (utilityStore.getState().command.status === "open") return;
-      const dismissed = utilityStore.getState().dismissTop();
-      if (dismissed === null) return;
+      const outcome = utilityStore.getState().dismissTop();
+      if (outcome.status === "none") return;
       event.preventDefault();
       event.stopPropagation();
     }

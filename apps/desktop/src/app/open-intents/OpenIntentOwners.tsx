@@ -110,7 +110,9 @@ export function OpenIntentDispatcher({
             modal.status === "open" &&
             modal.descriptor.kind === "friend-request"
           ) {
-            utilityStore.getState().closeModal(modal.sessionId);
+            utilityStore
+              .getState()
+              .closeModal(modal.sessionId, "invalid-target-or-system");
           }
         },
       }),

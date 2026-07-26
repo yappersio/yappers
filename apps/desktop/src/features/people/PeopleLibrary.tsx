@@ -104,7 +104,9 @@ export function PeopleLibrary({
           modal.descriptor.kind === "friend-code-qr") &&
         modal.descriptor.target.accountId === accountId
       ) {
-        utilityStore.getState().closeModal(modal.sessionId);
+        utilityStore
+          .getState()
+          .closeModal(modal.sessionId, "invalid-target-or-system");
       }
       peopleSessionStore.getState().deactivate(accountId);
     };

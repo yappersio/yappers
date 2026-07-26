@@ -109,7 +109,11 @@ type OpenSlot<Descriptor> = {
 };
 
 export type InspectorSlot = ClosedSlot | OpenSlot<InspectorDescriptor>;
-export type ModalSlot = ClosedSlot | OpenSlot<ModalDescriptor>;
+export type ModalSlot =
+  | ClosedSlot
+  | (OpenSlot<ModalDescriptor> & {
+      dismissBlocked: boolean;
+    });
 export type CommandSlot =
   | ClosedSlot
   | (OpenSlot<CommandDescriptor> & {
@@ -124,6 +128,25 @@ export type DismissedUtility =
   | "modal"
   | "command"
   | "inspector";
+
+export type ModalCloseReason =
+  | "user"
+  | "completed"
+  | "invalid-target-or-system";
+
+export type ModalCloseResult =
+  | { status: "closed"; reason: ModalCloseReason }
+  | { status: "blocked"; reason: "dismiss-blocked" }
+  | { status: "stale-or-absent" };
+
+export type ModalDismissBlockResult =
+  | { status: "updated"; dismissBlocked: boolean }
+  | { status: "stale-or-absent" };
+
+export type DismissTopResult =
+  | { status: "dismissed"; utility: DismissedUtility }
+  | { status: "blocked"; utility: "modal" }
+  | { status: "none" };
 
 export interface AppearancePreviewSession {
   ownerSessionId: number;
@@ -146,7 +169,14 @@ export interface UtilityState {
   previewAppearance(preview: AppearancePreviewSession): boolean;
   clearAppearancePreview(sessionId: number): boolean;
   openModal(descriptor: ModalDescriptor): boolean;
-  closeModal(sessionId?: number): boolean;
+  setModalDismissBlocked(
+    sessionId: number,
+    dismissBlocked: boolean,
+  ): ModalDismissBlockResult;
+  closeModal(
+    sessionId: number,
+    reason: ModalCloseReason,
+  ): ModalCloseResult;
   openCommand(descriptor: CommandDescriptor): boolean;
   updateCommandQuery(sessionId: number, query: string): boolean;
   selectCommandResult(
@@ -156,7 +186,7 @@ export interface UtilityState {
   closeCommand(sessionId?: number): boolean;
   openFloating(descriptor: FloatingDescriptor): boolean;
   closeFloating(sessionId?: number): boolean;
-  dismissTop(): DismissedUtility | null;
+  dismissTop(): DismissTopResult;
   clearFocusReturn(): void;
   reset(): void;
 }
@@ -286,7 +316,12 @@ export function createUtilityStore(): UtilityStore {
     openModal: (descriptor) => {
       if (get().modal.status === "open") return false;
       set({
-        modal: { status: "open", descriptor, sessionId: sessionId() },
+        modal: {
+          status: "open",
+          descriptor,
+          sessionId: sessionId(),
+          dismissBlocked: false,
+        },
         inspector: closed(),
         command: closed(),
         floating: closed(),
@@ -296,21 +331,39 @@ export function createUtilityStore(): UtilityStore {
       });
       return true;
     },
-    closeModal: (expectedSessionId) => {
+    setModalDismissBlocked: (expectedSessionId, dismissBlocked) => {
       const state = get();
       if (
         state.modal.status === "closed" ||
-        (expectedSessionId !== undefined &&
-          state.modal.sessionId !== expectedSessionId)
+        state.modal.sessionId !== expectedSessionId
       ) {
-        return false;
+        return { status: "stale-or-absent" };
+      }
+      set({
+        modal: {
+          ...state.modal,
+          dismissBlocked,
+        },
+      });
+      return { status: "updated", dismissBlocked };
+    },
+    closeModal: (expectedSessionId, reason) => {
+      const state = get();
+      if (
+        state.modal.status === "closed" ||
+        state.modal.sessionId !== expectedSessionId
+      ) {
+        return { status: "stale-or-absent" };
+      }
+      if (state.modal.dismissBlocked && reason === "user") {
+        return { status: "blocked", reason: "dismiss-blocked" };
       }
       set({
         modal: closed(),
         focusReturn: state.modal.descriptor.origin,
         focusReturnTarget: modalFocusTarget(state.modal.descriptor),
       });
-      return true;
+      return { status: "closed", reason };
     },
     openCommand: (descriptor) => {
       if (get().modal.status === "open") return false;
@@ -421,22 +474,31 @@ export function createUtilityStore(): UtilityStore {
     dismissTop: () => {
       const state = get();
       if (state.floating.status === "open") {
-        state.closeFloating(state.floating.sessionId);
-        return "floating";
+        return state.closeFloating(state.floating.sessionId)
+          ? { status: "dismissed", utility: "floating" }
+          : { status: "none" };
       }
       if (state.modal.status === "open") {
-        state.closeModal(state.modal.sessionId);
-        return "modal";
+        const result = state.closeModal(state.modal.sessionId, "user");
+        if (result.status === "closed") {
+          return { status: "dismissed", utility: "modal" };
+        }
+        if (result.status === "blocked") {
+          return { status: "blocked", utility: "modal" };
+        }
+        return { status: "none" };
       }
       if (state.command.status === "open") {
-        state.closeCommand(state.command.sessionId);
-        return "command";
+        return state.closeCommand(state.command.sessionId)
+          ? { status: "dismissed", utility: "command" }
+          : { status: "none" };
       }
       if (state.inspector.status === "open") {
-        state.closeInspector(state.inspector.sessionId);
-        return "inspector";
+        return state.closeInspector(state.inspector.sessionId)
+          ? { status: "dismissed", utility: "inspector" }
+          : { status: "none" };
       }
-      return null;
+      return { status: "none" };
     },
     clearFocusReturn: () =>
       set({ focusReturn: null, focusReturnTarget: null }),

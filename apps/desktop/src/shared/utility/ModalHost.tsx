@@ -58,7 +58,7 @@ export function ModalHost() {
         onSnapshot={acceptSnapshot}
         onClose={() => {
           clearFriendRequestPrefill(targetAccountId);
-          void closeModal(modal.sessionId);
+          closeModal(modal.sessionId, "user");
         }}
       />
     );
@@ -77,7 +77,7 @@ export function ModalHost() {
         key={modal.sessionId}
         friendCode={friendCode}
         origin={modal.descriptor.origin}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => void closeModal(modal.sessionId, "user")}
       />
     );
   }
@@ -95,14 +95,14 @@ export function ModalHost() {
         key={modal.sessionId}
         accountId={account.accountId}
         onSnapshot={acceptSnapshot}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => void closeModal(modal.sessionId, "user")}
       />
     ) : (
       <AdminEnableModal
         key={modal.sessionId}
         accountId={account.accountId}
         onSnapshot={acceptSnapshot}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => void closeModal(modal.sessionId, "user")}
       />
     );
   }
@@ -129,7 +129,7 @@ export function ModalHost() {
         accountId={account.accountId}
         target={target}
         onSnapshot={acceptSnapshot}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => void closeModal(modal.sessionId, "user")}
       />
     );
   }
@@ -151,7 +151,7 @@ export function ModalHost() {
         accountId={target.accountId}
         peerAccountId={target.peerAccountId}
         displayName={contact.profile?.displayName ?? null}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => void closeModal(modal.sessionId, "user")}
       />
     );
   }
@@ -167,7 +167,7 @@ export function ModalHost() {
         key={modal.sessionId}
         accountId={target.accountId}
         canvasId={target.canvasId}
-        onClose={() => void closeModal(modal.sessionId)}
+        onClose={() => void closeModal(modal.sessionId, "user")}
       />
     );
   }
@@ -179,7 +179,7 @@ export function ModalHost() {
       targetAccountId={modal.descriptor.target.accountId}
       snapshot={loadState.snapshot}
       onSnapshot={acceptSnapshot}
-      onClose={() => void closeModal(modal.sessionId)}
+      onClose={() => void closeModal(modal.sessionId, "user")}
     />
   );
 }
@@ -187,7 +187,7 @@ export function ModalHost() {
 function CloseInvalidModal({ sessionId }: { sessionId: number }) {
   const closeModal = useUtilityStore((state) => state.closeModal);
   useEffect(() => {
-    closeModal(sessionId);
+    closeModal(sessionId, "invalid-target-or-system");
   }, [closeModal, sessionId]);
   return null;
 }
@@ -220,7 +220,7 @@ function ProfileModal({
 
   useEffect(() => {
     if (account === null) {
-      closeModal(sessionId);
+      closeModal(sessionId, "invalid-target-or-system");
     }
   }, [account, closeModal, sessionId]);
 

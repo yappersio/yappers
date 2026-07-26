@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   createUtilityStore,
   type InspectorDescriptor,
+  type ModalDescriptor,
 } from "./utilityStore";
 
 const activity: InspectorDescriptor = {
@@ -20,6 +21,12 @@ const panelAppearance: InspectorDescriptor = {
     panelId: "panel-a",
   },
   origin: "messages-appearance-trigger",
+};
+
+const profileModal: ModalDescriptor = {
+  kind: "profile-edit",
+  target: { accountId: "account-a" },
+  origin: "profile-trigger",
 };
 
 describe("utility slot ownership", () => {
@@ -205,7 +212,10 @@ describe("utility slot ownership", () => {
       selectedResultId: "message:alice",
       requestGeneration: 1,
     });
-    expect(store.getState().dismissTop()).toBe("command");
+    expect(store.getState().dismissTop()).toEqual({
+      status: "dismissed",
+      utility: "command",
+    });
     expect(store.getState().command.status).toBe("closed");
   });
 
@@ -241,10 +251,127 @@ describe("utility slot ownership", () => {
       origin: "inspector-help-trigger",
     });
 
-    expect(store.getState().dismissTop()).toBe("floating");
+    expect(store.getState().dismissTop()).toEqual({
+      status: "dismissed",
+      utility: "floating",
+    });
     expect(store.getState().inspector.status).toBe("open");
-    expect(store.getState().dismissTop()).toBe("inspector");
-    expect(store.getState().dismissTop()).toBeNull();
+    expect(store.getState().dismissTop()).toEqual({
+      status: "dismissed",
+      utility: "inspector",
+    });
+    expect(store.getState().dismissTop()).toEqual({ status: "none" });
+  });
+
+  it("closes an unlocked modal once through the user contract", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(profileModal);
+    const modal = store.getState().modal;
+    if (modal.status !== "open") throw new Error("modal missing");
+
+    expect(
+      store.getState().closeModal(modal.sessionId, "user"),
+    ).toEqual({ status: "closed", reason: "user" });
+    expect(
+      store.getState().closeModal(modal.sessionId, "user"),
+    ).toEqual({ status: "stale-or-absent" });
+    expect(store.getState().focusReturn).toBe("profile-trigger");
+  });
+
+  it("blocks user dismissal while the exact modal session is locked", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(profileModal);
+    const modal = store.getState().modal;
+    if (modal.status !== "open") throw new Error("modal missing");
+
+    expect(
+      store.getState().setModalDismissBlocked(modal.sessionId, true),
+    ).toEqual({ status: "updated", dismissBlocked: true });
+    expect(
+      store.getState().closeModal(modal.sessionId, "user"),
+    ).toEqual({ status: "blocked", reason: "dismiss-blocked" });
+    expect(store.getState().dismissTop()).toEqual({
+      status: "blocked",
+      utility: "modal",
+    });
+    expect(store.getState().modal).toMatchObject({
+      status: "open",
+      sessionId: modal.sessionId,
+      dismissBlocked: true,
+    });
+    expect(store.getState().focusReturn).toBeNull();
+  });
+
+  it.each(["completed", "invalid-target-or-system"] as const)(
+    "allows privileged %s close for the exact locked session",
+    (reason) => {
+      const store = createUtilityStore();
+      store.getState().openModal(profileModal);
+      const modal = store.getState().modal;
+      if (modal.status !== "open") throw new Error("modal missing");
+      store.getState().setModalDismissBlocked(modal.sessionId, true);
+
+      expect(
+        store.getState().closeModal(modal.sessionId, reason),
+      ).toEqual({ status: "closed", reason });
+      expect(store.getState().modal.status).toBe("closed");
+    },
+  );
+
+  it("rejects stale locks and closes after a replacement race", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(profileModal);
+    const first = store.getState().modal;
+    if (first.status !== "open") throw new Error("first modal missing");
+    store.getState().setModalDismissBlocked(first.sessionId, true);
+    store
+      .getState()
+      .closeModal(first.sessionId, "invalid-target-or-system");
+
+    store.getState().openModal({
+      kind: "friend-request",
+      target: { accountId: "account-b" },
+      origin: "add-person-trigger",
+    });
+    const replacement = store.getState().modal;
+    if (replacement.status !== "open") {
+      throw new Error("replacement modal missing");
+    }
+
+    expect(
+      store.getState().setModalDismissBlocked(first.sessionId, false),
+    ).toEqual({ status: "stale-or-absent" });
+    expect(
+      store.getState().setModalDismissBlocked(first.sessionId, true),
+    ).toEqual({ status: "stale-or-absent" });
+    expect(
+      store.getState().closeModal(first.sessionId, "completed"),
+    ).toEqual({ status: "stale-or-absent" });
+    expect(store.getState().modal).toMatchObject({
+      status: "open",
+      sessionId: replacement.sessionId,
+      dismissBlocked: false,
+    });
+  });
+
+  it("reset clears a modal lock without reviving its session", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(profileModal);
+    const first = store.getState().modal;
+    if (first.status !== "open") throw new Error("modal missing");
+    store.getState().setModalDismissBlocked(first.sessionId, true);
+
+    store.getState().reset();
+
+    expect(store.getState().modal).toEqual({ status: "closed" });
+    expect(
+      store.getState().setModalDismissBlocked(first.sessionId, false),
+    ).toEqual({ status: "stale-or-absent" });
+    store.getState().openModal(profileModal);
+    expect(store.getState().modal).toMatchObject({
+      status: "open",
+      dismissBlocked: false,
+    });
   });
 
   it("rejects stale owner and stale close generations", () => {
