@@ -4031,9 +4031,40 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-delete-confirmation.png"),
   });
+  const routeBeforeFailedDelete = (await productRouterState(page)).pathname;
+  await page.evaluate(() => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function failOneCanvasDelete(key, value) {
+      Storage.prototype.setItem = original;
+      if (String(key).startsWith("hub.ui-layout.v1.")) {
+        throw new Error("test_canvas_delete_write_failed");
+      }
+      return original.call(this, key, value);
+    };
+  });
   await page
     .getByRole("button", { name: "Delete Canvas", exact: true })
     .last()
+    .click();
+  await page
+    .getByRole("alert")
+    .getByText(
+      "Canvas could not be deleted from local layout storage. Try again.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(
+    (await productRouterState(page)).pathname,
+    routeBeforeFailedDelete,
+    "failed Canvas deletion navigated away",
+  );
+  assert.notEqual(
+    (await currentLayoutDocument(page)).messages.canvases[activeCanvasId],
+    undefined,
+    "failed Canvas deletion changed committed layout",
+  );
+  await page
+    .getByRole("button", { name: "Retry deleting Canvas", exact: true })
     .click();
   await page
     .getByRole("heading", { name: "Archive desk", exact: true })

@@ -199,6 +199,26 @@ describe("layout eligibility reconciliation", () => {
 });
 
 describe("account-scoped layout store", () => {
+  it("reports unavailable before hydration", async () => {
+    const store = createUiLayoutStore(createMemoryStorage());
+
+    await expect(
+      store.getState().createCanvas("canvas-a", "Alpha"),
+    ).resolves.toEqual({ status: "unavailable", reason: "not_ready" });
+  });
+
+  it("reports committed and explicit no-op mutations", async () => {
+    const store = createUiLayoutStore(createMemoryStorage());
+    await store.getState().hydrate("account-a");
+
+    await expect(
+      store.getState().createCanvas("canvas-a", "Alpha"),
+    ).resolves.toEqual({ status: "committed" });
+    await expect(
+      store.getState().createCanvas("canvas-a", "Alpha"),
+    ).resolves.toEqual({ status: "noop", reason: "already_applied" });
+  });
+
   it("clears the previous account before a switched account read resolves", async () => {
     const storage = createMemoryStorage();
     storage.values.set(
@@ -244,14 +264,21 @@ describe("account-scoped layout store", () => {
     const committed = store.getState().document;
     storage.failNextReplacement = true;
 
-    await store.getState().createCanvas("canvas-a", "Alpha");
+    await expect(
+      store.getState().createCanvas("canvas-a", "Alpha"),
+    ).resolves.toEqual({
+      status: "failed",
+      error: { code: "ui_layout_write_failed" },
+    });
     expect(store.getState()).toMatchObject({
       document: committed,
       errorCode: "ui_layout_write_failed",
     });
     expect(store.getState().document?.messages.canvasOrder).toEqual([]);
 
-    await store.getState().retryWrite();
+    await expect(store.getState().retryWrite()).resolves.toEqual({
+      status: "committed",
+    });
     expect(store.getState().errorCode).toBeNull();
     expect(store.getState().document?.messages.canvasOrder).toEqual([
       "canvas-a",
@@ -266,14 +293,78 @@ describe("account-scoped layout store", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     storage.failNextReplacement = true;
-    await store.getState().createCanvas("canvas-a", "Alpha");
+    await expect(
+      store.getState().createCanvas("canvas-a", "Alpha"),
+    ).resolves.toMatchObject({ status: "failed" });
     await store.getState().hydrate("account-b");
-    await store.getState().retryWrite();
+    await expect(store.getState().retryWrite()).resolves.toEqual({
+      status: "noop",
+      reason: "already_applied",
+    });
     expect(store.getState().accountId).toBe("account-b");
     expect(store.getState().document?.messages.canvasOrder).toEqual([]);
     expect(storage.values.get("account-a")).toBe(
       JSON.stringify(createDefaultUiLayout("account-a")),
     );
+  });
+
+  it("keeps a pending failed write typed until retry succeeds", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    storage.failNextReplacement = true;
+    await store.getState().createCanvas("canvas-a", "Alpha");
+
+    await expect(
+      store.getState().renameCanvas("canvas-a", "Renamed"),
+    ).resolves.toEqual({
+      status: "failed",
+      error: { code: "ui_layout_write_failed" },
+    });
+    storage.failNextReplacement = true;
+    await expect(store.getState().retryWrite()).resolves.toEqual({
+      status: "failed",
+      error: { code: "ui_layout_write_failed" },
+    });
+    expect(store.getState().errorCode).toBe("ui_layout_write_failed");
+    await expect(store.getState().retryWrite()).resolves.toEqual({
+      status: "committed",
+    });
+    expect(store.getState().document?.messages.canvasOrder).toEqual([
+      "canvas-a",
+    ]);
+  });
+
+  it("reports superseded when account changes during a durable write", async () => {
+    const storage = createMemoryStorage();
+    storage.values.set(
+      "account-b",
+      JSON.stringify(createDefaultUiLayout("account-b")),
+    );
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    const writeStarted = deferred<void>();
+    const releaseWrite = deferred<void>();
+    const replace = storage.replace.bind(storage);
+    storage.replace = async (accountId, value) => {
+      if (accountId === "account-a") {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      await replace(accountId, value);
+    };
+
+    const pending = store.getState().createCanvas("canvas-a", "Alpha");
+    await writeStarted.promise;
+    await store.getState().hydrate("account-b");
+    releaseWrite.resolve();
+
+    await expect(pending).resolves.toEqual({
+      status: "unavailable",
+      reason: "superseded",
+    });
+    expect(store.getState().accountId).toBe("account-b");
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-b"));
   });
 });
 
@@ -313,4 +404,12 @@ function conversationPanel(accountId: string) {
     source: { type: "contact" as const, accountId },
     appearanceOverrides: {},
   };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void;
+  const promise = new Promise<T>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
 }

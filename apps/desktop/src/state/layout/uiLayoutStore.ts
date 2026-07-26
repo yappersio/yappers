@@ -44,36 +44,78 @@ import {
 
 export type LayoutHydrationState = "idle" | "loading" | "ready" | "error";
 
+export type UiLayoutError = {
+  code: "ui_layout_write_failed";
+};
+
+export type UiLayoutCommitResult =
+  | { status: "committed" }
+  | { status: "noop"; reason: "already_applied" }
+  | { status: "unavailable"; reason: "not_ready" | "superseded" }
+  | { status: "failed"; error: UiLayoutError };
+
 export interface UiLayoutState {
   accountId: string | null;
   document: UiLayoutDocument | null;
   hydration: LayoutHydrationState;
   errorCode: string | null;
   hydrate(accountId: string): Promise<void>;
-  reconcile(eligibleRefs: readonly PersistedEntityRef[]): Promise<void>;
-  pin(ref: PersistedEntityRef): Promise<void>;
-  unpin(ref: PersistedEntityRef): Promise<void>;
-  move(ref: PersistedEntityRef, direction: DockMoveDirection): Promise<void>;
-  reorder(source: PersistedEntityRef, target: PersistedEntityRef): Promise<void>;
-  createFolder(folderId: string, label: string): Promise<void>;
-  renameFolder(folderId: string, label: string): Promise<void>;
-  moveToFolder(ref: PersistedEntityRef, folderId: string): Promise<void>;
-  removeFromFolder(ref: PersistedEntityRef): Promise<void>;
-  createCanvas(canvasId: string, name: string): Promise<void>;
-  renameCanvas(canvasId: string, name: string): Promise<void>;
+  reconcile(
+    eligibleRefs: readonly PersistedEntityRef[],
+  ): Promise<UiLayoutCommitResult>;
+  pin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
+  unpin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
+  move(
+    ref: PersistedEntityRef,
+    direction: DockMoveDirection,
+  ): Promise<UiLayoutCommitResult>;
+  reorder(
+    source: PersistedEntityRef,
+    target: PersistedEntityRef,
+  ): Promise<UiLayoutCommitResult>;
+  createFolder(
+    folderId: string,
+    label: string,
+  ): Promise<UiLayoutCommitResult>;
+  renameFolder(
+    folderId: string,
+    label: string,
+  ): Promise<UiLayoutCommitResult>;
+  moveToFolder(
+    ref: PersistedEntityRef,
+    folderId: string,
+  ): Promise<UiLayoutCommitResult>;
+  removeFromFolder(
+    ref: PersistedEntityRef,
+  ): Promise<UiLayoutCommitResult>;
+  createCanvas(
+    canvasId: string,
+    name: string,
+  ): Promise<UiLayoutCommitResult>;
+  renameCanvas(
+    canvasId: string,
+    name: string,
+  ): Promise<UiLayoutCommitResult>;
   moveCanvas(
     canvasId: string,
     direction: CanvasMoveDirection,
-  ): Promise<void>;
-  deleteCanvas(canvasId: string): Promise<void>;
-  commitCanvas(canvasId: string, canvas: CanvasRecord): Promise<void>;
-  setMessagesDestination(destination: MessagesDestination): Promise<void>;
-  rememberClassicAccount(accountId: string | null): Promise<void>;
+  ): Promise<UiLayoutCommitResult>;
+  deleteCanvas(canvasId: string): Promise<UiLayoutCommitResult>;
+  commitCanvas(
+    canvasId: string,
+    canvas: CanvasRecord,
+  ): Promise<UiLayoutCommitResult>;
+  setMessagesDestination(
+    destination: MessagesDestination,
+  ): Promise<UiLayoutCommitResult>;
+  rememberClassicAccount(
+    accountId: string | null,
+  ): Promise<UiLayoutCommitResult>;
   commitAppearance(
     target: MessagesAppearanceTarget,
     appearance: AppearanceConfig | AppearanceOverrides,
-  ): Promise<void>;
-  retryWrite(): Promise<void>;
+  ): Promise<UiLayoutCommitResult>;
+  retryWrite(): Promise<UiLayoutCommitResult>;
   reset(): Promise<void>;
 }
 
@@ -89,29 +131,35 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
       }
     | null = null;
   return createStore<UiLayoutState>()((set, get) => {
-    let writeQueue = Promise.resolve();
+    let writeQueue: Promise<unknown> = Promise.resolve();
     const commit = (
       mutation: (document: UiLayoutDocument) => UiLayoutDocument,
-    ): Promise<void> => {
+    ): Promise<UiLayoutCommitResult> => {
       const targetAccountId = get().accountId;
       const operation = writeQueue.then(async () => {
         const current = get();
-        if (
-          targetAccountId === null ||
-          current.accountId !== targetAccountId ||
-          current.hydration !== "ready" ||
-          current.document === null
-        ) {
-          return;
+        if (targetAccountId === null) {
+          return { status: "unavailable", reason: "not_ready" } as const;
+        }
+        if (current.accountId !== targetAccountId) {
+          return { status: "unavailable", reason: "superseded" } as const;
+        }
+        if (current.hydration !== "ready" || current.document === null) {
+          return { status: "unavailable", reason: "not_ready" } as const;
         }
         if (
           failedWrite?.accountId === targetAccountId &&
           failedWrite.baseDocument === current.document
         ) {
-          return;
+          return {
+            status: "failed",
+            error: { code: "ui_layout_write_failed" },
+          } as const;
         }
         const next = mutation(current.document);
-        if (next === current.document) return;
+        if (next === current.document) {
+          return { status: "noop", reason: "already_applied" } as const;
+        }
         try {
           await storage.replace(current.accountId!, JSON.stringify(next));
           if (
@@ -120,7 +168,9 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           ) {
             failedWrite = null;
             set({ document: next, errorCode: null });
+            return { status: "committed" } as const;
           }
+          return { status: "unavailable", reason: "superseded" } as const;
         } catch {
           if (get().accountId === current.accountId) {
             failedWrite = {
@@ -130,6 +180,10 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
             };
             set({ errorCode: "ui_layout_write_failed" });
           }
+          return {
+            status: "failed",
+            error: { code: "ui_layout_write_failed" },
+          } as const;
         }
       });
       writeQueue = operation.catch(() => undefined);
@@ -198,7 +252,7 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         }
       },
       async reconcile(eligibleRefs) {
-        await commit((document) =>
+        return commit((document) =>
           reconcileLayoutEligibility(document, eligibleRefs),
         );
       },
@@ -238,16 +292,22 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         ),
       async retryWrite() {
         const failed = failedWrite;
-        if (failed === null) return;
+        if (failed === null) {
+          return { status: "noop", reason: "already_applied" };
+        }
         const operation = writeQueue.then(async () => {
           const current = get();
+          if (current.accountId !== failed.accountId) {
+            return { status: "unavailable", reason: "superseded" } as const;
+          }
           if (
-            failedWrite !== failed ||
-            current.accountId !== failed.accountId ||
-            current.document !== failed.baseDocument ||
-            current.hydration !== "ready"
+            current.hydration !== "ready" ||
+            current.document !== failed.baseDocument
           ) {
-            return;
+            return { status: "unavailable", reason: "not_ready" } as const;
+          }
+          if (failedWrite !== failed) {
+            return { status: "noop", reason: "already_applied" } as const;
           }
           try {
             await storage.replace(
@@ -261,15 +321,21 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
             ) {
               failedWrite = null;
               set({ document: failed.nextDocument, errorCode: null });
+              return { status: "committed" } as const;
             }
+            return { status: "unavailable", reason: "superseded" } as const;
           } catch {
             if (get().accountId === failed.accountId) {
               set({ errorCode: "ui_layout_write_failed" });
             }
+            return {
+              status: "failed",
+              error: { code: "ui_layout_write_failed" },
+            } as const;
           }
         });
         writeQueue = operation.catch(() => undefined);
-        await operation;
+        return operation;
       },
       async reset() {
         const accountId = get().accountId;

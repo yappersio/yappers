@@ -146,6 +146,13 @@ export const messagesMessages = {
   deleteCanvasBoundary:
     "Messages and conversation history are not deleted.",
   confirmDeleteCanvas: "Delete Canvas",
+  retryDeleteCanvas: "Retry deleting Canvas",
+  deleteCanvasFailed: (
+    code: "ui_layout_write_failed" | "ui_layout_delete_unavailable",
+  ) =>
+    code === "ui_layout_write_failed"
+      ? "Canvas could not be deleted from local layout storage. Try again."
+      : "Canvas deletion is no longer available. Close this dialog and try again.",
   choosePerson: "Choose an accepted person",
   choosePersonDetail:
     "Private conversations are available only for accepted relationships.",
