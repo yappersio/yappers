@@ -109,6 +109,9 @@ describe("managed background lifecycle", () => {
   });
 
   it("unions layout, active draft, and Undo protection", async () => {
+    const protection = new Map<string, ReadonlySet<string> | null>([
+      [accountA, new Set(["current", "draft", "undo"])],
+    ]);
     const fixture = lifecycleFixture({
       assets: [
         asset(accountA, "current"),
@@ -116,7 +119,7 @@ describe("managed background lifecycle", () => {
         asset(accountA, "undo"),
         asset(accountA, "orphan"),
       ],
-      protection: new Map([[accountA, new Set(["current"])]]),
+      protection,
     });
 
     await expect(
@@ -128,35 +131,55 @@ describe("managed background lifecycle", () => {
       status: "ready",
       deletedAssetIds: ["orphan"],
     });
+    protection.set(accountA, new Set(["current"]));
     expect(fixture.assetIds(accountA)).toEqual([
       "current",
       "draft",
       "undo",
     ]);
 
+    const imported = await fixture.lifecycle.importForSession(
+      sessionA,
+      file("blocked-no-token"),
+    );
+    expect(imported.status).toBe("imported");
     expect(
       fixture.lifecycle.updateSessionProtection(sessionA, {
         draft: appearance("blocked-no-token"),
         undo: null,
       }),
     ).toBe(true);
-    fixture.put(asset(accountA, "blocked-no-token"));
+    if (imported.status !== "imported") throw new Error("expected_import");
+    await imported.lease.release();
     await fixture.lifecycle.scheduleCleanup(accountA);
     expect(fixture.assetIds(accountA)).toContain("blocked-no-token");
   });
 
-  it("keeps an operation lease across session close until release", async () => {
-    const fixture = lifecycleFixture({
-      assets: [asset(accountA, "undo")],
-    });
-    const lease = fixture.lifecycle.acquireOperation(accountA, [
-      { background: managedBackground("undo") },
-    ]);
+  it("hands import ownership to draft and operation before session close", async () => {
+    const fixture = lifecycleFixture();
     await fixture.lifecycle.openSession(sessionA, emptyProtection());
-    await fixture.lifecycle.closeSession(sessionA);
+    const imported = await fixture.lifecycle.importForSession(
+      sessionA,
+      file("draft"),
+    );
+    if (imported.status !== "imported") throw new Error("expected_import");
+    expect(
+      fixture.lifecycle.updateSessionProtection(sessionA, {
+        draft: appearance("draft"),
+        undo: null,
+      }),
+    ).toBe(true);
+    await imported.lease.release();
+    expect(fixture.assetIds(accountA)).toEqual(["draft"]);
 
-    expect(fixture.assetIds(accountA)).toEqual(["undo"]);
-    await lease.release();
+    const acquired = fixture.lifecycle.acquireOperationFromSession(sessionA, [
+      appearance("draft"),
+    ]);
+    expect(acquired.status).toBe("leased");
+    if (acquired.status !== "leased") throw new Error("expected_lease");
+    await fixture.lifecycle.closeSession(sessionA);
+    expect(fixture.assetIds(accountA)).toEqual(["draft"]);
+    await acquired.lease.release();
     expect(fixture.assetIds(accountA)).toEqual([]);
   });
 
@@ -168,17 +191,114 @@ describe("managed background lifecycle", () => {
       assets: [asset(accountA, "old"), asset(accountA, "new")],
       protection,
     });
-    const lease = fixture.lifecycle.acquireOperation(accountA, [
+    await fixture.lifecycle.openSession(sessionA, {
+      draft: appearance("old"),
+      undo: null,
+    });
+    const imported = await fixture.lifecycle.importForSession(
+      sessionA,
+      file("new"),
+    );
+    if (imported.status !== "imported") throw new Error("expected_import");
+    expect(
+      fixture.lifecycle.updateSessionProtection(sessionA, {
+        draft: appearance("new"),
+        undo: appearance("old"),
+      }),
+    ).toBe(true);
+    const acquired = fixture.lifecycle.acquireOperationFromSession(sessionA, [
       appearance("new"),
     ]);
-    await fixture.lifecycle.openSession(sessionA, emptyProtection());
+    if (acquired.status !== "leased") throw new Error("expected_lease");
+    await imported.lease.release();
     protection.set(accountA, new Set(["new"]));
+    expect(
+      fixture.lifecycle.updateSessionProtection(sessionA, {
+        draft: appearance("new"),
+        undo: null,
+      }),
+    ).toBe(true);
 
-    await expect(lease.release()).resolves.toEqual({
+    await expect(acquired.lease.release()).resolves.toEqual({
       status: "ready",
       deletedAssetIds: ["old"],
     });
     expect(fixture.assetIds(accountA)).toEqual(["new"]);
+  });
+
+  it("rejects unproven refs without replacing the existing owner", async () => {
+    const deleteStarted = deferred<void>();
+    const releaseDelete = deferred<void>();
+    const fixture = lifecycleFixture({
+      assets: [
+        asset(accountA, "owned"),
+        asset(accountA, "unproven"),
+      ],
+      protection: new Map([[accountA, new Set(["owned"])]]),
+      beforeDelete: async (_accountId, assetId) => {
+        if (assetId !== "unproven") return;
+        deleteStarted.resolve();
+        await releaseDelete.promise;
+      },
+    });
+    const opening = fixture.lifecycle.openSession(sessionA, {
+      draft: appearance("owned"),
+      undo: null,
+    });
+    await deleteStarted.promise;
+
+    expect(
+      fixture.lifecycle.updateSessionProtection(sessionA, {
+        draft: appearance("unproven"),
+        undo: null,
+      }),
+    ).toBe(false);
+    expect(
+      fixture.lifecycle.acquireOperationFromSession(sessionA, [
+        appearance("unproven"),
+      ]),
+    ).toEqual({ status: "rejected" });
+    releaseDelete.resolve();
+    await opening;
+    expect(fixture.assetIds(accountA)).toEqual(["owned"]);
+    await fixture.lifecycle.scheduleCleanup(accountA);
+    expect(fixture.assetIds(accountA)).toEqual(["owned"]);
+  });
+
+  it("rejects layout-null, session mismatch, and distinguishes empty operations", async () => {
+    const fixture = lifecycleFixture({
+      protection: new Map([
+        [accountA, null],
+        [accountB, new Set()],
+      ]),
+    });
+    await expect(
+      fixture.lifecycle.openSession(sessionA, {
+        draft: appearance("unproven"),
+        undo: null,
+      }),
+    ).resolves.toEqual({
+      status: "unavailable",
+      reason: "layout-not-ready",
+    });
+    expect(
+      fixture.lifecycle.updateSessionProtection(sessionA, emptyProtection()),
+    ).toBe(false);
+
+    const sessionB: ManagedBackgroundSession = {
+      accountId: accountB,
+      sessionId: sessionA.sessionId,
+    };
+    await fixture.lifecycle.openSession(sessionB, emptyProtection());
+    expect(
+      fixture.lifecycle.acquireOperationFromSession(sessionA, []),
+    ).toEqual({ status: "rejected" });
+    expect(
+      fixture.lifecycle.acquireOperationFromSession(sessionB, []),
+    ).toEqual({ status: "empty" });
+    expect(
+      fixture.lifecycle.updateSessionProtection(sessionA, emptyProtection()),
+    ).toBe(false);
   });
 
   it("fails closed after cleanup failure and recovers on later open", async () => {
@@ -226,10 +346,7 @@ describe("managed background lifecycle", () => {
     });
     await expect(
       fixture.lifecycle.importForSession(sessionA, file("blocked")),
-    ).resolves.toEqual({
-      status: "rejected",
-      error: "storage-failed",
-    });
+    ).resolves.toEqual({ status: "abandoned" });
     expect(fixture.events).toEqual([]);
     expect(fixture.assetIds(accountA)).toEqual(["unknown-owner"]);
   });
@@ -280,6 +397,7 @@ function lifecycleFixture(options?: {
   assets?: ManagedBackgroundAsset[];
   protection?: Map<string, ReadonlySet<string> | null>;
   rawImport?: ManagedBackgroundLifecycleDependencies["rawImport"];
+  beforeDelete?(accountId: string, assetId: string): Promise<void>;
 }) {
   const assets = new Map<string, ManagedBackgroundAsset>();
   const events: string[] = [];
@@ -337,6 +455,7 @@ function lifecycleFixture(options?: {
       },
       async delete(accountId, assetId) {
         events.push(`delete:${accountId}:${assetId}`);
+        await options?.beforeDelete?.(accountId, assetId);
         assets.delete(key(accountId, assetId));
       },
     },
