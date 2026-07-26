@@ -205,6 +205,10 @@ describe("account-scoped layout store", () => {
     await expect(
       store.getState().createCanvas("canvas-a", "Alpha"),
     ).resolves.toEqual({ status: "unavailable", reason: "not_ready" });
+    await expect(store.getState().reset()).resolves.toEqual({
+      status: "unavailable",
+      reason: "not_ready",
+    });
   });
 
   it("reports committed and explicit no-op mutations", async () => {
@@ -253,7 +257,31 @@ describe("account-scoped layout store", () => {
     expect(JSON.parse(storage.values.get("account-a")!)).toMatchObject({
       dock: { order: [ayse] },
     });
-    await store.getState().reset();
+    await expect(store.getState().reset()).resolves.toEqual({
+      status: "committed",
+    });
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-a"));
+  });
+
+  it("reports reset failure and retries the typed default document", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    await store.getState().createCanvas("canvas-a", "Alpha");
+    const committed = store.getState().document;
+    storage.failNextReplacement = true;
+
+    await expect(store.getState().reset()).resolves.toEqual({
+      status: "failed",
+      error: { code: "ui_layout_write_failed" },
+    });
+    expect(store.getState()).toMatchObject({
+      document: committed,
+      errorCode: "ui_layout_write_failed",
+    });
+    await expect(store.getState().retryWrite()).resolves.toEqual({
+      status: "committed",
+    });
     expect(store.getState().document).toEqual(createDefaultUiLayout("account-a"));
   });
 
@@ -355,6 +383,38 @@ describe("account-scoped layout store", () => {
     };
 
     const pending = store.getState().createCanvas("canvas-a", "Alpha");
+    await writeStarted.promise;
+    await store.getState().hydrate("account-b");
+    releaseWrite.resolve();
+
+    await expect(pending).resolves.toEqual({
+      status: "unavailable",
+      reason: "superseded",
+    });
+    expect(store.getState().accountId).toBe("account-b");
+    expect(store.getState().document).toEqual(createDefaultUiLayout("account-b"));
+  });
+
+  it("reports reset superseded when account changes during replacement", async () => {
+    const storage = createMemoryStorage();
+    storage.values.set(
+      "account-b",
+      JSON.stringify(createDefaultUiLayout("account-b")),
+    );
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    const writeStarted = deferred<void>();
+    const releaseWrite = deferred<void>();
+    const replace = storage.replace.bind(storage);
+    storage.replace = async (accountId, value) => {
+      if (accountId === "account-a") {
+        writeStarted.resolve();
+        await releaseWrite.promise;
+      }
+      await replace(accountId, value);
+    };
+
+    const pending = store.getState().reset();
     await writeStarted.promise;
     await store.getState().hydrate("account-b");
     releaseWrite.resolve();

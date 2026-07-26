@@ -116,7 +116,7 @@ export interface UiLayoutState {
     appearance: AppearanceConfig | AppearanceOverrides,
   ): Promise<UiLayoutCommitResult>;
   retryWrite(): Promise<UiLayoutCommitResult>;
-  reset(): Promise<void>;
+  reset(): Promise<UiLayoutCommitResult>;
 }
 
 export type UiLayoutStore = StoreApi<UiLayoutState>;
@@ -337,26 +337,56 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         writeQueue = operation.catch(() => undefined);
         return operation;
       },
-      async reset() {
-        const accountId = get().accountId;
-        if (accountId === null) return;
-        const document = createDefaultUiLayout(accountId);
-        try {
-          await storage.remove(accountId);
-          await storage.replace(accountId, JSON.stringify(document));
-          if (get().accountId === accountId) {
-            failedWrite = null;
-            set({
-              document,
-              hydration: "ready",
-              errorCode: null,
-            });
+      reset() {
+        const targetAccountId = get().accountId;
+        const operation = writeQueue.then(async () => {
+          const current = get();
+          if (targetAccountId === null) {
+            return { status: "unavailable", reason: "not_ready" } as const;
           }
-        } catch {
-          if (get().accountId === accountId) {
-            set({ errorCode: "ui_layout_write_failed" });
+          if (current.accountId !== targetAccountId) {
+            return { status: "unavailable", reason: "superseded" } as const;
           }
-        }
+          if (current.hydration !== "ready" || current.document === null) {
+            return { status: "unavailable", reason: "not_ready" } as const;
+          }
+          const document = createDefaultUiLayout(targetAccountId);
+          try {
+            await storage.remove(targetAccountId);
+            await storage.replace(targetAccountId, JSON.stringify(document));
+            if (
+              get().accountId === targetAccountId &&
+              get().document === current.document
+            ) {
+              failedWrite = null;
+              set({
+                document,
+                hydration: "ready",
+                errorCode: null,
+              });
+              return { status: "committed" } as const;
+            }
+            return { status: "unavailable", reason: "superseded" } as const;
+          } catch {
+            if (
+              get().accountId === targetAccountId &&
+              get().document === current.document
+            ) {
+              failedWrite = {
+                accountId: targetAccountId,
+                baseDocument: current.document,
+                nextDocument: document,
+              };
+              set({ errorCode: "ui_layout_write_failed" });
+            }
+            return {
+              status: "failed",
+              error: { code: "ui_layout_write_failed" },
+            } as const;
+          }
+        });
+        writeQueue = operation.catch(() => undefined);
+        return operation;
       },
     };
   });

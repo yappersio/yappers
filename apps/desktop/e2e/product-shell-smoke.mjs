@@ -4031,8 +4031,22 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-delete-confirmation.png"),
   });
+  await page.evaluate(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    const original = utilityStore.getState().closeModal;
+    globalThis.__canvasDeleteCloseCount = 0;
+    globalThis.__canvasDeleteOriginalClose = original;
+    utilityStore.setState({
+      closeModal(sessionId) {
+        globalThis.__canvasDeleteCloseCount += 1;
+        return original(sessionId);
+      },
+    });
+  });
   const routeBeforeFailedDelete = (await productRouterState(page)).pathname;
-  await page.evaluate(() => {
+  const unrelatedFailure = await page.evaluate(async () => {
     const original = Storage.prototype.setItem;
     Storage.prototype.setItem = function failOneCanvasDelete(key, value) {
       Storage.prototype.setItem = original;
@@ -4041,7 +4055,21 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       }
       return original.call(this, key, value);
     };
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    return uiLayoutStore
+      .getState()
+      .createCanvas("retry-owner-canvas", "Retry owner");
   });
+  assert.deepEqual(
+    unrelatedFailure,
+    {
+      status: "failed",
+      error: { code: "ui_layout_write_failed" },
+    },
+    "unrelated layout failure did not remain pending before Canvas deletion",
+  );
   await page
     .getByRole("button", { name: "Delete Canvas", exact: true })
     .last()
@@ -4073,6 +4101,28 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     (await currentLayoutDocument(page)).messages.canvases[activeCanvasId],
     undefined,
     "confirmed Canvas deletion did not persist",
+  );
+  assert.notEqual(
+    (await currentLayoutDocument(page)).messages.canvases["retry-owner-canvas"],
+    undefined,
+    "delete retry misattributed unrelated durable layout recovery",
+  );
+  const closeEvidence = await page.evaluate(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    const count = globalThis.__canvasDeleteCloseCount;
+    utilityStore.setState({
+      closeModal: globalThis.__canvasDeleteOriginalClose,
+    });
+    delete globalThis.__canvasDeleteCloseCount;
+    delete globalThis.__canvasDeleteOriginalClose;
+    return { count, modalStatus: utilityStore.getState().modal.status };
+  });
+  assert.deepEqual(
+    closeEvidence,
+    { count: 1, modalStatus: "closed" },
+    "successful Canvas deletion did not use exactly one modal close owner",
   );
 
   await page.reload();
