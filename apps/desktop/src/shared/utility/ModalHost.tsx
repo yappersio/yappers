@@ -277,6 +277,10 @@ function ProfileModal({
                 generation: snapshot.revision,
               },
             },
+            policy: {
+              durability: "persistent",
+              dismissal: "explicit-or-canonical-resolution",
+            },
           },
           messages.feedback.profileRefreshPending,
         );

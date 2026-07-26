@@ -23,6 +23,10 @@ describe("account recovery ownership", () => {
         message: "profile-refresh-pending",
         code: "backend_unavailable",
         retry: null,
+        policy: {
+          durability: "persistent",
+          dismissal: "explicit-or-canonical-resolution",
+        },
       },
       "Recovery",
     );

@@ -281,7 +281,7 @@
       "compactBehavior": "unchanged",
       "scrollOwner": null,
       "phase002Invariant": "no-modal-contract",
-      "nonGoals": ["placement or durability change in inventory slice"],
+      "nonGoals": ["semantic placement migration; durability and announcement correctness are implemented"],
       "coverage": [["feedback-host","src/shared/utility/UtilityLayer.tsx","<FeedbackHost />",1],["fixed","src/styles/app/utility-activity-sidebar.css","position: fixed;",1]]
     },
     {
@@ -295,7 +295,7 @@
       "compactBehavior": "unchanged",
       "scrollOwner": null,
       "phase002Invariant": "preserve-utility-slot-focus",
-      "nonGoals": ["deep-link behavior"],
+      "nonGoals": ["deep-link behavior", "global placement migration"],
       "coverage": [["feedback-publisher","src/app/open-intents/OpenIntentOwners.tsx","feedbackStore.getState().publish(",1]]
     },
     {
@@ -309,7 +309,7 @@
       "compactBehavior": "unchanged",
       "scrollOwner": null,
       "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["revoke workflow"],
+      "nonGoals": ["revoke workflow", "entity placement migration"],
       "coverage": [["feedback-publisher","src/features/devices/RevokeModal.tsx","feedbackStore.getState().publish(",1]]
     },
     {
@@ -323,7 +323,7 @@
       "compactBehavior": "unchanged",
       "scrollOwner": null,
       "phase002Invariant": "preserve-modal-session-focus",
-      "nonGoals": ["profile durable outcome"],
+      "nonGoals": ["profile durable outcome", "entity placement migration"],
       "coverage": [["feedback-publisher","src/shared/utility/ModalHost.tsx","feedbackStore.getState().publish(",1]]
     },
     {

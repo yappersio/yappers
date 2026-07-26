@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n/I18nProvider";
 import { useCanonicalStore } from "../../state/canonical/canonicalStore";
 import {
   feedbackOwnerKey,
+  feedbackSemanticKey,
   type FeedbackNotice,
 } from "../../features/feedback/feedbackModel";
 import { useFeedbackStore } from "../../state/utility/feedbackStore";
@@ -39,19 +40,21 @@ export function FeedbackHost() {
       : null;
 
   useEffect(() => {
-    const nextExpiry = order.reduce<number | null>((earliest, key) => {
-      const expiry = expiresAt[key];
-      return expiry === undefined || (earliest !== null && earliest <= expiry)
-        ? earliest
-        : expiry;
-    }, null);
+    const nextExpiry = [
+      ...Object.values(expiresAt),
+      ...(announcement === null ? [] : [announcement.expiresAt]),
+    ].reduce<number | null>(
+      (earliest, expiry) =>
+        earliest === null || expiry < earliest ? expiry : earliest,
+      null,
+    );
     if (nextExpiry === null) return;
     const timer = window.setTimeout(
       () => pruneExpired(),
       Math.max(0, nextExpiry - Date.now()),
     );
     return () => window.clearTimeout(timer);
-  }, [expiresAt, order, pruneExpired]);
+  }, [announcement, expiresAt, pruneExpired]);
 
   async function retry(notice: FeedbackNotice) {
     if (
@@ -64,7 +67,7 @@ export function FeedbackHost() {
     setRetryingOwner(key);
     try {
       await coordinator.refresh();
-      dismiss(notice.owner);
+      dismiss(notice);
     } catch {
       // Keep the original typed notice available for another explicit retry.
     } finally {
@@ -82,16 +85,18 @@ export function FeedbackHost() {
         role="status"
         aria-live="polite"
         aria-atomic="true"
+        data-announcement-id={announcement?.id}
       >
-        {visibleAnnouncement}
+        {visibleAnnouncement === null ? null : (
+          <span key={announcement?.id}>{visibleAnnouncement}</span>
+        )}
       </div>
       {visibleNotices.map((notice) => (
         <article
-          key={feedbackOwnerKey(notice.owner)}
+          key={feedbackSemanticKey(notice)}
           className={`feedback-ribbon feedback-${notice.tone}`}
           data-feedback-owner={feedbackOwnerKey(notice.owner)}
           data-feedback-placement={notice.placement}
-          role={notice.tone === "danger" ? "alert" : "status"}
         >
           {notice.tone === "success" ? (
             <SuccessIcon aria-hidden="true" size={18} />
@@ -119,7 +124,7 @@ export function FeedbackHost() {
           <button
             type="button"
             className="icon-button"
-            onClick={() => dismiss(notice.owner)}
+            onClick={() => dismiss(notice)}
             aria-label={messages.feedback.close}
           >
             <CloseIcon aria-hidden="true" size={16} />

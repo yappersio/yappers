@@ -56,6 +56,16 @@ export async function exerciseFeedback({
     /Profile saved/,
     "degraded result was not announced in the polite live region",
   );
+  assert.equal(
+    await page.locator("#feedback-host [aria-live]").count(),
+    1,
+    "feedback host exposed more than one live announcement channel",
+  );
+  assert.equal(
+    await page.locator("#feedback-host .feedback-ribbon[role]").count(),
+    0,
+    "visible feedback duplicated hidden live-region semantics",
+  );
   await page.screenshot({
     path: path.join(artifacts, "feedback-ribbon.png"),
   });
@@ -139,6 +149,20 @@ export async function captureRecoveryEvidence({
     }),
     "closed",
     "account recovery did not close normal utility state",
+  );
+  assert.deepEqual(
+    await page.evaluate(async () => {
+      const { feedbackStore } = await import(
+        "/src/state/utility/feedbackStore.ts"
+      );
+      const state = feedbackStore.getState();
+      return {
+        notices: Object.keys(state.notices),
+        announcement: state.announcement,
+      };
+    }),
+    { notices: [], announcement: null },
+    "account recovery retained prior account feedback",
   );
   const fetchesBeforeRetry = await page.evaluate(() =>
     window.__HUB_TEST__.snapshotFetches(),

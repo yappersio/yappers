@@ -3,8 +3,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   classifyFeedback,
   feedbackOwnerKey,
+  feedbackSemanticKey,
   safeDiagnosticCode,
 } from "./feedbackModel";
+import type { FeedbackNotice } from "./feedbackModel";
 import { createTargetRequestCoordinator } from "./targetRequestCoordinator";
 
 describe("feedback model", () => {
@@ -46,6 +48,35 @@ describe("feedback model", () => {
       tone: "danger",
       code: "future_route_code",
     });
+  });
+
+  it("keeps semantic identity stable across request generations", () => {
+    const notice: FeedbackNotice = {
+      owner: {
+        accountId: "account-a",
+        surface: "profile",
+        targetId: "account-a",
+        generation: 2,
+      },
+      placement: "entity",
+      tone: "degraded",
+      message: "profile-refresh-pending",
+      code: "profile_refresh_pending",
+      retry: null,
+      policy: {
+        durability: "persistent",
+        dismissal: "explicit-or-canonical-resolution",
+      },
+    };
+    expect(feedbackSemanticKey(notice)).toBe(
+      feedbackSemanticKey({
+        ...notice,
+        owner: { ...notice.owner, generation: 9 },
+      }),
+    );
+    expect(feedbackSemanticKey(notice)).not.toBe(
+      feedbackSemanticKey({ ...notice, code: "different_code" }),
+    );
   });
 });
 

@@ -6290,12 +6290,17 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
   });
   assert.ok(["invalid-path", "invalid-query"].includes(invalidResult));
   await readyPage
-    .getByRole("alert")
+    .locator(".feedback-ribbon")
     .getByText(
       "This open request is invalid, unavailable, or not allowed in the current account state.",
       { exact: true },
     )
     .waitFor();
+  assert.equal(
+    await readyPage.locator("#feedback-host .feedback-ribbon[role]").count(),
+    0,
+    "visible open-intent feedback duplicated live-region semantics",
+  );
   assert.equal(
     (await readyPage.locator("body").innerText()).includes("token=private"),
     false,

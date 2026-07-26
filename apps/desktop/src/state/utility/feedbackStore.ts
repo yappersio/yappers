@@ -2,28 +2,54 @@ import { useStore } from "zustand";
 import { createStore, type StoreApi } from "zustand/vanilla";
 
 import {
-  feedbackOwnerKey,
+  feedbackSemanticKey,
   type FeedbackNotice,
   type FeedbackOwner,
 } from "../../features/feedback/feedbackModel";
+
+export interface LiveAnnouncement {
+  id: number;
+  owner: FeedbackOwner;
+  noticeKey: string;
+  text: string;
+  expiresAt: number;
+}
 
 export interface FeedbackState {
   notices: Record<string, FeedbackNotice>;
   order: string[];
   expiresAt: Record<string, number>;
-  announcement: {
-    owner: FeedbackOwner;
-    text: string;
-  } | null;
+  announcement: LiveAnnouncement | null;
+  nextAnnouncementId: number;
   publish(notice: FeedbackNotice, announcement: string): void;
-  dismiss(owner: FeedbackOwner): void;
+  dismiss(notice: FeedbackNotice): void;
+  resolve(notice: FeedbackNotice): void;
+  clearAnnouncement(id: number): void;
   pruneExpired(now?: number): void;
   reset(): void;
 }
 
 export type FeedbackStore = StoreApi<FeedbackState>;
-export const MAX_FEEDBACK_NOTICES = 5;
-export const FEEDBACK_NOTICE_TTL_MS = 20_000;
+export const MAX_TRANSIENT_FEEDBACK_NOTICES = 3;
+export const TRANSIENT_FEEDBACK_NOTICE_TTL_MS = 20_000;
+export const FEEDBACK_ANNOUNCEMENT_TTL_MS = 5_000;
+
+function removeNotice(
+  state: FeedbackState,
+  key: string,
+): Pick<FeedbackState, "notices" | "order" | "expiresAt" | "announcement"> {
+  const notices = { ...state.notices };
+  const expiresAt = { ...state.expiresAt };
+  delete notices[key];
+  delete expiresAt[key];
+  return {
+    notices,
+    expiresAt,
+    order: state.order.filter((candidate) => candidate !== key),
+    announcement:
+      state.announcement?.noticeKey === key ? null : state.announcement,
+  };
+}
 
 export function createFeedbackStore(): FeedbackStore {
   return createStore<FeedbackState>()((set) => ({
@@ -31,70 +57,104 @@ export function createFeedbackStore(): FeedbackStore {
     order: [],
     expiresAt: {},
     announcement: null,
+    nextAnnouncementId: 0,
     publish: (notice, announcement) =>
       set((state) => {
-        const key = feedbackOwnerKey(notice.owner);
-        const notices = {
-          ...state.notices,
-          [key]: notice,
-        };
-        const order = [...state.order.filter((candidate) => candidate !== key), key];
-        const expiresAt = {
-          ...state.expiresAt,
-          [key]: Date.now() + FEEDBACK_NOTICE_TTL_MS,
-        };
-        while (order.length > MAX_FEEDBACK_NOTICES) {
-          const evicted = order.shift();
-          if (evicted !== undefined) {
-            delete notices[evicted];
-            delete expiresAt[evicted];
-          }
+        const now = Date.now();
+        const key = feedbackSemanticKey(notice);
+        const notices = { ...state.notices, [key]: notice };
+        const order = [
+          ...state.order.filter((candidate) => candidate !== key),
+          key,
+        ];
+        const expiresAt = { ...state.expiresAt };
+        if (notice.policy.durability === "transient") {
+          expiresAt[key] = now + TRANSIENT_FEEDBACK_NOTICE_TTL_MS;
+        } else {
+          delete expiresAt[key];
         }
+
+        const transientKeys = () =>
+          order.filter(
+            (candidate) =>
+              notices[candidate]?.policy.durability === "transient",
+          );
+        while (
+          transientKeys().length > MAX_TRANSIENT_FEEDBACK_NOTICES
+        ) {
+          const evicted = transientKeys()[0];
+          order.splice(order.indexOf(evicted), 1);
+          delete notices[evicted];
+          delete expiresAt[evicted];
+        }
+
+        const announcementId = state.nextAnnouncementId + 1;
         return {
           notices,
           order,
           expiresAt,
-          announcement: { owner: notice.owner, text: announcement },
+          announcement: {
+            id: announcementId,
+            owner: notice.owner,
+            noticeKey: key,
+            text: announcement,
+            expiresAt: now + FEEDBACK_ANNOUNCEMENT_TTL_MS,
+          },
+          nextAnnouncementId: announcementId,
         };
       }),
-    dismiss: (owner) =>
-      set((state) => {
-        const key = feedbackOwnerKey(owner);
-        const notices = { ...state.notices };
-        const expiresAt = { ...state.expiresAt };
-        delete notices[key];
-        delete expiresAt[key];
-        return {
-          notices,
-          expiresAt,
-          order: state.order.filter((candidate) => candidate !== key),
-          announcement:
-            state.announcement !== null &&
-            feedbackOwnerKey(state.announcement.owner) ===
-              feedbackOwnerKey(owner)
-              ? null
-              : state.announcement,
-        };
-      }),
+    dismiss: (notice) =>
+      set((state) => removeNotice(state, feedbackSemanticKey(notice))),
+    resolve: (notice) =>
+      set((state) => removeNotice(state, feedbackSemanticKey(notice))),
+    clearAnnouncement: (id) =>
+      set((state) =>
+        state.announcement?.id === id ? { announcement: null } : state,
+      ),
     pruneExpired: (now = Date.now()) =>
       set((state) => {
         const expired = new Set(
-          state.order.filter((key) => (state.expiresAt[key] ?? 0) <= now),
+          state.order.filter((key) => {
+            const notice = state.notices[key];
+            return (
+              notice?.policy.durability === "transient" &&
+              (state.expiresAt[key] ?? 0) <= now
+            );
+          }),
         );
-        if (expired.size === 0) return state;
+        const announcement =
+          state.announcement !== null &&
+          state.announcement.expiresAt <= now
+            ? null
+            : state.announcement;
+        if (
+          expired.size === 0 &&
+          announcement === state.announcement
+        ) {
+          return state;
+        }
         return {
           notices: Object.fromEntries(
-            Object.entries(state.notices).filter(([key]) => !expired.has(key)),
+            Object.entries(state.notices).filter(
+              ([key]) => !expired.has(key),
+            ),
           ),
           order: state.order.filter((key) => !expired.has(key)),
           expiresAt: Object.fromEntries(
-            Object.entries(state.expiresAt).filter(([key]) => !expired.has(key)),
+            Object.entries(state.expiresAt).filter(
+              ([key]) => !expired.has(key),
+            ),
           ),
-          announcement: state.announcement,
+          announcement,
         };
       }),
     reset: () =>
-      set({ notices: {}, order: [], expiresAt: {}, announcement: null }),
+      set({
+        notices: {},
+        order: [],
+        expiresAt: {},
+        announcement: null,
+      }),
   }));
 }
 

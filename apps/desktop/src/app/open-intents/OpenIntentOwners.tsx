@@ -25,29 +25,33 @@ export function OpenIntentGateOwner({ state }: { state: LoadState }) {
   useEffect(() => {
     if (state.kind !== "ready") {
       clearFriendRequestPrefill();
+      feedbackStore.getState().reset();
+      lastAccountId.current = null;
       openIntentCoordinator.setGate({ mode: "launching" });
       return;
     }
     const { account } = state.snapshot;
     if (account.state === "uninitialized") {
       clearFriendRequestPrefill();
+      feedbackStore.getState().reset();
       lastAccountId.current = null;
       openIntentCoordinator.setGate({ mode: "uninitialized" });
     } else if (account.state === "recovery_required") {
       clearFriendRequestPrefill();
+      feedbackStore.getState().reset();
       lastAccountId.current = null;
       openIntentCoordinator.setGate({ mode: "recovery" });
-    } else if (account.backupPending) {
-      clearFriendRequestPrefill();
-      openIntentCoordinator.setGate({ mode: "backup-pending" });
     } else {
-      if (
-        lastAccountId.current !== null &&
-        lastAccountId.current !== account.accountId
-      ) {
+      if (lastAccountId.current !== account.accountId) {
         clearFriendRequestPrefill();
+        feedbackStore.getState().reset();
       }
       lastAccountId.current = account.accountId;
+      if (account.backupPending) {
+        clearFriendRequestPrefill();
+        openIntentCoordinator.setGate({ mode: "backup-pending" });
+        return;
+      }
       openIntentCoordinator.setGate({
         mode: "ready",
         accountId: account.accountId,
@@ -186,6 +190,10 @@ function publishRejection(
       message: "open-intent-rejected",
       code: reason,
       retry: null,
+      policy: {
+        durability: "persistent",
+        dismissal: "explicit-or-canonical-resolution",
+      },
     },
     announcement,
   );

@@ -19,14 +19,16 @@ export type RetryIntent =
   | {
       kind: "refresh-snapshot";
       target: { accountId: string; generation: number };
+    };
+
+export type FeedbackPolicy =
+  | {
+      durability: "persistent";
+      dismissal: "explicit-or-canonical-resolution";
     }
   | {
-      kind: "save-profile";
-      target: { accountId: string; profileRevision: number };
-    }
-  | {
-      kind: "revoke-device";
-      target: { deviceId: string; deviceGeneration: number };
+      durability: "transient";
+      dismissal: "explicit-or-expiry";
     };
 
 export interface FeedbackNotice {
@@ -40,6 +42,7 @@ export interface FeedbackNotice {
     | "open-intent-rejected";
   code: string | null;
   retry: RetryIntent | null;
+  policy: FeedbackPolicy;
 }
 
 export type FeedbackContext =
@@ -65,6 +68,15 @@ export function safeDiagnosticCode(code: unknown): string {
 
 export function feedbackOwnerKey(owner: FeedbackOwner): string {
   return `${owner.accountId}:${owner.surface}:${owner.targetId}:${owner.generation}`;
+}
+
+export function feedbackSemanticKey(notice: FeedbackNotice): string {
+  return JSON.stringify([
+    notice.owner.accountId,
+    notice.owner.surface,
+    notice.owner.targetId,
+    notice.code ?? notice.message,
+  ]);
 }
 
 export function classifyFeedback(

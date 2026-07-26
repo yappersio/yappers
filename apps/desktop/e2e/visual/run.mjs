@@ -817,7 +817,14 @@ async function assertOpenFeedbackOwner(page, ownerKey, expected) {
       const { feedbackStore } = await import(
         "/src/state/utility/feedbackStore.ts"
       );
-      return feedbackStore.getState().notices[key] ?? null;
+      const { feedbackOwnerKey } = await import(
+        "/src/features/feedback/feedbackModel.ts"
+      );
+      return (
+        Object.values(feedbackStore.getState().notices).find(
+          (candidate) => feedbackOwnerKey(candidate.owner) === key,
+        ) ?? null
+      );
     },
     { key: ownerKey },
   );
