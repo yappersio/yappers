@@ -610,6 +610,12 @@
     min-height: 44px;
   }
 
+  .compact-canvas-panel-switcher select,
+  .canvas-panel-host-compact .canvas-panel-menu button,
+  .compact-messages-actions .messages-view-form .hub-button {
+    min-height: 44px;
+  }
+
   .compact-messages-actions .messages-view-form {
     right: var(--hub-space-2);
     left: var(--hub-space-2);

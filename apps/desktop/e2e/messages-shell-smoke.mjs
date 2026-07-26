@@ -131,11 +131,20 @@ async function exerciseClassicAppearance(page) {
 
 async function exerciseCompactCanvas(page) {
   await page.setViewportSize({ width: 390, height: 800 });
+  await setPreviewDensity(page, "compact");
   const createTrigger = page.getByRole("button", {
     name: "Create Canvas",
     exact: true,
   });
   await createTrigger.click();
+  await assertMinimumTarget(
+    page.getByRole("button", { name: "Create", exact: true }),
+    "390px compact-density Create",
+  );
+  await assertMinimumTarget(
+    page.getByRole("button", { name: "Cancel", exact: true }),
+    "390px compact-density create Cancel",
+  );
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(
     await createTrigger.evaluate((element) => document.activeElement === element),
@@ -143,12 +152,21 @@ async function exerciseCompactCanvas(page) {
     "compact Canvas create form did not restore exact opener focus",
   );
   await createTrigger.click();
+  await assertMinimumTarget(
+    page.getByRole("button", { name: "Create", exact: true }),
+    "390px compact-density Create",
+  );
+  await assertMinimumTarget(
+    page.getByRole("button", { name: "Cancel", exact: true }),
+    "390px compact-density create Cancel",
+  );
   await page.getByPlaceholder("Name this Canvas").fill("Compact planning");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page
     .getByRole("heading", { name: "Compact planning", exact: true })
     .waitFor();
 
+  await setPreviewDensity(page, "comfortable");
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole("button", { name: "Add panel", exact: true }).click();
   await page.locator(".canvas-empty-picker select").selectOption({
@@ -177,6 +195,17 @@ async function exerciseCompactCanvas(page) {
     if (width === 390) {
       await setPreviewDensity(page, "compact");
       await assertCompactActionTargets(page, width);
+      await assertMinimumTarget(
+        page.getByLabel("Canvas panel", { exact: true }),
+        "390px compact-density Canvas panel switcher",
+      );
+      const panelActions = page.getByLabel(/^Actions for .+ panel$/u);
+      await panelActions.click();
+      await assertMinimumTarget(
+        page.locator(".canvas-panel-menu button:visible").first(),
+        "390px compact-density panel menu action",
+      );
+      await panelActions.click();
       await setPreviewDensity(page, "comfortable");
     }
     assert.equal(
@@ -262,11 +291,20 @@ async function exerciseCompactCanvas(page) {
   );
 
   await page.setViewportSize({ width: 390, height: 800 });
+  await setPreviewDensity(page, "compact");
   const renameTrigger = page.getByRole("button", {
     name: "Rename Canvas",
     exact: true,
   });
   await renameTrigger.click();
+  await assertMinimumTarget(
+    page.getByRole("button", { name: "Save name", exact: true }),
+    "390px compact-density Save name",
+  );
+  await assertMinimumTarget(
+    page.getByRole("button", { name: "Cancel", exact: true }),
+    "390px compact-density rename Cancel",
+  );
   await page.getByLabel("Canvas name", { exact: true }).fill("Compact renamed");
   await page.getByRole("button", { name: "Save name", exact: true }).click();
   await page
@@ -364,23 +402,28 @@ async function assertCompactActionTargets(page, width) {
   ]) {
     const action = page.getByRole("button", { name, exact: true });
     assert.equal(await action.count(), 1, `${width}px lost ${name}`);
-    const box = await action.boundingBox();
-    assert.ok(
-      box !== null && box.width >= 44 && box.height >= 44,
-      `${width}px ${name} pointer target is smaller than 44px`,
-    );
+    await assertMinimumTarget(action, `${width}px ${name}`);
   }
 }
 
+async function assertMinimumTarget(locator, label) {
+  const box = await locator.boundingBox();
+  assert.ok(
+    box !== null && box.width >= 44 && box.height >= 44,
+    `${label} pointer target is smaller than 44px`,
+  );
+}
+
 async function setPreviewDensity(page, density) {
-  await page.evaluate(async (nextDensity) => {
-    const { preferencesStore } = await import(
-      "/src/state/preferences/preferencesStore.ts"
-    );
-    preferencesStore.getState().previewPatch({ density: nextDensity });
-  }, density);
   await page.waitForFunction(
-    (expected) => document.documentElement.dataset.hubDensity === expected,
+    async (expected) => {
+      if (document.documentElement.dataset.hubDensity === expected) return true;
+      const { preferencesStore } = await import(
+        "/src/state/preferences/preferencesStore.ts"
+      );
+      preferencesStore.getState().previewPatch({ density: expected });
+      return false;
+    },
     density,
   );
 }
