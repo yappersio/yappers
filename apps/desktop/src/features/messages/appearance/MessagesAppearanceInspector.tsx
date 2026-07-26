@@ -39,6 +39,13 @@ interface UndoEntry {
   appearance: AppearanceConfig | AppearanceOverrides;
 }
 
+interface PendingAppearanceIntent {
+  target: MessagesAppearanceTarget;
+  expectedLayer: AppearanceConfig | AppearanceOverrides;
+  undoAfterCommit: UndoEntry | null;
+  importReadyAfterCommit: boolean;
+}
+
 type ImportState =
   | { status: "idle" | "importing" | "ready" }
   | { status: "error"; error: ManagedBackgroundImportError };
@@ -64,6 +71,7 @@ export function MessagesAppearanceInspector({
   const draftRef = useRef(draft);
   const generation = useRef(0);
   const [undoEntry, setUndoEntry] = useState<UndoEntry | null>(null);
+  const pendingIntent = useRef<PendingAppearanceIntent | null>(null);
   const [importState, setImportState] = useState<ImportState>({
     status: "idle",
   });
@@ -77,6 +85,7 @@ export function MessagesAppearanceInspector({
     setDraft(next);
     generation.current = 0;
     setUndoEntry(null);
+    pendingIntent.current = null;
     setImportState({ status: "idle" });
     importGeneration.current += 1;
     return () => {
@@ -87,6 +96,21 @@ export function MessagesAppearanceInspector({
   useEffect(() => {
     if (readAppearanceLayer(document, target) === null) onClose();
   }, [document, onClose, target, targetKey]);
+
+  useEffect(() => {
+    const pending = pendingIntent.current;
+    if (
+      pending === null ||
+      !ownsAppearanceSession(sessionId, target) ||
+      !sameAppearanceLayer(
+        readAppearanceLayer(document, pending.target),
+        pending.expectedLayer,
+      )
+    ) {
+      return;
+    }
+    finishCommittedIntent(pending, document);
+  }, [document, sessionId, targetKey]);
 
   function preview(next: AppearanceConfig) {
     draftRef.current = next;
@@ -100,23 +124,22 @@ export function MessagesAppearanceInspector({
     });
   }
 
-  async function commit(next: AppearanceConfig): Promise<boolean> {
+  async function commit(
+    next: AppearanceConfig,
+    importReadyAfterCommit = false,
+  ): Promise<boolean> {
     if (!ownsAppearanceSession(sessionId, target)) return false;
     const current = readAppearanceLayer(document, target);
     if (current === null) return false;
-    const result = await commitAppearance(
+    return persistIntent({
       target,
-      persistedAppearance(document, target, next),
-    );
-    if (
-      result.status !== "committed" ||
-      !ownsAppearanceSession(sessionId, target)
-    ) {
-      return false;
-    }
-    setUndoEntry({ target, appearance: structuredClone(current) });
-    utilityStore.getState().clearAppearancePreview(sessionId);
-    return true;
+      expectedLayer: persistedAppearance(document, target, next),
+      undoAfterCommit: {
+        target,
+        appearance: structuredClone(current),
+      },
+      importReadyAfterCommit,
+    });
   }
 
   async function resetPanel() {
@@ -126,15 +149,15 @@ export function MessagesAppearanceInspector({
     const canvas = document.messages.canvases[target.canvasId];
     if (current === null || canvas === undefined) return;
     preview(canvas.appearance);
-    const result = await commitAppearance(target, {});
-    if (
-      result.status !== "committed" ||
-      !ownsAppearanceSession(sessionId, target)
-    ) {
-      return;
-    }
-    setUndoEntry({ target, appearance: structuredClone(current) });
-    utilityStore.getState().clearAppearancePreview(sessionId);
+    await persistIntent({
+      target,
+      expectedLayer: {},
+      undoAfterCommit: {
+        target,
+        appearance: structuredClone(current),
+      },
+      importReadyAfterCommit: false,
+    });
   }
 
   async function applyToCanvas() {
@@ -147,37 +170,26 @@ export function MessagesAppearanceInspector({
       accountId: target.accountId,
       canvasId: target.canvasId,
     };
-    const result = await commitAppearance(canvasTarget, draftRef.current);
-    if (
-      result.status === "committed" &&
-      ownsAppearanceSession(sessionId, target)
-    ) {
-      setUndoEntry({
+    await persistIntent({
+      target: canvasTarget,
+      expectedLayer: structuredClone(draftRef.current),
+      undoAfterCommit: {
         target: canvasTarget,
         appearance: structuredClone(canvas.appearance),
-      });
-    }
+      },
+      importReadyAfterCommit: false,
+    });
   }
 
   async function undoLast() {
     const entry = undoEntry;
     if (entry === null) return;
-    const result = await commitAppearance(entry.target, entry.appearance);
-    if (
-      result.status !== "committed" ||
-      !ownsAppearanceSession(sessionId, target)
-    ) {
-      return;
-    }
-    setUndoEntry(null);
-    const committed = uiLayoutStore.getState().document;
-    const next =
-      (committed === null
-        ? null
-        : resolveAppearanceTarget(committed, target)) ?? draftRef.current;
-    draftRef.current = next;
-    setDraft(next);
-    utilityStore.getState().clearAppearancePreview(sessionId);
+    await persistIntent({
+      target: entry.target,
+      expectedLayer: structuredClone(entry.appearance),
+      undoAfterCommit: null,
+      importReadyAfterCommit: false,
+    });
   }
 
   async function importBackground(file: File) {
@@ -209,8 +221,61 @@ export function MessagesAppearanceInspector({
       background: createManagedImageBackground(result.asset.assetId),
     };
     preview(next);
-    const committed = await commit(next);
-    setImportState({ status: committed ? "ready" : "idle" });
+    const committed = await commit(next, true);
+    if (!committed) setImportState({ status: "idle" });
+  }
+
+  async function persistIntent(
+    intent: PendingAppearanceIntent,
+  ): Promise<boolean> {
+    if (
+      pendingIntent.current !== null ||
+      uiLayoutStore.getState().errorCode !== null
+    ) {
+      return false;
+    }
+    const result = await commitAppearance(intent.target, intent.expectedLayer);
+    if (!ownsAppearanceSession(sessionId, target)) return false;
+    if (result.status === "failed") {
+      pendingIntent.current ??= intent;
+      return false;
+    }
+    if (result.status !== "committed") return false;
+    const committed = uiLayoutStore.getState().document;
+    if (
+      committed === null ||
+      !sameAppearanceLayer(
+        readAppearanceLayer(committed, intent.target),
+        intent.expectedLayer,
+      )
+    ) {
+      return false;
+    }
+    finishCommittedIntent(intent, committed);
+    return true;
+  }
+
+  function finishCommittedIntent(
+    intent: PendingAppearanceIntent,
+    committed: UiLayoutDocument,
+  ) {
+    if (!ownsAppearanceSession(sessionId, target)) return;
+    if (
+      pendingIntent.current !== null &&
+      pendingIntent.current !== intent
+    ) {
+      return;
+    }
+    pendingIntent.current = null;
+    setUndoEntry(intent.undoAfterCommit);
+    const next =
+      resolveAppearanceTarget(committed, target) ?? draftRef.current;
+    draftRef.current = next;
+    setDraft(next);
+    utilityStore.getState().clearAppearancePreview(sessionId);
+    if (intent.importReadyAfterCommit) {
+      setImportState({ status: "ready" });
+    }
   }
 
   function select<Key extends keyof AppearanceConfig>(
@@ -552,6 +617,13 @@ function backgroundChoice(appearance: AppearanceConfig): string {
   return appearance.background.kind === "safe-color"
     ? appearance.background.token
     : appearance.background.kind;
+}
+
+function sameAppearanceLayer(
+  left: AppearanceConfig | AppearanceOverrides | null,
+  right: AppearanceConfig | AppearanceOverrides,
+): boolean {
+  return left !== null && JSON.stringify(left) === JSON.stringify(right);
 }
 
 function appearanceTargetKey(target: MessagesAppearanceTarget): string {

@@ -3499,20 +3499,90 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         "soft",
         "explicit Apply to Canvas did not promote validated appearance",
       );
+      await failNextLayoutWrite(page, "test_appearance_undo_write_failed");
       await appearanceInspector
         .getByRole("button", { name: "Undo", exact: true })
+        .click();
+      await page
+        .getByRole("button", {
+          name: "Retry saving local layout",
+          exact: true,
+        })
+        .waitFor();
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        promotedAppearance,
+        "failed appearance undo changed committed layout",
+      );
+      assert.equal(
+        await appearanceInspector
+          .getByRole("button", { name: "Undo", exact: true })
+          .isDisabled(),
+        false,
+        "failed appearance undo discarded its retry intent",
+      );
+      await page
+        .getByRole("button", {
+          name: "Retry saving local layout",
+          exact: true,
+        })
         .click();
       await waitForPersistedLayoutRevision(
         page,
         accountId,
         promotedAppearance.layoutRevision + 1,
       );
+      const retriedUndo = await currentLayoutDocument(page);
       assert.deepEqual(
-        (await currentLayoutDocument(page)).messages.canvases[
-          planningCanvasId
-        ].appearance,
+        retriedUndo.messages.canvases[planningCanvasId].appearance,
         beforeApplyCanvas,
-        "appearance undo did not restore the prior Canvas layer",
+        "retried appearance undo did not restore the prior Canvas layer",
+      );
+      await page.waitForFunction(() => {
+        const inspector = document.querySelector(
+          ".messages-appearance-inspector",
+        );
+        const undo = [...(inspector?.querySelectorAll("button") ?? [])].find(
+          (button) => button.textContent?.trim() === "Undo",
+        );
+        return undo?.disabled === true;
+      });
+      const reconciledAppearance = await page.evaluate(async () => {
+        const [{ uiLayoutStore }, { resolveAppearanceTarget }, { utilityStore }] =
+          await Promise.all([
+            import("/src/state/layout/uiLayoutStore.ts"),
+            import(
+              "/src/features/messages/appearance/appearanceTarget.ts"
+            ),
+            import("/src/state/utility/utilityStore.ts"),
+          ]);
+        const current = uiLayoutStore.getState().document;
+        const inspector = utilityStore.getState().inspector;
+        if (
+          current === null ||
+          inspector.status !== "open" ||
+          inspector.descriptor.kind !== "messages-appearance"
+        ) {
+          return null;
+        }
+        return resolveAppearanceTarget(
+          current,
+          inspector.descriptor.target,
+        )?.outgoingBubbleSurface;
+      });
+      assert.equal(
+        await appearanceInspector
+          .getByLabel("Outgoing bubble", { exact: true })
+          .inputValue(),
+        reconciledAppearance,
+        "inspector draft did not reconcile to canonical appearance after retry",
+      );
+      assert.equal(
+        await appearanceInspector
+          .getByRole("button", { name: "Undo", exact: true })
+          .isDisabled(),
+        true,
+        "retried appearance undo remained available after it committed",
       );
       await page.screenshot({
         path: path.join(artifacts, "messages-canvas-appearance-retarget.png"),
