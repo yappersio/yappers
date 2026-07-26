@@ -44,16 +44,51 @@ export class ConversationQueryAdapter {
     }
     const key = conversationKey(accountId, peerAccountId);
     const current = this.store.getState().entries[key];
+    if (current?.window.mode === "archive") return false;
     if (
       current?.status === "loading" ||
       current?.status === "refreshing"
     ) {
       return false;
     }
+    const strategy =
+      current === undefined || current.window.pages.length === 0
+        ? "replace"
+        : "refresh";
     const generation = this.store.getState().beginNewest(key);
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
-      return this.store.getState().applyNewest(key, generation, page);
+      return this.store
+        .getState()
+        .applyNewest(key, generation, page, strategy);
+    } catch {
+      return this.store
+        .getState()
+        .failNewest(key, generation, "message_history_failed");
+    }
+  }
+
+  async returnToNewest(
+    accountId: string,
+    peerAccountId: string,
+  ): Promise<boolean> {
+    if (this.store.getState().accountId !== accountId) return false;
+    const key = conversationKey(accountId, peerAccountId);
+    const current = this.store.getState().entries[key];
+    if (
+      current === undefined ||
+      current.window.mode !== "archive" ||
+      current.status === "loading" ||
+      current.status === "refreshing"
+    ) {
+      return false;
+    }
+    const generation = this.store.getState().beginNewest(key);
+    try {
+      const page = await this.bridge.getPage(peerAccountId, null);
+      return this.store
+        .getState()
+        .applyNewest(key, generation, page, "replace");
     } catch {
       return this.store
         .getState()

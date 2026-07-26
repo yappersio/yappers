@@ -6,16 +6,21 @@ import {
   type ConversationPageResponse,
   type MarkConversationReadResponse,
 } from "../../bridge/backend";
+import { compareDecimalStrings } from "./messagesModel";
 import {
-  compareDecimalStrings,
-  mergeNewestFirstMessages,
-} from "./messagesModel";
+  appendConversationOlder,
+  emptyConversationWindow,
+  refreshConversationTail,
+  replaceConversationWindow,
+  type ConversationWindow,
+} from "./conversationWindow";
 
 export interface ConversationEntry {
   revision: number;
   status: "idle" | "loading" | "refreshing" | "ready" | "error";
   errorCode: string | null;
-  messages: ConversationMessageSnapshot[];
+  window: ConversationWindow;
+  messages: readonly ConversationMessageSnapshot[];
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
   newestGeneration: number;
@@ -42,7 +47,12 @@ interface ConversationState {
   activateAccount(accountId: string): void;
   reset(): void;
   beginNewest(key: string): number;
-  applyNewest(key: string, generation: number, page: ConversationPageResponse): boolean;
+  applyNewest(
+    key: string,
+    generation: number,
+    page: ConversationPageResponse,
+    strategy: "refresh" | "replace",
+  ): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
   beginOlder(key: string, cursor: string): number;
   applyOlder(
@@ -67,21 +77,25 @@ interface ConversationState {
 
 export type ConversationStore = StoreApi<ConversationState>;
 
-const emptyEntry = (): ConversationEntry => ({
-  revision: -1,
-  status: "idle",
-  errorCode: null,
-  messages: [],
-  nextBeforeSeq: null,
-  readThroughSeq: null,
-  newestGeneration: 0,
-  olderGeneration: 0,
-  readGeneration: 0,
-  clearGeneration: 0,
-  older: { status: "idle" },
-  read: { status: "idle" },
-  clear: { status: "idle" },
-});
+const emptyEntry = (): ConversationEntry => {
+  const window = emptyConversationWindow();
+  return {
+    revision: -1,
+    status: "idle",
+    errorCode: null,
+    window,
+    messages: window.messages,
+    nextBeforeSeq: window.nextBeforeSeq,
+    readThroughSeq: null,
+    newestGeneration: 0,
+    olderGeneration: 0,
+    readGeneration: 0,
+    clearGeneration: 0,
+    older: { status: "idle" },
+    read: { status: "idle" },
+    clear: { status: "idle" },
+  };
+};
 const EMPTY_ENTRY = emptyEntry();
 
 export function conversationKey(accountId: string, peerAccountId: string): string {
@@ -116,9 +130,13 @@ export function createConversationStore(): ConversationStore {
       }));
       return generation;
     },
-    applyNewest: (key, generation, page) => {
+    applyNewest: (key, generation, page, strategy) => {
       const current = get().entries[key];
       if (current?.newestGeneration !== generation) return false;
+      const window =
+        strategy === "replace"
+          ? replaceConversationWindow(page)
+          : refreshConversationTail(current.window, page);
       set((state) => ({
         entries: {
           ...state.entries,
@@ -127,15 +145,9 @@ export function createConversationStore(): ConversationStore {
             revision: page.revision,
             status: "ready",
             errorCode: null,
-            messages: mergeNewestFirstMessages(
-              current.messages,
-              page.messages,
-              current.messages.length === 0 ? "replace" : "newer",
-            ),
-            nextBeforeSeq:
-              current.messages.length === 0
-                ? page.nextBeforeSeq
-                : current.nextBeforeSeq,
+            window,
+            messages: window.messages,
+            nextBeforeSeq: window.nextBeforeSeq,
             readThroughSeq: furthestSequence(
               current.readThroughSeq,
               page.readThroughSeq,
@@ -184,18 +196,16 @@ export function createConversationStore(): ConversationStore {
       ) {
         return false;
       }
+      const window = appendConversationOlder(current.window, page);
       set((state) => ({
         entries: {
           ...state.entries,
           [key]: {
             ...current,
             revision: Math.max(current.revision, page.revision),
-            messages: mergeNewestFirstMessages(
-              current.messages,
-              page.messages,
-              "older",
-            ),
-            nextBeforeSeq: page.nextBeforeSeq,
+            window,
+            messages: window.messages,
+            nextBeforeSeq: window.nextBeforeSeq,
             readThroughSeq: furthestSequence(
               current.readThroughSeq,
               page.readThroughSeq,
@@ -308,6 +318,7 @@ export function createConversationStore(): ConversationStore {
       ) {
         return false;
       }
+      const window = emptyConversationWindow();
       set((state) => ({
         entries: {
           ...state.entries,
@@ -316,8 +327,9 @@ export function createConversationStore(): ConversationStore {
             revision,
             status: "ready",
             errorCode: null,
-            messages: [],
-            nextBeforeSeq: null,
+            window,
+            messages: window.messages,
+            nextBeforeSeq: window.nextBeforeSeq,
             readThroughSeq: null,
             clear: { status: "idle" },
           },

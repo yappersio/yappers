@@ -89,12 +89,14 @@ describe("conversation query adapter", () => {
     const oldGeneration = store.getState().beginNewest(key);
     const currentGeneration = store.getState().beginNewest(key);
     expect(
-      store.getState().applyNewest(key, oldGeneration, page(["7"], null)),
+      store
+        .getState()
+        .applyNewest(key, oldGeneration, page(["7"], null), "replace"),
     ).toBe(false);
     expect(
       store
         .getState()
-        .applyNewest(key, currentGeneration, page(["8"], null)),
+        .applyNewest(key, currentGeneration, page(["8"], null), "replace"),
     ).toBe(true);
 
     store.getState().reset();
@@ -134,25 +136,76 @@ describe("conversation query adapter", () => {
     expect(entry?.older).toEqual({ status: "error", cursor: "2" });
   });
 
+  it("keeps archive disjoint and returns with a null-cursor replacement", async () => {
+    const bridge = bridgeMock();
+    let olderPage = 0;
+    bridge.getPage.mockImplementation(async (_peer, beforeSeq) => {
+      if (beforeSeq === null) {
+        return olderPage === 8
+          ? page(["100"], null)
+          : page(["20"], "cursor-1");
+      }
+      olderPage += 1;
+      return page(
+        [String(20 - olderPage)],
+        olderPage < 8 ? `cursor-${olderPage + 1}` : "cursor-9",
+      );
+    });
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+
+    await adapter.loadNewest("account", "peer");
+    for (let index = 0; index < 8; index += 1) {
+      await adapter.loadOlder("account", "peer");
+    }
+    const key = conversationKey("account", "peer");
+    expect(store.getState().entries[key]?.window.mode).toBe("archive");
+    expect(store.getState().entries[key]?.window.pages).toHaveLength(8);
+
+    const callsBeforeBlockedRefresh = bridge.getPage.mock.calls.length;
+    expect(await adapter.loadNewest("account", "peer")).toBe(false);
+    expect(bridge.getPage).toHaveBeenCalledTimes(callsBeforeBlockedRefresh);
+
+    expect(await adapter.returnToNewest("account", "peer")).toBe(true);
+    expect(bridge.getPage.mock.calls.at(-1)).toEqual(["peer", null]);
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    expect(
+      store.getState().entries[key]?.messages.map(
+        (message) => message.archiveSeq,
+      ),
+    ).toEqual(["100"]);
+  });
+
   it("clears only the target entry and rejects late history generations", () => {
     const store = createConversationStore();
     const target = conversationKey("account", "peer");
     const other = conversationKey("account", "other");
     const targetLoad = store.getState().beginNewest(target);
     const otherLoad = store.getState().beginNewest(other);
-    store.getState().applyNewest(target, targetLoad, page(["3"], null));
-    store.getState().applyNewest(other, otherLoad, page(["7"], null));
+    store
+      .getState()
+      .applyNewest(target, targetLoad, page(["3"], null), "replace");
+    store
+      .getState()
+      .applyNewest(other, otherLoad, page(["7"], null), "replace");
 
     const lateLoad = store.getState().beginNewest(target);
     const clearGeneration = store.getState().beginClear(target);
     expect(
-      store.getState().applyNewest(target, lateLoad, page(["4"], null)),
+      store
+        .getState()
+        .applyNewest(target, lateLoad, page(["4"], null), "refresh"),
     ).toBe(false);
     expect(
       store.getState().applyClear(target, clearGeneration, 14),
     ).toBe(true);
 
     expect(store.getState().entries[target]?.messages).toEqual([]);
+    expect(store.getState().entries[target]?.window).toMatchObject({
+      mode: "tail",
+      pages: [],
+      nextBeforeSeq: null,
+    });
     expect(store.getState().entries[target]?.readThroughSeq).toBeNull();
     expect(
       store.getState().entries[other]?.messages[0]?.archiveSeq,
