@@ -46,7 +46,10 @@ interface ConversationState {
   entries: Record<string, ConversationEntry>;
   activateAccount(accountId: string): void;
   reset(): void;
-  beginNewest(key: string): number;
+  beginNewest(
+    key: string,
+    strategy: "refresh" | "replace",
+  ): number;
   applyNewest(
     key: string,
     generation: number,
@@ -113,7 +116,7 @@ export function createConversationStore(): ConversationStore {
           : { accountId, entries: {} },
       ),
     reset: () => set({ accountId: null, entries: {} }),
-    beginNewest: (key) => {
+    beginNewest: (key, strategy) => {
       const current = get().entries[key] ?? emptyEntry();
       const generation = current.newestGeneration + 1;
       set((state) => ({
@@ -125,6 +128,12 @@ export function createConversationStore(): ConversationStore {
               current.messages.length === 0 ? "loading" : "refreshing",
             errorCode: null,
             newestGeneration: generation,
+            olderGeneration:
+              strategy === "replace"
+                ? current.olderGeneration + 1
+                : current.olderGeneration,
+            older:
+              strategy === "replace" ? { status: "idle" } : current.older,
           },
         },
       }));

@@ -86,8 +86,8 @@ describe("conversation query adapter", () => {
     ).toBe("6");
 
     const key = conversationKey("account", "peer");
-    const oldGeneration = store.getState().beginNewest(key);
-    const currentGeneration = store.getState().beginNewest(key);
+    const oldGeneration = store.getState().beginNewest(key, "refresh");
+    const currentGeneration = store.getState().beginNewest(key, "refresh");
     expect(
       store
         .getState()
@@ -176,12 +176,53 @@ describe("conversation query adapter", () => {
     ).toEqual(["100"]);
   });
 
+  it("rejects an older response that settles after return to newest", async () => {
+    const lateOlder = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    let olderPage = 0;
+    bridge.getPage.mockImplementation(async (_peer, beforeSeq) => {
+      if (beforeSeq === null) {
+        return olderPage === 8
+          ? page(["100"], null)
+          : page(["20"], "cursor-1");
+      }
+      if (beforeSeq === "cursor-9") return lateOlder.promise;
+      olderPage += 1;
+      return page(
+        [String(20 - olderPage)],
+        `cursor-${olderPage + 1}`,
+      );
+    });
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    await adapter.loadNewest("account", "peer");
+    for (let index = 0; index < 8; index += 1) {
+      await adapter.loadOlder("account", "peer");
+    }
+    const pendingOlder = adapter.loadOlder("account", "peer");
+    expect(store.getState().entries[key]?.older.status).toBe("loading");
+
+    expect(await adapter.returnToNewest("account", "peer")).toBe(true);
+    lateOlder.resolve(page(["11"], null));
+    expect(await pendingOlder).toBe(false);
+
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    expect(store.getState().entries[key]?.older.status).toBe("idle");
+    expect(
+      store.getState().entries[key]?.messages.map(
+        (message) => message.archiveSeq,
+      ),
+    ).toEqual(["100"]);
+  });
+
   it("clears only the target entry and rejects late history generations", () => {
     const store = createConversationStore();
     const target = conversationKey("account", "peer");
     const other = conversationKey("account", "other");
-    const targetLoad = store.getState().beginNewest(target);
-    const otherLoad = store.getState().beginNewest(other);
+    const targetLoad = store.getState().beginNewest(target, "replace");
+    const otherLoad = store.getState().beginNewest(other, "replace");
     store
       .getState()
       .applyNewest(target, targetLoad, page(["3"], null), "replace");
@@ -189,7 +230,7 @@ describe("conversation query adapter", () => {
       .getState()
       .applyNewest(other, otherLoad, page(["7"], null), "replace");
 
-    const lateLoad = store.getState().beginNewest(target);
+    const lateLoad = store.getState().beginNewest(target, "refresh");
     const clearGeneration = store.getState().beginClear(target);
     expect(
       store

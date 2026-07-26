@@ -55,7 +55,7 @@ export class ConversationQueryAdapter {
       current === undefined || current.window.pages.length === 0
         ? "replace"
         : "refresh";
-    const generation = this.store.getState().beginNewest(key);
+    const generation = this.store.getState().beginNewest(key, strategy);
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       return this.store
@@ -83,7 +83,7 @@ export class ConversationQueryAdapter {
     ) {
       return false;
     }
-    const generation = this.store.getState().beginNewest(key);
+    const generation = this.store.getState().beginNewest(key, "replace");
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       return this.store
