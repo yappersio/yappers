@@ -91,6 +91,7 @@ impl Store {
         }
         crate::room_revision_audit::audit(&store.database)?;
         crate::room_join_request::audit(&store.database)?;
+        crate::room_account_authority::audit(&store.database)?;
         crate::content_meta::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
         crate::pins::persistence::recover_process_leases(&store.database, unix_now_ms())
@@ -343,6 +344,11 @@ impl Store {
     #[must_use]
     pub fn room_join_requests(&self) -> crate::RoomJoinRequestRepository<'_> {
         crate::RoomJoinRequestRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_account_authorities(&self) -> crate::RoomAccountAuthorityRepository<'_> {
+        crate::RoomAccountAuthorityRepository::new(self)
     }
 
     #[must_use]

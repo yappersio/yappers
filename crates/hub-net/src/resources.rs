@@ -1366,6 +1366,15 @@ impl HubDialer {
     }
 
     #[must_use]
+    pub fn with_authority_transfer_resources(
+        mut self,
+        authority_transfer_resources: AuthorityTransferResources,
+    ) -> Self {
+        self.authority_transfer_resources = authority_transfer_resources;
+        self
+    }
+
+    #[must_use]
     pub const fn limits(&self) -> ProtocolLimits {
         self.runtime.limits()
     }

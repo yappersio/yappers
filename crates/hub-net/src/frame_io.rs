@@ -239,28 +239,13 @@ async fn read_frame_with_authority_exchange_admission_inner(
             actual: header.message_type(),
         });
     }
-    let prepared = (|| {
-        let body_len = usize::try_from(header.body_len())
-            .map_err(|_| ProtocolResourceError::AuthorityExchangeByteLimit)?;
-        let frame_bytes = FRAME_HEADER_LEN
-            .checked_add(body_len)
-            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-        budget.reserve_frame_bytes(frame_bytes)?;
-        if let Some(admission) = admission.as_mut() {
-            admission.reserve_frame_bytes(frame_bytes)?;
-        }
-        let frame_bytes = u64::try_from(frame_bytes)
-            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-        let byte_limit = u64::try_from(budget.limit)
-            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-        let body_deadline = exchange_deadline.frame_deadline(
-            Instant::now(),
-            frame_bytes,
-            byte_limit,
-            phase_deadline,
-        )?;
-        Ok::<_, ProtocolResourceError>((body_len, body_deadline))
-    })();
+    let prepared = prepare_authority_frame(
+        header,
+        phase_deadline,
+        exchange_deadline,
+        budget,
+        admission.as_deref_mut(),
+    );
     let (body_len, body_deadline) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
@@ -286,6 +271,40 @@ async fn read_frame_with_authority_exchange_admission_inner(
             Err(FrameIoError::ReadTimeout)
         }
     }
+}
+
+fn prepare_authority_frame(
+    header: FrameHeader,
+    phase_deadline: Instant,
+    exchange_deadline: AuthorityExchangeDeadline,
+    budget: &mut AuthorityExchangeFrameBudget,
+    admission: Option<&mut AuthorityTransferPermit>,
+) -> Result<(usize, Instant), ProtocolResourceError> {
+    let body_len = usize::try_from(header.body_len())
+        .map_err(|_| ProtocolResourceError::AuthorityExchangeByteLimit)?;
+    let frame_bytes = FRAME_HEADER_LEN
+        .checked_add(body_len)
+        .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    budget.reserve_frame_bytes(frame_bytes)?;
+    if let Some(admission) = admission {
+        admission.reserve_frame_bytes(frame_bytes)?;
+    }
+    let frame_bytes = u64::try_from(frame_bytes)
+        .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    let byte_limit = u64::try_from(budget.limit)
+        .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    let admitted_phase_deadline = exchange_deadline.cumulative_deadline(
+        u64::try_from(budget.used_bytes())
+            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?,
+        byte_limit,
+    )?;
+    let body_deadline = exchange_deadline.frame_deadline(
+        Instant::now(),
+        frame_bytes,
+        byte_limit,
+        phase_deadline.min(admitted_phase_deadline),
+    )?;
+    Ok((body_len, body_deadline))
 }
 
 /// Reads one frame, or returns `None` when the peer cleanly finishes before
@@ -476,4 +495,50 @@ pub enum FrameIoError {
 
 fn frame_abort_code() -> VarInt {
     VarInt::from_u32(0x100)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use hub_core::{frame::FRAME_HEADER_LEN, message::MessageType};
+
+    use super::{AuthorityExchangeFrameBudget, FrameHeader, prepare_authority_frame};
+    use crate::{
+        AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AuthorityExchangeDeadline,
+        AuthorityExchangePolicy, AuthorityTransferResources, ProtocolResourceError,
+    };
+
+    #[test]
+    fn authority_exchange_rejects_cumulative_declared_headers_before_body_allocation_and_releases_permit()
+     {
+        let limit = AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT as usize;
+        let header = FrameHeader::new(MessageType::RoomSync, 1).unwrap();
+        let declared = FRAME_HEADER_LEN + 1;
+        let prior = limit - declared + 1;
+        let resources = AuthorityTransferResources::new(limit);
+        let mut permit = resources.begin_transfer();
+        let mut budget = AuthorityExchangeFrameBudget::new(limit);
+        budget.reserve_frame_bytes(prior).unwrap();
+        permit.reserve_frame_bytes(prior).unwrap();
+
+        assert_eq!(
+            prepare_authority_frame(
+                header,
+                tokio::time::Instant::now() + Duration::from_secs(1),
+                AuthorityExchangeDeadline::start(AuthorityExchangePolicy::default()).unwrap(),
+                &mut budget,
+                Some(&mut permit),
+            ),
+            Err(ProtocolResourceError::AuthorityExchangeByteLimit)
+        );
+        assert_eq!(resources.available_bytes(), limit - prior);
+
+        drop(permit);
+        assert_eq!(resources.available_bytes(), limit);
+        resources
+            .begin_transfer()
+            .reserve_frame_bytes(limit)
+            .unwrap();
+    }
 }

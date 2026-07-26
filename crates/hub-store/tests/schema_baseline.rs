@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 99] = [
+const EXPECTED_TABLES: [&str; 102] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -86,6 +86,9 @@ const EXPECTED_TABLES: [&str; 99] = [
     "room_durability_books",
     "room_outbox",
     "room_join_requests",
+    "room_account_authority_state",
+    "room_account_authority_governance",
+    "room_account_authority_manifests",
     "content_transfers",
     "content_pins",
     "content_leases",
@@ -107,7 +110,7 @@ const EXPECTED_TABLES: [&str; 99] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 29);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 30);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
