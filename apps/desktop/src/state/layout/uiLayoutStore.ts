@@ -48,11 +48,17 @@ export type UiLayoutError = {
   code: "ui_layout_write_failed";
 };
 
+export type UiLayoutRetryToken = `ui-layout-retry-${number}`;
+
 export type UiLayoutCommitResult =
-  | { status: "committed" }
+  | { status: "committed"; retryToken?: UiLayoutRetryToken }
   | { status: "noop"; reason: "already_applied" }
   | { status: "unavailable"; reason: "not_ready" | "superseded" }
-  | { status: "failed"; error: UiLayoutError };
+  | {
+      status: "failed";
+      error: UiLayoutError;
+      retryToken?: UiLayoutRetryToken;
+    };
 
 export interface UiLayoutState {
   accountId: string | null;
@@ -123,11 +129,13 @@ export type UiLayoutStore = StoreApi<UiLayoutState>;
 
 export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
   let hydrationGeneration = 0;
+  let nextRetryId = 1;
   let failedWrite:
     | {
         accountId: string;
         baseDocument: UiLayoutDocument;
         nextDocument: UiLayoutDocument;
+        retryToken: UiLayoutRetryToken;
       }
     | null = null;
   return createStore<UiLayoutState>()((set, get) => {
@@ -173,12 +181,20 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           return { status: "unavailable", reason: "superseded" } as const;
         } catch {
           if (get().accountId === current.accountId) {
+            const retryToken =
+              `ui-layout-retry-${nextRetryId++}` as UiLayoutRetryToken;
             failedWrite = {
               accountId: current.accountId!,
               baseDocument: current.document,
               nextDocument: next,
+              retryToken,
             };
             set({ errorCode: "ui_layout_write_failed" });
+            return {
+              status: "failed",
+              error: { code: "ui_layout_write_failed" },
+              retryToken,
+            } as const;
           }
           return {
             status: "failed",
@@ -321,7 +337,10 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
             ) {
               failedWrite = null;
               set({ document: failed.nextDocument, errorCode: null });
-              return { status: "committed" } as const;
+              return {
+                status: "committed",
+                retryToken: failed.retryToken,
+              } as const;
             }
             return { status: "unavailable", reason: "superseded" } as const;
           } catch {
@@ -331,6 +350,7 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
             return {
               status: "failed",
               error: { code: "ui_layout_write_failed" },
+              retryToken: failed.retryToken,
             } as const;
           }
         });
@@ -371,12 +391,20 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
               get().accountId === targetAccountId &&
               get().document === current.document
             ) {
+              const retryToken =
+                `ui-layout-retry-${nextRetryId++}` as UiLayoutRetryToken;
               failedWrite = {
                 accountId: targetAccountId,
                 baseDocument: current.document,
                 nextDocument: document,
+                retryToken,
               };
               set({ errorCode: "ui_layout_write_failed" });
+              return {
+                status: "failed",
+                error: { code: "ui_layout_write_failed" },
+                retryToken,
+              } as const;
             }
             return {
               status: "failed",

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { PersistedEntityRef } from "../../shared/entities/EntityRef";
+import { createDefaultAppearance } from "./appearanceSchema";
 import { migrateUiLayout } from "./migrations";
 import { reorderDockEntity } from "./dockMutations";
 import {
@@ -271,10 +272,13 @@ describe("account-scoped layout store", () => {
     const committed = store.getState().document;
     storage.failNextReplacement = true;
 
-    await expect(store.getState().reset()).resolves.toEqual({
+    const failure = await store.getState().reset();
+    expect(failure).toMatchObject({
       status: "failed",
       error: { code: "ui_layout_write_failed" },
     });
+    if (failure.status !== "failed") throw new Error("expected_failure");
+    expect(failure.retryToken).toMatch(/^ui-layout-retry-\d+$/u);
     expect(store.getState()).toMatchObject({
       document: committed,
       errorCode: "ui_layout_write_failed",
@@ -282,6 +286,7 @@ describe("account-scoped layout store", () => {
     expect(storage.values.get("account-a")).toBe(JSON.stringify(committed));
     await expect(store.getState().retryWrite()).resolves.toEqual({
       status: "committed",
+      retryToken: failure.retryToken,
     });
     expect(store.getState().document).toEqual(createDefaultUiLayout("account-a"));
   });
@@ -293,12 +298,15 @@ describe("account-scoped layout store", () => {
     const committed = store.getState().document;
     storage.failNextReplacement = true;
 
-    await expect(
-      store.getState().createCanvas("canvas-a", "Alpha"),
-    ).resolves.toEqual({
+    const failure = await store
+      .getState()
+      .createCanvas("canvas-a", "Alpha");
+    expect(failure).toMatchObject({
       status: "failed",
       error: { code: "ui_layout_write_failed" },
     });
+    if (failure.status !== "failed") throw new Error("expected_failure");
+    expect(failure.retryToken).toMatch(/^ui-layout-retry-\d+$/u);
     expect(store.getState()).toMatchObject({
       document: committed,
       errorCode: "ui_layout_write_failed",
@@ -307,6 +315,7 @@ describe("account-scoped layout store", () => {
 
     await expect(store.getState().retryWrite()).resolves.toEqual({
       status: "committed",
+      retryToken: failure.retryToken,
     });
     expect(store.getState().errorCode).toBeNull();
     expect(store.getState().document?.messages.canvasOrder).toEqual([
@@ -342,7 +351,14 @@ describe("account-scoped layout store", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     storage.failNextReplacement = true;
-    await store.getState().createCanvas("canvas-a", "Alpha");
+    const failure = await store
+      .getState()
+      .createCanvas("canvas-a", "Alpha");
+    expect(failure).toMatchObject({
+      status: "failed",
+      retryToken: expect.stringMatching(/^ui-layout-retry-\d+$/u),
+    });
+    if (failure.status !== "failed") throw new Error("expected_failure");
 
     await expect(
       store.getState().renameCanvas("canvas-a", "Renamed"),
@@ -354,14 +370,106 @@ describe("account-scoped layout store", () => {
     await expect(store.getState().retryWrite()).resolves.toEqual({
       status: "failed",
       error: { code: "ui_layout_write_failed" },
+      retryToken: failure.retryToken,
     });
     expect(store.getState().errorCode).toBe("ui_layout_write_failed");
     await expect(store.getState().retryWrite()).resolves.toEqual({
       status: "committed",
+      retryToken: failure.retryToken,
     });
     expect(store.getState().document?.messages.canvasOrder).toEqual([
       "canvas-a",
     ]);
+  });
+
+  it("gives retry identity only to the mutation whose deferred write failed", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    const writeStarted = deferred<void>();
+    const releaseWrite = deferred<void>();
+    const replace = storage.replace.bind(storage);
+    let deferFailure = true;
+    storage.replace = async (accountId, value) => {
+      if (deferFailure) {
+        deferFailure = false;
+        writeStarted.resolve();
+        await releaseWrite.promise;
+        throw new Error("deferred_write_failed");
+      }
+      await replace(accountId, value);
+    };
+
+    const unrelated = store
+      .getState()
+      .createCanvas("canvas-a", "Alpha");
+    await writeStarted.promise;
+    const appearance = store.getState().commitAppearance(
+      { scope: "classic", accountId: "account-a" },
+      {
+        ...createDefaultAppearance(),
+        material: "soft-glass",
+      },
+    );
+    releaseWrite.resolve();
+
+    const unrelatedResult = await unrelated;
+    expect(unrelatedResult).toMatchObject({ status: "failed" });
+    if (unrelatedResult.status !== "failed") {
+      throw new Error("expected_failure");
+    }
+    expect(unrelatedResult.retryToken).toMatch(
+      /^ui-layout-retry-\d+$/u,
+    );
+    const blockedAppearance = await appearance;
+    expect(blockedAppearance).toEqual({
+      status: "failed",
+      error: { code: "ui_layout_write_failed" },
+    });
+    await expect(store.getState().retryWrite()).resolves.toEqual({
+      status: "committed",
+      retryToken: unrelatedResult.retryToken,
+    });
+    await expect(
+      store.getState().commitAppearance(
+        { scope: "classic", accountId: "account-a" },
+        {
+          ...createDefaultAppearance(),
+          material: "soft-glass",
+        },
+      ),
+    ).resolves.toEqual({ status: "committed" });
+  });
+
+  it("commits canonical full appearance layers for fresh Classic and Canvas targets", async () => {
+    const store = createUiLayoutStore(createMemoryStorage());
+    await store.getState().hydrate("account-a");
+    await store.getState().createCanvas("canvas-a", "Alpha");
+    const appearance = {
+      ...createDefaultAppearance(),
+      frameTint: "accent" as const,
+    };
+
+    await expect(
+      store.getState().commitAppearance(
+        { scope: "classic", accountId: "account-a" },
+        appearance,
+      ),
+    ).resolves.toEqual({ status: "committed" });
+    await expect(
+      store.getState().commitAppearance(
+        {
+          scope: "canvas",
+          accountId: "account-a",
+          canvasId: "canvas-a",
+        },
+        appearance,
+      ),
+    ).resolves.toEqual({ status: "committed" });
+    expect(store.getState().document?.messages).toMatchObject({
+      classic: { appearance },
+      canvases: { "canvas-a": { appearance } },
+    });
   });
 
   it("reports superseded when account changes during a durable write", async () => {
