@@ -472,38 +472,6 @@ pub(crate) fn mark_refresh_required_in_write(
     Ok(Some(frontier))
 }
 
-pub(crate) fn pair_snapshot_in_write(
-    write: &WriteTransaction,
-    local_account: AccountId,
-    peer_account: AccountId,
-) -> Result<Option<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
-    #[cfg(test)]
-    PAIR_SNAPSHOT_IN_WRITE_CALLS.set(PAIR_SNAPSHOT_IN_WRITE_CALLS.get() + 1);
-    let operations = load_pair_in_write(write, local_account, peer_account)?;
-    let frontier = load_frontier_in_write(write, local_account, peer_account)?;
-    match (frontier, operations.is_empty()) {
-        (None, true) => Ok(None),
-        (Some(frontier), false) => {
-            if frontier
-                != build_frontier(
-                    local_account,
-                    peer_account,
-                    frontier.revision,
-                    frontier.refresh_required,
-                    &operations,
-                )?
-            {
-                return Err(PeerGovernanceStoreError::Corrupt);
-            }
-            Ok(Some(PeerGovernanceReadSnapshot {
-                frontier,
-                operations: operations.into_values().collect(),
-            }))
-        }
-        _ => Err(PeerGovernanceStoreError::Corrupt),
-    }
-}
-
 pub(crate) fn pair_snapshot_in_read(
     read: &ReadTransaction,
     local_account: AccountId,

@@ -684,12 +684,28 @@ impl HubApp {
         sync::RoomDocumentSyncSession::open(self, peer, authenticated_endpoint_id, selector, budget)
     }
 
-    pub fn commit_room_document(
+    #[cfg(test)]
+    pub(crate) fn commit_room_document_for_test(
         &self,
+        local_account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
         expected_revision: Option<u64>,
         candidate: sync::AcceptedRoomDocument,
-    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
-        let room_id = candidate.selector().room_id;
+    ) -> Result<u64, sync::RoomDocumentAdmissionError> {
+        if candidate.selector().room_id != room_id {
+            return Err(sync::RoomDocumentAdmissionError::SnapshotScopeMismatch);
+        }
+        let authority_guards = match &candidate {
+            sync::AcceptedRoomDocument::Core(candidate) => candidate.authority_bindings(),
+            sync::AcceptedRoomDocument::ChannelIndex(candidate) => candidate.authority_bindings(),
+            sync::AcceptedRoomDocument::Segment(candidate) => candidate.authority_bindings(),
+        }
+        .iter()
+        .map(|binding| {
+            self.load_room_account_governance_guard(local_account_id, room_id, binding.account_id())
+                .map(|(_, _, guard)| guard)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
         let owner = self
             .room_owners
             .owner(room_id)
@@ -698,10 +714,18 @@ impl HubApp {
             .lock()
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
         self.room_authority
-            .commit(self.store(), expected_revision, candidate, None, &[], None)
+            .commit_local(
+                self.store(),
+                local_account_id,
+                room_id,
+                expected_revision,
+                candidate,
+                &authority_guards,
+            )
+            .map_err(Into::into)
     }
 
-    pub fn install_recovered_room(
+    pub(crate) fn install_recovered_room(
         &self,
         recovery: hub_room::AcceptedRoomRecovery,
         channel_indexes: Vec<hub_room::AcceptedRoomChannelIndexCandidate>,
@@ -724,7 +748,9 @@ impl HubApp {
         admitted: sync::AdmittedJoinedRoomClosure,
     ) -> Result<u64, sync::RoomAuthorityRegistryError> {
         let (
+            local_account_id,
             closure,
+            prepared_authorities,
             authority_guards,
             provider_account_id,
             provider_authority_guard,
@@ -739,18 +765,18 @@ impl HubApp {
         let _guard = owner
             .lock()
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        if self.store().room_core().get(room_id)?.is_none() {
-            self.store()
-                .room_joined_closures()
-                .install_with_authority_evidence(
-                    &closure,
-                    &authority_guards,
-                    provider_account_id,
-                    &provider_authority_guard,
-                    &freezes,
-                    &genesis_freezes,
-                )?;
-        }
+        self.store()
+            .room_joined_closures()
+            .install_with_prepared_room_authorities(
+                local_account_id,
+                &closure,
+                &prepared_authorities,
+                &authority_guards,
+                provider_account_id,
+                &provider_authority_guard,
+                &freezes,
+                &genesis_freezes,
+            )?;
         let (recovery, channel_indexes, segments) = closure.into_parts();
         self.room_authority
             .install_recovered(self.store(), recovery, channel_indexes, segments)
