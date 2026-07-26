@@ -44,6 +44,7 @@ export class ConversationQueryAdapter {
     }
     const key = conversationKey(accountId, peerAccountId);
     const current = this.store.getState().entries[key];
+    if (current?.clear.status === "pending") return false;
     if (current?.window.mode === "archive") return false;
     if (
       current?.status === "loading" ||
@@ -56,6 +57,7 @@ export class ConversationQueryAdapter {
         ? "replace"
         : "refresh";
     const generation = this.store.getState().beginNewest(key, strategy);
+    if (generation === null) return false;
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       return this.store
@@ -77,6 +79,7 @@ export class ConversationQueryAdapter {
     const current = this.store.getState().entries[key];
     if (
       current === undefined ||
+      current.clear.status === "pending" ||
       current.window.mode !== "archive" ||
       current.status === "loading" ||
       current.status === "refreshing"
@@ -84,6 +87,7 @@ export class ConversationQueryAdapter {
       return false;
     }
     const generation = this.store.getState().beginNewest(key, "replace");
+    if (generation === null) return false;
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
       return this.store
@@ -102,9 +106,12 @@ export class ConversationQueryAdapter {
   ): Promise<boolean> {
     if (this.store.getState().accountId !== accountId) return false;
     const key = conversationKey(accountId, peerAccountId);
-    const cursor = this.store.getState().entries[key]?.nextBeforeSeq;
+    const current = this.store.getState().entries[key];
+    if (current?.clear.status === "pending") return false;
+    const cursor = current?.nextBeforeSeq;
     if (cursor === null || cursor === undefined) return false;
     const generation = this.store.getState().beginOlder(key, cursor);
+    if (generation === null) return false;
     try {
       const page = await this.bridge.getPage(peerAccountId, cursor);
       return this.store
@@ -122,7 +129,10 @@ export class ConversationQueryAdapter {
   ): Promise<boolean> {
     if (this.store.getState().accountId !== accountId) return false;
     const key = conversationKey(accountId, peerAccountId);
+    const current = this.store.getState().entries[key];
+    if (current?.clear.status === "pending") return false;
     const generation = this.store.getState().beginRead(key, archiveSeq);
+    if (generation === null) return false;
     try {
       const response = await this.bridge.markRead(peerAccountId, archiveSeq);
       return this.store

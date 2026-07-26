@@ -86,17 +86,21 @@ describe("conversation query adapter", () => {
     ).toBe("6");
 
     const key = conversationKey("account", "peer");
-    const oldGeneration = store.getState().beginNewest(key, "refresh");
-    const currentGeneration = store.getState().beginNewest(key, "refresh");
+    const oldGeneration = operation(
+      store.getState().beginNewest(key, "refresh"),
+    );
+    const currentGeneration = operation(
+      store.getState().beginNewest(key, "refresh"),
+    );
     expect(
       store
         .getState()
-        .applyNewest(key, oldGeneration, page(["7"], null), "replace"),
+        .applyNewest(key, oldGeneration, page(["7"], null), "refresh"),
     ).toBe(false);
     expect(
       store
         .getState()
-        .applyNewest(key, currentGeneration, page(["8"], null), "replace"),
+        .applyNewest(key, currentGeneration, page(["8"], null), "refresh"),
     ).toBe(true);
 
     store.getState().reset();
@@ -217,12 +221,230 @@ describe("conversation query adapter", () => {
     ).toEqual(["100"]);
   });
 
+  it("rejects deferred older success after a capped refresh shifts the frontier", async () => {
+    const lateOlder = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockResolvedValueOnce(page(sequences(900, 800), "101"))
+      .mockReturnValueOnce(lateOlder.promise)
+      .mockResolvedValueOnce(page(sequences(950, 50), "901"));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    await adapter.loadNewest("account", "peer");
+    const pendingOlder = adapter.loadOlder("account", "peer");
+    await adapter.loadNewest("account", "peer");
+    expect(store.getState().entries[key]?.nextBeforeSeq).toBe("151");
+    expect(store.getState().entries[key]?.older.status).toBe("idle");
+
+    lateOlder.resolve(page(sequences(100, 50), "51"));
+    expect(await pendingOlder).toBe(false);
+    expect(store.getState().entries[key]?.window.mode).toBe("tail");
+    expect(store.getState().entries[key]?.messages).toHaveLength(800);
+    expect(store.getState().entries[key]?.messages.at(-1)?.archiveSeq).toBe(
+      "151",
+    );
+  });
+
+  it("rejects deferred older failure after a capped refresh shifts the frontier", async () => {
+    const lateOlder = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockResolvedValueOnce(page(sequences(900, 800), "101"))
+      .mockReturnValueOnce(lateOlder.promise)
+      .mockResolvedValueOnce(page(sequences(950, 50), "901"));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    await adapter.loadNewest("account", "peer");
+    const pendingOlder = adapter.loadOlder("account", "peer");
+    await adapter.loadNewest("account", "peer");
+    lateOlder.reject(new Error("stale older failed"));
+
+    expect(await pendingOlder).toBe(false);
+    expect(store.getState().entries[key]?.older).toEqual({ status: "idle" });
+    expect(store.getState().entries[key]?.nextBeforeSeq).toBe("151");
+  });
+
+  it("accepts deferred older success when refresh preserves the frontier", async () => {
+    const lateOlder = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockResolvedValueOnce(page(["5", "4"], "4"))
+      .mockReturnValueOnce(lateOlder.promise)
+      .mockResolvedValueOnce(page(["6", "5"], "5"));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    await adapter.loadNewest("account", "peer");
+    const pendingOlder = adapter.loadOlder("account", "peer");
+    await adapter.loadNewest("account", "peer");
+    expect(store.getState().entries[key]?.nextBeforeSeq).toBe("4");
+    expect(store.getState().entries[key]?.older.status).toBe("loading");
+
+    lateOlder.resolve(page(["3", "2"], null));
+    expect(await pendingOlder).toBe(true);
+    expect(
+      store.getState().entries[key]?.messages.map(
+        (entry) => entry.archiveSeq,
+      ),
+    ).toEqual(["6", "5", "4", "3", "2"]);
+  });
+
+  it("does not let a superseded older settlement clean the newer token", () => {
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedTail(store, key, ["5", "4"], "4");
+    const first = operation(store.getState().beginOlder(key, "4"));
+    const second = operation(store.getState().beginOlder(key, "4"));
+
+    expect(
+      store.getState().applyOlder(key, first, "4", page(["3"], null)),
+    ).toBe(false);
+    expect(store.getState().entries[key]?.older).toEqual({
+      status: "loading",
+      generation: second,
+      cursor: "4",
+    });
+    expect(store.getState().failOlder(key, first, "4")).toBe(false);
+    expect(
+      store.getState().applyOlder(key, second, "4", page(["3"], null)),
+    ).toBe(true);
+    expect(
+      store.getState().applyOlder(key, second, "4", page(["2"], null)),
+    ).toBe(false);
+  });
+
+  it("keeps archive usable after return-to-newest replacement fails", async () => {
+    const lateOlder = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockReturnValueOnce(lateOlder.promise)
+      .mockRejectedValueOnce(new Error("replacement failed"));
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedArchive(store, key);
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const before = store.getState().entries[key]?.messages;
+
+    const pendingOlder = adapter.loadOlder("account", "peer");
+    expect(await adapter.returnToNewest("account", "peer")).toBe(true);
+    lateOlder.resolve(page(["11"], null));
+    expect(await pendingOlder).toBe(false);
+
+    expect(store.getState().entries[key]?.window.mode).toBe("archive");
+    expect(store.getState().entries[key]?.messages).toEqual(before);
+    expect(store.getState().entries[key]?.errorCode).toBe(
+      "message_history_failed",
+    );
+    expect(store.getState().entries[key]?.older.status).toBe("idle");
+    expect(
+      store
+        .getState()
+        .beginOlder(
+          key,
+          store.getState().entries[key]?.nextBeforeSeq ?? "",
+        ),
+    ).not.toBeNull();
+  });
+
+  it("blocks history operations across the clear barrier", async () => {
+    const bridge = bridgeMock();
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedArchive(store, key);
+    const older = operation(
+      store
+        .getState()
+        .beginOlder(
+          key,
+          store.getState().entries[key]?.nextBeforeSeq ?? "",
+        ),
+    );
+    const read = operation(store.getState().beginRead(key, "12"));
+    const clear = store.getState().beginClear(key);
+    const adapter = new ConversationQueryAdapter(store, bridge);
+
+    expect(store.getState().entries[key]?.older.status).toBe("idle");
+    expect(store.getState().entries[key]?.read.status).toBe("idle");
+    expect(await adapter.loadNewest("account", "peer")).toBe(false);
+    expect(await adapter.loadOlder("account", "peer")).toBe(false);
+    expect(await adapter.returnToNewest("account", "peer")).toBe(false);
+    expect(await adapter.markVisibleRead("account", "peer", "12")).toBe(false);
+    expect(bridge.getPage).not.toHaveBeenCalled();
+    expect(bridge.markRead).not.toHaveBeenCalled();
+
+    expect(store.getState().applyClear(key, clear, 20)).toBe(true);
+    expect(store.getState().applyClear(key, clear, 21)).toBe(false);
+    expect(
+      store.getState().applyOlder(key, older, "cursor-9", page(["11"], null)),
+    ).toBe(false);
+    expect(
+      store.getState().applyRead(key, read, "12", {
+        revision: 21,
+        readThroughSeq: "12",
+      }),
+    ).toBe(false);
+  });
+
+  it("restores usable history statuses after clear failure", async () => {
+    const bridge = bridgeMock();
+    bridge.getPage.mockResolvedValue(page(["3"], null));
+    const store = createConversationStore();
+    const key = conversationKey("account", "peer");
+    seedTail(store, key, ["5", "4"], "4");
+    const clear = store.getState().beginClear(key);
+
+    expect(store.getState().failClear(key, clear)).toBe(true);
+    expect(store.getState().entries[key]?.status).toBe("ready");
+    expect(store.getState().entries[key]?.older.status).toBe("idle");
+    expect(store.getState().entries[key]?.read.status).toBe("idle");
+    expect(store.getState().entries[key]?.messages.map((item) => item.archiveSeq)).toEqual([
+      "5",
+      "4",
+    ]);
+
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    expect(await adapter.loadOlder("account", "peer")).toBe(true);
+    expect(store.getState().entries[key]?.messages.at(-1)?.archiveSeq).toBe(
+      "3",
+    );
+  });
+
+  it("rejects reset-to-same-account ABA with non-reused operation ids", async () => {
+    const stale = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValueOnce(page(["20"], null));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    const oldRequest = adapter.loadNewest("account", "peer");
+    store.getState().reset();
+    store.getState().activateAccount("account");
+    expect(await adapter.loadNewest("account", "peer")).toBe(true);
+    stale.resolve(page(["10"], null));
+    expect(await oldRequest).toBe(false);
+    expect(
+      store.getState().entries[key]?.messages.map((item) => item.archiveSeq),
+    ).toEqual(["20"]);
+  });
+
   it("clears only the target entry and rejects late history generations", () => {
     const store = createConversationStore();
     const target = conversationKey("account", "peer");
     const other = conversationKey("account", "other");
-    const targetLoad = store.getState().beginNewest(target, "replace");
-    const otherLoad = store.getState().beginNewest(other, "replace");
+    const targetLoad = operation(
+      store.getState().beginNewest(target, "replace"),
+    );
+    const otherLoad = operation(
+      store.getState().beginNewest(other, "replace"),
+    );
     store
       .getState()
       .applyNewest(target, targetLoad, page(["3"], null), "replace");
@@ -230,7 +452,9 @@ describe("conversation query adapter", () => {
       .getState()
       .applyNewest(other, otherLoad, page(["7"], null), "replace");
 
-    const lateLoad = store.getState().beginNewest(target, "refresh");
+    const lateLoad = operation(
+      store.getState().beginNewest(target, "refresh"),
+    );
     const clearGeneration = store.getState().beginClear(target);
     expect(
       store
@@ -291,8 +515,67 @@ function message(archiveSeq: string): ConversationMessageSnapshot {
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((settle) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((settle, fail) => {
     resolve = settle;
+    reject = fail;
   });
-  return { promise, resolve };
+  return { promise, reject, resolve };
+}
+
+function operation(value: number | null): number {
+  if (value === null) throw new Error("expected_operation");
+  return value;
+}
+
+function sequences(highest: number, count: number): string[] {
+  return Array.from({ length: count }, (_, index) =>
+    String(highest - index),
+  );
+}
+
+function seedTail(
+  store: ReturnType<typeof createConversationStore>,
+  key: string,
+  archiveSequences: string[],
+  nextBeforeSeq: string | null,
+) {
+  store.getState().activateAccount("account");
+  const generation = operation(
+    store.getState().beginNewest(key, "replace"),
+  );
+  expect(
+    store
+      .getState()
+      .applyNewest(
+        key,
+        generation,
+        page(archiveSequences, nextBeforeSeq),
+        "replace",
+      ),
+  ).toBe(true);
+}
+
+function seedArchive(
+  store: ReturnType<typeof createConversationStore>,
+  key: string,
+) {
+  seedTail(store, key, ["20"], "cursor-1");
+  for (let index = 1; index <= 8; index += 1) {
+    const cursor = `cursor-${index}`;
+    const generation = operation(
+      store.getState().beginOlder(key, cursor),
+    );
+    expect(
+      store
+        .getState()
+        .applyOlder(
+          key,
+          generation,
+          cursor,
+          page([String(20 - index)], `cursor-${index + 1}`),
+        ),
+    ).toBe(true);
+  }
+  expect(store.getState().entries[key]?.window.mode).toBe("archive");
 }

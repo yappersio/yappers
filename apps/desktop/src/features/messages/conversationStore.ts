@@ -24,6 +24,7 @@ export interface ConversationEntry {
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
   newestGeneration: number;
+  newestStrategy: "refresh" | "replace" | null;
   olderGeneration: number;
   readGeneration: number;
   clearGeneration: number;
@@ -49,7 +50,7 @@ interface ConversationState {
   beginNewest(
     key: string,
     strategy: "refresh" | "replace",
-  ): number;
+  ): number | null;
   applyNewest(
     key: string,
     generation: number,
@@ -57,7 +58,7 @@ interface ConversationState {
     strategy: "refresh" | "replace",
   ): boolean;
   failNewest(key: string, generation: number, code: string): boolean;
-  beginOlder(key: string, cursor: string): number;
+  beginOlder(key: string, cursor: string): number | null;
   applyOlder(
     key: string,
     generation: number,
@@ -65,7 +66,7 @@ interface ConversationState {
     page: ConversationPageResponse,
   ): boolean;
   failOlder(key: string, generation: number, cursor: string): boolean;
-  beginRead(key: string, archiveSeq: string): number;
+  beginRead(key: string, archiveSeq: string): number | null;
   applyRead(
     key: string,
     generation: number,
@@ -91,6 +92,7 @@ const emptyEntry = (): ConversationEntry => {
     nextBeforeSeq: window.nextBeforeSeq,
     readThroughSeq: null,
     newestGeneration: 0,
+    newestStrategy: null,
     olderGeneration: 0,
     readGeneration: 0,
     clearGeneration: 0,
@@ -106,6 +108,14 @@ export function conversationKey(accountId: string, peerAccountId: string): strin
 }
 
 export function createConversationStore(): ConversationStore {
+  let lastOperationId = 0;
+  const nextOperationId = () => {
+    if (lastOperationId === Number.MAX_SAFE_INTEGER) {
+      throw new Error("conversation_operation_id_exhausted");
+    }
+    lastOperationId += 1;
+    return lastOperationId;
+  };
   return createStore<ConversationState>()((set, get) => ({
     accountId: null,
     entries: {},
@@ -118,7 +128,8 @@ export function createConversationStore(): ConversationStore {
     reset: () => set({ accountId: null, entries: {} }),
     beginNewest: (key, strategy) => {
       const current = get().entries[key] ?? emptyEntry();
-      const generation = current.newestGeneration + 1;
+      if (current.clear.status === "pending") return null;
+      const generation = nextOperationId();
       set((state) => ({
         entries: {
           ...state.entries,
@@ -128,9 +139,10 @@ export function createConversationStore(): ConversationStore {
               current.messages.length === 0 ? "loading" : "refreshing",
             errorCode: null,
             newestGeneration: generation,
+            newestStrategy: strategy,
             olderGeneration:
               strategy === "replace"
-                ? current.olderGeneration + 1
+                ? nextOperationId()
                 : current.olderGeneration,
             older:
               strategy === "replace" ? { status: "idle" } : current.older,
@@ -141,11 +153,20 @@ export function createConversationStore(): ConversationStore {
     },
     applyNewest: (key, generation, page, strategy) => {
       const current = get().entries[key];
-      if (current?.newestGeneration !== generation) return false;
+      if (
+        current === undefined ||
+        current.newestGeneration !== generation ||
+        current.newestStrategy !== strategy ||
+        (current.status !== "loading" && current.status !== "refreshing")
+      ) {
+        return false;
+      }
       const window =
         strategy === "replace"
           ? replaceConversationWindow(page)
           : refreshConversationTail(current.window, page);
+      const frontierChanged =
+        current.nextBeforeSeq !== window.nextBeforeSeq;
       set((state) => ({
         entries: {
           ...state.entries,
@@ -154,9 +175,14 @@ export function createConversationStore(): ConversationStore {
             revision: page.revision,
             status: "ready",
             errorCode: null,
+            newestStrategy: null,
             window,
             messages: window.messages,
             nextBeforeSeq: window.nextBeforeSeq,
+            olderGeneration: frontierChanged
+              ? nextOperationId()
+              : current.olderGeneration,
+            older: frontierChanged ? { status: "idle" } : current.older,
             readThroughSeq: furthestSequence(
               current.readThroughSeq,
               page.readThroughSeq,
@@ -168,7 +194,14 @@ export function createConversationStore(): ConversationStore {
     },
     failNewest: (key, generation, code) => {
       const current = get().entries[key];
-      if (current?.newestGeneration !== generation) return false;
+      if (
+        current === undefined ||
+        current.newestGeneration !== generation ||
+        current.newestStrategy === null ||
+        (current.status !== "loading" && current.status !== "refreshing")
+      ) {
+        return false;
+      }
       set((state) => ({
         entries: {
           ...state.entries,
@@ -176,6 +209,7 @@ export function createConversationStore(): ConversationStore {
             ...current,
             status: current.messages.length === 0 ? "error" : "ready",
             errorCode: code,
+            newestStrategy: null,
           },
         },
       }));
@@ -183,7 +217,13 @@ export function createConversationStore(): ConversationStore {
     },
     beginOlder: (key, cursor) => {
       const current = get().entries[key] ?? emptyEntry();
-      const generation = current.olderGeneration + 1;
+      if (
+        current.clear.status === "pending" ||
+        current.nextBeforeSeq !== cursor
+      ) {
+        return null;
+      }
+      const generation = nextOperationId();
       set((state) => ({
         entries: {
           ...state.entries,
@@ -203,6 +243,19 @@ export function createConversationStore(): ConversationStore {
         current.older.generation !== generation ||
         current.older.cursor !== cursor
       ) {
+        return false;
+      }
+      if (current.nextBeforeSeq !== cursor) {
+        set((state) => ({
+          entries: {
+            ...state.entries,
+            [key]: {
+              ...current,
+              olderGeneration: nextOperationId(),
+              older: { status: "idle" },
+            },
+          },
+        }));
         return false;
       }
       const window = appendConversationOlder(current.window, page);
@@ -234,6 +287,19 @@ export function createConversationStore(): ConversationStore {
       ) {
         return false;
       }
+      if (current.nextBeforeSeq !== cursor) {
+        set((state) => ({
+          entries: {
+            ...state.entries,
+            [key]: {
+              ...current,
+              olderGeneration: nextOperationId(),
+              older: { status: "idle" },
+            },
+          },
+        }));
+        return false;
+      }
       set((state) => ({
         entries: {
           ...state.entries,
@@ -244,7 +310,8 @@ export function createConversationStore(): ConversationStore {
     },
     beginRead: (key, archiveSeq) => {
       const current = get().entries[key] ?? emptyEntry();
-      const generation = current.readGeneration + 1;
+      if (current.clear.status === "pending") return null;
+      const generation = nextOperationId();
       set((state) => ({
         entries: {
           ...state.entries,
@@ -301,15 +368,17 @@ export function createConversationStore(): ConversationStore {
     },
     beginClear: (key) => {
       const current = get().entries[key] ?? emptyEntry();
-      const generation = current.clearGeneration + 1;
+      const generation = nextOperationId();
       set((state) => ({
         entries: {
           ...state.entries,
           [key]: {
             ...current,
-            newestGeneration: current.newestGeneration + 1,
-            olderGeneration: current.olderGeneration + 1,
-            readGeneration: current.readGeneration + 1,
+            status: current.messages.length === 0 ? "idle" : "ready",
+            newestGeneration: nextOperationId(),
+            newestStrategy: null,
+            olderGeneration: nextOperationId(),
+            readGeneration: nextOperationId(),
             clearGeneration: generation,
             older: { status: "idle" },
             read: { status: "idle" },
@@ -336,10 +405,16 @@ export function createConversationStore(): ConversationStore {
             revision,
             status: "ready",
             errorCode: null,
+            newestGeneration: nextOperationId(),
+            newestStrategy: null,
+            olderGeneration: nextOperationId(),
+            readGeneration: nextOperationId(),
             window,
             messages: window.messages,
             nextBeforeSeq: window.nextBeforeSeq,
             readThroughSeq: null,
+            older: { status: "idle" },
+            read: { status: "idle" },
             clear: { status: "idle" },
           },
         },
@@ -359,6 +434,13 @@ export function createConversationStore(): ConversationStore {
           ...state.entries,
           [key]: {
             ...current,
+            status: current.messages.length === 0 ? "idle" : "ready",
+            newestGeneration: nextOperationId(),
+            newestStrategy: null,
+            olderGeneration: nextOperationId(),
+            readGeneration: nextOperationId(),
+            older: { status: "idle" },
+            read: { status: "idle" },
             clear: { status: "error", generation },
           },
         },
