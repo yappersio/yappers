@@ -107,7 +107,7 @@ function ReadyDesktopShell({
       ) {
         return;
       }
-      await uiLayoutStore.getState().reconcile(eligibleRefs);
+      void (await uiLayoutStore.getState().reconcile(eligibleRefs));
     })();
     return () => {
       cancelled = true;

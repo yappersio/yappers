@@ -2930,6 +2930,19 @@ async function currentLayoutDocument(page) {
   });
 }
 
+async function failNextLayoutWrite(page, diagnostic) {
+  await page.evaluate((failureDiagnostic) => {
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function failOneLayoutWrite(key, value) {
+      Storage.prototype.setItem = original;
+      if (String(key).startsWith("hub.ui-layout.v1.")) {
+        throw new Error(failureDiagnostic);
+      }
+      return original.call(this, key, value);
+    };
+  }, diagnostic);
+}
+
 async function exerciseMessagesCanvasLifecycle(browser) {
   const accountId = "a".repeat(64);
   const canvasState = mockState();
@@ -2972,6 +2985,37 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-zero.png"),
   });
+
+  const routeBeforeFailedCreate = (await productRouterState(page)).pathname;
+  await failNextLayoutWrite(page, "test_canvas_create_write_failed");
+  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.getByPlaceholder("Name this Canvas").fill("Uncommitted Canvas");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .getByText("Canvas could not be created on this device.", { exact: true })
+    .waitFor();
+  assert.equal(
+    (await productRouterState(page)).pathname,
+    routeBeforeFailedCreate,
+    "failed Canvas creation navigated to an uncommitted route",
+  );
+  assert.equal(
+    (await currentLayoutDocument(page)).messages.canvasOrder.length,
+    0,
+    "failed Canvas creation changed committed layout",
+  );
+  assert.equal(
+    await page.getByPlaceholder("Name this Canvas").inputValue(),
+    "Uncommitted Canvas",
+    "failed Canvas creation discarded the editable name",
+  );
+  await page.reload();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Choose an accepted person", exact: true })
+    .waitFor();
 
   for (const name of [
     "Planning",
@@ -3164,6 +3208,12 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           exact: true,
         })
         .waitFor();
+      await page
+        .getByText(
+          "Canvas layout could not be saved. The committed layout was restored.",
+          { exact: true },
+        )
+        .waitFor();
       assert.deepEqual(
         await currentLayoutDocument(page),
         beforeFailedResize,
@@ -3264,6 +3314,47 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         "Escape committed an appearance preview",
       );
 
+      await page
+        .getByRole("button", {
+          name: "Customize Ada panel",
+          exact: true,
+        })
+        .click();
+      await failNextLayoutWrite(page, "test_appearance_write_failed");
+      await appearanceInspector
+        .getByLabel("Material", { exact: true })
+        .selectOption("soft-glass");
+      await page
+        .getByRole("button", {
+          name: "Retry saving local layout",
+          exact: true,
+        })
+        .waitFor();
+      assert.deepEqual(
+        await currentLayoutDocument(page),
+        appearanceBaseline,
+        "failed appearance commit changed committed layout",
+      );
+      assert.equal(
+        await appearanceInspector
+          .getByLabel("Material", { exact: true })
+          .inputValue(),
+        "soft-glass",
+        "failed appearance commit discarded the editable preview",
+      );
+      assert.equal(
+        await appearanceInspector
+          .getByRole("button", { name: "Undo", exact: true })
+          .isDisabled(),
+        true,
+        "failed appearance commit created a false undo entry",
+      );
+      await page.reload();
+      await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+      await page.getByRole("link", { name: "Messages", exact: true }).click();
+      await page
+        .getByRole("heading", { name: "Planning", exact: true })
+        .waitFor();
       await page
         .getByRole("button", {
           name: "Customize Ada panel",
@@ -3962,9 +4053,34 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await page.keyboard.press("End");
   await assertFocused(page, activeCanvasTab, "Messages last view tab");
 
+  await failNextLayoutWrite(page, "test_canvas_rename_write_failed");
   await page.getByRole("button", { name: "Rename Canvas", exact: true }).click();
   const renameInput = page.getByLabel("Canvas name", { exact: true });
-  await renameInput.fill("Archive desk");
+  await renameInput.fill("Uncommitted name");
+  await page.getByRole("button", { name: "Save name", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .getByText("Canvas name could not be saved on this device.", { exact: true })
+    .waitFor();
+  assert.equal(
+    await renameInput.inputValue(),
+    "Uncommitted name",
+    "failed Canvas rename closed or reset the editor",
+  );
+  assert.equal(
+    (await currentLayoutDocument(page)).messages.canvases[
+      (await currentLayoutDocument(page)).messages.lastDestination.canvasId
+    ].name,
+    "Archive",
+    "failed Canvas rename changed committed layout",
+  );
+  await page.reload();
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
+  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page.getByRole("heading", { name: "Archive", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Rename Canvas", exact: true }).click();
+  const recoveredRenameInput = page.getByLabel("Canvas name", { exact: true });
+  await recoveredRenameInput.fill("Archive desk");
   await page.getByRole("button", { name: "Save name", exact: true }).click();
   await page
     .getByRole("heading", { name: "Archive desk", exact: true })

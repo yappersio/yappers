@@ -10,6 +10,7 @@ export const messagesMessages = {
   canvasNameInvalid: "Enter a short Canvas name without control characters.",
   canvasCreateFailed: "Canvas could not be created on this device.",
   renameCanvas: "Rename Canvas",
+  canvasRenameFailed: "Canvas name could not be saved on this device.",
   saveCanvasName: "Save name",
   moveCanvasBackward: "Move Canvas backward",
   moveCanvasForward: "Move Canvas forward",
@@ -63,6 +64,8 @@ export const messagesMessages = {
   resizeCancelled:
     "Canvas resize cancelled. The committed proportions were restored.",
   resizeCommitted: "Canvas panel proportions updated.",
+  canvasCommitFailed:
+    "Canvas layout could not be saved. The committed layout was restored.",
   appearanceEyebrow: "Local presentation",
   appearanceTitle: "Messages appearance",
   appearanceClose: "Close Messages appearance",

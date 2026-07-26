@@ -100,16 +100,23 @@ export function MessagesAppearanceInspector({
     });
   }
 
-  async function commit(next: AppearanceConfig) {
-    if (!ownsAppearanceSession(sessionId, target)) return;
+  async function commit(next: AppearanceConfig): Promise<boolean> {
+    if (!ownsAppearanceSession(sessionId, target)) return false;
     const current = readAppearanceLayer(document, target);
-    if (current === null) return;
-    setUndoEntry({
+    if (current === null) return false;
+    const result = await commitAppearance(
       target,
-      appearance: structuredClone(current),
-    });
-    await commitAppearance(target, persistedAppearance(document, target, next));
+      persistedAppearance(document, target, next),
+    );
+    if (
+      result.status !== "committed" ||
+      !ownsAppearanceSession(sessionId, target)
+    ) {
+      return false;
+    }
+    setUndoEntry({ target, appearance: structuredClone(current) });
     utilityStore.getState().clearAppearancePreview(sessionId);
+    return true;
   }
 
   async function resetPanel() {
@@ -118,9 +125,15 @@ export function MessagesAppearanceInspector({
     const current = readAppearanceLayer(document, target);
     const canvas = document.messages.canvases[target.canvasId];
     if (current === null || canvas === undefined) return;
-    setUndoEntry({ target, appearance: structuredClone(current) });
     preview(canvas.appearance);
-    await commitAppearance(target, {});
+    const result = await commitAppearance(target, {});
+    if (
+      result.status !== "committed" ||
+      !ownsAppearanceSession(sessionId, target)
+    ) {
+      return;
+    }
+    setUndoEntry({ target, appearance: structuredClone(current) });
     utilityStore.getState().clearAppearancePreview(sessionId);
   }
 
@@ -134,18 +147,29 @@ export function MessagesAppearanceInspector({
       accountId: target.accountId,
       canvasId: target.canvasId,
     };
-    setUndoEntry({
-      target: canvasTarget,
-      appearance: structuredClone(canvas.appearance),
-    });
-    await commitAppearance(canvasTarget, draftRef.current);
+    const result = await commitAppearance(canvasTarget, draftRef.current);
+    if (
+      result.status === "committed" &&
+      ownsAppearanceSession(sessionId, target)
+    ) {
+      setUndoEntry({
+        target: canvasTarget,
+        appearance: structuredClone(canvas.appearance),
+      });
+    }
   }
 
   async function undoLast() {
     const entry = undoEntry;
     if (entry === null) return;
+    const result = await commitAppearance(entry.target, entry.appearance);
+    if (
+      result.status !== "committed" ||
+      !ownsAppearanceSession(sessionId, target)
+    ) {
+      return;
+    }
     setUndoEntry(null);
-    await commitAppearance(entry.target, entry.appearance);
     const committed = uiLayoutStore.getState().document;
     const next =
       (committed === null
@@ -185,8 +209,8 @@ export function MessagesAppearanceInspector({
       background: createManagedImageBackground(result.asset.assetId),
     };
     preview(next);
-    await commit(next);
-    setImportState({ status: "ready" });
+    const committed = await commit(next);
+    setImportState({ status: committed ? "ready" : "idle" });
   }
 
   function select<Key extends keyof AppearanceConfig>(
