@@ -7,6 +7,7 @@
     {
       "id": "modal.friend-code-qr",
       "semanticKind": "modal",
+      "descriptorKind": "friend-code-qr",
       "sourceComponent": "src/features/people/PeopleDialogs.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "frame-only",
@@ -20,6 +21,7 @@
     {
       "id": "modal.friend-request",
       "semanticKind": "modal",
+      "descriptorKind": "friend-request",
       "sourceComponent": "src/features/people/PeopleDialogs.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "frame-only",
@@ -33,6 +35,7 @@
     {
       "id": "modal.profile",
       "semanticKind": "modal",
+      "descriptorKind": "profile-edit",
       "sourceComponent": "src/features/profile/ProfileDialog.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "frame-only",
@@ -46,6 +49,7 @@
     {
       "id": "modal.governance-frame",
       "semanticKind": "modal",
+      "descriptorKind": null,
       "sourceComponent": "src/features/devices/GovernanceModalFrame.tsx",
       "styleOwners": ["src/styles/features/people.css","src/styles/features/devices.css"],
       "classification": "frame-only",
@@ -59,6 +63,7 @@
     {
       "id": "modal.pair-device",
       "semanticKind": "modal",
+      "descriptorKind": "pair-device",
       "sourceComponent": "src/features/devices/PairingFlow.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
@@ -72,6 +77,7 @@
     {
       "id": "modal.enable-device-admin",
       "semanticKind": "modal",
+      "descriptorKind": "enable-device-admin",
       "sourceComponent": "src/features/devices/AdminEnableModal.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
@@ -85,6 +91,7 @@
     {
       "id": "modal.revoke-device",
       "semanticKind": "modal",
+      "descriptorKind": "revoke-device",
       "sourceComponent": "src/features/devices/RevokeModal.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
@@ -98,6 +105,7 @@
     {
       "id": "modal.clear-conversation",
       "semanticKind": "modal",
+      "descriptorKind": "clear-conversation",
       "sourceComponent": "src/features/messages/ClearConversationModal.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
@@ -111,6 +119,7 @@
     {
       "id": "modal.delete-canvas",
       "semanticKind": "modal",
+      "descriptorKind": "delete-canvas",
       "sourceComponent": "src/features/messages/DeleteCanvasModal.tsx",
       "styleOwners": ["src/features/devices/GovernanceModalFrame.tsx"],
       "classification": "frame-only",
@@ -124,6 +133,7 @@
     {
       "id": "modal.command",
       "semanticKind": "exception",
+      "descriptorKind": null,
       "sourceComponent": "src/app/command/CommandSurface.tsx",
       "styleOwners": ["src/styles/app/command.css"],
       "classification": "semantic-exception",
@@ -137,6 +147,7 @@
     {
       "id": "inspector.activity",
       "semanticKind": "inspector",
+      "descriptorKind": "network-activity",
       "sourceComponent": "src/features/activity/ActivitySidebar.tsx",
       "styleOwners": ["src/styles/app/utility-activity-sidebar.css"],
       "classification": "frame-only",
@@ -150,6 +161,7 @@
     {
       "id": "inspector.conversation-profile",
       "semanticKind": "inspector",
+      "descriptorKind": "conversation-profile",
       "sourceComponent": "src/features/messages/ConversationProfileDrawer.tsx",
       "styleOwners": ["src/styles/features/messages-conversation.css"],
       "classification": "frame-only",
@@ -163,6 +175,7 @@
     {
       "id": "inspector.device",
       "semanticKind": "inspector",
+      "descriptorKind": "device-detail",
       "sourceComponent": "src/features/devices/DeviceInspector.tsx",
       "styleOwners": ["src/styles/features/devices.css"],
       "classification": "frame-only",
@@ -176,6 +189,7 @@
     {
       "id": "inspector.messages-appearance",
       "semanticKind": "inspector",
+      "descriptorKind": "messages-appearance",
       "sourceComponent": "src/features/messages/appearance/MessagesAppearanceInspector.tsx",
       "styleOwners": ["src/styles/features/messages-appearance.css"],
       "classification": "frame-only",
@@ -189,6 +203,7 @@
     {
       "id": "sheet.settings-navigator",
       "semanticKind": "sheet",
+      "descriptorKind": null,
       "sourceComponent": "src/features/settings/SettingsNavigator.tsx",
       "styleOwners": ["src/styles/responsive/product-responsive.css"],
       "classification": "frame-only",
@@ -202,6 +217,7 @@
     {
       "id": "portal.utility-child",
       "semanticKind": "portal",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/utility/FloatingHost.tsx",
       "styleOwners": ["src/styles/app/utility-activity-sidebar.css"],
       "classification": "conforming",
@@ -215,6 +231,7 @@
     {
       "id": "portal.hub-menu",
       "semanticKind": "exception",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/ui/primitive/HubMenu.tsx",
       "styleOwners": ["src/styles/components/primitives.css"],
       "classification": "semantic-exception",
@@ -228,6 +245,7 @@
     {
       "id": "portal.canvas-panel-tools",
       "semanticKind": "exception",
+      "descriptorKind": null,
       "sourceComponent": "src/features/messages/canvas/CanvasViewport.tsx",
       "styleOwners": ["src/styles/features/messages-base.css"],
       "classification": "semantic-exception",
@@ -241,6 +259,7 @@
     {
       "id": "portal.body-primitive",
       "semanticKind": "portal",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/ui/primitive/HubPortal.tsx",
       "styleOwners": [],
       "classification": "conforming",
@@ -254,6 +273,7 @@
     {
       "id": "feedback.global-host",
       "semanticKind": "feedback-host",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/utility/FeedbackHost.tsx",
       "styleOwners": ["src/styles/app/utility-activity-sidebar.css"],
       "classification": "frame-only",
@@ -267,6 +287,7 @@
     {
       "id": "feedback.open-intent",
       "semanticKind": "feedback-publisher",
+      "descriptorKind": null,
       "sourceComponent": "src/app/open-intents/OpenIntentOwners.tsx",
       "styleOwners": [],
       "classification": "frame-only",
@@ -280,6 +301,7 @@
     {
       "id": "feedback.revoke-refresh",
       "semanticKind": "feedback-publisher",
+      "descriptorKind": null,
       "sourceComponent": "src/features/devices/RevokeModal.tsx",
       "styleOwners": [],
       "classification": "frame-only",
@@ -293,6 +315,7 @@
     {
       "id": "feedback.profile-refresh",
       "semanticKind": "feedback-publisher",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/utility/ModalHost.tsx",
       "styleOwners": [],
       "classification": "frame-only",
@@ -306,6 +329,7 @@
     {
       "id": "exception.recovery-gate",
       "semanticKind": "exception",
+      "descriptorKind": null,
       "sourceComponent": "src/features/recovery/AccountRecoveryGate.tsx",
       "styleOwners": [],
       "classification": "semantic-exception",
@@ -319,6 +343,7 @@
     {
       "id": "exception.onboarding-handoff",
       "semanticKind": "exception",
+      "descriptorKind": null,
       "sourceComponent": "src/features/onboarding/visual/OnboardingHandoff.tsx",
       "styleOwners": ["src/styles/features/onboarding.css"],
       "classification": "semantic-exception",
@@ -332,6 +357,7 @@
     {
       "id": "exception.noise",
       "semanticKind": "exception",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/ui/effects/Noise.tsx",
       "styleOwners": ["src/shared/ui/effects/Noise.css"],
       "classification": "semantic-exception",
@@ -345,6 +371,7 @@
     {
       "id": "scroll.product-view",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/app/shell/DesktopShell.tsx",
       "styleOwners": ["src/styles/app/shell.css","src/styles/responsive/product-responsive.css"],
       "classification": "frame-only",
@@ -353,11 +380,26 @@
       "scrollOwner": ".product-view",
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["route ownership"],
-      "coverage": [["scroll","src/styles/app/shell.css","overflow: auto;",1],["scroll","src/styles/responsive/product-responsive.css","overflow: auto;",2]]
+      "coverage": [["scroll","src/styles/app/shell.css","overflow: auto;",1],["scroll","src/styles/responsive/product-responsive.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.product-root-compact",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/app/shell/DesktopShell.tsx",
+      "styleOwners": ["src/styles/responsive/product-responsive.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ScrollRegion",
+      "compactBehavior": "route-scroll",
+      "scrollOwner": ".product-root",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["do not preserve same-axis ambiguity with .product-view"],
+      "coverage": [["scroll","src/styles/responsive/product-responsive.css","overflow: auto;",1]]
     },
     {
       "id": "scroll.combobox-popup",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/shared/ui/primitive/HubCombobox.tsx",
       "styleOwners": ["src/styles/components/primitives.css"],
       "classification": "conforming",
@@ -371,19 +413,21 @@
     {
       "id": "scroll.content-settings",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/features/settings/ContentContributionSection.tsx",
       "styleOwners": ["src/styles/features/content-settings.css"],
-      "classification": "frame-only",
-      "targetPrimitive": "ScrollRegion",
-      "compactBehavior": "route-scroll",
-      "scrollOwner": ".content-settings-form",
+      "classification": "semantic-exception",
+      "targetPrimitive": "DeadStyleCleanupCandidate",
+      "compactBehavior": "unchanged",
+      "scrollOwner": null,
       "phase002Invariant": "no-modal-contract",
-      "nonGoals": ["settings content"],
+      "nonGoals": ["do not revive the overridden nested scroll owner; later remove the dead declaration"],
       "coverage": [["scroll","src/styles/features/content-settings.css","overflow-y: auto;",1]]
     },
     {
       "id": "scroll.settings",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/features/settings/SettingsRoute.tsx",
       "styleOwners": ["src/styles/features/settings.css"],
       "classification": "frame-only",
@@ -397,6 +441,7 @@
     {
       "id": "scroll.message-timeline",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/features/messages/MessageTimeline.tsx",
       "styleOwners": ["src/styles/features/messages-conversation.css"],
       "classification": "conforming",
@@ -410,6 +455,7 @@
     {
       "id": "scroll.canvas-viewport",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/features/messages/canvas/CanvasViewport.tsx",
       "styleOwners": ["src/styles/features/messages-base.css"],
       "classification": "conforming",
@@ -423,6 +469,7 @@
     {
       "id": "scroll.people-tabs",
       "semanticKind": "scroll-owner",
+      "descriptorKind": null,
       "sourceComponent": "src/features/people/PeopleLibrary.tsx",
       "styleOwners": ["src/styles/features/people.css"],
       "classification": "semantic-exception",

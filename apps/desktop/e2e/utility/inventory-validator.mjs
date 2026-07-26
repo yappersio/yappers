@@ -5,6 +5,7 @@ import path from "node:path";
 const utilityDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopRoot = path.resolve(utilityDir, "../..");
 const inventoryPath = path.join(utilityDir, "inventory.json");
+const descriptorPath = "src/state/utility/utilityStore.ts";
 
 const allowed = {
   semanticKind: new Set(["modal", "inspector", "sheet", "feedback-host", "feedback-publisher", "portal", "scroll-owner", "exception"]),
@@ -13,16 +14,24 @@ const allowed = {
   phase002Invariant: new Set(["preserve-modal-session-focus", "preserve-utility-slot-focus", "preserve-canvas-geometry", "preserve-message-anchoring", "no-modal-contract"]),
 };
 const discovery = {
-  modal: { extensions: [".tsx"], pattern: /aria-modal="true"/g, marker: 'aria-modal="true"' },
-  portal: { extensions: [".tsx"], pattern: /<HubPortal>/g, marker: "<HubPortal>" },
-  "create-portal": { extensions: [".tsx"], pattern: /createPortal\(/g, marker: "createPortal(" },
-  fixed: { extensions: [".css"], pattern: /position:\s*fixed\s*;/g, marker: "position: fixed;" },
-  scroll: { extensions: [".css"], pattern: /overflow(?:-x|-y)?:\s*(?:auto|scroll)\s*;/g },
-  "feedback-publisher": { extensions: [".tsx"], pattern: /feedbackStore\.getState\(\)\.publish\(/g, marker: "feedbackStore.getState().publish(" },
-  "feedback-host": { extensions: [".tsx"], pattern: /<FeedbackHost\s*\/>/g, marker: "<FeedbackHost />" },
+  modal: { extensions: [".tsx"], pattern: /aria-modal\s*=\s*"true"/g, marker: 'aria-modal="true"' },
+  portal: { extensions: [".tsx"], pattern: /<\s*HubPortal\s*>/g, marker: "<HubPortal>" },
+  "create-portal": { extensions: [".tsx"], pattern: /createPortal\s*\(/g, marker: "createPortal(" },
+  fixed: { extensions: [".css"], pattern: /position\s*:\s*fixed\s*;/g, marker: "position: fixed;" },
+  scroll: { extensions: [".css"], pattern: /overflow(?:-x|-y)?\s*:\s*(?:auto|scroll)\s*;/g },
+  "feedback-publisher": { extensions: [".tsx"], pattern: /feedbackStore\s*\.\s*getState\s*\(\s*\)\s*\.\s*publish\s*\(/g, marker: "feedbackStore.getState().publish(" },
+  "feedback-host": { extensions: [".tsx"], pattern: /<\s*FeedbackHost\s*\/\s*>/g, marker: "<FeedbackHost />" },
 };
+const requiredExceptions = [
+  ["modal.command", "src/app/command/CommandSurface.tsx", "export function CommandSurface"],
+  ["exception.recovery-gate", "src/features/recovery/AccountRecoveryGate.tsx", "export function AccountRecoveryGate"],
+  ["portal.canvas-panel-tools", "src/features/messages/canvas/CanvasViewport.tsx", "function CanvasPanelTools"],
+  ["exception.onboarding-handoff", "src/features/onboarding/visual/OnboardingHandoff.tsx", "className=\"onboarding-handoff\""],
+  ["exception.noise", "src/shared/ui/effects/Noise.tsx", "className=\"noise-overlay\""],
+  ["portal.hub-menu", "src/shared/ui/primitive/HubMenu.tsx", "export function HubMenu"],
+];
 
-export async function validateInventory(candidate = undefined) {
+export async function validateInventory(candidate = undefined, sourceOverrides = {}) {
   const inventory = candidate ?? JSON.parse(await readFile(inventoryPath, "utf8"));
   const errors = [];
   if (inventory.version !== 1 || inventory.phase !== "003" || !Array.isArray(inventory.entries)) errors.push("invalid inventory header");
@@ -34,56 +43,95 @@ export async function validateInventory(candidate = undefined) {
     else if (ids.has(entry.id)) errors.push(`${at}: duplicate id ${entry.id}`);
     else ids.add(entry.id);
     for (const field of Object.keys(allowed)) if (!allowed[field].has(entry[field])) errors.push(`${at}: invalid ${field}`);
+    if (entry.descriptorKind !== null && typeof entry.descriptorKind !== "string") errors.push(`${at}: invalid descriptorKind`);
     if (typeof entry.targetPrimitive !== "string" || !Array.isArray(entry.styleOwners) || !Array.isArray(entry.nonGoals) || !Array.isArray(entry.coverage)) errors.push(`${at}: invalid required field`);
-    await requireMarker(entry.sourceComponent, ".", `${at}.sourceComponent`, errors);
-    for (const owner of entry.styleOwners ?? []) await requireMarker(owner, ".", `${at}.styleOwners`, errors);
+    await requireMarker(entry.sourceComponent, ".", `${at}.sourceComponent`, errors, sourceOverrides);
+    for (const owner of entry.styleOwners ?? []) await requireMarker(owner, ".", `${at}.styleOwners`, errors, sourceOverrides);
     for (const coverage of entry.coverage ?? []) {
       if (!Array.isArray(coverage) || coverage.length !== 4 || discovery[coverage[0]] === undefined || !Number.isInteger(coverage[3]) || coverage[3] < 1) {
         errors.push(`${at}: invalid coverage tuple`);
         continue;
       }
       const [kind, source, marker, count] = coverage;
-      await requireMarker(source, marker, `${at}.coverage`, errors);
-      const key = `${kind}\0${source}\0${marker}`;
+      await requireMarker(source, marker, `${at}.coverage`, errors, sourceOverrides);
+      const key = `${kind}\0${source}\0${normalizeSyntax(marker)}`;
       declared.set(key, (declared.get(key) ?? 0) + count);
     }
   }
-  const actual = await discoverProductionMarkers();
+  await validateDescriptorKinds(inventory.entries ?? [], errors, sourceOverrides);
+  for (const [id, source, marker] of requiredExceptions) {
+    const entry = (inventory.entries ?? []).find((candidateEntry) => candidateEntry.id === id);
+    if (entry === undefined || entry.sourceComponent !== source || entry.classification !== "semantic-exception") errors.push(`required exception missing: ${id}`);
+    else await requireMarker(source, marker, `required exception ${id}`, errors, sourceOverrides);
+  }
+  const contentSettings = (inventory.entries ?? []).find((entry) => entry.id === "scroll.content-settings");
+  if (contentSettings?.targetPrimitive !== "DeadStyleCleanupCandidate" || contentSettings.scrollOwner !== null) errors.push("content settings dead overflow classification drift");
+  await requireMarker("src/styles/features/content-settings.css", ".content-contribution-section .content-settings-form", "content settings override", errors, sourceOverrides);
+  await requireMarker("src/styles/features/content-settings.css", "overflow: visible;", "content settings override", errors, sourceOverrides);
+  const actual = await discoverProductionMarkers(sourceOverrides);
   for (const [key, count] of actual) if (declared.get(key) !== count) errors.push(`coverage drift: ${formatKey(key)} expected ${count}, inventoried ${declared.get(key) ?? 0}`);
   for (const [key, count] of declared) if (actual.get(key) !== count) errors.push(`stale coverage: ${formatKey(key)} inventoried ${count}, found ${actual.get(key) ?? 0}`);
   return errors;
 }
 
-async function requireMarker(relativePath, marker, label, errors) {
+async function requireMarker(relativePath, marker, label, errors, sourceOverrides) {
   if (typeof relativePath !== "string" || relativePath.includes("..") || path.isAbsolute(relativePath)) {
     errors.push(`${label}: invalid path`);
     return;
   }
   try {
-    const source = await readFile(path.join(desktopRoot, relativePath), "utf8");
-    if (marker !== "." && !source.includes(marker)) errors.push(`${label}: marker missing in ${relativePath}`);
+    const source = await readSource(relativePath, sourceOverrides);
+    if (marker !== "." && !normalizeSyntax(stripComments(source)).includes(normalizeSyntax(marker))) errors.push(`${label}: marker missing in ${relativePath}`);
   } catch {
     errors.push(`${label}: path missing ${relativePath}`);
   }
 }
 
-async function discoverProductionMarkers() {
+async function discoverProductionMarkers(sourceOverrides) {
   const files = await walk(path.join(desktopRoot, "src"));
   const found = new Map();
   for (const [kind, rule] of Object.entries(discovery)) {
     for (const absolutePath of files) {
       if (!rule.extensions.includes(path.extname(absolutePath)) || absolutePath.includes(".test.") || absolutePath.includes(`${path.sep}test${path.sep}`)) continue;
       const relativePath = path.relative(desktopRoot, absolutePath).replaceAll("\\", "/");
-      const source = await readFile(absolutePath, "utf8");
+      const source = stripComments(await readSource(relativePath, sourceOverrides));
       const matches = [...source.matchAll(rule.pattern)];
       for (const match of matches) {
-        const marker = rule.marker ?? match[0].replace(/\s+/g, " ");
+        const marker = normalizeSyntax(rule.marker ?? match[0]);
         const key = `${kind}\0${relativePath}\0${marker}`;
         found.set(key, (found.get(key) ?? 0) + 1);
       }
     }
   }
   return found;
+}
+
+async function validateDescriptorKinds(entries, errors, sourceOverrides) {
+  const source = stripComments(await readSource(descriptorPath, sourceOverrides));
+  for (const [typeName, semanticKind] of [["ModalDescriptor", "modal"], ["InspectorDescriptor", "inspector"]]) {
+    const start = source.indexOf(`export type ${typeName}`);
+    const end = source.indexOf("\n\nexport ", start + 1);
+    if (start < 0 || end < 0) {
+      errors.push(`descriptor block missing: ${typeName}`);
+      continue;
+    }
+    const expected = [...source.slice(start, end).matchAll(/kind\s*:\s*"([^"]+)"/g)].map((match) => match[1]).sort();
+    const actual = entries.filter((entry) => entry.semanticKind === semanticKind && entry.descriptorKind !== null).map((entry) => entry.descriptorKind).sort();
+    if (new Set(actual).size !== actual.length || JSON.stringify(actual) !== JSON.stringify(expected)) errors.push(`${typeName} inventory drift: expected ${expected.join(",")}; inventoried ${actual.join(",")}`);
+  }
+}
+
+async function readSource(relativePath, sourceOverrides) {
+  if (Object.hasOwn(sourceOverrides, relativePath)) return sourceOverrides[relativePath];
+  return readFile(path.join(desktopRoot, relativePath), "utf8");
+}
+
+function stripComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\//g, "").replace(/(^|[^:])\/\/.*$/gm, "$1");
+}
+
+function normalizeSyntax(value) {
+  return value.replace(/\s+/g, "");
 }
 
 async function walk(directory) {
