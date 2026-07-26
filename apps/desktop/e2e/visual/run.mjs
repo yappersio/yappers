@@ -863,8 +863,18 @@ async function arrangeCompactMessagesClassic(page) {
     await page.locator(".messages-view-rail").evaluate(
       (element) => getComputedStyle(element).display,
     ),
-    "none",
-    "compact Messages exposed Canvas controls",
+    "flex",
+    "640px Messages did not preserve noncompact rail ownership",
+  );
+  assert.equal(
+    await page
+      .getByRole("button", {
+        name: "Customize Classic appearance",
+        exact: true,
+      })
+      .count(),
+    1,
+    "640px Classic route lost appearance access",
   );
   assert.equal(
     await page.locator(".canvas-functional").count(),

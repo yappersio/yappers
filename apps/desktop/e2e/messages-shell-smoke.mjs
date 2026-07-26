@@ -92,6 +92,7 @@ try {
     });
   }
 
+  await exerciseClassicAppearance(page);
   await exerciseCompactCanvas(page);
 
   assert.deepEqual(pageErrors, []);
@@ -103,15 +104,52 @@ try {
   server.kill();
 }
 
+async function exerciseClassicAppearance(page) {
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 800 });
+    const trigger = page.getByRole("button", {
+      name: "Customize Classic appearance",
+      exact: true,
+    });
+    await trigger.click();
+    await page
+      .getByRole("heading", { name: "Messages appearance", exact: true })
+      .waitFor();
+    await page
+      .getByRole("button", {
+        name: "Close Messages appearance",
+        exact: true,
+      })
+      .click();
+    assert.equal(
+      await trigger.evaluate((element) => document.activeElement === element),
+      true,
+      `${width}px Classic appearance did not restore exact opener focus`,
+    );
+  }
+}
+
 async function exerciseCompactCanvas(page) {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  await page.getByRole("button", { name: "Create Canvas", exact: true }).click();
+  await page.setViewportSize({ width: 390, height: 800 });
+  const createTrigger = page.getByRole("button", {
+    name: "Create Canvas",
+    exact: true,
+  });
+  await createTrigger.click();
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  assert.equal(
+    await createTrigger.evaluate((element) => document.activeElement === element),
+    true,
+    "compact Canvas create form did not restore exact opener focus",
+  );
+  await createTrigger.click();
   await page.getByPlaceholder("Name this Canvas").fill("Compact planning");
   await page.getByRole("button", { name: "Create", exact: true }).click();
   await page
     .getByRole("heading", { name: "Compact planning", exact: true })
     .waitFor();
 
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.getByRole("button", { name: "Add panel", exact: true }).click();
   await page.locator(".canvas-empty-picker select").selectOption({
     label: "Ada",
@@ -138,6 +176,7 @@ async function exerciseCompactCanvas(page) {
     const beforeResize = await currentLayoutDocument(page);
     await page.setViewportSize({ width, height: 800 });
     await page.getByLabel("Canvas panel", { exact: true }).waitFor();
+    await assertCompactActionTargets(page, width);
     assert.equal(
       await currentRoute(page),
       route,
@@ -234,6 +273,116 @@ async function exerciseCompactCanvas(page) {
     focusedCompact,
     "compact-to-desktop transition wrote persisted layout",
   );
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  const renameTrigger = page.getByRole("button", {
+    name: "Rename Canvas",
+    exact: true,
+  });
+  await renameTrigger.click();
+  await page.getByLabel("Canvas name", { exact: true }).fill("Compact renamed");
+  await page.getByRole("button", { name: "Save name", exact: true }).click();
+  await page
+    .getByRole("heading", { name: "Compact renamed", exact: true })
+    .waitFor();
+  assert.equal(
+    await renameTrigger.evaluate((element) => document.activeElement === element),
+    true,
+    "compact Canvas rename did not restore exact opener focus",
+  );
+  await page.screenshot({
+    path: path.join(artifacts, "compact-canvas-actions-390.png"),
+    fullPage: true,
+  });
+
+  const beforeAppearance = await currentLayoutDocument(page);
+  const appearanceTrigger = page.getByRole("button", {
+    name: "Customize Canvas appearance",
+    exact: true,
+  });
+  await appearanceTrigger.click();
+  await page
+    .getByRole("heading", { name: "Messages appearance", exact: true })
+    .waitFor();
+  await page.screenshot({
+    path: path.join(artifacts, "compact-canvas-appearance-390.png"),
+    fullPage: true,
+  });
+  assert.deepEqual(
+    await currentLayoutDocument(page),
+    beforeAppearance,
+    "opening compact Canvas appearance wrote layout state",
+  );
+  await page
+    .getByRole("button", {
+      name: "Close Messages appearance",
+      exact: true,
+    })
+    .click();
+  assert.equal(
+    await appearanceTrigger.evaluate(
+      (element) => document.activeElement === element,
+    ),
+    true,
+    "compact Canvas appearance did not restore exact opener focus",
+  );
+
+  const deleteTrigger = page.getByRole("button", {
+    name: "Delete Canvas",
+    exact: true,
+  });
+  await deleteTrigger.click();
+  await page.getByRole("dialog", { name: "Delete this Canvas?" }).waitFor();
+  await page.getByRole("button", { name: "Close", exact: true }).click();
+  assert.equal(
+    await deleteTrigger.evaluate((element) => document.activeElement === element),
+    true,
+    "compact Canvas delete modal did not restore exact opener focus",
+  );
+  await deleteTrigger.click();
+  await page
+    .getByRole("button", { name: "Delete Canvas", exact: true })
+    .last()
+    .click();
+  await page.waitForFunction(
+    async (deletedCanvasId) => {
+      const { uiLayoutStore } = await import(
+        "/src/state/layout/uiLayoutStore.ts"
+      );
+      return (
+        uiLayoutStore.getState().document?.messages.canvases[deletedCanvasId] ===
+        undefined
+      );
+    },
+    canvasId,
+  );
+  assert.equal(
+    (await currentLayoutDocument(page)).messages.canvases[canvasId],
+    undefined,
+    "compact Canvas delete did not remove Canvas",
+  );
+  assert.notEqual(
+    await currentRoute(page),
+    route,
+    "compact Canvas delete kept deleted Canvas route",
+  );
+}
+
+async function assertCompactActionTargets(page, width) {
+  for (const name of [
+    "Create Canvas",
+    "Customize Canvas appearance",
+    "Rename Canvas",
+    "Delete Canvas",
+  ]) {
+    const action = page.getByRole("button", { name, exact: true });
+    assert.equal(await action.count(), 1, `${width}px lost ${name}`);
+    const box = await action.boundingBox();
+    assert.ok(
+      box !== null && box.width >= 44 && box.height >= 44,
+      `${width}px ${name} pointer target is smaller than 44px`,
+    );
+  }
 }
 
 async function currentLayoutDocument(page) {

@@ -21,6 +21,7 @@ import { useUtilityStore } from "../../state/utility/utilityStore";
 import { ConversationPanel } from "./ConversationPanel";
 import { MessagesViewRail } from "./MessagesViewRail";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import { useCompactCanvas } from "./canvas/useCompactCanvas";
 import { conversationEligibility } from "./messagesModel";
 import { resolveAppearance } from "./appearance/appearanceResolver";
 import { appearancePresentation } from "./appearance/appearancePresentation";
@@ -64,6 +65,7 @@ export function MessagesRoute({
   const appearancePreview = useUtilityStore(
     (state) => state.appearancePreview,
   );
+  const compact = useCompactCanvas();
   const acceptedIds = new Set(
     contacts
       .filter((contact) => contact.state === "accepted")
@@ -165,6 +167,7 @@ export function MessagesRoute({
         <MessagesViewRail
           accountId={accountId}
           active={{ type: "canvas", canvasId }}
+          composition={compact ? "compact" : "rail"}
           onOpenAppearance={(trigger) => {
             markAppearanceFocusReturn(trigger);
             void openInspector({
@@ -232,7 +235,19 @@ export function MessagesRoute({
 
   return (
     <div className="messages-workspace">
-      <MessagesViewRail accountId={accountId} active={{ type: "classic" }} />
+      <MessagesViewRail
+        accountId={accountId}
+        active={{ type: "classic" }}
+        composition={compact ? "compact" : "rail"}
+        onOpenAppearance={(trigger) => {
+          markAppearanceFocusReturn(trigger);
+          void openInspector({
+            kind: "messages-appearance",
+            target: classicTarget,
+            origin: "messages-appearance-trigger",
+          });
+        }}
+      />
       {eligibility.kind === "selection" ? (
         <section
           className="messages-route messages-selection"

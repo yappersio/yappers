@@ -60,6 +60,24 @@
   margin-left: auto;
 }
 
+.compact-messages-actions {
+  position: relative;
+  z-index: var(--hub-layer-sticky);
+  min-height: var(--hub-control-default);
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--hub-space-1);
+  padding: var(--hub-space-2);
+  border-bottom: 1px solid var(--hub-border-material);
+  background: var(--hub-surface-sticky);
+}
+
+.compact-messages-actions > .hub-icon-button {
+  min-width: var(--hub-control-default);
+  min-height: var(--hub-control-default);
+}
+
 .canvas-panel-tools-slot {
   flex: 0 0 auto;
 }
@@ -582,8 +600,20 @@
   }
 
   .messages-canvas-surface {
-    height: calc(100vh - var(--hub-layout-topbar-height));
-    max-height: calc(100vh - var(--hub-layout-topbar-height));
+    height: 100%;
+    max-height: 100%;
+  }
+
+  .canvas-panel-host-compact > header > button,
+  .canvas-panel-host-compact > header > details > summary {
+    min-width: var(--hub-control-default);
+    min-height: var(--hub-control-default);
+  }
+
+  .compact-messages-actions .messages-view-form {
+    right: var(--hub-space-2);
+    left: var(--hub-space-2);
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .canvas-panel-tools-popover {
