@@ -173,10 +173,10 @@ const visualFixtures = {
     createState: mockState,
     arrange: arrangeSettingsRoot,
   },
-  "ready-account-zoomed-settings-appearance": {
+  "ready-account-css-root-scaled-settings-appearance": {
     routeOwner: "product-router",
     createState: mockState,
-    arrange: arrangeZoomedSettingsAppearance,
+    arrange: arrangeCssRootScaledSettingsAppearance,
   },
 };
 
@@ -422,21 +422,21 @@ async function arrangeSettingsAppearance(page) {
   await page.getByLabel("Appearance preview", { exact: true }).waitFor();
 }
 
-async function arrangeZoomedSettingsAppearance(page) {
+async function arrangeCssRootScaledSettingsAppearance(page) {
   await arrangeSettingsAppearance(page);
   const pane = page.locator(".settings-pane");
   const controls = pane.locator("select, button");
   const controlCount = await controls.count();
   assert.ok(
     controlCount >= 9,
-    "zoomed Appearance fixture did not render its preference controls",
+    "CSS-root-scaled Appearance fixture did not render its preference controls",
   );
   for (let index = 0; index < controlCount; index += 1) {
     const control = controls.nth(index);
     await control.scrollIntoViewIfNeeded();
     await assertScrollableControlWithinViewport(
       control,
-      `zoomed Appearance control ${index + 1}`,
+      `CSS-root-scaled Appearance control ${index + 1}`,
     );
   }
   await pane.evaluate((element) => {
@@ -461,7 +461,7 @@ async function arrangeZoomedSettingsAppearance(page) {
   assert.deepEqual(
     outerScroll,
     { top: 0, left: 0 },
-    "zoomed Appearance did not return the product viewport to its origin",
+    "CSS-root-scaled Appearance did not return the product viewport to its origin",
   );
   assert.deepEqual(
     await pane.evaluate((element) => ({
@@ -469,7 +469,7 @@ async function arrangeZoomedSettingsAppearance(page) {
       left: element.scrollLeft,
     })),
     { top: 0, left: 0 },
-    "zoomed Appearance did not return to its stable origin",
+    "CSS-root-scaled Appearance did not return to its stable origin",
   );
 }
 
@@ -1118,9 +1118,10 @@ async function renderedRoute(page, owner) {
 }
 
 async function applyVisualScenarioContract(page, scenario) {
-  await page.evaluate(({ zoom }) => {
-    document.documentElement.style.zoom = zoom === 1 ? "" : String(zoom);
-  }, { zoom: scenario.zoom });
+  await page.evaluate(({ visualScale }) => {
+    document.documentElement.style.zoom =
+      visualScale === "css-root-200" ? "2" : "";
+  }, { visualScale: scenario.visualScale });
 }
 
 async function assertVisualScenarioContract(page, scenario, accountId) {
@@ -1171,7 +1172,7 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
         .getPropertyValue("--hub-control-default")
         .trim(),
       computedColorScheme: computed.colorScheme,
-      zoom: Number.parseFloat(computed.zoom),
+      cssRootScale: Number.parseFloat(computed.zoom),
       inlineZoom: root.style.zoom,
       stored,
       committed,
@@ -1202,14 +1203,19 @@ async function assertVisualScenarioContract(page, scenario, accountId) {
     `${scenario.id} forcedColors media contract was not applied`,
   );
   assert.equal(
-    actual.zoom,
     scenario.zoom,
-    `${scenario.id} zoom contract did not reach computed layout`,
+    100,
+    `${scenario.id} claimed browser zoom that this lane cannot apply`,
+  );
+  assert.equal(
+    actual.cssRootScale,
+    scenario.visualScale === "css-root-200" ? 2 : 1,
+    `${scenario.id} visualScale did not reach computed CSS root state`,
   );
   assert.equal(
     actual.inlineZoom,
-    scenario.zoom === 1 ? "" : String(scenario.zoom),
-    `${scenario.id} zoom contract did not reach the document root`,
+    scenario.visualScale === "css-root-200" ? "2" : "",
+    `${scenario.id} visualScale did not reach the document root`,
   );
   if (accountId === null) {
     assert.equal(

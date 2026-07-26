@@ -71,10 +71,11 @@ const b2c2ScenarioContracts = new Map([
     },
   ],
   [
-    "settings-appearance-zoom-200",
+    "settings-appearance-css-root-zoom-200",
     {
       route: "/settings/appearance",
-      zoom: 2,
+      zoom: 100,
+      visualScale: "css-root-200",
     },
   ],
 ]);
@@ -111,7 +112,8 @@ const validManifest = {
       reducedMotion: true,
       reducedTransparency: false,
       forcedColors: false,
-      zoom: 1,
+      zoom: 100,
+      visualScale: "none",
       longText: false,
     },
   ],
@@ -349,10 +351,23 @@ describe("visual baseline manifest", () => {
       sourceCommit: "d31ece3",
       owner: "Plan 007 People regression/polish",
       evidence: {
+        kind: "overflow",
         selector: ".contact-about",
         viewport: { width: 1280, height: 800 },
         clientWidth: 902,
         scrollWidth: 936,
+      },
+    });
+    expect(manifest.gaps).toContainEqual({
+      id: "settings.appearance.browser_zoom_200",
+      status: "open",
+      sourceCommit: "21081f7",
+      owner: "Phase 07.8 runtime/accessibility evidence",
+      evidence: {
+        kind: "unavailable-control",
+        mechanism: "Playwright/WebView2 visual lane",
+        limitation:
+          "No real user/browser/WebView2 zoom control is available; CSS root zoom does not prove media-query or reflow behavior.",
       },
     });
     const invalid = structuredClone(validManifest);
@@ -366,6 +381,23 @@ describe("visual baseline manifest", () => {
       expect.objectContaining({
         issues: expect.arrayContaining([
           "gaps[0].baselinePath is not supported",
+        ]),
+      }),
+    );
+  });
+
+  it("does not let a CSS root scale satisfy browser zoom evidence", () => {
+    const invalid = structuredClone(validManifest);
+    invalid.scenarios[0].id = "settings-appearance-zoom-200";
+    invalid.scenarios[0].baselinePath =
+      "baselines/settings-appearance-zoom-200.png";
+    invalid.scenarios[0].zoom = 200;
+    invalid.scenarios[0].visualScale = "css-root-200";
+    expect(() => validateVisualManifest(invalid)).toThrowError(
+      expect.objectContaining({
+        issues: expect.arrayContaining([
+          "scenarios[0].zoom must equal 100 because this lane cannot control browser zoom",
+          "scenarios[0] css-root-200 must be explicit in its id and baselinePath",
         ]),
       }),
     );

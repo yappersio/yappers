@@ -109,52 +109,64 @@ function validateGaps(value, issues) {
       issues.push(`${label}.evidence must be an object`);
       return;
     }
-    exactKeys(
-      gap.evidence,
-      ["selector", "viewport", "clientWidth", "scrollWidth"],
-      `${label}.evidence`,
-      issues,
-    );
-    nonEmptyString(
-      gap.evidence.selector,
-      `${label}.evidence.selector`,
-      issues,
-    );
-    if (!isRecord(gap.evidence.viewport)) {
-      issues.push(`${label}.evidence.viewport must be an object`);
-    } else {
+    if (gap.evidence.kind === "overflow") {
+      validateOverflowGapEvidence(gap.evidence, `${label}.evidence`, issues);
+    } else if (gap.evidence.kind === "unavailable-control") {
       exactKeys(
-        gap.evidence.viewport,
-        ["width", "height"],
-        `${label}.evidence.viewport`,
+        gap.evidence,
+        ["kind", "mechanism", "limitation"],
+        `${label}.evidence`,
         issues,
       );
-      for (const dimension of ["width", "height"]) {
-        if (
-          !Number.isInteger(gap.evidence.viewport[dimension]) ||
-          gap.evidence.viewport[dimension] <= 0
-        ) {
-          issues.push(
-            `${label}.evidence.viewport.${dimension} must be a positive integer`,
-          );
-        }
-      }
-    }
-    if (
-      !Number.isInteger(gap.evidence.clientWidth) ||
-      gap.evidence.clientWidth <= 0
-    ) {
-      issues.push(`${label}.evidence.clientWidth must be a positive integer`);
-    }
-    if (
-      !Number.isInteger(gap.evidence.scrollWidth) ||
-      gap.evidence.scrollWidth <= gap.evidence.clientWidth
-    ) {
+      nonEmptyString(
+        gap.evidence.mechanism,
+        `${label}.evidence.mechanism`,
+        issues,
+      );
+      nonEmptyString(
+        gap.evidence.limitation,
+        `${label}.evidence.limitation`,
+        issues,
+      );
+    } else {
       issues.push(
-        `${label}.evidence.scrollWidth must be an integer greater than clientWidth`,
+        `${label}.evidence.kind must be "overflow" or "unavailable-control"`,
       );
     }
   });
+}
+function validateOverflowGapEvidence(value, label, issues) {
+  exactKeys(
+    value,
+    ["kind", "selector", "viewport", "clientWidth", "scrollWidth"],
+    label,
+    issues,
+  );
+  nonEmptyString(value.selector, `${label}.selector`, issues);
+  if (!isRecord(value.viewport)) {
+    issues.push(`${label}.viewport must be an object`);
+  } else {
+    exactKeys(value.viewport, ["width", "height"], `${label}.viewport`, issues);
+    for (const dimension of ["width", "height"]) {
+      if (
+        !Number.isInteger(value.viewport[dimension]) ||
+        value.viewport[dimension] <= 0
+      ) {
+        issues.push(`${label}.viewport.${dimension} must be a positive integer`);
+      }
+    }
+  }
+  if (!Number.isInteger(value.clientWidth) || value.clientWidth <= 0) {
+    issues.push(`${label}.clientWidth must be a positive integer`);
+  }
+  if (
+    !Number.isInteger(value.scrollWidth) ||
+    value.scrollWidth <= value.clientWidth
+  ) {
+    issues.push(
+      `${label}.scrollWidth must be an integer greater than clientWidth`,
+    );
+  }
 }
 function validateEnvironment(value, issues) {
   if (!isRecord(value)) {
@@ -264,6 +276,7 @@ function validateScenarios(value, mode, issues) {
         "reducedTransparency",
         "forcedColors",
         "zoom",
+        "visualScale",
         "longText",
       ],
       label,
@@ -322,8 +335,22 @@ function validateScenarios(value, mode, issues) {
     if (typeof scenario.forcedColors !== "boolean") {
       issues.push(`${label}.forcedColors must be a boolean`);
     }
-    if (![1, 2].includes(scenario.zoom)) {
-      issues.push(`${label}.zoom must equal 1 or 2`);
+    if (scenario.zoom !== 100) {
+      issues.push(
+        `${label}.zoom must equal 100 because this lane cannot control browser zoom`,
+      );
+    }
+    if (!["none", "css-root-200"].includes(scenario.visualScale)) {
+      issues.push(`${label}.visualScale must be "none" or "css-root-200"`);
+    }
+    if (
+      scenario.visualScale === "css-root-200" &&
+      (!scenario.id.includes("css-root-zoom-200") ||
+        !scenario.baselinePath.includes("css-root-zoom-200"))
+    ) {
+      issues.push(
+        `${label} css-root-200 must be explicit in its id and baselinePath`,
+      );
     }
     if (typeof scenario.longText !== "boolean") {
       issues.push(`${label}.longText must be a boolean`);

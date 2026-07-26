@@ -31,10 +31,22 @@
       "sourceCommit": "d31ece3",
       "owner": "Plan 007 People regression/polish",
       "evidence": {
+        "kind": "overflow",
         "selector": ".contact-about",
         "viewport": { "width": 1280, "height": 800 },
         "clientWidth": 902,
         "scrollWidth": 936
+      }
+    },
+    {
+      "id": "settings.appearance.browser_zoom_200",
+      "status": "open",
+      "sourceCommit": "21081f7",
+      "owner": "Phase 07.8 runtime/accessibility evidence",
+      "evidence": {
+        "kind": "unavailable-control",
+        "mechanism": "Playwright/WebView2 visual lane",
+        "limitation": "No real user/browser/WebView2 zoom control is available; CSS root zoom does not prove media-query or reflow behavior."
       }
     }
   ],
@@ -50,7 +62,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -64,7 +77,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -78,7 +92,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -92,7 +107,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -106,7 +122,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -120,7 +137,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -134,7 +152,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -148,7 +167,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -162,7 +182,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -176,7 +197,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -190,7 +212,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -204,7 +227,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -218,7 +242,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -232,7 +257,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -246,7 +272,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -260,7 +287,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -274,7 +302,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -288,7 +317,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -302,7 +332,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -316,7 +347,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -330,7 +362,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -344,7 +377,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -358,7 +392,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -372,7 +407,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -386,7 +422,8 @@
       "reducedMotion": true,
       "reducedTransparency": true,
       "forcedColors": false,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
@@ -400,13 +437,14 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": true,
-      "zoom": 1,
+      "zoom": 100,
+      "visualScale": "none",
       "longText": false
     },
     {
-      "id": "settings-appearance-zoom-200",
-      "baselinePath": "baselines/settings-appearance-zoom-200.png",
-      "fixture": "ready-account-zoomed-settings-appearance",
+      "id": "settings-appearance-css-root-zoom-200",
+      "baselinePath": "baselines/settings-appearance-css-root-zoom-200.png",
+      "fixture": "ready-account-css-root-scaled-settings-appearance",
       "route": "/settings/appearance",
       "viewport": { "width": 1280, "height": 800 },
       "colorScheme": "dark",
@@ -414,7 +452,8 @@
       "reducedMotion": true,
       "reducedTransparency": false,
       "forcedColors": false,
-      "zoom": 2,
+      "zoom": 100,
+      "visualScale": "css-root-200",
       "longText": false
     }
   ]
