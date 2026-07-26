@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "mode": "bootstrap",
+  "sourceCommit": "8b3c441",
+  "environment": {
+    "os": {
+      "platform": "win32",
+      "architecture": "x64",
+      "contract": "Windows 10 x64"
+    },
+    "nodeVersion": "22.20.0",
+    "playwrightCoreVersion": "1.61.0",
+    "chromium": {
+      "revision": "1228",
+      "version": "149.0.7827.55"
+    },
+    "headless": true,
+    "deviceScaleFactor": 1,
+    "locale": "en-US",
+    "timezoneId": "Europe/Istanbul",
+    "fonts": ["Monda", "Fira Code"]
+  },
+  "comparison": {
+    "maxDifferingPixels": 0,
+    "maxChannelDelta": 0
+  },
+  "scenarios": []
+}
