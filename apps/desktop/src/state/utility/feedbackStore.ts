@@ -62,13 +62,28 @@ export function createFeedbackStore(): FeedbackStore {
       set((state) => {
         const now = Date.now();
         const key = feedbackSemanticKey(notice);
-        const notices = { ...state.notices, [key]: notice };
+        const existing = state.notices[key];
+        if (
+          existing !== undefined &&
+          notice.owner.generation < existing.owner.generation
+        ) {
+          return state;
+        }
+        const effectiveNotice =
+          existing?.policy.durability === "persistent" &&
+          notice.policy.durability === "transient"
+            ? { ...notice, policy: existing.policy }
+            : notice;
+        const notices = {
+          ...state.notices,
+          [key]: effectiveNotice,
+        };
         const order = [
           ...state.order.filter((candidate) => candidate !== key),
           key,
         ];
         const expiresAt = { ...state.expiresAt };
-        if (notice.policy.durability === "transient") {
+        if (effectiveNotice.policy.durability === "transient") {
           expiresAt[key] = now + TRANSIENT_FEEDBACK_NOTICE_TTL_MS;
         } else {
           delete expiresAt[key];
@@ -95,7 +110,7 @@ export function createFeedbackStore(): FeedbackStore {
           expiresAt,
           announcement: {
             id: announcementId,
-            owner: notice.owner,
+            owner: effectiveNotice.owner,
             noticeKey: key,
             text: announcement,
             expiresAt: now + FEEDBACK_ANNOUNCEMENT_TTL_MS,

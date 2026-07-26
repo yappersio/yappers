@@ -169,6 +169,70 @@ describe("feedback store", () => {
     ]);
   });
 
+  it("rejects an older semantic generation without replacing its announcement", () => {
+    const store = createFeedbackStore();
+    const newest = makeNotice({ generation: 9, code: "same-code" });
+    store.getState().publish(newest, "Newest");
+    const announcement = store.getState().announcement;
+
+    store.getState().publish(
+      makeNotice({ generation: 3, code: "same-code" }),
+      "Stale",
+    );
+
+    expect(Object.values(store.getState().notices)).toEqual([newest]);
+    expect(store.getState().announcement).toBe(announcement);
+    expect(store.getState().nextAnnouncementId).toBe(1);
+  });
+
+  it("does not downgrade persistent semantics through equal or newer publish", () => {
+    const store = createFeedbackStore();
+    store.getState().publish(
+      makeNotice({ generation: 5, code: "same-code" }),
+      "Persistent",
+    );
+    store.getState().publish(
+      makeNotice({
+        generation: 5,
+        code: "same-code",
+        policy: transientPolicy,
+      }),
+      "Equal transient",
+    );
+    store.getState().publish(
+      makeNotice({
+        generation: 6,
+        code: "same-code",
+        policy: transientPolicy,
+      }),
+      "Newer transient",
+    );
+
+    expect(Object.values(store.getState().notices)).toEqual([
+      expect.objectContaining({
+        owner: expect.objectContaining({ generation: 6 }),
+        policy: persistentPolicy,
+      }),
+    ]);
+    expect(store.getState().expiresAt).toEqual({});
+  });
+
+  it("keeps sibling semantics safe from stale publish and exact dismissal", () => {
+    const store = createFeedbackStore();
+    const first = makeNotice({ generation: 7, code: "first" });
+    const sibling = makeNotice({ generation: 4, code: "sibling" });
+    store.getState().publish(first, "First");
+    store.getState().publish(sibling, "Sibling");
+    store.getState().publish(
+      makeNotice({ generation: 2, code: "first" }),
+      "Stale first",
+    );
+
+    store.getState().dismiss(first);
+    expect(Object.values(store.getState().notices)).toEqual([sibling]);
+    expect(store.getState().announcement?.text).toBe("Sibling");
+  });
+
   it("sequences repeated announcements and ignores stale clears", () => {
     const store = createFeedbackStore();
     const notice = makeNotice();
