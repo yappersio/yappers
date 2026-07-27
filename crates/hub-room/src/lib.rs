@@ -31,6 +31,9 @@ mod message_reducer;
 mod provider;
 #[cfg(test)]
 mod provider_tests;
+mod recovery_document;
+#[cfg(test)]
+mod recovery_document_tests;
 mod retained_recovery;
 mod retention_admission;
 mod retention_authority;
@@ -118,6 +121,10 @@ pub use provider::{
     MAX_ROOM_PROVIDER_CANDIDATES, RoomProviderAdmissionInput, RoomProviderApply, RoomProviderBook,
     RoomProviderBookSnapshot, RoomProviderError, RoomProviderKey, RoomProviderRecord,
     RoomProviderSelectionInput,
+};
+pub use recovery_document::{
+    PreparedRoomRecoveryDocument, PreparedRoomRecoveryDocumentError,
+    PreparedRoomRecoveryIndexTransition,
 };
 pub use retained_recovery::{
     AcceptedRetainedRoomClosure, RetainedRoomChannelIndexDocument,
