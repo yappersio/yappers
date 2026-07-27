@@ -42,6 +42,7 @@ mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
 mod room_durability_store;
+mod room_existing_recovery;
 mod room_freeze;
 mod room_genesis_freeze;
 mod room_join_request;
@@ -227,6 +228,10 @@ pub use room_durability_store::{
     MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
     MAX_ROOM_DURABILITY_BOOK_RECORDS, PersistedRoomDurabilityBook, RoomDurabilityCommitContext,
     RoomDurabilityRepository, RoomDurabilityStoreError,
+};
+pub use room_existing_recovery::{
+    MAX_ROOM_EXISTING_RECOVERY_CLOSURE_DOCUMENTS, RoomExistingRecoveryClosure,
+    RoomExistingRecoveryDocument, RoomExistingRecoveryError, RoomExistingRecoveryPeer,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
