@@ -1,7 +1,10 @@
 use std::sync::{Arc, atomic::Ordering};
 
-use hub_app::{FriendControlDelivery, FriendDeliveryPath};
+use hub_app::{
+    AccountFriendControlError, FriendControlDelivery, FriendDeliveryPath, LocalHubCardError,
+};
 use hub_core::{friend::FriendDisplayName, friend_code::FriendCode};
+use hub_net::MailboxClientError;
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -67,11 +70,7 @@ impl DesktopState {
         result.map_err(|error| {
             self.friend_code_published.store(false, Ordering::Release);
             self.revision.fetch_add(1, Ordering::AcqRel);
-            if matches!(error, DesktopFriendNetworkError::Unconfigured) {
-                DesktopStateError::FriendNetworkUnavailable
-            } else {
-                DesktopStateError::FriendCodePublication
-            }
+            friend_code_publication_error(&error)
         })?;
         self.friend_code_published.store(true, Ordering::Release);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
@@ -204,6 +203,69 @@ impl DesktopState {
         } else {
             NetworkStatus::Error
         });
+    }
+}
+
+fn friend_code_publication_error(error: &DesktopFriendNetworkError) -> DesktopStateError {
+    match error {
+        DesktopFriendNetworkError::Unconfigured => DesktopStateError::FriendNetworkUnavailable,
+        DesktopFriendNetworkError::Friend(error) => account_friend_publication_error(error),
+        DesktopFriendNetworkError::Supervisor(_) => DesktopStateError::FriendCodePublication,
+    }
+}
+
+fn account_friend_publication_error(error: &AccountFriendControlError) -> DesktopStateError {
+    match error {
+        AccountFriendControlError::OperationAndRefreshFailed { operation, .. } => {
+            account_friend_publication_error(operation)
+        }
+        AccountFriendControlError::LocalHubCard(LocalHubCardError::ResolverRejected(_)) => {
+            DesktopStateError::FriendCodePublicationRejected
+        }
+        AccountFriendControlError::LocalHubCard(LocalHubCardError::MailboxClient(
+            MailboxClientError::Connect(_)
+            | MailboxClientError::Stream(_)
+            | MailboxClientError::Frame(_)
+            | MailboxClientError::Timeout,
+        )) => DesktopStateError::FriendCodeServiceUnreachable,
+        _ => DesktopStateError::FriendCodePublication,
+    }
+}
+
+#[cfg(test)]
+mod publication_error_tests {
+    use super::*;
+
+    #[test]
+    fn mailbox_timeout_maps_to_service_unreachable() {
+        let error = DesktopFriendNetworkError::Friend(
+            LocalHubCardError::MailboxClient(MailboxClientError::Timeout).into(),
+        );
+        assert!(matches!(
+            friend_code_publication_error(&error),
+            DesktopStateError::FriendCodeServiceUnreachable
+        ));
+    }
+
+    #[test]
+    fn resolver_rejection_maps_to_publication_rejected() {
+        let error = DesktopFriendNetworkError::Friend(
+            LocalHubCardError::ResolverRejected(hub_core::wire::MailboxOutcome::RETRY_LATER).into(),
+        );
+        assert!(matches!(
+            friend_code_publication_error(&error),
+            DesktopStateError::FriendCodePublicationRejected
+        ));
+    }
+
+    #[test]
+    fn local_route_failure_remains_generic_publication_failure() {
+        let error =
+            DesktopFriendNetworkError::Friend(LocalHubCardError::LocalRouteUnavailable.into());
+        assert!(matches!(
+            friend_code_publication_error(&error),
+            DesktopStateError::FriendCodePublication
+        ));
     }
 }
 

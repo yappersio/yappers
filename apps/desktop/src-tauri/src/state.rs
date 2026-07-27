@@ -230,6 +230,8 @@ pub enum DesktopStateError {
     DisplayNameTooLong,
     InvalidDisplayName,
     FriendNetworkUnavailable,
+    FriendCodeServiceUnreachable,
+    FriendCodePublicationRejected,
     FriendCodePublication,
     FriendControl,
     ContentTypeTooLong,

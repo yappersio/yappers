@@ -57,6 +57,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::DisplayNameTooLong => "display_name_too_long",
             DesktopStateError::InvalidDisplayName => "invalid_display_name",
             DesktopStateError::FriendNetworkUnavailable => "friend_network_unavailable",
+            DesktopStateError::FriendCodeServiceUnreachable => "friend_code_service_unreachable",
+            DesktopStateError::FriendCodePublicationRejected => "friend_code_publication_rejected",
             DesktopStateError::FriendCodePublication => "friend_code_publication_failed",
             DesktopStateError::FriendControl => "friend_control_failed",
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",

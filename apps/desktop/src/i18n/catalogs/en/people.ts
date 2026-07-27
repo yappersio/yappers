@@ -115,6 +115,10 @@ export const peopleMessages = {
         return "Friend code is invalid.";
       case "friend_network_unavailable":
         return "Connection is not ready.";
+      case "friend_code_service_unreachable":
+        return "Friend code service could not be reached. Your account remains available; try publishing again.";
+      case "friend_code_publication_rejected":
+        return "Friend code service did not accept this publication. Your account remains available; try again after service recovery.";
       case "friend_code_publication_failed":
         return "Friend code could not be prepared.";
       case "clipboard_write_failed":
