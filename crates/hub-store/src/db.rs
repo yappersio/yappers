@@ -317,6 +317,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn room_existing_recovery(&self) -> crate::RoomExistingRecoveryRepository<'_> {
+        crate::RoomExistingRecoveryRepository::new(self)
+    }
+
+    #[must_use]
     pub fn room_joined_closures(&self) -> crate::RoomJoinedClosureRepository<'_> {
         crate::RoomJoinedClosureRepository::new(self)
     }

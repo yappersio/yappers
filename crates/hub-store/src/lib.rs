@@ -230,8 +230,10 @@ pub use room_durability_store::{
     RoomDurabilityRepository, RoomDurabilityStoreError,
 };
 pub use room_existing_recovery::{
-    MAX_ROOM_EXISTING_RECOVERY_CLOSURE_DOCUMENTS, RoomExistingRecoveryClosure,
-    RoomExistingRecoveryDocument, RoomExistingRecoveryError, RoomExistingRecoveryPeer,
+    MAX_ROOM_EXISTING_RECOVERY_CLOSURE_DOCUMENTS, RoomExistingRecoveryAdmittedTarget,
+    RoomExistingRecoveryClosure, RoomExistingRecoveryDocument, RoomExistingRecoveryError,
+    RoomExistingRecoveryInput, RoomExistingRecoveryPeer, RoomExistingRecoveryRepository,
+    RoomExistingRecoveryResult, RoomExistingRecoveryStoreError,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
