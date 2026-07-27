@@ -18,9 +18,17 @@ use super::{
     parse_request_id,
 };
 
-pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize =
-    hub_core::friend_invite::FRIEND_INVITE_VISIBLE_CHARS;
+pub(super) const MAX_FRIEND_INVITE_INPUT_BYTES: usize = 4 * 1024;
 pub(super) const MAX_DISPLAY_NAME_INPUT_BYTES: usize = hub_core::limits::DISPLAY_NAME_BYTES;
+
+pub(super) fn normalize_friend_invite_input(input: &str) -> Zeroizing<String> {
+    Zeroizing::new(
+        input
+            .chars()
+            .filter(|character| !character.is_ascii_whitespace())
+            .collect(),
+    )
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -104,10 +112,13 @@ impl DesktopState {
         }
         let display_name = FriendDisplayName::new(display_name)
             .map_err(|_| DesktopStateError::InvalidDisplayName)?;
-        let friend_invite = FriendInvite::parse(friend_invite.trim()).map_err(|error| {
+        let normalized_invite = normalize_friend_invite_input(&friend_invite);
+        if normalized_invite.len() > hub_core::friend_invite::FRIEND_INVITE_VISIBLE_CHARS {
+            return Err(DesktopStateError::FriendInviteTooLong);
+        }
+        let friend_invite = FriendInvite::parse(&normalized_invite).map_err(|error| {
             if matches!(error, FriendInviteError::InvalidPrefix)
-                && friend_invite
-                    .trim()
+                && normalized_invite
                     .as_bytes()
                     .get(..4)
                     .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"hub1"))

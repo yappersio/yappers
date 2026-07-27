@@ -796,6 +796,12 @@ async fn friend_commands_bound_code_and_display_name_before_network_work() {
     ));
 }
 
+#[test]
+fn friend_invite_transport_whitespace_is_ignored() {
+    let normalized = normalize_friend_invite_input("  hubfriend2:Abc_\r\n\t123  ");
+    assert_eq!(&*normalized, "hubfriend2:Abc_123");
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn unpublished_friend_invite_stays_hidden_when_network_is_unavailable() {

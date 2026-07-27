@@ -53,6 +53,7 @@ mod packet;
 #[cfg(test)]
 use friendship::{
     FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES,
+    normalize_friend_invite_input,
 };
 pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, PacketDeliveryResponse,
