@@ -133,7 +133,11 @@ export function ContentContributionSection() {
         </p>
       )}
       {settings !== null && draft !== null && (
-        <form className="content-settings-form" onSubmit={(event) => void save(event)}>
+        <form
+          className="content-settings-form"
+          aria-busy={saving || undefined}
+          onSubmit={(event) => void save(event)}
+        >
           <section className="settings-toggle-section">
             <label className="settings-toggle">
               <span>
@@ -143,6 +147,7 @@ export function ContentContributionSection() {
               <input
                 type="checkbox"
                 checked={draft.enabled}
+                disabled={saving}
                 onChange={(event) =>
                   setDraft({ ...draft, enabled: event.target.checked })
                 }
@@ -156,6 +161,7 @@ export function ContentContributionSection() {
               <input
                 type="checkbox"
                 checked={draft.paused}
+                disabled={saving}
                 onChange={(event) =>
                   setDraft({ ...draft, paused: event.target.checked })
                 }
@@ -166,18 +172,18 @@ export function ContentContributionSection() {
           <section>
             <h3>{messages.settings.resources}</h3>
             <div className="settings-field-grid">
-              <NumberField label={messages.settings.diskLimit} unit={messages.common.units.gibibyteLong} value={draft.maxDiskGiB} min={0} max={16} step={0.25} onChange={(value) => setDraft({ ...draft, maxDiskGiB: value })} />
-              <NumberField label={messages.settings.contentLimit} value={draft.maxContentCount} min={0} max={10_000} step={1} onChange={(value) => setDraft({ ...draft, maxContentCount: value })} />
-              <NumberField label={messages.settings.concurrentTransfers} value={draft.maxServeConcurrency} min={0} max={64} step={1} onChange={(value) => setDraft({ ...draft, maxServeConcurrency: value })} />
-              <NumberField label={messages.settings.uploadRate} unit={messages.common.units.mebibytesPerSecond} value={draft.maxUploadMiBPerSecond} min={0} max={16_384} step={0.25} onChange={(value) => setDraft({ ...draft, maxUploadMiBPerSecond: value })} />
-              <NumberField label={messages.settings.retention} unit={messages.common.units.day} value={draft.retentionDays} min={0} max={3_650} step={1} onChange={(value) => setDraft({ ...draft, retentionDays: value })} />
+              <NumberField label={messages.settings.diskLimit} unit={messages.common.units.gibibyteLong} value={draft.maxDiskGiB} min={0} max={16} step={0.25} disabled={saving} onChange={(value) => setDraft({ ...draft, maxDiskGiB: value })} />
+              <NumberField label={messages.settings.contentLimit} value={draft.maxContentCount} min={0} max={10_000} step={1} disabled={saving} onChange={(value) => setDraft({ ...draft, maxContentCount: value })} />
+              <NumberField label={messages.settings.concurrentTransfers} value={draft.maxServeConcurrency} min={0} max={64} step={1} disabled={saving} onChange={(value) => setDraft({ ...draft, maxServeConcurrency: value })} />
+              <NumberField label={messages.settings.uploadRate} unit={messages.common.units.mebibytesPerSecond} value={draft.maxUploadMiBPerSecond} min={0} max={16_384} step={0.25} disabled={saving} onChange={(value) => setDraft({ ...draft, maxUploadMiBPerSecond: value })} />
+              <NumberField label={messages.settings.retention} unit={messages.common.units.day} value={draft.retentionDays} min={0} max={3_650} step={1} disabled={saving} onChange={(value) => setDraft({ ...draft, retentionDays: value })} />
             </div>
           </section>
 
           <section>
             <h3>{messages.settings.conditions}</h3>
-            <ConditionField label={messages.settings.network} signal={messages.settings.signal(settings.networkSignal)} value={draft.networkCondition} onChange={(value) => setDraft({ ...draft, networkCondition: value })} />
-            <ConditionField label={messages.settings.battery} signal={messages.settings.signal(settings.batterySignal)} value={draft.batteryCondition} onChange={(value) => setDraft({ ...draft, batteryCondition: value })} />
+            <ConditionField label={messages.settings.network} signal={messages.settings.signal(settings.networkSignal)} value={draft.networkCondition} disabled={saving} onChange={(value) => setDraft({ ...draft, networkCondition: value })} />
+            <ConditionField label={messages.settings.battery} signal={messages.settings.signal(settings.batterySignal)} value={draft.batteryCondition} disabled={saving} onChange={(value) => setDraft({ ...draft, batteryCondition: value })} />
           </section>
 
           <dl className="settings-usage">
@@ -218,6 +224,7 @@ function NumberField({
   min,
   max,
   step,
+  disabled,
   onChange,
 }: {
   label: string;
@@ -226,13 +233,14 @@ function NumberField({
   min: number;
   max: number;
   step: number;
+  disabled: boolean;
   onChange(value: number): void;
 }) {
   return (
     <label className="settings-number-field">
       <span>{label}</span>
       <span className="settings-number-input">
-        <input type="number" value={value} min={min} max={max} step={step} onChange={(event) => onChange(numberValue(event.target.value, min, max))} />
+        <input type="number" value={value} min={min} max={max} step={step} disabled={disabled} onChange={(event) => onChange(numberValue(event.target.value, min, max))} />
         {unit !== undefined && <small>{unit}</small>}
       </span>
     </label>
@@ -243,11 +251,13 @@ function ConditionField({
   label,
   signal,
   value,
+  disabled,
   onChange,
 }: {
   label: string;
   signal: string;
   value: ContentConditionPolicy;
+  disabled: boolean;
   onChange(value: ContentConditionPolicy): void;
 }) {
   const { messages } = useI18n();
@@ -257,7 +267,7 @@ function ConditionField({
         <strong>{label}</strong>
         <small>{signal}</small>
       </span>
-      <select value={value} onChange={(event) => onChange(event.target.value as ContentConditionPolicy)}>
+      <select value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as ContentConditionPolicy)}>
         <option value="require_allowed">{messages.settings.requireAllowed}</option>
         <option value="allow_unknown">{messages.settings.allowUnknown}</option>
         <option value="allow_constrained">{messages.settings.allowConstrained}</option>
