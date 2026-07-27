@@ -117,18 +117,12 @@ export function SettingsNavigator({
       : activeSection === "desktop"
         ? messages.settings.sectionDesktop
         : messages.settings.languageSectionTitle);
-  const panel = (
-    <NavigatorPanel
-      accountId={accountId}
-      activeSection={activeSection}
-      groups={groups}
-      onActivate={() => {
-        if (compactDetailsRef.current !== null) {
-          compactDetailsRef.current.open = false;
-        }
-      }}
-    />
-  );
+  function closeCompactNavigator() {
+    const details = compactDetailsRef.current;
+    if (details === null) return;
+    details.open = false;
+    details.querySelector<HTMLElement>("summary")?.focus();
+  }
 
   return (
     <>
@@ -136,7 +130,12 @@ export function SettingsNavigator({
         className="settings-navigator settings-navigator-wide"
         aria-label={messages.settings.routeTitle}
       >
-        {panel}
+        <NavigatorPanel
+          accountId={accountId}
+          activeSection={activeSection}
+          groups={groups}
+          idPrefix="settings-wide-group"
+        />
       </nav>
       <details
         className="settings-navigator settings-navigator-compact"
@@ -153,7 +152,13 @@ export function SettingsNavigator({
           className="settings-navigator-overlay"
           aria-label={messages.settings.routeTitle}
         >
-          {panel}
+          <NavigatorPanel
+            accountId={accountId}
+            activeSection={activeSection}
+            groups={groups}
+            idPrefix="settings-compact-group"
+            onActivate={closeCompactNavigator}
+          />
         </nav>
       </details>
     </>
@@ -164,12 +169,14 @@ function NavigatorPanel({
   accountId,
   activeSection,
   groups,
+  idPrefix,
   onActivate,
 }: {
   accountId: string;
   activeSection: SettingsSectionId;
   groups: SettingsGroup[];
-  onActivate(): void;
+  idPrefix: string;
+  onActivate?: () => void;
 }) {
   const { messages } = useI18n();
   return (
@@ -180,10 +187,10 @@ function NavigatorPanel({
       {groups.map((group) => (
         <section
           className="settings-navigator-group"
-          aria-labelledby={`settings-group-${group.id}`}
+          aria-labelledby={`${idPrefix}-${group.id}`}
           key={group.id}
         >
-          <h2 id={`settings-group-${group.id}`}>{group.label}</h2>
+          <h2 id={`${idPrefix}-${group.id}`}>{group.label}</h2>
           <ul>
             {group.items.map(({ id, label, icon: Icon }) => (
               <li key={id}>
