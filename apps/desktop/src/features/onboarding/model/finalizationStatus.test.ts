@@ -16,6 +16,7 @@ function readySnapshot(
       contentStorageDegraded: false,
       network: { state: "starting" },
       ...overrides,
+      mailbox: overrides.mailbox ?? { state: "ready" },
     },
     account: {
       state: "ready",
@@ -23,7 +24,7 @@ function readySnapshot(
       deviceId: "device-a",
       deviceGeneration: 2,
       profile: null,
-      friendCode: null,
+      friendInvite: null,
       contacts: [],
       devices: {
         manifestId: "manifest-a",

@@ -4,7 +4,7 @@ export type AppRouteDescriptor =
 
 export type AppOpenIntent =
   | { kind: "navigate"; route: AppRouteDescriptor }
-  | { kind: "add-friend"; code: string }
+  | { kind: "add-friend"; invite: string }
   | { kind: "open-person"; accountId: string }
   | { kind: "open-message"; accountId: string };
 

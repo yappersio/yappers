@@ -32,7 +32,7 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_deep_link::init());
     let app = builder
         .setup(|app| {
-            let state = state::DesktopState::open(None)?;
+            let state = tauri::async_runtime::block_on(state::DesktopState::open_embedded(None))?;
             tauri::async_runtime::block_on(state.initialize_content_storage())?;
             app.manage(state);
             window_lifecycle::install(app)?;
@@ -52,7 +52,7 @@ pub fn run() {
             commands::resume_device_pairing,
             commands::cancel_device_pairing,
             commands::approve_pairing,
-            commands::publish_friend_code,
+            commands::prepare_friend_invite,
             commands::request_friend,
             commands::accept_contact,
             commands::send_packet,
@@ -89,6 +89,13 @@ fn spawn_network_start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         if let Some(revision) = app.state::<state::DesktopState>().start_network().await {
             commands::emit_revision(&app, revision);
+        }
+        if let Ok(snapshot) = app
+            .state::<state::DesktopState>()
+            .prepare_friend_invite()
+            .await
+        {
+            commands::emit_revision(&app, snapshot.revision());
         }
     });
 }

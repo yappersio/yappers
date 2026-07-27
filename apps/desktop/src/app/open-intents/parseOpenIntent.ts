@@ -4,10 +4,9 @@ import type {
   ParseOpenIntentResult,
 } from "./types";
 
-export const OPEN_INTENT_MAX_URL_CHARS = 2_048;
+export const OPEN_INTENT_MAX_URL_CHARS = 4_096;
 const ACCOUNT_ID = /^[0-9a-f]{64}$/u;
-const FRIEND_CODE =
-  /^hub1-(?:[ybndrfg8ejkmcpqxot1uwisza345h769]{4}-){7}[ybndrfg8ejkmcpqxot1uwisza345h769]{3}$/u;
+const FRIEND_INVITE = /^hubfriend2:[A-Za-z0-9_-]{1,2738}$/u;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 
 export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
@@ -98,8 +97,8 @@ export function parseOpenIntent(rawUrl: string): ParseOpenIntentResult {
   return routeIntent(url.hostname, segments, query.entries);
 }
 
-export function isFriendCode(value: string): boolean {
-  return FRIEND_CODE.test(value);
+export function isFriendInvite(value: string): boolean {
+  return FRIEND_INVITE.test(value);
 }
 
 function routeIntent(
@@ -119,11 +118,15 @@ function routeIntent(
   if (host === "people") {
     if (path.length !== 1) return failure("invalid-path");
     if (path[0] === "add") {
-      const code = query.get("code");
-      if (query.size !== 1 || code === undefined || !FRIEND_CODE.test(code)) {
+      const invite = query.get("invite");
+      if (
+        query.size !== 1 ||
+        invite === undefined ||
+        !FRIEND_INVITE.test(invite)
+      ) {
         return failure("invalid-query");
       }
-      return { ok: true, intent: { kind: "add-friend", code } };
+      return { ok: true, intent: { kind: "add-friend", invite } };
     }
     if (query.size !== 0) return failure("invalid-query");
     return accountIntent("open-person", path[0]!);
@@ -163,7 +166,7 @@ function readQuery(
   if (entries.length > 1) return { ok: false, error: "invalid-query" };
   const result = new Map<string, string>();
   for (const [key, value] of entries) {
-    if (key !== "code" || result.has(key) || CONTROL.test(value)) {
+    if (key !== "invite" || result.has(key) || CONTROL.test(value)) {
       return { ok: false, error: "invalid-query" };
     }
     result.set(key, value);

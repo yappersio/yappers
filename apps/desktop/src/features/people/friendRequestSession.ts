@@ -18,7 +18,7 @@ export type FriendRequestIssue =
   | "receipt_unverified"
   | "delivery_state_degraded"
   | "network_refresh_failed"
-  | "friend_code_publication_failed";
+  | "friend_invite_preparation_failed";
 
 export type FriendRequestSession =
   | { generation: number; phase: "idle" }
@@ -89,8 +89,8 @@ export function deriveFriendRequestOutcome(
   if (response.networkRefreshFailed) {
     issues.push("network_refresh_failed");
   }
-  if (!response.localFriendCodePublished) {
-    issues.push("friend_code_publication_failed");
+  if (!response.localFriendInvitePrepared) {
+    issues.push("friend_invite_preparation_failed");
   }
   const kind =
     issues.length > 0

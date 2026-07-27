@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { isFriendCode, parseOpenIntent } from "./parseOpenIntent";
+import { isFriendInvite, parseOpenIntent } from "./parseOpenIntent";
 
 const accountId = "a".repeat(64);
-const friendCode = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
+const friendInvite = "hubfriend2:Abc_123";
 
 describe("validated app-open intents", () => {
   it.each([
@@ -24,8 +24,8 @@ describe("validated app-open intents", () => {
       { kind: "open-message", accountId },
     ],
     [
-      `iroh-hub://people/add?code=${friendCode}`,
-      { kind: "add-friend", code: friendCode },
+      `iroh-hub://people/add?invite=${friendInvite}`,
+      { kind: "add-friend", invite: friendInvite },
     ],
   ])("parses %s into one typed intent", (url, intent) => {
     expect(parseOpenIntent(url)).toEqual({ ok: true, intent });
@@ -33,7 +33,7 @@ describe("validated app-open intents", () => {
 
   it.each([
     ["", "url-too-long"],
-    [`iroh-hub://devices/${"a".repeat(2_048)}`, "url-too-long"],
+    [`iroh-hub://devices/${"a".repeat(4_096)}`, "url-too-long"],
     ["https://people/add", "invalid-scheme"],
     ["IROH-HUB://devices", "invalid-scheme"],
     ["iroh-hub://Devices", "invalid-authority"],
@@ -54,12 +54,12 @@ describe("validated app-open intents", () => {
     ["iroh-hub://devices?", "invalid-query"],
     [`iroh-hub://devices?path=C%3A%5Cprivate`, "invalid-query"],
     [
-      `iroh-hub://people/add?code=${friendCode}&code=${friendCode}`,
+      `iroh-hub://people/add?invite=${friendInvite}&invite=${friendInvite}`,
       "invalid-query",
     ],
-    [`iroh-hub://people/add?unknown=${friendCode}`, "invalid-query"],
-    ["iroh-hub://people/add?code=hub1-secret", "invalid-query"],
-    [`iroh-hub://people/add?code=${friendCode}%00`, "invalid-query"],
+    [`iroh-hub://people/add?unknown=${friendInvite}`, "invalid-query"],
+    ["iroh-hub://people/add?invite=hub1-secret", "invalid-query"],
+    [`iroh-hub://people/add?invite=${friendInvite}%00`, "invalid-query"],
     [`iroh-hub://people/%2F${accountId}`, "invalid-path"],
     [`iroh-hub://people/${accountId}%2F`, "invalid-path"],
     [`iroh-hub://people/${accountId}%2Fextra`, "invalid-path"],
@@ -75,7 +75,7 @@ describe("validated app-open intents", () => {
 
   it("never returns the raw URL or forbidden secret fields", () => {
     const parsed = parseOpenIntent(
-      `iroh-hub://people/add?code=${friendCode}`,
+      `iroh-hub://people/add?invite=${friendInvite}`,
     );
     expect(parsed.ok).toBe(true);
     expect(Object.keys(parsed.ok ? parsed.intent : {})).not.toContain("url");
@@ -85,8 +85,8 @@ describe("validated app-open intents", () => {
   });
 
   it("shares the strict friend-code recognizer with local proposals", () => {
-    expect(isFriendCode(friendCode)).toBe(true);
-    expect(isFriendCode(friendCode.toUpperCase())).toBe(false);
-    expect(isFriendCode("hub1-secret")).toBe(false);
+    expect(isFriendInvite(friendInvite)).toBe(true);
+    expect(isFriendInvite("HUBFRIEND2:Abc_123")).toBe(false);
+    expect(isFriendInvite("hub1-secret")).toBe(false);
   });
 });

@@ -22,6 +22,7 @@ data-encoding.workspace = true
 hub-app.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
+hub-mailbox = { path = "../../hub-mailbox" }
 hub-net.workspace = true
 hub-store.workspace = true
 serde.workspace = true
@@ -40,6 +41,5 @@ tauri-plugin-single-instance = { version = "=2.4.3", features = ["deep-link"] }
 hub-audio-platform.workspace = true
 
 [dev-dependencies]
-hub-mailbox = { path = "../../hub-mailbox" }
 hub-viewbase = { path = "../../../crates/hub-viewbase" }
 tempfile = "=3.20.0"

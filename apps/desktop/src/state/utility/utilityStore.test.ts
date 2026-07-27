@@ -415,7 +415,7 @@ describe("utility slot ownership", () => {
       origin: "friend-code-qr-trigger",
     });
     expect(JSON.stringify(store.getState().modal)).not.toContain(
-      "friendCode",
+      "friendInvite",
     );
     expect(JSON.stringify(store.getState().modal)).not.toContain("hub1");
   });

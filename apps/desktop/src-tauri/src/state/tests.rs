@@ -1,5 +1,67 @@
 use super::*;
 
+#[tokio::test]
+async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
+    let first_directory = tempfile::tempdir().unwrap();
+    let second_directory = tempfile::tempdir().unwrap();
+    let first = DesktopState::open_embedded_with_options(
+        Some(first_directory.path()),
+        false,
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .await
+    .unwrap();
+    let first_endpoint = first
+        .embedded_mailbox
+        .lock()
+        .await
+        .as_ref()
+        .unwrap()
+        .endpoint_id();
+    assert_eq!(first.mailbox_status(), MailboxStatus::Ready);
+    first.shutdown_network().await;
+    assert_eq!(first.mailbox_status(), MailboxStatus::Stopped);
+    drop(first);
+
+    let reopened = DesktopState::open_embedded_with_options(
+        Some(first_directory.path()),
+        false,
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reopened
+            .embedded_mailbox
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .endpoint_id(),
+        first_endpoint
+    );
+
+    let second = DesktopState::open_embedded_with_options(
+        Some(second_directory.path()),
+        false,
+        hub_net::EndpointMode::LocalOnly,
+    )
+    .await
+    .unwrap();
+    assert_ne!(
+        second
+            .embedded_mailbox
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .endpoint_id(),
+        first_endpoint
+    );
+    reopened.shutdown_network().await;
+    second.shutdown_network().await;
+}
+
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -330,7 +392,7 @@ async fn create_returns_seed_once_and_redacts_debug() {
         panic!("created account should be ready");
     };
     assert!(ready.profile.is_none());
-    assert!(ready.friend_code.is_none());
+    assert!(ready.friend_invite.is_none());
     assert!(ready.contacts.is_empty());
     let serialized = serde_json::to_value(&created.snapshot.account).unwrap();
     assert_eq!(serialized["state"], "ready");
@@ -697,29 +759,38 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
 
 #[tokio::test]
 async fn friend_commands_bound_code_and_display_name_before_network_work() {
-    use hub_core::{friend_code::FriendCode, wire::FriendSubmissionSecret};
-
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
     assert!(matches!(
         state
             .request_friend(
-                "x".repeat(MAX_FRIEND_CODE_INPUT_BYTES + 1),
+                "x".repeat(MAX_FRIEND_INVITE_INPUT_BYTES + 1),
                 "Account A".to_owned(),
             )
             .await,
-        Err(DesktopStateError::FriendCodeTooLong)
+        Err(DesktopStateError::FriendInviteTooLong)
     ));
     assert!(matches!(
         state
             .request_friend("not-a-code".to_owned(), "Account A".to_owned())
             .await,
-        Err(DesktopStateError::InvalidFriendCode)
+        Err(DesktopStateError::InvalidFriendInvite)
     ));
-    let code = FriendCode::new(FriendSubmissionSecret::from_bytes([7; 16])).encode();
     assert!(matches!(
         state
-            .request_friend(code, "x".repeat(MAX_DISPLAY_NAME_INPUT_BYTES + 1))
+            .request_friend(
+                "hub1-yret-nret-nret-nret-nret-nret-nre1-1da".to_owned(),
+                "Account A".to_owned(),
+            )
+            .await,
+        Err(DesktopStateError::LegacyFriendCodeUnsupported)
+    ));
+    assert!(matches!(
+        state
+            .request_friend(
+                "not-an-invite".to_owned(),
+                "x".repeat(MAX_DISPLAY_NAME_INPUT_BYTES + 1),
+            )
             .await,
         Err(DesktopStateError::DisplayNameTooLong)
     ));
@@ -727,19 +798,19 @@ async fn friend_commands_bound_code_and_display_name_before_network_work() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn unpublished_friend_code_stays_hidden_when_network_is_unavailable() {
+async fn unpublished_friend_invite_stays_hidden_when_network_is_unavailable() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
     state.import_account(MNEMONIC.to_owned()).await.unwrap();
 
     assert!(matches!(
-        state.publish_friend_code().await,
+        state.prepare_friend_invite().await,
         Err(DesktopStateError::FriendNetworkUnavailable)
     ));
     let AccountSnapshot::Ready(account) = state.snapshot().unwrap().account else {
         panic!("account should be ready");
     };
-    assert!(account.friend_code.is_none());
+    assert!(account.friend_invite.is_none());
 }
 
 #[cfg(windows)]
@@ -833,12 +904,12 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     let AccountSnapshot::Ready(account) = started.account else {
         panic!("created account should be ready");
     };
-    assert!(account.friend_code.is_none());
-    let published = state.publish_friend_code().await.unwrap();
+    assert!(account.friend_invite.is_none());
+    let published = state.prepare_friend_invite().await.unwrap();
     let AccountSnapshot::Ready(account) = published.account else {
         panic!("created account should be ready");
     };
-    assert!(account.friend_code.is_some());
+    assert!(account.friend_invite.is_some());
 
     let external_revision = state.apply_account_state_change(None).await.unwrap();
     let reconciled = state.snapshot().unwrap();
@@ -969,11 +1040,11 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
         original_addressing_generation
     );
     assert_eq!(preserved.card(), original.card());
-    let republished = reopened.publish_friend_code().await.unwrap();
+    let republished = reopened.prepare_friend_invite().await.unwrap();
     let AccountSnapshot::Ready(account) = republished.account else {
         panic!("reopened account should remain ready");
     };
-    assert_eq!(account.friend_code, Some(preserved.friend_code().encode()));
+    assert!(account.friend_invite.is_some());
 
     reopened.shutdown_network().await.unwrap();
     mailbox_a.shutdown().await.unwrap();
@@ -1014,11 +1085,11 @@ async fn created_account_can_publish_local_hub_card_after_backup_confirmation() 
     state.confirm_account_backup(verification).await.unwrap();
     state.start_network().await.unwrap();
 
-    let published = state.publish_friend_code().await.unwrap();
+    let published = state.prepare_friend_invite().await.unwrap();
     let AccountSnapshot::Ready(account) = published.account else {
         panic!("created account should remain ready");
     };
-    assert!(account.friend_code.is_some());
+    assert!(account.friend_invite.is_some());
 
     state.shutdown_network().await.unwrap();
     mailbox.shutdown().await.unwrap();
@@ -1160,7 +1231,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             .await
             .unwrap();
         peer_state.start_network().await.unwrap();
-        let published = peer_state.publish_friend_code().await.unwrap();
+        let published = peer_state.prepare_friend_invite().await.unwrap();
         let AccountSnapshot::Ready(peer_account) = published.account else {
             panic!("peer account should be ready");
         };
@@ -1173,7 +1244,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             .account_id();
         let requested = state
             .request_friend(
-                peer_account.friend_code.unwrap(),
+                peer_account.friend_invite.unwrap(),
                 "Owner account".to_owned(),
             )
             .await
@@ -1293,15 +1364,15 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             .expect("paired account network should be running");
         assert_eq!(routes.delivery_routes, 1);
         assert_eq!(routes.unresolved_delivery_peers, 0);
-        let joiner_friend_code = joiner_state
+        let joiner_friend_invite = joiner_state
             .network
             .lock()
             .await
-            .publish_friend_code(Arc::clone(&joiner_state.app), now_ms().unwrap())
+            .prepare_friend_invite(Arc::clone(&joiner_state.app), now_ms().unwrap())
             .await;
         assert!(
-            joiner_friend_code.is_ok(),
-            "paired device should publish its friend code: {joiner_friend_code:?}"
+            joiner_friend_invite.is_ok(),
+            "paired device should publish its friend code: {joiner_friend_invite:?}"
         );
         let joiner_card = joiner_state
             .app
@@ -1322,7 +1393,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             joiner_card.unsigned.manifest_generation,
             owner_card.unsigned.manifest_generation
         );
-        state.publish_friend_code().await.unwrap();
+        state.prepare_friend_invite().await.unwrap();
         assert!(
             !joiner_state
                 .app
@@ -1397,8 +1468,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
-    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
     use hub_net::EndpointMode;
 
     fn assert_message_body_redacted(value: &serde_json::Value, body: &str) {
@@ -1424,29 +1494,21 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
         "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = MailboxService::start(
-            MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
+        let directory_a = tempfile::tempdir().unwrap();
+        let directory_b = tempfile::tempdir().unwrap();
+        let state_a = DesktopState::open_embedded_with_options(
+            Some(directory_a.path()),
+            false,
+            EndpointMode::LocalOnly,
         )
         .await
         .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-        let directory_a = tempfile::tempdir().unwrap();
-        let directory_b = tempfile::tempdir().unwrap();
-        let state_a = DesktopState::open_with_network(
-            Some(directory_a.path()),
-            Some(DesktopNetworkConfig::local(route.clone())),
-        )
-        .unwrap();
-        let state_b = DesktopState::open_with_network(
+        let state_b = DesktopState::open_embedded_with_options(
             Some(directory_b.path()),
-            Some(DesktopNetworkConfig::local(route)),
+            false,
+            EndpointMode::LocalOnly,
         )
+        .await
         .unwrap();
         let imported_a = state_a.import_account(MNEMONIC.to_owned()).await.unwrap();
         let AccountSnapshot::Ready(account_a) = imported_a.account else {
@@ -1460,14 +1522,14 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
         state_a.start_network().await.unwrap();
         state_b.start_network().await.unwrap();
 
-        let published_b = state_b.publish_friend_code().await.unwrap();
+        let published_b = state_b.prepare_friend_invite().await.unwrap();
         let AccountSnapshot::Ready(account_b) = published_b.account else {
             panic!("account B should be ready");
         };
         let account_b_id = account_b.account_id.clone();
-        let friend_code = account_b.friend_code.unwrap();
+        let friend_invite = account_b.friend_invite.unwrap();
         let requested = state_a
-            .request_friend(friend_code, "Account A".to_owned())
+            .request_friend(friend_invite, "Account A".to_owned())
             .await
             .unwrap();
         assert!(matches!(
@@ -1476,7 +1538,7 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
         ));
         assert!(requested.receipt_verified);
         assert!(!requested.outbox_pending);
-        assert!(requested.local_friend_code_published);
+        assert!(requested.local_friend_invite_prepared);
         assert!(!requested.delivery_state_degraded);
         assert!(!requested.network_refresh_failed);
 
@@ -1613,7 +1675,6 @@ async fn desktop_friend_code_request_and_accept_use_real_account_networks() {
 
         state_a.shutdown_network().await.unwrap();
         state_b.shutdown_network().await.unwrap();
-        mailbox.shutdown().await.unwrap();
     })
     .await
     .expect("desktop friendship flow must not hang");

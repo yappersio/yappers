@@ -13,7 +13,7 @@ pub struct ReadyAccountSnapshot {
     pub device_id: String,
     pub device_generation: u32,
     pub profile: Option<ProfileSnapshot>,
-    pub friend_code: Option<String>,
+    pub friend_invite: Option<String>,
     pub contacts: Vec<ContactSnapshot>,
     pub devices: DeviceListSnapshot,
     pub is_admin: bool,
@@ -91,7 +91,7 @@ pub fn ready_account_snapshot(
     app: &HubApp,
     identity: LocalIdentity,
     now_ms: u64,
-    friend_code_published: bool,
+    friend_invite: Option<String>,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_account(identity.account_id(), now_ms)
@@ -117,7 +117,7 @@ pub fn ready_account_snapshot(
         projection,
         devices,
         is_admin,
-        friend_code_published,
+        friend_invite,
         backup_pending,
     ))
 }
@@ -127,7 +127,7 @@ fn map_projection(
     projection: AccountProjection,
     devices: AccountDeviceList,
     is_admin: bool,
-    friend_code_published: bool,
+    friend_invite: Option<String>,
     backup_pending: bool,
 ) -> ReadyAccountSnapshot {
     ReadyAccountSnapshot {
@@ -141,11 +141,7 @@ fn map_projection(
             has_avatar: profile.has_avatar,
             revision: profile.revision,
         }),
-        friend_code: if friend_code_published {
-            projection.friend_code
-        } else {
-            None
-        },
+        friend_invite,
         contacts: projection
             .contacts
             .into_iter()

@@ -170,6 +170,7 @@ function pendingSnapshot(): AppSnapshot {
       prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
+      mailbox: { state: "ready" },
     },
     account: {
       state: "ready",
@@ -177,7 +178,7 @@ function pendingSnapshot(): AppSnapshot {
       deviceId: "device-id",
       deviceGeneration: 1,
       profile: null,
-      friendCode: null,
+      friendInvite: null,
       contacts: [],
       devices: { manifestId: "manifest-id", items: [] },
       isAdmin: true,

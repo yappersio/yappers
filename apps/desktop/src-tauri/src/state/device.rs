@@ -1,5 +1,3 @@
-use std::sync::atomic::Ordering;
-
 use hub_app::{DeviceManagementError, LocalRootImportError, LocalRootUnlockError};
 use hub_core::ids::DeviceId;
 use hub_crypto::CryptoError;
@@ -78,7 +76,10 @@ impl DesktopState {
             .commit_revoke(root, prepared)
             .map_err(map_commit_error)?;
 
-        self.friend_code_published.store(false, Ordering::Release);
+        *self
+            .friend_invite
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)? = None;
         let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let refresh_revision = self.refresh_network_after_mutation().await;
         let revision = refresh_revision.unwrap_or(mutation_revision);
@@ -140,3 +141,4 @@ fn map_prepare_error(error: DeviceManagementError) -> DesktopStateError {
 fn map_commit_error(_: DeviceManagementError) -> DesktopStateError {
     DesktopStateError::DeviceRevoke
 }
+use std::sync::atomic::Ordering;

@@ -11,7 +11,7 @@ import type {
   CommandProviderContext,
   CommandResult,
 } from "./types";
-import { isFriendCode } from "../open-intents/parseOpenIntent";
+import { isFriendInvite } from "../open-intents/parseOpenIntent";
 
 export const commandProviders: readonly CommandProvider[] = [
   placesProvider,
@@ -71,7 +71,7 @@ export function buildCommandQueryProposals(
   query: string,
 ): CommandResult[] {
   const code = query.trim();
-  if (context.mode !== "ready" || !isFriendCode(code)) return [];
+  if (context.mode !== "ready" || !isFriendInvite(code)) return [];
   return [
     {
       id: "action:add-person-code",

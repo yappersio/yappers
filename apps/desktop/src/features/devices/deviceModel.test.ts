@@ -172,7 +172,7 @@ const readyAccountFixture = {
   deviceId: "a",
   deviceGeneration: 1,
   profile: null,
-  friendCode: null,
+  friendInvite: null,
   contacts: [],
   devices: {
     manifestId: "manifest-7",

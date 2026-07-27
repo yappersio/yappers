@@ -23,6 +23,7 @@ function snapshot(
       prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
+      mailbox: { state: "ready" },
     },
     account,
   };

@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
@@ -22,7 +22,8 @@ use hub_core::{
     pairing_code::decode_pairing_qr,
 };
 use hub_crypto::CryptoError;
-use hub_net::FilesystemBlobStore;
+use hub_mailbox::{MailboxConfigError, MailboxService, MailboxServiceConfig, MailboxServiceError};
+use hub_net::{EndpointMode, FilesystemBlobStore};
 use hub_store::{LocalIdentity, StoreError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
@@ -37,6 +38,7 @@ const MAX_SEED_INPUT_BYTES: usize = 512;
 const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
+const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
 
 mod friendship;
 pub use friendship::FriendControlResponse;
@@ -50,7 +52,7 @@ pub use message::{
 mod packet;
 #[cfg(test)]
 use friendship::{
-    FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_CODE_INPUT_BYTES,
+    FriendDeliveryPathSnapshot, MAX_DISPLAY_NAME_INPUT_BYTES, MAX_FRIEND_INVITE_INPUT_BYTES,
 };
 pub use packet::{
     ActivityCursorSnapshot, ActivityPageResponse, DeliveryActionResponse, PacketDeliveryResponse,
@@ -73,14 +75,23 @@ pub struct DesktopState {
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
     next_pairing_attempt: AtomicU64,
     network: AsyncMutex<DesktopNetwork>,
+    embedded_mailbox: AsyncMutex<Option<MailboxService>>,
+    embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_status: AtomicU8,
+    mailbox_status: AtomicU8,
     network_generation: tokio::sync::watch::Sender<u64>,
-    friend_code_published: AtomicBool,
+    friend_invite: Mutex<Option<String>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
+}
+
+#[derive(Clone, Debug)]
+struct EmbeddedMailboxConfig {
+    data_dir: PathBuf,
+    mode: EndpointMode,
 }
 
 const CONTENT_GC_BATCH_LIMIT: usize = 8;
@@ -101,6 +112,16 @@ enum NetworkStatus {
     Starting,
     Ready,
     Error,
+    Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum MailboxStatus {
+    Disabled,
+    Starting,
+    Ready,
+    Degraded,
     Stopped,
 }
 
@@ -128,6 +149,7 @@ struct BackendSnapshot {
     prerelease_data_archived: bool,
     content_storage_degraded: bool,
     network: NetworkSnapshot,
+    mailbox: MailboxSnapshot,
 }
 
 #[derive(Debug, Serialize)]
@@ -138,6 +160,16 @@ enum NetworkSnapshot {
     Starting,
     Ready,
     Error,
+    Stopped,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+enum MailboxSnapshot {
+    Disabled,
+    Starting,
+    Ready,
+    Degraded,
     Stopped,
 }
 
@@ -225,14 +257,15 @@ pub enum DesktopStateError {
     PairingNotActive,
     PairingStart,
     PairingRecovery,
-    FriendCodeTooLong,
-    InvalidFriendCode,
+    FriendInviteTooLong,
+    InvalidFriendInvite,
+    LegacyFriendCodeUnsupported,
     DisplayNameTooLong,
     InvalidDisplayName,
     FriendNetworkUnavailable,
-    FriendCodeServiceUnreachable,
-    FriendCodePublicationRejected,
-    FriendCodePublication,
+    FriendInviteServiceUnreachable,
+    FriendInviteRegistrationRejected,
+    FriendInvitePreparation,
     FriendControl,
     ContentTypeTooLong,
     InvalidContentType,
@@ -278,14 +311,54 @@ pub enum DesktopOpenError {
     #[error(transparent)]
     NetworkConfig(#[from] DesktopNetworkConfigError),
     #[error(transparent)]
+    MailboxConfig(#[from] MailboxConfigError),
+    #[error(transparent)]
+    MailboxService(#[from] MailboxServiceError),
+    #[error(transparent)]
     PairingRecovery(#[from] hub_app::PairingRecoveryError),
     #[error(transparent)]
     ContentStorage(#[from] ContentPinReconciliationError),
 }
 
 impl DesktopState {
+    #[cfg(test)]
     pub fn open(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
-        Self::open_with_network(data_dir, DesktopNetworkConfig::from_environment()?)
+        Self::open_with_network(data_dir, None)
+    }
+
+    pub async fn open_embedded(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
+        let disabled = std::env::var_os(crate::network::HUB_NETWORK_DISABLED_ENV)
+            .is_some_and(|value| value == "1");
+        let mode = if std::env::var_os(crate::network::HUB_NETWORK_LOCAL_ONLY_ENV)
+            .is_some_and(|value| value == "1")
+        {
+            EndpointMode::LocalOnly
+        } else {
+            EndpointMode::Public
+        };
+        Self::open_embedded_with_options(data_dir, disabled, mode).await
+    }
+
+    async fn open_embedded_with_options(
+        data_dir: Option<&Path>,
+        disabled: bool,
+        mode: EndpointMode,
+    ) -> Result<Self, DesktopOpenError> {
+        let mut state = Self::open_with_network(data_dir, None)?;
+        if disabled {
+            return Ok(state);
+        }
+        let mailbox_dir = state
+            .app
+            .store()
+            .data_dir()
+            .join(EMBEDDED_MAILBOX_DIRECTORY);
+        state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
+            data_dir: mailbox_dir,
+            mode,
+        });
+        let _ = state.ensure_embedded_mailbox().await;
+        Ok(state)
     }
 
     fn open_with_network(
@@ -294,9 +367,6 @@ impl DesktopState {
     ) -> Result<Self, DesktopOpenError> {
         let (app, archived_data) = HubApp::open_with_prerelease_recovery(data_dir)?;
         let app = Arc::new(app);
-        let network_config = network_config
-            .map(|config| config.preserve_existing_route(&app))
-            .transpose()?;
         let schema_version = app.store().schema_version()?;
         let account = match app.activate_local_account() {
             Ok(Some(identity)) => StartupAccount::Ready(identity),
@@ -328,12 +398,15 @@ impl DesktopState {
             joiner_pairing_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
             network: AsyncMutex::new(DesktopNetwork::new(network_config)),
+            embedded_mailbox: AsyncMutex::new(None),
+            embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
             content_resource_signals,
             network_status: AtomicU8::new(network_status as u8),
+            mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),
             network_generation,
-            friend_code_published: AtomicBool::new(false),
+            friend_invite: Mutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
@@ -379,6 +452,48 @@ impl DesktopState {
                 Err(error)
             }
         }
+    }
+
+    async fn ensure_embedded_mailbox(&self) -> Result<(), DesktopStateError> {
+        let Some(embedded) = self.embedded_mailbox_config.as_ref() else {
+            return Ok(());
+        };
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let mut owner = self.embedded_mailbox.lock().await;
+        if owner.is_some() {
+            return Ok(());
+        }
+        self.mailbox_status
+            .store(MailboxStatus::Starting as u8, Ordering::Release);
+        let config =
+            match MailboxServiceConfig::load_or_create(Some(&embedded.data_dir), embedded.mode) {
+                Ok(config) => config,
+                Err(_) => {
+                    self.mailbox_status
+                        .store(MailboxStatus::Degraded as u8, Ordering::Release);
+                    return Err(DesktopStateError::FriendInviteServiceUnreachable);
+                }
+            };
+        let service = match MailboxService::start(config).await {
+            Ok(service) => service,
+            Err(_) => {
+                self.mailbox_status
+                    .store(MailboxStatus::Degraded as u8, Ordering::Release);
+                return Err(DesktopStateError::FriendInviteServiceUnreachable);
+            }
+        };
+        let mailbox = hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr())
+            .map_err(|_| DesktopStateError::FriendInvitePreparation)?;
+        let mut network = self.network.lock().await;
+        if !network.is_configured() {
+            network.configure(DesktopNetworkConfig::embedded(embedded.mode, mailbox));
+        }
+        *owner = Some(service);
+        self.mailbox_status
+            .store(MailboxStatus::Ready as u8, Ordering::Release);
+        Ok(())
     }
 
     async fn initialize_open_content_storage(
@@ -915,7 +1030,10 @@ impl DesktopState {
                 _ => DesktopStateError::PairingApproval,
             }
         })?;
-        self.friend_code_published.store(false, Ordering::Release);
+        *self
+            .friend_invite
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)? = None;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
             snapshot: self.build_snapshot(account, revision)?,
@@ -985,7 +1103,19 @@ impl DesktopState {
                 Err(_) => NetworkStatus::Error,
             }
         };
-        let status = if self.shutdown_content_storage().await.is_ok() {
+        let mailbox_clean = match self.embedded_mailbox.lock().await.take() {
+            Some(service) => service.shutdown().await.is_ok(),
+            None => true,
+        };
+        self.mailbox_status.store(
+            if mailbox_clean {
+                MailboxStatus::Stopped
+            } else {
+                MailboxStatus::Degraded
+            } as u8,
+            Ordering::Release,
+        );
+        let status = if self.shutdown_content_storage().await.is_ok() && mailbox_clean {
             status
         } else {
             NetworkStatus::Error
@@ -1015,12 +1145,16 @@ impl DesktopState {
                 prerelease_data_archived: self.prerelease_data_archived,
                 content_storage_degraded: self.content_storage_degraded.load(Ordering::Acquire),
                 network: self.network_status().into(),
+                mailbox: self.mailbox_status().into(),
             },
             account: account_snapshot(
                 &self.app,
                 account,
                 now_ms()?,
-                self.friend_code_published.load(Ordering::Acquire),
+                self.friend_invite
+                    .lock()
+                    .map_err(|_| DesktopStateError::StateUnavailable)?
+                    .clone(),
                 self.joiner_pairing_snapshot()?,
             )?,
         })
@@ -1036,6 +1170,16 @@ impl DesktopState {
             value if value == NetworkStatus::Ready as u8 => NetworkStatus::Ready,
             value if value == NetworkStatus::Stopped as u8 => NetworkStatus::Stopped,
             _ => NetworkStatus::Error,
+        }
+    }
+
+    fn mailbox_status(&self) -> MailboxStatus {
+        match self.mailbox_status.load(Ordering::Acquire) {
+            value if value == MailboxStatus::Disabled as u8 => MailboxStatus::Disabled,
+            value if value == MailboxStatus::Starting as u8 => MailboxStatus::Starting,
+            value if value == MailboxStatus::Ready as u8 => MailboxStatus::Ready,
+            value if value == MailboxStatus::Stopped as u8 => MailboxStatus::Stopped,
+            _ => MailboxStatus::Degraded,
         }
     }
 
@@ -1101,6 +1245,18 @@ impl From<NetworkStatus> for NetworkSnapshot {
             NetworkStatus::Ready => Self::Ready,
             NetworkStatus::Error => Self::Error,
             NetworkStatus::Stopped => Self::Stopped,
+        }
+    }
+}
+
+impl From<MailboxStatus> for MailboxSnapshot {
+    fn from(status: MailboxStatus) -> Self {
+        match status {
+            MailboxStatus::Disabled => Self::Disabled,
+            MailboxStatus::Starting => Self::Starting,
+            MailboxStatus::Ready => Self::Ready,
+            MailboxStatus::Degraded => Self::Degraded,
+            MailboxStatus::Stopped => Self::Stopped,
         }
     }
 }
@@ -1273,7 +1429,7 @@ fn account_snapshot(
     app: &HubApp,
     account: StartupAccount,
     now_ms: u64,
-    friend_code_published: bool,
+    friend_invite: Option<String>,
     pairing: Option<JoinerPairingSnapshot>,
 ) -> Result<AccountSnapshot, DesktopStateError> {
     Ok(match account {
@@ -1282,7 +1438,7 @@ fn account_snapshot(
             app,
             identity,
             now_ms,
-            friend_code_published,
+            friend_invite,
         )?),
         StartupAccount::Recovering(identity) => recovery_required_snapshot(app, Some(identity))?,
         StartupAccount::RecoveryRequired(identity) => recovery_required_snapshot(app, identity)?,

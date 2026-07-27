@@ -52,14 +52,19 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::PairingNotActive => "pairing_not_active",
             DesktopStateError::PairingStart => "pairing_start_failed",
             DesktopStateError::PairingRecovery => "pairing_recovery_required",
-            DesktopStateError::FriendCodeTooLong => "friend_code_too_long",
-            DesktopStateError::InvalidFriendCode => "invalid_friend_code",
+            DesktopStateError::FriendInviteTooLong => "friend_invite_too_long",
+            DesktopStateError::InvalidFriendInvite => "invalid_friend_invite",
+            DesktopStateError::LegacyFriendCodeUnsupported => "legacy_friend_code_unsupported",
             DesktopStateError::DisplayNameTooLong => "display_name_too_long",
             DesktopStateError::InvalidDisplayName => "invalid_display_name",
             DesktopStateError::FriendNetworkUnavailable => "friend_network_unavailable",
-            DesktopStateError::FriendCodeServiceUnreachable => "friend_code_service_unreachable",
-            DesktopStateError::FriendCodePublicationRejected => "friend_code_publication_rejected",
-            DesktopStateError::FriendCodePublication => "friend_code_publication_failed",
+            DesktopStateError::FriendInviteServiceUnreachable => {
+                "friend_invite_service_unreachable"
+            }
+            DesktopStateError::FriendInviteRegistrationRejected => {
+                "friend_invite_registration_rejected"
+            }
+            DesktopStateError::FriendInvitePreparation => "friend_invite_preparation_failed",
             DesktopStateError::FriendControl => "friend_control_failed",
             DesktopStateError::ContentTypeTooLong => "content_type_too_long",
             DesktopStateError::InvalidContentType => "invalid_content_type",
@@ -315,16 +320,16 @@ pub async fn approve_pairing(
 }
 
 #[tauri::command]
-pub async fn publish_friend_code(
+pub async fn prepare_friend_invite(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    emit_snapshot_result(&app, &state, state.publish_friend_code().await)
+    emit_snapshot_result(&app, &state, state.prepare_friend_invite().await)
 }
 
 #[tauri::command]
 pub async fn request_friend(
-    friend_code: String,
+    friend_invite: String,
     display_name: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
@@ -332,7 +337,7 @@ pub async fn request_friend(
     emit_friend_result(
         &app,
         &state,
-        state.request_friend(friend_code, display_name).await,
+        state.request_friend(friend_invite, display_name).await,
     )
 }
 

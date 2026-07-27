@@ -8,7 +8,7 @@ export type AccountSnapshot =
       deviceId: string;
       deviceGeneration: number;
       profile: ProfileSnapshot | null;
-      friendCode: string | null;
+      friendInvite: string | null;
       contacts: ContactSnapshot[];
       devices: DeviceListSnapshot;
       isAdmin: boolean;
@@ -100,6 +100,9 @@ export interface AppSnapshot {
         | "error"
         | "stopped";
     };
+    mailbox: {
+      state: "disabled" | "starting" | "ready" | "degraded" | "stopped";
+    };
   };
   account: AccountSnapshot;
 }
@@ -140,7 +143,7 @@ export interface FriendControlResponse {
   deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred";
   receiptVerified: boolean;
   outboxPending: boolean;
-  localFriendCodePublished: boolean;
+  localFriendInvitePrepared: boolean;
   deliveryStateDegraded: boolean;
   networkRefreshFailed: boolean;
 }
@@ -355,8 +358,8 @@ export function revokeDevice(
   });
 }
 
-export function publishFriendCode(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("publish_friend_code");
+export function prepareFriendInvite(): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("prepare_friend_invite");
 }
 
 export function updateProfile(
@@ -368,10 +371,10 @@ export function updateProfile(
 }
 
 export function requestFriend(
-  friendCode: string,
+  friendInvite: string,
   displayName: string,
 ): Promise<FriendControlResponse> {
-  return invoke<FriendControlResponse>("request_friend", { friendCode, displayName });
+  return invoke<FriendControlResponse>("request_friend", { friendInvite, displayName });
 }
 
 export function acceptContact(requestId: string): Promise<FriendControlResponse> {

@@ -94,7 +94,7 @@ describe("bounded command registry", () => {
   });
 
   it("recognizes only strict friend codes as memory-only proposals", () => {
-    const code = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
+    const code = "hubfriend2:Abc_123";
     expect(
       buildCommandQueryProposals(readyContext(), copy, code),
     ).toEqual([

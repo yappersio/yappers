@@ -59,7 +59,7 @@ export function PeopleRoute() {
     <PeopleLibrary
       accountId={account.accountId}
       profile={account.profile}
-      friendCode={account.friendCode}
+      friendInvite={account.friendInvite}
       contacts={account.contacts}
       onSnapshot={acceptSnapshot}
     />

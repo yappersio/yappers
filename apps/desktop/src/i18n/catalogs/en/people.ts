@@ -3,20 +3,20 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 export const peopleMessages = {
   title: "People",
   addFriend: "Add person",
-  friendCode: "Friend code",
-  publishFriendCode: "Publish friend code",
-  copyFriendCode: "Copy friend code",
-  showFriendCodeQr: "Show friend code QR",
-  friendCodeCopied: "Copied",
-  friendCodeQr: "Friend code QR",
-  friendCodeQrDetail:
+  friendInvite: "Friend invite",
+  prepareFriendInvite: "Retry friend invite",
+  copyFriendInvite: "Copy friend invite",
+  showFriendInviteQr: "Show friend invite QR",
+  friendInviteCopied: "Copied",
+  friendInviteQr: "Friend invite QR",
+  friendInviteQrDetail:
     "Share this QR only with the person you want to connect with.",
   search: "Search people",
   searchResults: "People search results",
   searchResultCount: (count: number) =>
     `${count} ${count === 1 ? "result" : "results"}`,
   actions: "Actions",
-  addUsingFriendCode: "Add using this friend code",
+  addUsingFriendInvite: "Add using this friend invite",
   pending: "Pending",
   accepted: "Accepted",
   ignored: "Ignored",
@@ -83,7 +83,7 @@ export const peopleMessages = {
       | "receipt_unverified"
       | "delivery_state_degraded"
       | "network_refresh_failed"
-      | "friend_code_publication_failed",
+      | "friend_invite_preparation_failed",
   ): string => {
     switch (issue) {
       case "receipt_unverified":
@@ -92,8 +92,8 @@ export const peopleMessages = {
         return "Delivery state is degraded.";
       case "network_refresh_failed":
         return "Network state refresh failed.";
-      case "friend_code_publication_failed":
-        return "Local friend code publication failed.";
+      case "friend_invite_preparation_failed":
+        return "Local friend invite preparation failed.";
     }
   },
   sendRequest: "Send request",
@@ -111,18 +111,20 @@ export const peopleMessages = {
   },
   error: (code: string): string => {
     switch (code) {
-      case "invalid_friend_code":
-        return "Friend code is invalid.";
+      case "invalid_friend_invite":
+        return "Friend invite is invalid.";
+      case "legacy_friend_code_unsupported":
+        return "This old short friend code is no longer supported. Ask for a new friend invite.";
       case "friend_network_unavailable":
         return "Connection is not ready.";
-      case "friend_code_service_unreachable":
-        return "Friend code service could not be reached. Your account remains available; try publishing again.";
-      case "friend_code_publication_rejected":
-        return "Friend code service did not accept this publication. Your account remains available; try again after service recovery.";
-      case "friend_code_publication_failed":
-        return "Friend code could not be prepared.";
+      case "friend_invite_service_unreachable":
+        return "Your personal mailbox could not be reached. Keep Hub open and try again.";
+      case "friend_invite_registration_rejected":
+        return "Your personal mailbox rejected registration. Try again after it recovers.";
+      case "friend_invite_preparation_failed":
+        return "Friend invite could not be prepared.";
       case "clipboard_write_failed":
-        return "Friend code could not be copied.";
+        return "Friend invite could not be copied.";
       case "profile_required_for_friend_request":
         return "Set an account profile before sending a request.";
       case "display_name_too_long":

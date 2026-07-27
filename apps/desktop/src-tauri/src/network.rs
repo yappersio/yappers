@@ -1,15 +1,8 @@
-use std::{
-    env,
-    fs::File,
-    io::{self, Read},
-    path::Path,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::sync::Arc;
 
 use hub_app::{
-    AccountContentRuntimeConfig, AccountFriendCodeReport, AccountFriendControlError,
-    AccountFriendControlReport, AccountNetworkRefresh, AccountNetworkSupervisor,
+    AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
+    AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
     AccountPairingApprovalReport, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport,
     FriendPacketDelivery, HubApp, RelationshipPublicationRuntime,
@@ -17,22 +10,16 @@ use hub_app::{
     RelationshipPublicationRuntimeSnapshot,
 };
 use hub_core::{
-    bounded::BoundedString,
     friend::FriendDisplayName,
-    friend_code::FriendCode,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId},
-    manifest::{DirectAddresses, RelayUrls},
+    friend_invite::FriendInvite,
+    ids::{AccountId, DeliveryId, FriendRequestId},
     pairing::PairingQrPayload,
     wire::ContentType,
 };
-use hub_net::{EndpointMode, endpoint_addr_from_hints};
-use serde::Deserialize;
+use hub_net::EndpointMode;
 
-pub const HUB_DEFAULT_MAILBOX_CONFIG_ENV: &str = "HUB_DEFAULT_MAILBOX_CONFIG";
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
-const MAX_MAILBOX_CONFIG_BYTES: u64 = 16 * 1024;
-const DEFAULT_MAILBOX_CONFIG: &str = include_str!("../resources/default-mailbox.json");
 
 #[derive(Clone)]
 pub struct DesktopNetworkConfig {
@@ -41,88 +28,8 @@ pub struct DesktopNetworkConfig {
 }
 
 impl DesktopNetworkConfig {
-    pub fn from_environment() -> Result<Option<Self>, DesktopNetworkConfigError> {
-        let disabled = env::var_os(HUB_NETWORK_DISABLED_ENV).is_some_and(|value| value == "1");
-        let local_only = env::var_os(HUB_NETWORK_LOCAL_ONLY_ENV).is_some_and(|value| value == "1");
-        let mailbox_path = env::var_os(HUB_DEFAULT_MAILBOX_CONFIG_ENV);
-        Self::from_options(disabled, local_only, mailbox_path.as_deref())
-    }
-
-    fn from_options(
-        disabled: bool,
-        local_only: bool,
-        mailbox_path: Option<&std::ffi::OsStr>,
-    ) -> Result<Option<Self>, DesktopNetworkConfigError> {
-        if disabled {
-            return Ok(None);
-        }
-        let mode = if local_only {
-            EndpointMode::LocalOnly
-        } else {
-            EndpointMode::Public
-        };
-        match mailbox_path {
-            Some(path) => Self::load(Path::new(path), mode).map(Some),
-            None if local_only => Err(DesktopNetworkConfigError::LocalConfigRequired),
-            None => Self::decode(DEFAULT_MAILBOX_CONFIG, mode).map(Some),
-        }
-    }
-
-    pub(crate) fn preserve_existing_route(
-        mut self,
-        app: &HubApp,
-    ) -> Result<Self, DesktopNetworkConfigError> {
-        let Some(prepared) = app.prepared_local_hub_card(current_time_ms()?)? else {
-            return Ok(self);
-        };
-        let card = prepared.card();
-        let destination = endpoint_addr_from_hints(
-            card.unsigned.mailbox_service_endpoint_id,
-            &card.unsigned.mailbox_service_direct_addresses,
-            &card.unsigned.mailbox_service_relay_urls,
-        )?;
-        self.mailbox = DefaultMailboxRoute::from_endpoint_addr(destination)?;
-        Ok(self)
-    }
-
-    fn load(path: &Path, mode: EndpointMode) -> Result<Self, DesktopNetworkConfigError> {
-        let mut encoded = String::new();
-        File::open(path)?
-            .take(MAX_MAILBOX_CONFIG_BYTES + 1)
-            .read_to_string(&mut encoded)?;
-        if encoded.len() as u64 > MAX_MAILBOX_CONFIG_BYTES {
-            return Err(DesktopNetworkConfigError::TooLarge);
-        }
-
-        Self::decode(&encoded, mode)
-    }
-
-    fn decode(encoded: &str, mode: EndpointMode) -> Result<Self, DesktopNetworkConfigError> {
-        let config: MailboxClientConfig = serde_json::from_str(encoded)?;
-        let endpoint_bytes = data_encoding::HEXLOWER
-            .decode(config.endpoint_id.as_bytes())
-            .map_err(|_| DesktopNetworkConfigError::InvalidEndpointId)?;
-        let endpoint_bytes: [u8; 32] = endpoint_bytes
-            .try_into()
-            .map_err(|_| DesktopNetworkConfigError::InvalidEndpointId)?;
-        let endpoint_id = IrohEndpointId::from_bytes(endpoint_bytes);
-        let direct_addresses = DirectAddresses::new(
-            config
-                .direct_addresses
-                .into_iter()
-                .map(BoundedString::new)
-                .collect::<Result<Vec<_>, _>>()?,
-        )?;
-        let relay_urls = RelayUrls::new(
-            config
-                .relay_urls
-                .into_iter()
-                .map(BoundedString::new)
-                .collect::<Result<Vec<_>, _>>()?,
-        )?;
-        let destination = endpoint_addr_from_hints(endpoint_id, &direct_addresses, &relay_urls)?;
-        let mailbox = DefaultMailboxRoute::from_endpoint_addr(destination)?;
-        Ok(Self { mode, mailbox })
+    pub(crate) fn embedded(mode: EndpointMode, mailbox: DefaultMailboxRoute) -> Self {
+        Self { mode, mailbox }
     }
 
     #[cfg(test)]
@@ -155,6 +62,11 @@ impl DesktopNetwork {
             content: None,
             owner: None,
         }
+    }
+
+    pub(crate) fn configure(&mut self, config: DesktopNetworkConfig) {
+        debug_assert!(self.owner.is_none(), "cannot reconfigure a running network");
+        self.config = Some(config);
     }
 
     pub fn install_content_runtime(&mut self, content: AccountContentRuntimeConfig) {
@@ -389,25 +301,25 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
-    pub async fn publish_friend_code(
+    pub async fn prepare_friend_invite(
         &mut self,
         app: Arc<HubApp>,
         now_ms: u64,
-    ) -> Result<AccountFriendCodeReport, DesktopFriendNetworkError> {
+    ) -> Result<AccountFriendInviteReport, DesktopFriendNetworkError> {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
         self.full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
-            .publish_friend_code(now_ms)
+            .prepare_friend_invite(now_ms)
             .await
             .map_err(Into::into)
     }
 
-    pub async fn request_friend(
+    pub async fn request_friend_invite(
         &mut self,
         app: Arc<HubApp>,
-        code: FriendCode,
+        invite: FriendInvite,
         display_name: FriendDisplayName,
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, DesktopFriendNetworkError> {
@@ -416,7 +328,7 @@ impl DesktopNetwork {
         }
         self.full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
-            .request_friend(code, display_name, now_ms)
+            .request_friend_invite(invite, display_name, now_ms)
             .await
             .map_err(Into::into)
     }
@@ -590,44 +502,10 @@ fn run_before_full_network_start_hook(_app: &HubApp, _session: Option<u64>) -> b
     true
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MailboxClientConfig {
-    endpoint_id: String,
-    #[serde(default)]
-    direct_addresses: Vec<String>,
-    #[serde(default)]
-    relay_urls: Vec<String>,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopNetworkConfigError {
-    #[error("default mailbox config exceeds 16384 bytes")]
-    TooLarge,
-    #[error("default mailbox endpoint_id must be 64 lowercase hexadecimal characters")]
-    InvalidEndpointId,
-    #[error("local-only desktop networking requires HUB_DEFAULT_MAILBOX_CONFIG")]
-    LocalConfigRequired,
-    #[error(transparent)]
-    Io(#[from] io::Error),
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Limit(#[from] hub_core::bounded::LimitError),
-    #[error(transparent)]
-    EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
     MailboxRoute(#[from] hub_app::LocalHubCardError),
-    #[error("system clock is before the Unix epoch or exceeds protocol range")]
-    Clock,
-}
-
-fn current_time_ms() -> Result<u64, DesktopNetworkConfigError> {
-    let millis = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|_| DesktopNetworkConfigError::Clock)?
-        .as_millis();
-    u64::try_from(millis).map_err(|_| DesktopNetworkConfigError::Clock)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -663,55 +541,6 @@ pub enum DesktopPacketNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn mailbox_config_is_bounded_and_strict() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("mailbox.json");
-        std::fs::write(
-            &path,
-            r#"{"endpoint_id":"0000000000000000000000000000000000000000000000000000000000000000","direct_addresses":[],"relay_urls":[],"extra":true}"#,
-        )
-        .unwrap();
-
-        assert!(matches!(
-            DesktopNetworkConfig::load(&path, EndpointMode::LocalOnly),
-            Err(DesktopNetworkConfigError::Json(_))
-        ));
-    }
-
-    #[test]
-    fn bundled_default_mailbox_is_public_and_relay_dialable() {
-        let config =
-            DesktopNetworkConfig::decode(DEFAULT_MAILBOX_CONFIG, EndpointMode::Public).unwrap();
-
-        assert_eq!(config.mode, EndpointMode::Public);
-        assert_eq!(config.mailbox.destination().ip_addrs().count(), 0);
-        assert_eq!(config.mailbox.destination().relay_urls().count(), 1);
-    }
-
-    #[test]
-    fn explicit_local_only_mode_requires_and_uses_explicit_mailbox_config() {
-        assert!(matches!(
-            DesktopNetworkConfig::from_options(false, true, None),
-            Err(DesktopNetworkConfigError::LocalConfigRequired)
-        ));
-
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("mailbox.json");
-        std::fs::write(
-            &path,
-            r#"{"endpoint_id":"0000000000000000000000000000000000000000000000000000000000000000","direct_addresses":["127.0.0.1:4433"],"relay_urls":[]}"#,
-        )
-        .unwrap();
-        let config = DesktopNetworkConfig::from_options(false, true, Some(path.as_os_str()))
-            .unwrap()
-            .unwrap();
-
-        assert_eq!(config.mode, EndpointMode::LocalOnly);
-        assert_eq!(config.mailbox.destination().relay_urls().count(), 0);
-        assert_eq!(config.mailbox.destination().ip_addrs().count(), 1);
-    }
 
     #[cfg(windows)]
     #[test]

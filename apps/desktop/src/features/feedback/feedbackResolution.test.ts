@@ -28,6 +28,7 @@ function snapshot({
       prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: "ready" },
+      mailbox: { state: "ready" },
     },
     account: {
       state: "ready",
@@ -46,7 +47,7 @@ function snapshot({
               hasAvatar: false,
               revision: profileRevision,
             },
-      friendCode: null,
+      friendInvite: null,
       contacts: [],
       devices: {
         manifestId: "manifest-a",

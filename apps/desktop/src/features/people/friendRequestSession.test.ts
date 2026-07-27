@@ -31,7 +31,7 @@ describe("friend request session", () => {
         response("mailbox_submitted", false, {
           deliveryStateDegraded: true,
           networkRefreshFailed: true,
-          localFriendCodePublished: false,
+          localFriendInvitePrepared: false,
         }),
       ),
     ).toMatchObject({
@@ -39,7 +39,7 @@ describe("friend request session", () => {
       issues: [
         "delivery_state_degraded",
         "network_refresh_failed",
-        "friend_code_publication_failed",
+        "friend_invite_preparation_failed",
       ],
     });
   });
@@ -82,7 +82,7 @@ function response(
     deliveryPath,
     receiptVerified,
     outboxPending: deliveryPath !== "direct_receipt",
-    localFriendCodePublished: true,
+    localFriendInvitePrepared: true,
     deliveryStateDegraded: false,
     networkRefreshFailed: false,
     ...overrides,

@@ -64,6 +64,7 @@ function approvedResponse(): ApprovedPairingResponse {
         prereleaseDataArchived: false,
         contentStorageDegraded: false,
         network: { state: "ready" },
+        mailbox: { state: "ready" },
       },
       account: {
         state: "ready",
@@ -71,7 +72,7 @@ function approvedResponse(): ApprovedPairingResponse {
         deviceId: "owner-device",
         deviceGeneration: 1,
         profile: null,
-        friendCode: null,
+        friendInvite: null,
         contacts: [],
         devices: {
           manifestId: "manifest-id",

@@ -1,14 +1,14 @@
-let prefill: { accountId: string; code: string } | null = null;
+let prefill: { accountId: string; invite: string } | null = null;
 
 export function setFriendRequestPrefill(
   accountId: string,
-  code: string,
+  invite: string,
 ): void {
-  prefill = { accountId, code };
+  prefill = { accountId, invite };
 }
 
 export function readFriendRequestPrefill(accountId: string): string {
-  return prefill?.accountId === accountId ? prefill.code : "";
+  return prefill?.accountId === accountId ? prefill.invite : "";
 }
 
 export function clearFriendRequestPrefill(accountId?: string): void {

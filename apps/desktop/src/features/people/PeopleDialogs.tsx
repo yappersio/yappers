@@ -104,12 +104,12 @@ export function FriendRequestModal({
   );
 }
 
-export function FriendCodeQrDialog({
-  friendCode,
+export function FriendInviteQrDialog({
+  friendInvite,
   onClose,
   origin,
 }: {
-  friendCode: string;
+  friendInvite: string;
   onClose(): void;
   origin?: string;
 }) {
@@ -134,7 +134,7 @@ export function FriendCodeQrDialog({
         tabIndex={-1}
       >
         <div className="dialog-title-row">
-          <h2 id="friend-code-qr-title">{messages.people.friendCodeQr}</h2>
+          <h2 id="friend-code-qr-title">{messages.people.friendInviteQr}</h2>
           <button
             className="icon-button compact-icon-button"
             type="button"
@@ -148,18 +148,18 @@ export function FriendCodeQrDialog({
         <div
           className="friend-code-qr-canvas"
           role="img"
-          aria-label={messages.people.friendCodeQr}
+          aria-label={messages.people.friendInviteQr}
         >
           <QRCodeCanvas
-            value={friendCode}
-            size={224}
-            level="Q"
+            value={friendInvite}
+            size={320}
+            level="L"
             marginSize={4}
             bgColor="#ffffff"
             fgColor="#111312"
           />
         </div>
-        <p>{messages.people.friendCodeQrDetail}</p>
+        <p>{messages.people.friendInviteQrDetail}</p>
       </section>
     </div>
   );
@@ -215,14 +215,14 @@ export function AddFriendDialog({
         />
         <form onSubmit={submit}>
           <label className="field">
-            <span>{messages.people.friendCode}</span>
+            <span>{messages.people.friendInvite}</span>
             <input
               data-hub-initial-focus
               value={code}
               onChange={(event) => setCode(event.target.value)}
               autoComplete="off"
               spellCheck={false}
-              maxLength={172}
+              maxLength={2_749}
             />
           </label>
           {errorCode !== null && (

@@ -140,7 +140,7 @@ function response(
     deliveryPath,
     receiptVerified: deliveryPath === "direct_receipt",
     outboxPending: deliveryPath !== "direct_receipt",
-    localFriendCodePublished: true,
+    localFriendInvitePrepared: true,
     deliveryStateDegraded: false,
     networkRefreshFailed: false,
   };

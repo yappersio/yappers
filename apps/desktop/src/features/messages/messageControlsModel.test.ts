@@ -61,6 +61,7 @@ function readySnapshot(blocked: ContactSnapshot): AppSnapshot {
       prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: "ready" },
+      mailbox: { state: "ready" },
     },
     account: {
       state: "ready",
@@ -68,7 +69,7 @@ function readySnapshot(blocked: ContactSnapshot): AppSnapshot {
       deviceId: "device",
       deviceGeneration: 1,
       profile: null,
-      friendCode: null,
+      friendInvite: null,
       contacts: [blocked],
       devices: { manifestId: "manifest", items: [] },
       isAdmin: false,

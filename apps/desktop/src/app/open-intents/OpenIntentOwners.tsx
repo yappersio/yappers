@@ -156,7 +156,7 @@ function dispatchIntent(
       void navigate(buildConversationRoute(intent.accountId), { state });
       return;
     case "add-friend":
-      setFriendRequestPrefill(accountId, intent.code);
+      setFriendRequestPrefill(accountId, intent.invite);
       void navigate(buildProductRoute({ kind: "people" }), { state });
       if (
         !openModal({

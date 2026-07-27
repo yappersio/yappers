@@ -97,6 +97,7 @@ pub use account_backup::{
 pub use account_core_recovery::AccountCoreRecoveryError;
 pub use account_friendship::{
     AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
+    AccountFriendInviteReport,
 };
 pub use account_initialization::{
     AccountInitializationError, AccountInitializationOutcome, InitialVaultProtector,

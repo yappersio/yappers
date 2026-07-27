@@ -30,6 +30,7 @@ const response: AccountBackupResponse = {
       prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
+      mailbox: { state: "ready" },
     },
     account: {
       state: "ready",
@@ -37,7 +38,7 @@ const response: AccountBackupResponse = {
       deviceId: "device-id",
       deviceGeneration: 1,
       profile: null,
-      friendCode: null,
+      friendInvite: null,
       contacts: [],
       devices: { manifestId: "manifest-id", items: [] },
       isAdmin: true,

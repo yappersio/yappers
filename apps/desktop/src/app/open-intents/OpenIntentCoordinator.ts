@@ -172,7 +172,7 @@ function intentKey(intent: AppOpenIntent): string {
     case "navigate":
       return `navigate:${intent.route.kind}`;
     case "add-friend":
-      return `add-friend:${intent.code}`;
+      return `add-friend:${intent.invite}`;
     case "open-person":
     case "open-message":
       return `${intent.kind}:${intent.accountId}`;

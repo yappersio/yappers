@@ -196,6 +196,7 @@ function readySnapshot(
       prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: networkState },
+      mailbox: { state: "ready" },
     },
     account: {
       state: "ready",
@@ -203,7 +204,7 @@ function readySnapshot(
       deviceId: "device-id",
       deviceGeneration: 1,
       profile: null,
-      friendCode: null,
+      friendInvite: null,
       contacts: [],
       devices: { manifestId: "manifest-id", items: [] },
       isAdmin: true,

@@ -15,14 +15,14 @@ import { useNavigate } from "react-router";
 
 import { productLocationState } from "../../app/router/routeDescriptors";
 import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPrefill";
-import { isFriendCode } from "../../app/open-intents/parseOpenIntent";
+import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   acceptContact,
   blockContact,
   commandErrorCode,
   ignoreContact,
-  publishFriendCode,
+  prepareFriendInvite,
   type AppSnapshot,
   type ContactSnapshot,
   type ProfileSnapshot,
@@ -53,13 +53,13 @@ const PEOPLE_COLLECTIONS: readonly PeopleCollection[] = [
 export function PeopleLibrary({
   accountId,
   profile,
-  friendCode,
+  friendInvite,
   contacts,
   onSnapshot,
 }: {
   accountId: string;
   profile: ProfileSnapshot | null;
-  friendCode: string | null;
+  friendInvite: string | null;
   contacts: ContactSnapshot[];
   onSnapshot(snapshot: AppSnapshot): void;
 }) {
@@ -90,8 +90,8 @@ export function PeopleLibrary({
   );
   const searchResultCount =
     library.accepted.length + library.pending.length;
-  const friendCodeProposal = isFriendCode(query.trim());
-  const friendCodeActionAvailable = friendCodeProposal && profile !== null;
+  const friendInviteProposal = isFriendInvite(query.trim());
+  const friendInviteActionAvailable = friendInviteProposal && profile !== null;
 
   useEffect(() => {
     peopleSessionStore.getState().activate(accountId);
@@ -113,7 +113,7 @@ export function PeopleLibrary({
   }, [accountId]);
   useEffect(() => {
     setCopyStatus("idle");
-  }, [friendCode]);
+  }, [friendInvite]);
   useEffect(() => {
     peopleSessionStore
       .getState()
@@ -125,7 +125,7 @@ export function PeopleLibrary({
     setPublishingCode(true);
     setErrorCode(null);
     try {
-      onSnapshot(await publishFriendCode());
+      onSnapshot(await prepareFriendInvite());
     } catch (error) {
       setErrorCode(commandErrorCode(error));
     } finally {
@@ -133,11 +133,11 @@ export function PeopleLibrary({
     }
   }
 
-  async function copyFriendCode() {
-    if (friendCode === null) return;
+  async function copyFriendInvite() {
+    if (friendInvite === null) return;
     setErrorCode(null);
     try {
-      await navigator.clipboard.writeText(friendCode);
+      await navigator.clipboard.writeText(friendInvite);
       setCopyStatus("copied");
     } catch {
       setErrorCode("clipboard_write_failed");
@@ -275,13 +275,13 @@ export function PeopleLibrary({
           >
             <Plus aria-hidden="true" size={18} />
           </button>
-          <div className="friend-code" aria-label={messages.people.friendCode}>
-            {friendCode === null ? (
+          <div className="friend-code" aria-label={messages.people.friendInvite}>
+            {friendInvite === null ? (
               <button
                 className="friend-code-publish"
                 type="button"
                 onClick={() => void publishCode()}
-                aria-label={messages.people.publishFriendCode}
+                aria-label={messages.people.prepareFriendInvite}
                 disabled={publishingCode}
               >
                 <RefreshCw
@@ -289,16 +289,16 @@ export function PeopleLibrary({
                   aria-hidden="true"
                   size={14}
                 />
-                {messages.people.publishFriendCode}
+                {messages.people.prepareFriendInvite}
               </button>
             ) : (
               <div className="friend-code-actions">
-                <strong className="hub-visually-hidden">{friendCode}</strong>
+                <strong className="hub-visually-hidden">{friendInvite}</strong>
                 <button
                   type="button"
-                  onClick={() => void copyFriendCode()}
-                  aria-label={messages.people.copyFriendCode}
-                  title={messages.people.copyFriendCode}
+                  onClick={() => void copyFriendInvite()}
+                  aria-label={messages.people.copyFriendInvite}
+                  title={messages.people.copyFriendInvite}
                 >
                   <Copy aria-hidden="true" size={15} />
                 </button>
@@ -311,15 +311,15 @@ export function PeopleLibrary({
                       origin: "friend-code-qr-trigger",
                     })
                   }
-                  aria-label={messages.people.showFriendCodeQr}
-                  title={messages.people.showFriendCodeQr}
+                  aria-label={messages.people.showFriendInviteQr}
+                  title={messages.people.showFriendInviteQr}
                   data-focus-origin="friend-code-qr-trigger"
                 >
                   <QrCode aria-hidden="true" size={15} />
                 </button>
                 <span aria-live="polite">
                   {copyStatus === "copied"
-                    ? messages.people.friendCodeCopied
+                    ? messages.people.friendInviteCopied
                     : ""}
                 </span>
               </div>
@@ -346,7 +346,7 @@ export function PeopleLibrary({
         <span className="hub-visually-hidden" role="status" aria-live="polite">
           {library.queryActive
             ? messages.people.searchResultCount(
-                searchResultCount + (friendCodeActionAvailable ? 1 : 0),
+                searchResultCount + (friendInviteActionAvailable ? 1 : 0),
               )
             : ""}
         </span>
@@ -410,7 +410,7 @@ export function PeopleLibrary({
                   searchResult
                 />
               )}
-              {friendCodeActionAvailable && (
+              {friendInviteActionAvailable && (
                 <section className="people-search-actions" aria-labelledby="people-search-actions-title">
                   <h2 id="people-search-actions-title">
                     {messages.people.actions}
@@ -428,11 +428,11 @@ export function PeopleLibrary({
                     }}
                   >
                     <Plus aria-hidden="true" size={16} />
-                    {messages.people.addUsingFriendCode}
+                    {messages.people.addUsingFriendInvite}
                   </button>
                 </section>
               )}
-              {searchResultCount === 0 && !friendCodeActionAvailable && (
+              {searchResultCount === 0 && !friendInviteActionAvailable && (
                 <p className="people-search-empty" role="status">
                   {messages.people.noSearchResults}
                 </p>
