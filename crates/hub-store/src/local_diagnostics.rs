@@ -55,6 +55,7 @@ pub enum LocalDiagnosticProtocol {
     ContentProvider,
     ByteStream,
     LiveAudio,
+    AccountRecovery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -737,6 +738,7 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::ContentProvider => 13,
         LocalDiagnosticProtocol::ByteStream => 14,
         LocalDiagnosticProtocol::LiveAudio => 15,
+        LocalDiagnosticProtocol::AccountRecovery => 16,
     }
 }
 
@@ -757,6 +759,7 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         13 => Ok(LocalDiagnosticProtocol::ContentProvider),
         14 => Ok(LocalDiagnosticProtocol::ByteStream),
         15 => Ok(LocalDiagnosticProtocol::LiveAudio),
+        16 => Ok(LocalDiagnosticProtocol::AccountRecovery),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),

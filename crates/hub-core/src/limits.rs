@@ -352,5 +352,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::TransportBinding | MessageType::DeviceSync | MessageType::Pairing => {
             DEVICE_SYNC_CONTROL_BODY_BYTES
         }
+        MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
     }
 }

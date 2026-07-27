@@ -41,6 +41,7 @@ pub mod peer_governance;
 pub mod peer_governance_exchange;
 pub mod profile_card;
 pub mod receipt;
+pub mod recovery;
 pub mod relationship;
 pub mod relationship_policy;
 pub mod relationship_proof;
@@ -77,6 +78,7 @@ pub const ALPN_FRIEND_PACKET: &[u8] = b"/hub/friend-packet/1";
 pub const ALPN_DEVICE_SYNC: &[u8] = b"/hub/device-sync/1";
 pub const ALPN_PAIRING: &[u8] = b"/hub/pairing/1";
 pub const ALPN_MAILBOX: &[u8] = b"/hub/mailbox/1";
+pub const ALPN_ACCOUNT_RECOVERY: &[u8] = b"/hub/account-recovery/1";
 
 pub const ALPN_DEVICE_CATALOG: &[u8] = b"/hub/device-catalog/1";
 pub const ALPN_PEER_GOVERNANCE: &[u8] = b"/hub/peer-governance/1";

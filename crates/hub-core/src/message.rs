@@ -34,6 +34,7 @@ pub enum MessageType {
     LiveAudio = 0x0017,
     MailboxResolverGovernance = 0x0018,
     ManifestAuthority = 0x0019,
+    AccountRecovery = 0x001a,
 }
 
 impl MessageType {
@@ -66,6 +67,7 @@ impl MessageType {
             0x0017 => Some(Self::LiveAudio),
             0x0018 => Some(Self::MailboxResolverGovernance),
             0x0019 => Some(Self::ManifestAuthority),
+            0x001a => Some(Self::AccountRecovery),
             _ => None,
         }
     }

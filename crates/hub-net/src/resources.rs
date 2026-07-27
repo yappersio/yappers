@@ -396,6 +396,7 @@ impl ProtocolLimits {
             HubProtocol::RoomBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
+            HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
         }
     }
 

@@ -10,6 +10,7 @@ use hub_net::{
 };
 use hub_store::{LocalIdentity, TransportBindingSelector};
 
+use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
@@ -91,6 +92,7 @@ pub struct AccountNetworkRuntime {
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
     relationship_publication: RelationshipPublicationRuntime,
+    recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
 }
@@ -268,7 +270,7 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
-        match Self::start_backgrounds(Arc::clone(&app), &server, config) {
+        match Self::start_backgrounds(Arc::clone(&app), &server, mode, config) {
             Ok(backgrounds) => Ok(Self {
                 app,
                 authority_manifest_id: backgrounds.authority_manifest_id,
@@ -279,6 +281,7 @@ impl AccountNetworkRuntime {
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
+                recovery_discovery: backgrounds.recovery_discovery,
                 relationship_publication,
                 content,
                 server,
@@ -317,6 +320,7 @@ impl AccountNetworkRuntime {
     fn start_backgrounds(
         app: Arc<HubApp>,
         server: &AccountProtocolServer,
+        mode: EndpointMode,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<AccountNetworkBackgrounds, AccountNetworkRuntimeError> {
         let identity = server.identity();
@@ -366,6 +370,20 @@ impl AccountNetworkRuntime {
         let destinations = app.mailbox_poll_destinations(identity.account_id(), now_ms()?)?;
         let mailbox_poll =
             MailboxPollRuntime::spawn_many(inbox, endpoint, destinations, config.mailbox_poll)?;
+        let recovery_discovery = if mode == EndpointMode::LocalOnly {
+            None
+        } else {
+            server
+                .recovery_context()
+                .map(|context| {
+                    AccountRecoveryDiscoveryRuntime::spawn(
+                        Arc::clone(&app),
+                        server.endpoint().clone(),
+                        context,
+                    )
+                })
+                .transpose()?
+        };
         Ok(AccountNetworkBackgrounds {
             authority_manifest_id,
             delivery_peers,
@@ -375,6 +393,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            recovery_discovery,
         })
     }
 
@@ -502,11 +521,15 @@ impl AccountNetworkRuntime {
             manifest_refresh,
             account_sync,
             relationship_publication,
+            recovery_discovery,
             content,
             server,
             ..
         } = self;
         let mut failed = mailbox_poll.shutdown().await.is_err();
+        if let Some(recovery_discovery) = recovery_discovery {
+            failed |= recovery_discovery.shutdown().await.is_err();
+        }
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
@@ -548,6 +571,7 @@ struct AccountNetworkBackgrounds {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
 struct AccountNetworkRoutes {
@@ -767,6 +791,8 @@ pub enum AccountNetworkRuntimeError {
     ManifestRefresh(#[from] ManifestRefreshRetryRuntimeError),
     #[error(transparent)]
     AccountSync(#[from] AccountSyncRuntimeError),
+    #[error("account recovery discovery could not start: {0}")]
+    AccountRecoveryDiscovery(#[from] std::io::Error),
     #[error(transparent)]
     RelationshipPublication(#[from] RelationshipPublicationRuntimeError),
     #[error(transparent)]

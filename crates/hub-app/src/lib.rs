@@ -10,6 +10,8 @@ mod account_packet;
 mod account_pairing_approval;
 mod account_projection;
 mod account_protocol_server;
+mod account_recovery;
+mod account_recovery_discovery;
 mod account_sync;
 mod account_sync_runtime;
 mod account_view_publication;
@@ -117,6 +119,7 @@ pub use account_projection::{
     AccountProjectionError,
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
+pub use account_recovery::AccountRecoveryError;
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncError, AccountSyncReport, AccountSyncStatus,
     AccountSyncUseCases, PeerAccountSyncStatus,

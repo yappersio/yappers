@@ -25,6 +25,7 @@ pub mod pairing;
 pub mod pairing_bootstrap;
 pub mod pairing_recovery;
 pub mod profile_card;
+pub mod recovery;
 pub mod room_session;
 pub mod root;
 pub mod seed;
@@ -94,6 +95,10 @@ pub use pairing_recovery::{
     verify_pairing_recovery_installed, verify_pairing_recovery_request,
 };
 pub use profile_card::{CryptographicallyVerifiedProfileCard, verify_profile_card};
+pub use recovery::{
+    create_recovery_probe_proof, create_recovery_proof, verify_recovery_probe_proof,
+    verify_recovery_proof,
+};
 pub use room_session::{
     ROOM_SESSION_EXPORTER_LABEL, RoomSessionExporterSecret, create_room_session_proof,
     room_session_exporter_context, verify_room_session_proof_signature_only,

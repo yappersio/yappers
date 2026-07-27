@@ -227,6 +227,11 @@ secret_wire_bytes!(
     RecoveryCapability,
     32
 );
+fixed_wire_bytes!(
+    /// Keyed proof of one same-account recovery claim.
+    RecoveryProof,
+    32
+);
 secret_wire_bytes!(
     /// Short-lived admission secret for one accepted reliable byte session.
     StreamAdmissionSecret,

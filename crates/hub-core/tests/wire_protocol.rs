@@ -1,6 +1,7 @@
 use hub_core::{
-    ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_LIVE_AUDIO, ALPN_MANIFEST_REFRESH,
-    ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC, MVP_ALPNS,
+    ALPN_ACCOUNT_RECOVERY, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_LIVE_AUDIO,
+    ALPN_MANIFEST_REFRESH, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_ROOM_SYNC, MVP_ALPNS,
     limits::{
         ABSOLUTE_FRAME_BODY_BYTES, AUDIO_SESSION_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES,
         DEVICE_SYNC_CONTROL_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES,
@@ -40,12 +41,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::LiveAudio, 0x0017),
         (MessageType::MailboxResolverGovernance, 0x0018),
         (MessageType::ManifestAuthority, 0x0019),
+        (MessageType::AccountRecovery, 0x001a),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x001a, u16::MAX] {
+    for code in [0, 0x001b, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }
@@ -100,5 +102,6 @@ fn limits_and_alpns_are_exact() {
     assert_eq!(ALPN_ROOM_SYNC, b"/hub/room-sync/1");
     assert_eq!(ALPN_ROOM_BOOTSTRAP, b"/hub/room-bootstrap/1");
     assert_eq!(ALPN_LIVE_AUDIO, b"/hub/live-audio/1");
+    assert_eq!(ALPN_ACCOUNT_RECOVERY, b"/hub/account-recovery/1");
     assert_eq!(MVP_ALPNS.len(), 8);
 }

@@ -18,9 +18,10 @@ pub mod sender_authority_stream;
 pub mod streams;
 
 use hub_core::{
-    ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_FRIEND_PACKET,
-    ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH, ALPN_PAIRING,
-    ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC, MVP_ALPNS,
+    ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
+    ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
+    MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -130,6 +131,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
         ALPN_BYTE_STREAM => Some("byte-stream"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
+        ALPN_ACCOUNT_RECOVERY => Some("account-recovery"),
         _ => None,
     }
 }

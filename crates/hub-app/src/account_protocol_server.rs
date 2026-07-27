@@ -8,13 +8,14 @@ use std::{
 use std::collections::BTreeMap;
 
 use hub_core::ids::{AccountId, IrohEndpointId, ManifestId};
+use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
     ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomLiveHandler,
     live_audio::LiveAudioProtocolHandler,
 };
-use hub_store::LocalIdentity;
+use hub_store::{LocalIdentity, VaultKey};
 
 use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
@@ -23,6 +24,7 @@ use crate::{
     IncomingAudioSessions, LocalDeviceBindError, LocalDeviceUnlockError, LocalHubCardError,
     LocalTransportBindingError, ManifestRefreshIngress, ManifestRefreshRoute,
     PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
+    account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
     sync::{
         DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomLiveIngressHandler, RoomLiveNetworkAuth,
@@ -38,6 +40,7 @@ pub struct AccountProtocolServer {
     connection_events: HubConnectionEvents,
     incoming_audio: Mutex<Option<IncomingAudioSessions>>,
     router: HubRouter,
+    recovery: Option<AccountRecoveryContext>,
 }
 
 impl AccountProtocolServer {
@@ -73,6 +76,23 @@ impl AccountProtocolServer {
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
         let unlocked = app.unlock_local_device_windows()?;
+        let recovery = if mode != EndpointMode::LocalOnly
+            && app.has_local_root(unlocked.identity().account_id())?
+        {
+            let account_id = unlocked.identity().account_id();
+            let root = app
+                .store()
+                .vault()
+                .unlock_root_windows(VaultKey::new(account_id, VaultRecordKind::Root))?;
+            if root.root().account_id() != account_id {
+                return Err(AccountProtocolServerError::RecoveryRootMismatch);
+            }
+            let material = root.recovery_material()?;
+            root.lock();
+            Some(AccountRecoveryContext::load(&app, material)?)
+        } else {
+            None
+        };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode).await?;
         node.refresh_transport_binding(&app)?;
@@ -175,6 +195,12 @@ impl AccountProtocolServer {
                 HubProtocol::LiveAudio,
                 LiveAudioProtocolHandler::new(identity.iroh_endpoint_id(), audio_responder),
             )?;
+        if let Some(recovery) = recovery.clone() {
+            builder = builder.accept_handler(
+                HubProtocol::AccountRecovery,
+                AccountRecoveryHandler::new(Arc::clone(&app), recovery),
+            )?;
+        }
         if let Some(route) = manifest_refresh_route {
             builder = builder.accept_handler(
                 HubProtocol::ManifestRefresh,
@@ -222,6 +248,7 @@ impl AccountProtocolServer {
                 connection_events,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
                 router,
+                recovery,
             },
             content_runtime,
         ))
@@ -249,6 +276,10 @@ impl AccountProtocolServer {
 
     pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
         Arc::clone(&self.device)
+    }
+
+    pub(crate) fn recovery_context(&self) -> Option<AccountRecoveryContext> {
+        self.recovery.clone()
     }
 
     #[must_use]
@@ -303,6 +334,8 @@ pub enum AccountProtocolServerError {
     EndpointIdentityMismatch,
     #[error("incoming live-audio session state is unavailable")]
     IncomingAudioState,
+    #[error("recovery root identity does not match local account")]
+    RecoveryRootMismatch,
     #[error("system clock is unavailable")]
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]
@@ -312,6 +345,14 @@ pub enum AccountProtocolServerError {
     TestBindFailure,
     #[error(transparent)]
     DeviceUnlock(#[from] LocalDeviceUnlockError),
+    #[error(transparent)]
+    VaultAccess(#[from] hub_store::VaultAccessError),
+    #[error(transparent)]
+    Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+    #[error(transparent)]
+    AccountRecovery(#[from] crate::account_recovery::AccountRecoveryError),
     #[error(transparent)]
     DeviceBind(#[from] LocalDeviceBindError),
     #[error(transparent)]

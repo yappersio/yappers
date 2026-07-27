@@ -7,7 +7,10 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
-use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, IrohEndpointSecret, RootSigningKey};
+use crate::{
+    AccountMnemonic, AccountRecoveryMaterial, CryptoError, DeviceKeyBundle, EntropyError,
+    IrohEndpointSecret, RootSigningKey,
+};
 
 pub(super) const CURRENT_MEMORY_KIB: u32 = 65_536;
 pub(super) const CURRENT_ITERATIONS: u32 = 3;
@@ -272,6 +275,10 @@ impl RootVaultSession {
     #[must_use]
     pub fn backup_words(&self) -> Zeroizing<String> {
         self.mnemonic.expose_words()
+    }
+
+    pub fn recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
+        self.mnemonic.derive_recovery_material()
     }
 
     #[must_use]
