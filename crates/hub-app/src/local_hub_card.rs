@@ -251,7 +251,7 @@ impl HubApp {
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
-        let transport_binding = self.refresh_local_transport_binding(identity, endpoint, device)?;
+        let transport_binding = self.prepare_local_transport_binding(identity, endpoint, device)?;
         let account_id = identity.account_id();
         let current = refreshable_local_card(self, account_id)?;
         let loaded = load_governance(self.store(), account_id)?;
@@ -338,7 +338,7 @@ impl HubApp {
                 })?
             }
         };
-        self.install_local_hub_card(&card, now_ms)?;
+        self.install_local_hub_card_with_transport(&card, now_ms)?;
         Ok(prepared(card))
     }
 }

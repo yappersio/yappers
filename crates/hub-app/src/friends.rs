@@ -9,7 +9,9 @@ use hub_core::{
 };
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
 use hub_net::endpoint_addr_from_hints;
-use hub_store::{GovernanceStoreError, HubCardPutOutcome, HubCardStoreError};
+use hub_store::{
+    GovernanceStoreError, HubCardPutOutcome, HubCardStoreError, LocalRouteInstallOutcome,
+};
 use hub_viewbase::{ManifestCatalog, ManifestCatalogError, validate_complete_governance};
 
 use crate::{HubApp, MailboxPollDestinations, MailboxPollRuntimeError, rebuild::load_governance};
@@ -117,6 +119,37 @@ impl HubApp {
         Ok(ImportedHubCard::new(verified, put_outcome))
     }
 
+    pub(crate) fn install_local_hub_card_with_transport(
+        &self,
+        card: &HubCard,
+        now_ms: u64,
+    ) -> Result<ImportedHubCard, ImportHubCardError> {
+        let (validated, verified) = if card.unsigned.inline_manifest_proof.is_some() {
+            let (validated, verified, _) = validate_import(card)?;
+            (validated, verified)
+        } else {
+            validate_local_bootstrap_import(self, card)?
+        };
+        if self
+            .store
+            .governance()
+            .frontier(card.unsigned.account_id)?
+            .as_slice()
+            != validated.manifest().id_body.governance_heads.as_slice()
+        {
+            return Err(ImportHubCardError::LocalAuthorityMismatch);
+        }
+        let report = self
+            .store
+            .hub_cards()
+            .put_current_local_route_with_transport(&validated, &verified, now_ms)?;
+        let LocalRouteInstallOutcome::Installed(put_outcome) = report.route else {
+            return Err(ImportHubCardError::LocalRouteConflict);
+        };
+
+        Ok(ImportedHubCard::new(verified, put_outcome))
+    }
+
     pub fn mailbox_poll_destinations(
         &self,
         local_account: AccountId,
@@ -209,6 +242,8 @@ pub enum ImportHubCardError {
     ManifestNotValidated,
     #[error("HubCard does not match installed local account authority")]
     LocalAuthorityMismatch,
+    #[error("local HubCard route conflicts with durable route state")]
+    LocalRouteConflict,
     #[error("local HubCard requires explicit grace-aware installation")]
     LocalRouteRequiresExplicitInstall,
     #[error(transparent)]

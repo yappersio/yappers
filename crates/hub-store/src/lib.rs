@@ -117,9 +117,9 @@ pub use governance::{
 };
 pub use hub_card::{
     HubCardPutOutcome, HubCardRepository, HubCardSnapshot, HubCardStoreError,
-    MAILBOX_ROUTE_GRACE_MS, MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL,
-    MAX_HUB_CARDS_PER_ACCOUNT, MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot,
-    MailboxPollRoutesSnapshot,
+    LocalRouteInstallOutcome, LocalTransportRouteInstallReport, MAILBOX_ROUTE_GRACE_MS,
+    MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL, MAX_HUB_CARDS_PER_ACCOUNT,
+    MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot, MailboxPollRoutesSnapshot,
 };
 pub use identity_init::{InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity};
 pub use inbox::{

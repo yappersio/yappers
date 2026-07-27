@@ -73,6 +73,103 @@ async fn preparation_is_durable_idempotent_and_preserves_code_across_route_chang
 }
 
 #[tokio::test]
+async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("local-hub-card-atomic-test");
+    assert!(matches!(
+        app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+            .unwrap(),
+        AccountInitializationOutcome::Ready(_)
+    ));
+    let first_node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let mailbox = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[75; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let first = first_node
+        .prepare_local_hub_card_with_entropy(&app, &route, 10, &mut PatternEntropy(121))
+        .unwrap();
+    let selector = hub_store::TransportBindingSelector {
+        account_id: first_node.identity().account_id(),
+        device_id: first_node.identity().device_id(),
+        device_generation: first_node.identity().device_generation(),
+    };
+    let selected_before = app
+        .store()
+        .transport_bindings()
+        .get(selector)
+        .unwrap()
+        .unwrap();
+    let old_address = selected_before.unsigned.direct_addresses.as_slice()[0]
+        .as_str()
+        .parse::<std::net::SocketAddr>()
+        .unwrap();
+    first_node.shutdown().await;
+    let reserved_old_port = std::net::UdpSocket::bind(old_address).unwrap();
+
+    let second_node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    drop(reserved_old_port);
+    let candidate = app
+        .prepare_local_transport_binding(
+            second_node.identity(),
+            second_node.endpoint(),
+            second_node.signing_device(),
+        )
+        .unwrap();
+    assert!(
+        candidate.unsigned.addressing_generation > selected_before.unsigned.addressing_generation
+    );
+    assert_eq!(
+        app.store()
+            .transport_bindings()
+            .get(selector)
+            .unwrap()
+            .unwrap(),
+        selected_before
+    );
+
+    let refreshed = second_node
+        .prepare_local_hub_card_with_entropy(&app, &route, 11, &mut PatternEntropy(131))
+        .unwrap();
+    assert_eq!(refreshed.card().unsigned.transport_binding, candidate);
+    assert_eq!(
+        app.store()
+            .transport_bindings()
+            .get(selector)
+            .unwrap()
+            .unwrap(),
+        candidate
+    );
+    assert_eq!(
+        app.store()
+            .hub_cards()
+            .local_route_card(selector.account_id)
+            .unwrap()
+            .unwrap(),
+        refreshed.card().clone()
+    );
+    assert_eq!(refreshed.friend_code(), first.friend_code());
+
+    mailbox.close().await;
+    second_node.shutdown().await;
+}
+
+#[tokio::test]
 async fn proofless_local_card_builds_bounded_resolver_governance_pages() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();

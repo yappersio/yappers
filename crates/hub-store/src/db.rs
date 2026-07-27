@@ -65,8 +65,9 @@ impl Store {
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
         crate::inbox::audit_inbox(&store.database)?;
         crate::hub_card::audit_hub_cards(&store.database)?;
-        crate::hub_card::local_route::audit(&store.database)?;
         crate::transport_binding::audit_transport_bindings(&store.database)?;
+        crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
+        crate::hub_card::local_route::audit(&store.database)?;
         crate::room_core::audit(&store.database)?;
         crate::room_genesis_freeze::audit(&store.database)?;
         crate::room_freeze::audit(&store.database)?;

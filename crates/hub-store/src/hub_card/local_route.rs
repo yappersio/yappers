@@ -13,11 +13,12 @@ use hub_viewbase::{ValidatedManifest, validate_complete_governance};
 use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 
 use crate::{
-    StoreError, governance, manifest, schema,
+    StoreError, TransportBindingSelector, governance, manifest, schema,
     transport_binding::{
         TransportBindingCommitToken, enforce_commit_token_for_binding,
         enforce_current_binding_in_read, enforce_current_binding_in_write,
-        prepare_commit_token_for_binding_in_read,
+        prepare_commit_token_for_binding_in_read, prepare_selected_binding_mutation_in_read,
+        selected_binding_in_read,
     },
 };
 
@@ -1509,6 +1510,165 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), crate::StoreError> 
     Ok(())
 }
 
+pub(crate) fn recover_stale_transport_routes(
+    database: &redb::Database,
+) -> Result<usize, crate::StoreError> {
+    recover_stale_transport_routes_inner(database, false)
+}
+
+fn recover_stale_transport_routes_inner(
+    database: &redb::Database,
+    inject_fault: bool,
+) -> Result<usize, crate::StoreError> {
+    let read = database.begin_read().map_err(StoreError::from)?;
+    let routes = {
+        let table = read
+            .open_table(schema::LOCAL_MAILBOX_ROUTES)
+            .map_err(StoreError::from)?;
+        audit_routes(&table)
+            .map_err(|_| StoreError::Corrupt("local mailbox route startup audit failed"))?
+    };
+    let local_grace = {
+        let table = read
+            .open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)
+            .map_err(StoreError::from)?;
+        audit_grace(&table)
+            .map_err(|_| StoreError::Corrupt("local mailbox grace startup audit failed"))?
+    };
+    if local_grace
+        .keys()
+        .any(|account| !routes.contains_key(account))
+    {
+        return Err(StoreError::Corrupt(
+            "local mailbox grace has no current route",
+        ));
+    }
+    let mut prepared = Vec::new();
+    for (account_id, card) in routes {
+        if exact_authority_in_read(&read, &card).is_ok() {
+            continue;
+        }
+        if local_grace.contains_key(&account_id) {
+            return Err(StoreError::Corrupt(
+                "local mailbox grace authority is invalid",
+            ));
+        }
+        if !recoverable_stale_transport_route_in_read(&read, &card)
+            .map_err(|_| StoreError::Corrupt("local mailbox route authority audit failed"))?
+        {
+            return Err(StoreError::Corrupt(
+                "local mailbox route authority audit failed",
+            ));
+        }
+        prepared.push(
+            prepare_removal_in_read(&read, account_id)
+                .map_err(|_| StoreError::Corrupt("local mailbox route recovery failed"))?,
+        );
+    }
+    drop(read);
+    if prepared.is_empty() {
+        return Ok(0);
+    }
+
+    let mut write = database.begin_write().map_err(StoreError::from)?;
+    write
+        .set_durability(redb::Durability::Immediate)
+        .map_err(StoreError::from)?;
+    write.set_two_phase_commit(true);
+    write.set_quick_repair(true);
+    for removal in &prepared {
+        if removal.digest
+            != prepared_local_route_removal_digest(removal)
+                .map_err(|_| StoreError::Corrupt("local mailbox route recovery failed"))?
+        {
+            return Err(StoreError::Corrupt(
+                "local mailbox route recovery digest is invalid",
+            ));
+        }
+        check_guard(
+            &write,
+            schema::LOCAL_MAILBOX_ROUTES,
+            &removal.route,
+            MAX_LOCAL_ROUTE_GUARD_BYTES,
+        )
+        .map_err(|_| StoreError::Corrupt("local mailbox route recovery changed"))?;
+        check_guard(
+            &write,
+            schema::LOCAL_MAILBOX_ROUTE_GRACE,
+            &removal.local_grace,
+            MAX_LOCAL_ROUTE_GUARD_BYTES,
+        )
+        .map_err(|_| StoreError::Corrupt("local mailbox route recovery changed"))?;
+    }
+    let revision = &prepared[0].hub_card_revision;
+    check_guard(
+        &write,
+        schema::HUB_CARD_CURRENT,
+        revision,
+        MAX_CURRENT_DESCRIPTOR_BYTES,
+    )
+    .map_err(|_| StoreError::Corrupt("local mailbox route recovery changed"))?;
+    for removal in &prepared {
+        apply_guard(&write, schema::LOCAL_MAILBOX_ROUTES, &removal.route)
+            .map_err(|_| StoreError::Corrupt("local mailbox route recovery failed"))?;
+        apply_guard(
+            &write,
+            schema::LOCAL_MAILBOX_ROUTE_GRACE,
+            &removal.local_grace,
+        )
+        .map_err(|_| StoreError::Corrupt("local mailbox route recovery failed"))?;
+    }
+    apply_guard(&write, schema::HUB_CARD_CURRENT, revision)
+        .map_err(|_| StoreError::Corrupt("local mailbox route recovery failed"))?;
+    if inject_fault {
+        return Err(StoreError::Corrupt(
+            "injected local mailbox route recovery fault",
+        ));
+    }
+    write.commit().map_err(StoreError::from)?;
+    Ok(prepared.len())
+}
+
+fn recoverable_stale_transport_route_in_read(
+    read: &redb::ReadTransaction,
+    card: &HubCard,
+) -> Result<bool, HubCardStoreError> {
+    let manifest = manifest::trusted_manifest_in_read(
+        read,
+        card.unsigned.account_id,
+        card.unsigned.manifest_id,
+    )?
+    .ok_or(HubCardStoreError::AuthorityMismatch)?;
+    hub_crypto::verify_hub_card(card, &manifest)?;
+    let governance = governance::snapshot_in_read(read, card.unsigned.account_id)?;
+    let complete = validate_complete_governance(card.unsigned.account_id, &governance.operations)
+        .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+    let authority = complete
+        .authority_snapshot()
+        .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+    if authority.manifest() != &manifest {
+        return Ok(false);
+    }
+
+    let stale = &card.unsigned.transport_binding;
+    let selector = TransportBindingSelector {
+        account_id: stale.unsigned.account_id,
+        device_id: stale.unsigned.device_id,
+        device_generation: stale.unsigned.device_generation,
+    };
+    let Some(selected) =
+        selected_binding_in_read(read, selector).map_err(HubCardStoreError::TransportBinding)?
+    else {
+        return Ok(false);
+    };
+    prepare_selected_binding_mutation_in_read(read, &authority, &selected)
+        .map_err(HubCardStoreError::TransportBinding)?;
+    Ok(
+        selected.unsigned.addressing_generation > stale.unsigned.addressing_generation
+            && selected.unsigned.iroh_endpoint_id == stale.unsigned.iroh_endpoint_id,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1538,6 +1698,7 @@ mod tests {
 
     struct Fixture {
         account_id: AccountId,
+        device: DeviceKeyBundle,
         governance: Vec<RootGovernanceEnvelope>,
         manifest: ValidatedManifest,
         first: HubCard,
@@ -1614,13 +1775,31 @@ mod tests {
                     })
                     .unwrap()
             };
+            let first = card(1, 17);
+            let second = card(2, 18);
             Self {
                 account_id: root.account_id(),
+                device,
                 governance,
                 manifest,
-                first: card(1, 17),
-                second: card(2, 18),
+                first,
+                second,
             }
+        }
+
+        fn binding(&self, endpoint: [u8; 32], generation: u32) -> TransportBinding {
+            self.device
+                .sign_transport_binding(TransportBindingUnsigned {
+                    version: WireVersion::new(),
+                    account_id: self.account_id,
+                    device_id: self.device.device_id(),
+                    device_generation: self.device.generation(),
+                    iroh_endpoint_id: IrohEndpointId::from_bytes(endpoint),
+                    addressing_generation: generation,
+                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                })
+                .unwrap()
         }
     }
 
@@ -1703,6 +1882,112 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(stored, fixture.first);
+    }
+
+    #[test]
+    fn startup_recovers_route_left_behind_newer_same_endpoint_binding() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        {
+            let store = crate::Store::open(Some(temp.path())).unwrap();
+            install_authority(&store, &fixture);
+            let prepared = prepare(&store, &fixture, &fixture.first, 10);
+            commit(&store, &prepared);
+            let complete =
+                validate_complete_governance(fixture.account_id, &fixture.governance).unwrap();
+            store
+                .transport_bindings()
+                .install_update(
+                    &complete.authority_snapshot().unwrap(),
+                    &fixture.binding([14; 32], 2),
+                )
+                .unwrap();
+        }
+
+        let reopened = crate::Store::open(Some(temp.path())).unwrap();
+        assert!(
+            reopened
+                .hub_cards()
+                .local_route_card(fixture.account_id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            reopened
+                .transport_bindings()
+                .get(TransportBindingSelector {
+                    account_id: fixture.account_id,
+                    device_id: fixture.device.device_id(),
+                    device_generation: fixture.device.generation(),
+                })
+                .unwrap()
+                .unwrap()
+                .unsigned
+                .addressing_generation,
+            2
+        );
+    }
+
+    #[test]
+    fn startup_rejects_stale_route_when_endpoint_identity_changed() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        {
+            let store = crate::Store::open(Some(temp.path())).unwrap();
+            install_authority(&store, &fixture);
+            let prepared = prepare(&store, &fixture, &fixture.first, 10);
+            commit(&store, &prepared);
+            let complete =
+                validate_complete_governance(fixture.account_id, &fixture.governance).unwrap();
+            store
+                .transport_bindings()
+                .install_update(
+                    &complete.authority_snapshot().unwrap(),
+                    &fixture.binding([99; 32], 2),
+                )
+                .unwrap();
+        }
+
+        assert!(matches!(
+            crate::Store::open(Some(temp.path())),
+            Err(StoreError::Corrupt(
+                "local mailbox route authority audit failed"
+            ))
+        ));
+    }
+
+    #[test]
+    fn injected_recovery_fault_rolls_back_route_removal() {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let store = crate::Store::open(Some(temp.path())).unwrap();
+        install_authority(&store, &fixture);
+        let prepared = prepare(&store, &fixture, &fixture.first, 10);
+        commit(&store, &prepared);
+        let complete =
+            validate_complete_governance(fixture.account_id, &fixture.governance).unwrap();
+        store
+            .transport_bindings()
+            .install_update(
+                &complete.authority_snapshot().unwrap(),
+                &fixture.binding([14; 32], 2),
+            )
+            .unwrap();
+
+        assert!(matches!(
+            recover_stale_transport_routes_inner(store.database(), true),
+            Err(StoreError::Corrupt(
+                "injected local mailbox route recovery fault"
+            ))
+        ));
+        assert!(matches!(
+            audit(store.database()),
+            Err(StoreError::Corrupt(
+                "local mailbox route authority audit failed"
+            ))
+        ));
+        assert_eq!(recover_stale_transport_routes(store.database()).unwrap(), 1);
+        assert!(audit(store.database()).is_ok());
     }
 
     #[test]

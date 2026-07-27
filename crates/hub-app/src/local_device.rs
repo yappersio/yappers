@@ -187,6 +187,17 @@ impl HubApp {
         endpoint: &IrohEndpoint,
         device: &hub_crypto::DeviceKeyBundle,
     ) -> Result<TransportBinding, LocalTransportBindingError> {
+        let binding = self.prepare_local_transport_binding(identity, endpoint, device)?;
+        self.install_transport_binding(identity.account_id(), &binding)?;
+        Ok(binding)
+    }
+
+    pub(crate) fn prepare_local_transport_binding(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &hub_crypto::DeviceKeyBundle,
+    ) -> Result<TransportBinding, LocalTransportBindingError> {
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalTransportBindingError::LocalIdentityMismatch);
         }
@@ -227,7 +238,6 @@ impl HubApp {
             direct_addresses,
             relay_urls,
         })?;
-        self.install_transport_binding(identity.account_id(), &binding)?;
         Ok(binding)
     }
 }
