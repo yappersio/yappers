@@ -343,6 +343,14 @@
   color: var(--hub-text-muted);
 }
 
+.contact-list .contact-about {
+  min-width: 0;
+  max-width: 100%;
+  display: block;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .contact-profile-status {
   font-style: italic;
 }
