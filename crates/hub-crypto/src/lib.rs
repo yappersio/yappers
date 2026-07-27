@@ -99,7 +99,7 @@ pub use room_session::{
     room_session_exporter_context, verify_room_session_proof_signature_only,
 };
 pub use root::RootSigningKey;
-pub use seed::AccountMnemonic;
+pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use signing::{
     VerifiedReceipt, VerifiedTransportBinding, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,

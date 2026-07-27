@@ -4,6 +4,10 @@ use std::fmt;
 
 use bip39::{Language, Mnemonic};
 use hkdf::Hkdf;
+use hub_core::{
+    ids::{MailboxInboxId, RecoveryTopicId},
+    wire::RecoveryCapability,
+};
 use sha2::Sha256;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -12,6 +16,45 @@ use crate::{CryptoError, EntropySource, RootSigningKey};
 const DEFAULT_ENTROPY_BYTES: usize = 16;
 const ROOT_HKDF_SALT: &[u8] = b"hub.account-root.v1";
 const ROOT_HKDF_INFO: &[u8] = b"m/hub/1/account-root";
+const RECOVERY_HKDF_SALT: &[u8] = b"hub.account-recovery.v1";
+const RECOVERY_CAPABILITY_HKDF_INFO: &[u8] = b"m/hub/1/recovery-capability";
+const RECOVERY_TOPIC_HKDF_INFO: &[u8] = b"m/hub/1/recovery-topic";
+const MAILBOX_INBOX_HKDF_INFO: &[u8] = b"m/hub/1/mailbox-inbox";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct AccountRecoveryMaterial {
+    capability: RecoveryCapability,
+    topic_id: RecoveryTopicId,
+    mailbox_inbox_id: MailboxInboxId,
+}
+
+impl AccountRecoveryMaterial {
+    #[must_use]
+    pub const fn capability(&self) -> RecoveryCapability {
+        self.capability
+    }
+
+    #[must_use]
+    pub const fn topic_id(&self) -> RecoveryTopicId {
+        self.topic_id
+    }
+
+    #[must_use]
+    pub const fn mailbox_inbox_id(&self) -> MailboxInboxId {
+        self.mailbox_inbox_id
+    }
+}
+
+impl fmt::Debug for AccountRecoveryMaterial {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AccountRecoveryMaterial")
+            .field("capability", &"[REDACTED]")
+            .field("topic_id", &self.topic_id)
+            .field("mailbox_inbox_id", &self.mailbox_inbox_id)
+            .finish()
+    }
+}
 
 pub struct AccountMnemonic(Mnemonic);
 
@@ -51,6 +94,28 @@ impl AccountMnemonic {
             .map_err(|_| CryptoError::RootDerivationFailed)?;
         Ok(RootSigningKey::from_seed(root_seed))
     }
+
+    pub fn derive_recovery_material(&self) -> Result<AccountRecoveryMaterial, CryptoError> {
+        let seed = Zeroizing::new(self.0.to_seed_normalized(""));
+        let (mut prk, hkdf) = Hkdf::<Sha256>::extract(Some(RECOVERY_HKDF_SALT), &seed[..]);
+        prk.as_mut_slice().zeroize();
+
+        let mut capability = Zeroizing::new([0_u8; RecoveryCapability::BYTE_LEN]);
+        hkdf.expand(RECOVERY_CAPABILITY_HKDF_INFO, &mut capability[..])
+            .map_err(|_| CryptoError::RootDerivationFailed)?;
+        let mut topic_id = [0_u8; RecoveryTopicId::BYTE_LEN];
+        hkdf.expand(RECOVERY_TOPIC_HKDF_INFO, &mut topic_id)
+            .map_err(|_| CryptoError::RootDerivationFailed)?;
+        let mut mailbox_inbox_id = [0_u8; MailboxInboxId::BYTE_LEN];
+        hkdf.expand(MAILBOX_INBOX_HKDF_INFO, &mut mailbox_inbox_id)
+            .map_err(|_| CryptoError::RootDerivationFailed)?;
+
+        Ok(AccountRecoveryMaterial {
+            capability: RecoveryCapability::from_bytes(*capability),
+            topic_id: RecoveryTopicId::from_bytes(topic_id),
+            mailbox_inbox_id: MailboxInboxId::from_bytes(mailbox_inbox_id),
+        })
+    }
 }
 
 impl fmt::Debug for AccountMnemonic {
@@ -72,11 +137,15 @@ fn validate_word_count(word_count: usize) -> Result<(), CryptoError> {
 
 #[cfg(test)]
 mod tests {
+    use data_encoding::HEXLOWER;
     use hkdf::Hkdf;
     use sha2::Sha256;
     use zeroize::{Zeroize, Zeroizing};
 
-    use super::{AccountMnemonic, ROOT_HKDF_INFO, ROOT_HKDF_SALT};
+    use super::{
+        AccountMnemonic, MAILBOX_INBOX_HKDF_INFO, RECOVERY_CAPABILITY_HKDF_INFO,
+        RECOVERY_HKDF_SALT, RECOVERY_TOPIC_HKDF_INFO, ROOT_HKDF_INFO, ROOT_HKDF_SALT,
+    };
     use crate::RootSigningKey;
 
     #[test]
@@ -95,6 +164,47 @@ mod tests {
         assert_ne!(
             derive_with(&mnemonic, ROOT_HKDF_SALT, b"m/hub/1/wrong-purpose"),
             expected
+        );
+    }
+
+    #[test]
+    fn account_recovery_domain_labels_are_exact_and_purpose_separated() {
+        assert_eq!(RECOVERY_HKDF_SALT, b"hub.account-recovery.v1");
+        assert_eq!(
+            RECOVERY_CAPABILITY_HKDF_INFO,
+            b"m/hub/1/recovery-capability"
+        );
+        assert_eq!(RECOVERY_TOPIC_HKDF_INFO, b"m/hub/1/recovery-topic");
+        assert_eq!(MAILBOX_INBOX_HKDF_INFO, b"m/hub/1/mailbox-inbox");
+
+        let mnemonic = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap();
+        let material = mnemonic.derive_recovery_material().unwrap();
+        assert_ne!(
+            material.capability().as_bytes(),
+            material.topic_id().as_bytes()
+        );
+        assert_ne!(
+            material.capability().as_bytes(),
+            material.mailbox_inbox_id().as_bytes()
+        );
+        assert_ne!(
+            material.topic_id().as_bytes(),
+            material.mailbox_inbox_id().as_bytes()
+        );
+        assert_eq!(
+            HEXLOWER.encode(material.capability().as_bytes()),
+            "09a3f633c0b2b623713adb66e23e5ba4d5c387461644b6916a3f854873a2fb89"
+        );
+        assert_eq!(
+            HEXLOWER.encode(material.topic_id().as_bytes()),
+            "7cf70a5a1b2c0b282293cdce611ca31b5ddb10ae3049a12e568ea41d2ffb16c1"
+        );
+        assert_eq!(
+            HEXLOWER.encode(material.mailbox_inbox_id().as_bytes()),
+            "d357c551377333058663b537bddfd4b208684e3bea824642c864d55dd050348f"
         );
     }
 

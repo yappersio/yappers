@@ -2,7 +2,7 @@ use std::fmt;
 
 use hub_core::{
     governance::GovernanceRefs,
-    ids::{AccountId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId},
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::WireVersion,
 };
@@ -171,6 +171,7 @@ impl HubApp {
             return Err(StoreError::IdentityInitConflict.into());
         }
         let root = mnemonic.derive_root_signing_key()?;
+        let recovery = mnemonic.derive_recovery_material()?;
         let account_id = root.account_id();
         let device = DeviceKeyBundle::generate(1, entropy)?;
         let endpoint_secret = IrohEndpointSecret::generate(entropy)?;
@@ -186,12 +187,10 @@ impl HubApp {
                 .expect("an empty direct-address list is bounded"),
             relay_urls: RelayUrls::new(Vec::new()).expect("an empty relay list is bounded"),
         })?;
-        let mut mailbox_inbox_id = [0_u8; MailboxInboxId::BYTE_LEN];
-        entropy.fill(&mut mailbox_inbox_id)?;
         let authorization = root.authorize_device(
             &device,
             binding,
-            MailboxInboxId::from_bytes(mailbox_inbox_id),
+            recovery.mailbox_inbox_id(),
             GovernanceRefs::new(Vec::new()).expect("an empty governance frontier is bounded"),
             0,
         )?;

@@ -223,6 +223,11 @@ secret_wire_bytes!(
     32
 );
 secret_wire_bytes!(
+    /// Same-account recovery capability derived from an account seed or shared by pairing.
+    RecoveryCapability,
+    32
+);
+secret_wire_bytes!(
     /// Short-lived admission secret for one accepted reliable byte session.
     StreamAdmissionSecret,
     32

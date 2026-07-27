@@ -10,8 +10,8 @@ use hub_core::{
         MailboxCommandCarrierKind, MailboxItemKind, MailboxOperation, MailboxOutcome,
         MailboxPayloadHash, MailboxRecordRole, ManifestRefreshKind, PacketKind, PacketNonce,
         PairingCarrierKind, PairingMode, PairingNonce, PayloadClass, PeerGovernanceKind,
-        PrivateRelationshipPolicyCode, ReceiptStatus, RelationshipEventKind, ScopeKind,
-        SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
+        PrivateRelationshipPolicyCode, ReceiptStatus, RecoveryCapability, RelationshipEventKind,
+        ScopeKind, SparseMerkleRoot, SparseMerkleSiblingKind, WireVersion, WrappedKeyCiphertext,
         X25519PublicKey, derive_capability_id, derive_encryption_key_id,
     },
 };
@@ -38,6 +38,7 @@ fn fixed_byte_newtypes_have_exact_postcard_shape() {
     assert_fixed_shape(WrappedKeyCiphertext::from_bytes([6; 48]), &[6; 48]);
     assert_fixed_shape(ContentKeyCiphertext::from_bytes([6; 48]), &[6; 48]);
     assert_fixed_shape(FriendSubmissionSecret::from_bytes([7; 16]), &[7; 16]);
+    assert_fixed_shape(RecoveryCapability::from_bytes([8; 32]), &[8; 32]);
     assert_fixed_shape(SparseMerkleRoot::from_bytes([8; 32]), &[8; 32]);
     assert_fixed_shape(MailboxPayloadHash::from_bytes([9; 32]), &[9; 32]);
     assert_fixed_shape(PairingNonce::from_bytes([10; 32]), &[10; 32]);

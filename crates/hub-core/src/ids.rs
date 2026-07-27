@@ -140,8 +140,13 @@ fixed_id!(
     32
 );
 fixed_id!(
-    /// Random mailbox inbox identity.
+    /// Account-stable, domain-separated mailbox inbox identity.
     MailboxInboxId,
+    32
+);
+fixed_id!(
+    /// Opaque public rendezvous namespace for same-account recovery.
+    RecoveryTopicId,
     32
 );
 fixed_id!(

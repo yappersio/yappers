@@ -1,5 +1,6 @@
 use hub_crypto::{EntropyError, EntropySource, VaultPassword, VaultRecordKind};
-use hub_store::VaultKey;
+use hub_store::{Store, VaultKey};
+use hub_viewbase::validate_complete_governance;
 
 use super::*;
 
@@ -127,4 +128,89 @@ fn existing_identity_rejects_second_account_initialization() {
         error,
         AccountInitializationError::Store(StoreError::IdentityInitConflict)
     ));
+}
+
+#[test]
+fn same_seed_imports_form_distinct_devices_on_one_convergent_genesis() {
+    let first_directory = tempfile::tempdir().unwrap();
+    let second_directory = tempfile::tempdir().unwrap();
+    let first = HubApp::open(Some(first_directory.path())).unwrap();
+    let second = HubApp::open(Some(second_directory.path())).unwrap();
+    let password = VaultPassword::new("same-seed-genesis");
+
+    let first_identity = first
+        .import_account_with_entropy(
+            MNEMONIC,
+            InitialVaultProtector::Password(&password),
+            &mut PatternEntropy(11),
+        )
+        .unwrap()
+        .account()
+        .identity();
+    let second_identity = second
+        .import_account_with_entropy(
+            MNEMONIC,
+            InitialVaultProtector::Password(&password),
+            &mut PatternEntropy(91),
+        )
+        .unwrap()
+        .account()
+        .identity();
+
+    assert_eq!(first_identity.account_id(), second_identity.account_id());
+    assert_ne!(first_identity.device_id(), second_identity.device_id());
+    assert_ne!(
+        first_identity.iroh_endpoint_id(),
+        second_identity.iroh_endpoint_id()
+    );
+
+    let account_id = first_identity.account_id();
+    let first_page = first
+        .store()
+        .governance()
+        .load_page(account_id, None, 2)
+        .unwrap();
+    let second_page = second
+        .store()
+        .governance()
+        .load_page(account_id, None, 2)
+        .unwrap();
+    let operations = [
+        first_page.operations[0].clone(),
+        second_page.operations[0].clone(),
+    ];
+    let complete = validate_complete_governance(account_id, &operations).unwrap();
+    let manifest = complete.authority_snapshot().unwrap();
+
+    assert_eq!(
+        manifest.manifest().id_body.mailbox_inbox_id,
+        AccountMnemonic::import(MNEMONIC)
+            .unwrap()
+            .derive_recovery_material()
+            .unwrap()
+            .mailbox_inbox_id()
+    );
+    let active = manifest.manifest().id_body.active_devices.as_slice();
+    assert_eq!(active.len(), 2);
+    assert!(active.iter().any(|entry| {
+        entry.device_id == first_identity.device_id()
+            && entry.transport_binding.unsigned.iroh_endpoint_id
+                == first_identity.iroh_endpoint_id()
+    }));
+    assert!(active.iter().any(|entry| {
+        entry.device_id == second_identity.device_id()
+            && entry.transport_binding.unsigned.iroh_endpoint_id
+                == second_identity.iroh_endpoint_id()
+    }));
+
+    let merge_directory = tempfile::tempdir().unwrap();
+    let merge_store = Store::open(Some(merge_directory.path())).unwrap();
+    merge_store
+        .governance()
+        .merge_closure(&operations, &complete.reduction().governance_heads)
+        .unwrap();
+    assert_eq!(
+        merge_store.governance().frontier(account_id).unwrap(),
+        complete.reduction().governance_heads
+    );
 }
