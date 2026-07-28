@@ -12,8 +12,8 @@ use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
-    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomLiveHandler,
-    live_audio::LiveAudioProtocolHandler,
+    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
+    RoomLiveHandler, RoomSyncHandler, live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
 
@@ -27,8 +27,10 @@ use crate::{
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
     sync::{
-        DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomLiveIngressHandler, RoomLiveNetworkAuth,
-        RoomLiveNetworkError, RoomLiveNetworkResponder,
+        DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomBootstrapDriverResponder,
+        RoomBootstrapNetworkResponder, RoomLiveIngressHandler, RoomLiveNetworkAuth,
+        RoomLiveNetworkError, RoomLiveNetworkResponder, RoomSyncDriverResponder,
+        RoomSyncNetworkAuth, RoomSyncNetworkError, RoomSyncNetworkResponder,
     },
 };
 
@@ -139,6 +141,14 @@ impl AccountProtocolServer {
             RoomLiveNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomLiveIngressHandler,
         );
+        let room_sync = RoomSyncNetworkResponder::new(
+            RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            RoomSyncDriverResponder,
+        );
+        let room_bootstrap = RoomBootstrapNetworkResponder::new(
+            RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            RoomBootstrapDriverResponder::default(),
+        );
         let (audio_responder, incoming_audio) =
             incoming_audio_responder(AudioSessionResponderAuthService::new(
                 Arc::clone(&app),
@@ -190,6 +200,14 @@ impl AccountProtocolServer {
             .accept_handler(
                 HubProtocol::RoomLive,
                 RoomLiveHandler::new(identity.iroh_endpoint_id(), room_live),
+            )?
+            .accept_handler(
+                HubProtocol::RoomSync,
+                RoomSyncHandler::new(identity.iroh_endpoint_id(), room_sync),
+            )?
+            .accept_handler(
+                HubProtocol::RoomBootstrap,
+                RoomBootstrapHandler::new(identity.iroh_endpoint_id(), room_bootstrap),
             )?
             .accept_handler(
                 HubProtocol::LiveAudio,
@@ -374,6 +392,8 @@ pub enum AccountProtocolServerError {
     #[error(transparent)]
     RoomLive(Box<RoomLiveNetworkError>),
     #[error(transparent)]
+    RoomSync(Box<RoomSyncNetworkError>),
+    #[error(transparent)]
     RouterBuild(#[from] hub_net::HubRouterBuildError),
 }
 
@@ -431,6 +451,12 @@ fn run_protocol_bind_hook(
 impl From<RoomLiveNetworkError> for AccountProtocolServerError {
     fn from(error: RoomLiveNetworkError) -> Self {
         Self::RoomLive(Box::new(error))
+    }
+}
+
+impl From<RoomSyncNetworkError> for AccountProtocolServerError {
+    fn from(error: RoomSyncNetworkError) -> Self {
+        Self::RoomSync(Box::new(error))
     }
 }
 

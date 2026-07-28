@@ -189,6 +189,42 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
 }
 
 #[tokio::test]
+async fn account_network_supervisor_registers_room_sync_and_bootstrap_alpns() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .unwrap();
+    let mailbox = EndpointConfig::new(SecretKey::from_bytes(&[85; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+    let supervisor =
+        AccountNetworkSupervisor::start(Arc::clone(&app), EndpointMode::LocalOnly, mailbox_route)
+            .await
+            .unwrap();
+    let client = EndpointConfig::new(SecretKey::from_bytes(&[86; 32]), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+
+    for protocol in [HubProtocol::RoomSync, HubProtocol::RoomBootstrap] {
+        let connection = timeout(
+            Duration::from_secs(5),
+            HubDialer::new(protocol).connect(&client, supervisor.endpoint_addr().unwrap()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        connection.close(0u8.into(), b"room protocol registered");
+    }
+
+    supervisor.shutdown().await.unwrap();
+    client.close().await;
+    mailbox.close().await;
+}
+
+#[tokio::test]
 async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
     let sender_directory = tempfile::tempdir().unwrap();
     let receiver_directory = tempfile::tempdir().unwrap();
