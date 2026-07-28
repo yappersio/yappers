@@ -219,6 +219,7 @@ pub use room_channel_catch_up::{
 pub use room_channel_index::{
     MAX_ROOM_CHANNEL_INDEX_RECORDS, MAX_ROOM_CHANNEL_INDEX_STORED_BYTES_TOTAL,
     PersistedRoomChannelIndexSnapshot, RoomChannelIndexRepository, RoomChannelIndexStoreError,
+    RoomPendingRetentionCommit,
 };
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
