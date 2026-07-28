@@ -214,12 +214,13 @@ pub use room_account_authority::{
 };
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use room_channel_catch_up::{
-    RoomChannelCatchUpCommit, RoomChannelCatchUpRepository, RoomChannelCatchUpStoreError,
+    RoomChannelCatchUpCommit, RoomChannelCatchUpRepository, RoomChannelCatchUpStableState,
+    RoomChannelCatchUpStoreError,
 };
 pub use room_channel_index::{
     MAX_ROOM_CHANNEL_INDEX_RECORDS, MAX_ROOM_CHANNEL_INDEX_STORED_BYTES_TOTAL,
-    PersistedRoomChannelIndexSnapshot, RoomChannelIndexRepository, RoomChannelIndexStoreError,
-    RoomPendingRetentionCommit,
+    PersistedRoomChannelIndexSnapshot, RoomChannelIndexRepository, RoomChannelIndexStableState,
+    RoomChannelIndexStoreError, RoomPendingRetentionCommit,
 };
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
@@ -289,7 +290,7 @@ pub use room_retention_store::{
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
-    RoomSegmentRepository, RoomSegmentStoreError,
+    RoomSegmentRepository, RoomSegmentStableState, RoomSegmentStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
