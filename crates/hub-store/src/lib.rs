@@ -224,8 +224,8 @@ pub use room_channel_index::{
 };
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
-    RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority, RoomCoreRepository,
-    RoomCoreStoreError,
+    RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority,
+    RoomAuthorityRebindStableState, RoomCoreRepository, RoomCoreStoreError,
 };
 pub use room_durability_store::{
     MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
@@ -237,7 +237,7 @@ pub use room_existing_recovery::{
     RoomExistingRecoveryClosure, RoomExistingRecoveryCommittedDocument,
     RoomExistingRecoveryDocument, RoomExistingRecoveryError, RoomExistingRecoveryInput,
     RoomExistingRecoveryPeer, RoomExistingRecoveryRepository, RoomExistingRecoveryResult,
-    RoomExistingRecoveryStoreError,
+    RoomExistingRecoveryStableState, RoomExistingRecoveryStoreError,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
