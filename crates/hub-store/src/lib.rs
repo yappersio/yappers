@@ -222,7 +222,8 @@ pub use room_channel_index::{
 };
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
-    RoomCoreRepository, RoomCoreStoreError,
+    RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority, RoomCoreRepository,
+    RoomCoreStoreError,
 };
 pub use room_durability_store::{
     MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
