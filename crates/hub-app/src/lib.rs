@@ -769,21 +769,18 @@ impl HubApp {
         let _guard = owner
             .lock()
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        self.store()
-            .room_joined_closures()
-            .install_with_prepared_room_authorities(
-                local_account_id,
-                &closure,
-                &prepared_authorities,
-                &authority_guards,
-                provider_account_id,
-                &provider_authority_guard,
-                &freezes,
-                &genesis_freezes,
-            )?;
-        let (recovery, channel_indexes, segments) = closure.into_parts();
-        self.room_authority
-            .install_recovered(self.store(), recovery, channel_indexes, segments)
+        let prepared = self.room_authority.prepare_joined_room_install(closure)?;
+        self.room_authority.install_prepared_joined_room(
+            self.store(),
+            prepared,
+            local_account_id,
+            &prepared_authorities,
+            &authority_guards,
+            provider_account_id,
+            &provider_authority_guard,
+            &freezes,
+            &genesis_freezes,
+        )
     }
 
     pub fn rebind_local_room_authority(
