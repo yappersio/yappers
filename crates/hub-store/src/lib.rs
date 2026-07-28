@@ -255,6 +255,7 @@ pub use room_join_request::{
 };
 pub use room_joined_closure::{
     InstalledJoinedRoomClosure, RoomJoinedClosureRepository, RoomJoinedClosureStoreError,
+    RoomRetentionTransitionState,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,
