@@ -237,7 +237,8 @@ pub use room_existing_recovery::{
     RoomExistingRecoveryClosure, RoomExistingRecoveryCommittedDocument,
     RoomExistingRecoveryDocument, RoomExistingRecoveryError, RoomExistingRecoveryInput,
     RoomExistingRecoveryPeer, RoomExistingRecoveryRepository, RoomExistingRecoveryResult,
-    RoomExistingRecoveryStableState, RoomExistingRecoveryStoreError,
+    RoomExistingRecoverySealedBundle, RoomExistingRecoveryStableState,
+    RoomExistingRecoveryStoreError,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
