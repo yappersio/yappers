@@ -6,8 +6,10 @@ use crate::state::{
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
     ContentResourceSettingsResponse, ConversationPageResponse, DeliveryActionResponse,
     DesktopState, DesktopStateError, DeviceRevokeResponse, FriendControlResponse,
-    JoinerPairingAttemptError, MarkConversationReadResponse, PacketDeliveryResponse,
-    RecentActivityResponse, StartedJoinerPairing,
+    IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError, MarkConversationReadResponse,
+    OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse, RecentActivityResponse,
+    SpaceDetailResponse, SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse,
+    SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -85,6 +87,18 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileTextTooLong => "profile_text_too_long",
             DesktopStateError::ProfileUpdate => "profile_update_failed",
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
+            DesktopStateError::InvalidSpaceId => "invalid_space_id",
+            DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
+            DesktopStateError::InvalidSpaceCursor => "invalid_space_cursor",
+            DesktopStateError::SpacePageLimitInvalid => "space_page_limit_invalid",
+            DesktopStateError::SpaceNotFound => "space_not_found",
+            DesktopStateError::SpaceChannelNotFound => "space_channel_not_found",
+            DesktopStateError::SpaceHistoryUnavailable => "space_history_unavailable",
+            DesktopStateError::SpaceAccessDenied => "space_access_denied",
+            DesktopStateError::SpaceAdminRequired => "space_admin_required",
+            DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
+            DesktopStateError::SpaceProjection => "backend_unavailable",
+            DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
         };
         Self { code }
     }
@@ -373,6 +387,74 @@ pub async fn get_recent_activity(
 }
 
 #[tauri::command]
+pub async fn get_spaces_page(
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<SpacesPageResponse, CommandError> {
+    state.spaces_page(cursor, limit).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_space_detail(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceDetailResponse, CommandError> {
+    state.space_detail(space_id).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_space_messages(
+    space_id: String,
+    channel_id: String,
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceMessagesPageResponse, CommandError> {
+    state
+        .space_messages(space_id, channel_id, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_incoming_space_invites_page(
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<IncomingSpaceInvitesPageResponse, CommandError> {
+    state
+        .incoming_space_invites_page(cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_outgoing_space_invites_page(
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<OutgoingSpaceInvitesPageResponse, CommandError> {
+    state
+        .outgoing_space_invites_page(cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_space_join_requests(
+    space_id: String,
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceJoinRequestsPageResponse, CommandError> {
+    state
+        .space_join_requests(space_id, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_conversation_page(
     peer_account_id: String,
     before_seq: Option<String>,
@@ -546,6 +628,8 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 
 #[cfg(test)]
 mod tests {
+    use super::{CommandError, DesktopStateError};
+
     #[test]
     fn main_capability_keeps_minimal_runtime_permissions() {
         let capability: serde_json::Value =
@@ -560,5 +644,53 @@ mod tests {
                 "deep-link:allow-get-current"
             ])
         );
+    }
+
+    #[test]
+    fn space_errors_serialize_to_stable_codes() {
+        let cases = [
+            (DesktopStateError::InvalidSpaceId, "invalid_space_id"),
+            (
+                DesktopStateError::InvalidSpaceChannelId,
+                "invalid_space_channel_id",
+            ),
+            (
+                DesktopStateError::InvalidSpaceCursor,
+                "invalid_space_cursor",
+            ),
+            (
+                DesktopStateError::SpacePageLimitInvalid,
+                "space_page_limit_invalid",
+            ),
+            (DesktopStateError::SpaceNotFound, "space_not_found"),
+            (
+                DesktopStateError::SpaceChannelNotFound,
+                "space_channel_not_found",
+            ),
+            (
+                DesktopStateError::SpaceHistoryUnavailable,
+                "space_history_unavailable",
+            ),
+            (DesktopStateError::SpaceAccessDenied, "space_access_denied"),
+            (
+                DesktopStateError::SpaceAdminRequired,
+                "space_admin_required",
+            ),
+            (
+                DesktopStateError::SpaceAuthorityUnavailable,
+                "space_authority_unavailable",
+            ),
+            (
+                DesktopStateError::SpaceJoinRequestNotFound,
+                "space_join_request_not_found",
+            ),
+            (DesktopStateError::SpaceProjection, "backend_unavailable"),
+        ];
+        for (error, code) in cases {
+            assert_eq!(
+                serde_json::to_value(CommandError::from(error)).unwrap(),
+                serde_json::json!({ "code": code })
+            );
+        }
     }
 }

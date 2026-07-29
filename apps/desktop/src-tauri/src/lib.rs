@@ -57,6 +57,12 @@ pub fn run() {
             commands::request_friend,
             commands::accept_contact,
             commands::send_packet,
+            commands::get_spaces_page,
+            commands::get_space_detail,
+            commands::get_space_messages,
+            commands::get_incoming_space_invites_page,
+            commands::get_outgoing_space_invites_page,
+            commands::get_space_join_requests,
             commands::get_conversation_page,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
@@ -119,4 +125,30 @@ fn spawn_content_gc(app: AppHandle) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn run_registers_every_space_query_command() {
+        let source = include_str!("lib.rs");
+        let handler = source
+            .split_once(".invoke_handler(tauri::generate_handler![")
+            .and_then(|(_, rest)| rest.split_once("])"))
+            .map(|(handler, _)| handler)
+            .expect("Tauri handler list is present");
+        for command in [
+            "commands::get_spaces_page",
+            "commands::get_space_detail",
+            "commands::get_space_messages",
+            "commands::get_incoming_space_invites_page",
+            "commands::get_outgoing_space_invites_page",
+            "commands::get_space_join_requests",
+        ] {
+            assert!(
+                handler.contains(command),
+                "missing Tauri command registration: {command}"
+            );
+        }
+    }
 }

@@ -64,6 +64,11 @@ pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
 mod device;
 pub use device::DeviceRevokeResponse;
 mod profile;
+mod rooms;
+pub use rooms::{
+    IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse, SpaceDetailResponse,
+    SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse, SpacesPageResponse,
+};
 
 pub struct DesktopState {
     app: Arc<HubApp>,
@@ -294,6 +299,18 @@ pub enum DesktopStateError {
     ProfileTextTooLong,
     ProfileUpdate,
     ProfileRefreshPending,
+    InvalidSpaceId,
+    InvalidSpaceChannelId,
+    InvalidSpaceCursor,
+    SpacePageLimitInvalid,
+    SpaceNotFound,
+    SpaceChannelNotFound,
+    SpaceHistoryUnavailable,
+    SpaceAccessDenied,
+    SpaceAdminRequired,
+    SpaceAuthorityUnavailable,
+    SpaceProjection,
+    SpaceJoinRequestNotFound,
 }
 
 fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {

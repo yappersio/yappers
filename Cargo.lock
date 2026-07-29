@@ -2830,6 +2830,7 @@ dependencies = [
  "hub-crypto",
  "hub-mailbox",
  "hub-net",
+ "hub-room",
  "hub-store",
  "hub-viewbase",
  "serde",
