@@ -2095,6 +2095,20 @@ pub(crate) fn current_with_descriptor_in_read(
     Ok((snapshot, HubCardCurrentDescriptorGuard { account_id, raw }))
 }
 
+pub(crate) fn assert_current_descriptor_in_write(
+    write: &redb::WriteTransaction,
+    guard: &HubCardCurrentDescriptorGuard,
+) -> Result<(), HubCardStoreError> {
+    let descriptors = write
+        .open_table(schema::HUB_CARD_CURRENT)
+        .map_err(StoreError::from)?;
+    let current = bounded_descriptor_value(&descriptors, guard.account_id.as_bytes().as_slice())?;
+    if current.as_deref() != guard.raw() {
+        return Err(HubCardStoreError::PreparedStateChanged);
+    }
+    Ok(())
+}
+
 fn encode_value(canonical: &[u8]) -> Result<Vec<u8>, HubCardStoreError> {
     if canonical.len() > HUB_CARD_NETWORK_BODY_BYTES {
         return Err(HubCardStoreError::InvalidCard);

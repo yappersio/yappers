@@ -3,21 +3,42 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store, StoreError};
+use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store, StoreError, schema};
 use hub_core::{
+    account_view::{
+        AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
+        AccountGovernanceHeads, AccountPeerGovernanceFrontiers, AccountViewCheckpoint,
+        AccountViewIdBody, AccountViewSnapshot, ContactViews, TrustedRelationshipLaneHeads,
+        derive_account_view_id,
+    },
+    bounded::BoundedVec,
+    codec::encode_canonical_body,
+    device_sync::SyncHeads,
+    document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::GovernanceRefs,
-    ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
+        RelationshipEventId, RoomId, RoomOperationId,
+    },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
         RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
     receipt::{Receipt, ReceiptUnsigned},
-    wire::{ContentType, PacketKind, PayloadClass, ReceiptStatus, WireVersion},
+    relationship_store::RelationshipQuarantineFrontier,
+    room::{RoomName, RoomVisibility},
+    room_join::{ROOM_INVITE_CONTENT_TYPE, RoomInvite},
+    view::{
+        ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
+        RelationshipGovernanceHeads,
+    },
+    wire::{ContactState, ContentType, PacketKind, PayloadClass, ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, VerifiedPacket, VerifiedReceipt,
-    decrypt_verified_packet, encrypt_packet, verify_receipt_for_manifest,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, VerifiedPacket,
+    VerifiedReceipt, decrypt_verified_packet, encrypt_packet, verify_receipt_for_manifest,
 };
+use hub_viewbase::validate_complete_governance;
 use redb::TableDefinition;
 
 const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_receipts");
@@ -34,27 +55,71 @@ impl EntropySource for PatternEntropy {
 }
 
 struct Fixture {
+    sender_account: AccountId,
     sender: DeviceKeyBundle,
     receiver: DeviceKeyBundle,
+    sender_governance: Vec<hub_core::governance::RootGovernanceEnvelope>,
     sender_manifest: DeviceManifest,
     receiver_manifest: DeviceManifest,
 }
 
 impl Fixture {
     fn new() -> Self {
+        let sender_root = AccountMnemonic::import(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+        let sender_account = sender_root.account_id();
         let sender = DeviceKeyBundle::generate(1, &mut PatternEntropy(1)).unwrap();
         let receiver = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
-        let sender_manifest = manifest(AccountId::from_bytes([1; 32]), 1, &[&sender]);
+        let sender_governance = vec![
+            sender_root
+                .authorize_device(
+                    &sender,
+                    transport_binding(sender_account, &sender),
+                    MailboxInboxId::from_bytes([1; 32]),
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap(),
+        ];
+        let sender_manifest = validate_complete_governance(sender_account, &sender_governance)
+            .unwrap()
+            .authority_snapshot()
+            .unwrap()
+            .manifest()
+            .clone();
         let receiver_manifest = manifest(AccountId::from_bytes([2; 32]), 1, &[&receiver]);
         Self {
+            sender_account,
             sender,
             receiver,
+            sender_governance,
             sender_manifest,
             receiver_manifest,
         }
     }
 
     fn packet(&self, sequence: u64, delivery: u8, revision: u32) -> VerifiedPacket {
+        self.packet_with_payload(
+            sequence,
+            delivery,
+            revision,
+            "application/octet-stream",
+            &[delivery, sequence as u8],
+        )
+    }
+
+    fn packet_with_payload(
+        &self,
+        sequence: u64,
+        delivery: u8,
+        revision: u32,
+        content_type: &str,
+        plaintext: &[u8],
+    ) -> VerifiedPacket {
         let envelope = encrypt_packet(
             &self.sender,
             &self.sender_manifest,
@@ -66,11 +131,11 @@ impl Fixture {
                 created_at_ms: 1_000 + sequence,
                 expires_at_ms: None,
                 kind: PacketKind::GENERIC,
-                content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                content_type: ContentType::new(content_type.to_owned()).unwrap(),
                 schema_version: 1,
                 payload_class: PayloadClass::INLINE,
             },
-            &[delivery, sequence as u8],
+            plaintext,
             &mut PatternEntropy(delivery.wrapping_add(sequence as u8)),
         )
         .unwrap();
@@ -115,8 +180,158 @@ impl Fixture {
             })
             .unwrap()
     }
+
+    fn authority_guard(&self, store: &Store) -> crate::PeerGovernanceFrontierGuard {
+        store
+            .peer_governance()
+            .snapshot_with_guard(
+                self.receiver_manifest.id_body.account_id,
+                self.sender_account,
+            )
+            .unwrap()
+            .1
+    }
 }
 
+#[test]
+fn duplicate_delivery_cannot_create_second_invite_row() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let first_invite = room_invite(&fixture, 1, 2);
+    let second_invite = room_invite(&fixture, 3, 4);
+    let first_body = encode_canonical_body(&first_invite).unwrap();
+    let second_body = encode_canonical_body(&second_invite).unwrap();
+    let first = fixture.packet_with_payload(1, 20, 0, ROOM_INVITE_CONTENT_TYPE, &first_body);
+    let second = fixture.packet_with_payload(2, 20, 1, ROOM_INVITE_CONTENT_TYPE, &second_body);
+    let store = Store::open(Some(temp.path())).unwrap();
+    install_accepted_contact(&store, &fixture);
+    let authority_guard = fixture.authority_guard(&store);
+    for (packet, plaintext, now_ms) in
+        [(&first, &first_body, 5_000), (&second, &second_body, 6_000)]
+    {
+        store
+            .inbox()
+            .receive_room_invite(packet, &authority_guard, plaintext, now_ms, |context| {
+                Ok(fixture.verified_receipt(context))
+            })
+            .unwrap();
+    }
+    let page = store
+        .room_invite_deliveries()
+        .incoming_page(fixture.receiver_manifest.id_body.account_id, None, 10)
+        .unwrap();
+    assert_eq!(page.records.len(), 1);
+    assert_eq!(page.records[0].invite, first_invite);
+    assert_eq!(page.records[0].received_at_ms, 5_000);
+}
+fn room_invite(fixture: &Fixture, room: u8, operation: u8) -> RoomInvite {
+    RoomInvite {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([room; 32]),
+        invite_operation_id: RoomOperationId::from_bytes([operation; 32]),
+        inviter_account_id: fixture.sender_account,
+        target_account_id: AccountId::from_bytes([2; 32]),
+        room_name: RoomName::new("Room".to_owned()).unwrap(),
+        visibility: RoomVisibility::UNLISTED,
+    }
+}
+
+fn install_accepted_contact(store: &Store, fixture: &Fixture) {
+    let receiver_account = fixture.receiver_manifest.id_body.account_id;
+    let peer_frontier = store
+        .peer_governance()
+        .merge_verified_closure(
+            receiver_account,
+            fixture.sender_account,
+            &fixture.sender_governance,
+        )
+        .unwrap();
+    let descriptor = SyncDocumentDescriptor::relationship(RelationshipDocumentIdBody {
+        version: WireVersion::new(),
+        owner_account: receiver_account,
+        peer_account: fixture.sender_account,
+        generation: 1,
+    });
+    let id_body = AccountViewIdBody {
+        version: WireVersion::new(),
+        account_id: receiver_account,
+        manifest: fixture.receiver_manifest.clone(),
+        source_heads: BoundedVec::new(Vec::new()).unwrap(),
+        relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+        profile: None,
+        contacts: ContactViews::new(vec![ContactView {
+            version: WireVersion::new(),
+            peer_account: fixture.sender_account,
+            state: ContactState::ACCEPTED,
+            request_id: Some(FriendRequestId::from_bytes([50; 16])),
+            requested: Some(provenance(
+                51,
+                fixture.sender_account,
+                fixture.sender_manifest.manifest_id,
+            )),
+            accepted: Some(provenance(
+                52,
+                receiver_account,
+                fixture.receiver_manifest.manifest_id,
+            )),
+            private_policy_operation_id: None,
+        }])
+        .unwrap(),
+        room_memberships: BoundedVec::new(Vec::new()).unwrap(),
+        activity_retention: None,
+        activity: BoundedVec::new(Vec::new()).unwrap(),
+    };
+    let checkpoint = AccountViewCheckpoint {
+        version: WireVersion::new(),
+        account_id: receiver_account,
+        frontier: AccountEvidenceFrontier {
+            version: WireVersion::new(),
+            account_id: receiver_account,
+            governance_heads: AccountGovernanceHeads::new(Vec::new()).unwrap(),
+            source_heads: BoundedVec::new(Vec::new()).unwrap(),
+            quarantine: RelationshipQuarantineFrontier::empty(receiver_account).unwrap(),
+            documents: AccountDocumentFrontiers::new(vec![AccountDocumentFrontier {
+                document_id: descriptor.derive_document_id().unwrap(),
+                descriptor,
+                revision: 1,
+                heads: SyncHeads::new(Vec::new()).unwrap(),
+            }])
+            .unwrap(),
+            peer_governance: AccountPeerGovernanceFrontiers::new(vec![peer_frontier]).unwrap(),
+        },
+        snapshot: AccountViewSnapshot {
+            version: WireVersion::new(),
+            view_id: derive_account_view_id(&id_body).unwrap(),
+            id_body,
+        },
+    };
+    checkpoint.validate_integrity().unwrap();
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .insert(
+            receiver_account.as_bytes().as_slice(),
+            encode_canonical_body(&checkpoint).unwrap().as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+}
+
+fn provenance(
+    marker: u8,
+    event_account: AccountId,
+    author_manifest_id: ManifestId,
+) -> RelationshipEventProvenance {
+    RelationshipEventProvenance {
+        version: WireVersion::new(),
+        event_id: RelationshipEventId::from_bytes([marker; 32]),
+        event_account,
+        author_manifest_id,
+        governance_heads: RelationshipGovernanceHeads::new(Vec::new()).unwrap(),
+        freeze_governance_ids: RelationshipFreezeGovernanceIds::new(Vec::new()).unwrap(),
+    }
+}
 #[test]
 fn duplicate_lost_receipt() {
     let temp = tempfile::tempdir().unwrap();
@@ -531,18 +746,7 @@ fn manifest(
     let mut entries: Vec<_> = devices
         .iter()
         .map(|device| {
-            let binding = device
-                .sign_transport_binding(TransportBindingUnsigned {
-                    version: WireVersion::new(),
-                    account_id,
-                    device_id: device.device_id(),
-                    device_generation: device.generation(),
-                    iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-                    addressing_generation: 1,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                })
-                .unwrap();
+            let binding = transport_binding(account_id, device);
             ActiveDeviceEntry {
                 device_id: device.device_id(),
                 device_generation: device.generation(),
@@ -566,4 +770,22 @@ fn manifest(
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
+}
+
+fn transport_binding(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+) -> hub_core::manifest::TransportBinding {
+    device
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
 }

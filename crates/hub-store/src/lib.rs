@@ -45,6 +45,7 @@ mod room_durability_store;
 mod room_existing_recovery;
 mod room_freeze;
 mod room_genesis_freeze;
+mod room_invite_delivery;
 mod room_join_request;
 mod room_joined_closure;
 mod room_outbox_store;
@@ -144,9 +145,15 @@ pub use message_archive::{
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
-    OutboxAllocation, OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState,
-    OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError,
-    SenderSelector,
+    MAX_ROOM_INVITE_PACKET_REVISIONS, MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutboxAllocation,
+    OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxReceivedReceiptIdentity,
+    OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError, OutgoingRoomInviteDispatch,
+    OutgoingRoomInviteDispatchStatus, OutgoingRoomInviteReceipt, OutgoingRoomInviteRevisionBinding,
+    OutgoingRoomJoinRequestDispatch, OutgoingRoomJoinRequestDispatchStatus,
+    OutgoingRoomJoinRequestReceipt, OutgoingRoomJoinRequestRevisionBinding,
+    PendingRoomInviteDelivery, PendingRoomJoinRequestDelivery, RoomInviteRefreshOutcome,
+    RoomJoinRequestAcceptOutcome, RoomJoinRequestAcceptWrite, RoomJoinRequestDeliveryState,
+    RoomJoinRequestRefreshOutcome, SenderSelector,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{
@@ -249,6 +256,15 @@ pub use room_genesis_freeze::{
     MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS, MAX_ROOM_GENESIS_FREEZE_OPENING_RECORDS_PER_ROOM,
     MAX_ROOM_GENESIS_FREEZE_OPENING_STORED_BYTES_TOTAL, ReceivedRoomGenesisFreezeCommit,
     RoomGenesisFreezeRepository, RoomGenesisFreezeStoreError,
+};
+pub use room_invite_delivery::{
+    AcceptedIncomingRoomInviteTargetCursor, AcceptedIncomingRoomInviteTargetPage,
+    IncomingRoomInviteCursor, IncomingRoomInvitePage, MAX_ROOM_INVITE_DELIVERY_BYTES_TOTAL,
+    MAX_ROOM_INVITE_DELIVERY_PAGE, MAX_ROOM_INVITE_DELIVERY_RECORD_BYTES,
+    MAX_ROOM_INVITE_DELIVERY_RECORDS, OutgoingRoomInviteCursor, OutgoingRoomInviteIntent,
+    OutgoingRoomInvitePage, OutgoingRoomInviteTargetCursor, OutgoingRoomInviteTargetPage,
+    RoomInviteDeliveryRecord, RoomInviteDeliveryRepository, RoomInviteDeliveryStatus,
+    RoomInviteDeliveryStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,

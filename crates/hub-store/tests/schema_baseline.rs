@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 102] = [
+const EXPECTED_TABLES: [&str; 103] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -86,6 +86,7 @@ const EXPECTED_TABLES: [&str; 102] = [
     "room_durability_books",
     "room_outbox",
     "room_join_requests",
+    "room_invite_deliveries",
     "room_account_authority_state",
     "room_account_authority_governance",
     "room_account_authority_manifests",
@@ -110,7 +111,7 @@ const EXPECTED_TABLES: [&str; 102] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 30);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 1);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -147,7 +148,7 @@ fn stale_prerelease_schema_is_rejected() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", CURRENT_SCHEMA_VERSION - 1)
+        .insert("schema_version", 999)
         .unwrap();
     write.commit().unwrap();
     drop(database);
@@ -157,7 +158,7 @@ fn stale_prerelease_schema_is_rejected() {
         Err(StoreError::UnsupportedSchema {
             found,
             supported
-        }) if found == CURRENT_SCHEMA_VERSION - 1 && supported == CURRENT_SCHEMA_VERSION
+        }) if found == 999 && supported == CURRENT_SCHEMA_VERSION
     ));
 }
 
@@ -196,7 +197,7 @@ fn prerelease_recovery_archives_old_baseline_and_opens_fresh_baseline() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", CURRENT_SCHEMA_VERSION - 1)
+        .insert("schema_version", 999)
         .unwrap();
     write.commit().unwrap();
     drop(database);

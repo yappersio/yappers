@@ -241,7 +241,7 @@ pub(crate) fn audit_delivery_history(database: &redb::Database) -> Result<(), Ou
     Ok(())
 }
 
-fn decode_delivery_id_key(key: &[u8]) -> Result<DeliveryId, OutboxStoreError> {
+pub(super) fn decode_delivery_id_key(key: &[u8]) -> Result<DeliveryId, OutboxStoreError> {
     Ok(DeliveryId::from_bytes(key.try_into().map_err(|_| {
         OutboxStoreError::Corrupt("outbox key length is invalid")
     })?))

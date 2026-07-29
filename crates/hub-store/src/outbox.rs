@@ -9,12 +9,16 @@ use hub_core::{
     packet::PacketEnvelope,
     receipt::Receipt,
     relationship_publication::RelationshipDocumentRecord,
+    room_join::{
+        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
+    },
     wire::{PacketKind, PacketNonce, PayloadClass, ReceiptStatus},
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, EntropySource, LocalMessageDirection,
     VerifiedReceipt, verify_receipt_for_manifest,
 };
+use hub_room::AcceptedRoomCoreCandidate;
 use hub_viewbase::CompleteGovernance;
 use hub_viewbase::RelationshipLaneReduction;
 use redb::{ReadableDatabase, ReadableTable};
@@ -25,7 +29,7 @@ const VALUE_VERSION: u16 = 1;
 const ALLOCATOR_BYTES: usize = 2 + 8;
 const USAGE_BYTES: usize = 2 + 8 + 8;
 const META_BYTES: usize =
-    2 + 1 + 32 + 32 + 4 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 8 + 1 + 8 + 1 + 4 + 32 + 32 + 32 + 8 + 8;
+    2 + 1 + 32 + 32 + 4 + 32 + 4 + 8 + 4 + 8 + 8 + 1 + 8 + 1 + 8 + 1 + 4 + 32 + 32 + 32 + 8 + 8 + 1;
 const ATTEMPT_BYTES: usize = 2 + 8 + 8;
 const MAX_PENDING_DELIVERIES: u64 = 10_000;
 const MAX_PENDING_BYTES: u64 = 512 * 1024 * 1024;
@@ -62,6 +66,13 @@ pub enum OutboxState {
     Cancelled,
     Expired,
     DeadLetter,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) enum DeliveryOwner {
+    RoomInvite,
+    RoomJoinRequest,
+    Generic,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,6 +119,7 @@ pub struct OutboxMailboxCopyState {
 #[derive(Clone, Copy)]
 struct DeliveryMeta {
     state: OutboxState,
+    owner: DeliveryOwner,
     sender: SenderSelector,
     to_account: AccountId,
     active_revision: u32,
@@ -148,6 +160,26 @@ struct MessageArchiveHook<'message> {
     admitted_at_ms: u64,
 }
 
+struct RoomInviteEnqueueHook<'invite> {
+    expected_room_revision: u64,
+    candidate: &'invite AcceptedRoomCoreCandidate,
+    authority_guards: &'invite [crate::RoomAccountAuthorityGuard],
+    intent: &'invite crate::OutgoingRoomInviteIntent,
+    recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
+}
+
+struct RoomJoinRequestAcceptHook<'request> {
+    incoming: &'request crate::RoomInviteDeliveryRecord,
+    recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
+}
+
+struct RoomJoinRequestRefreshHook<'request> {
+    incoming: &'request crate::RoomInviteDeliveryRecord,
+    request: &'request hub_core::room_join::RoomJoinRequest,
+    device: &'request DeviceKeyBundle,
+    recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
+}
+
 pub struct OutboxRepository<'store> {
     store: &'store Store,
 }
@@ -155,11 +187,46 @@ pub struct OutboxRepository<'store> {
 mod audit;
 mod codec;
 mod repository;
+mod room_invite;
+mod room_join_request;
 mod support;
 
 pub(crate) use audit::{audit_delivery_history, audit_packet_evidence};
 use codec::*;
+#[cfg(test)]
+use repository::enforce_room_control_path;
+pub use room_invite::{
+    MAX_ROOM_INVITE_PACKET_REVISIONS, OutgoingRoomInviteDispatch, OutgoingRoomInviteDispatchStatus,
+    OutgoingRoomInviteReceipt, OutgoingRoomInviteRevisionBinding, PendingRoomInviteDelivery,
+    RoomInviteRefreshOutcome,
+};
+pub(crate) use room_invite::{
+    audit as audit_room_invite_dispatch, owns_tag as owns_room_invite_tag,
+    packet_ids_for_audit as room_invite_packet_ids_for_audit,
+};
+pub use room_join_request::{
+    MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutgoingRoomJoinRequestDispatch,
+    OutgoingRoomJoinRequestDispatchStatus, OutgoingRoomJoinRequestReceipt,
+    OutgoingRoomJoinRequestRevisionBinding, PendingRoomJoinRequestDelivery,
+    RoomJoinRequestAcceptOutcome, RoomJoinRequestAcceptWrite, RoomJoinRequestDeliveryState,
+    RoomJoinRequestRefreshOutcome,
+};
+pub(crate) use room_join_request::{
+    audit as audit_room_join_request_dispatch, owns_tag as owns_room_join_request_tag,
+    packet_ids_for_audit as room_join_request_packet_ids_for_audit,
+};
 use support::*;
+
+pub(crate) fn generic_delivery_ownership_for_audit(
+    key: &[u8],
+    value: &[u8],
+) -> Result<Option<(AccountId, DeliveryId)>, StoreError> {
+    let delivery_id = audit::decode_delivery_id_key(key)
+        .map_err(|_| StoreError::Corrupt("outbox delivery key is invalid"))?;
+    let meta = decode_meta(value)
+        .map_err(|_| StoreError::Corrupt("outbox delivery metadata is invalid"))?;
+    Ok((meta.owner == DeliveryOwner::Generic).then_some((meta.sender.account_id, delivery_id)))
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum OutboxStoreError {
@@ -191,6 +258,12 @@ pub enum OutboxStoreError {
     AudioSession(#[from] crate::AudioSessionStoreError),
     #[error(transparent)]
     MessageArchive(#[from] crate::MessageArchiveStoreError),
+    #[error(transparent)]
+    HubCard(#[from] crate::HubCardStoreError),
+    #[error(transparent)]
+    RoomCore(#[from] crate::RoomCoreStoreError),
+    #[error(transparent)]
+    RoomInviteDelivery(#[from] crate::RoomInviteDeliveryStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]
@@ -223,6 +296,12 @@ pub enum OutboxStoreError {
     PacketKindChanged,
     #[error("generic outbox recipient is not an Accepted contact")]
     ContactNotAccepted,
+    #[error("recipient has no current HubCard")]
+    RecipientHubCardMissing,
+    #[error("reserved room control packets require their typed store path")]
+    ReservedRoomControlContent,
+    #[error("typed room control lifecycle must own this delivery mutation")]
+    TypedRoomControlRequired,
     #[error("outbox envelope does not match its allocated identity")]
     EnvelopeMismatch,
     #[error("outbox payload source exceeds its bounded size")]
@@ -288,20 +367,61 @@ mod tests {
     }
 
     #[test]
+    fn reserved_room_controls_require_matching_typed_path() {
+        assert!(
+            enforce_room_control_path(ROOM_INVITE_CONTENT_TYPE, DeliveryOwner::RoomInvite).is_ok()
+        );
+        assert!(
+            enforce_room_control_path(
+                ROOM_JOIN_REQUEST_CONTENT_TYPE,
+                DeliveryOwner::RoomJoinRequest,
+            )
+            .is_ok()
+        );
+        for content_type in [
+            ROOM_INVITE_CONTENT_TYPE,
+            ROOM_JOIN_REQUEST_CONTENT_TYPE,
+            ROOM_JOIN_GRANTED_CONTENT_TYPE,
+        ] {
+            assert!(matches!(
+                enforce_room_control_path(content_type, DeliveryOwner::Generic),
+                Err(OutboxStoreError::ReservedRoomControlContent)
+            ));
+        }
+        assert!(matches!(
+            enforce_room_control_path(ROOM_JOIN_REQUEST_CONTENT_TYPE, DeliveryOwner::RoomInvite,),
+            Err(OutboxStoreError::ReservedRoomControlContent)
+        ));
+        assert!(
+            enforce_room_control_path("application/octet-stream", DeliveryOwner::Generic).is_ok()
+        );
+    }
+
+    #[test]
     fn terminal_history_prunes_oldest_at_exact_bound() {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let write = durable_write(store.database()).unwrap();
+        let delivered_id = DeliveryId::from_bytes(1_u128.to_be_bytes());
+        crate::room_invite_delivery::claim_delivery_in_write(
+            &write,
+            crate::room_invite_delivery::generic_delivery_ownership(
+                AccountId::from_bytes([1; 32]),
+                delivered_id,
+            ),
+        )
+        .unwrap();
         {
             let mut outbox = write.open_table(schema::OUTBOX).unwrap();
             for sequence in 0..MAX_TERMINAL_DELIVERIES {
-                let delivery_id = DeliveryId::from_bytes((sequence as u128).to_be_bytes());
+                let delivery_id = DeliveryId::from_bytes((sequence as u128 + 1).to_be_bytes());
                 let meta = DeliveryMeta {
                     state: if sequence == 0 {
                         OutboxState::Delivered
                     } else {
                         OutboxState::Cancelled
                     },
+                    owner: DeliveryOwner::Generic,
                     sender: SenderSelector {
                         account_id: AccountId::from_bytes([1; 32]),
                         device_id: DeviceId::from_bytes([2; 32]),
@@ -323,7 +443,6 @@ mod tests {
                     .unwrap();
             }
             let mut receipts = write.open_table(schema::OUTBOX_RECEIPTS).unwrap();
-            let delivered_id = DeliveryId::from_bytes(0_u128.to_be_bytes());
             let receipt = Receipt {
                 version: hub_core::wire::WireVersion::new(),
                 unsigned: hub_core::receipt::ReceiptUnsigned {
@@ -349,15 +468,18 @@ mod tests {
                 .unwrap();
             let mut attempts = write.open_table(schema::OUTBOX_ATTEMPTS).unwrap();
             let revisions = write.open_table(schema::OUTBOX_REVISIONS).unwrap();
-            prune_terminal_history(&mut outbox, &mut receipts, &mut attempts, &revisions).unwrap();
+            prune_terminal_history(
+                &write,
+                &mut outbox,
+                &mut receipts,
+                &mut attempts,
+                &revisions,
+            )
+            .unwrap();
             assert_eq!(outbox.len().unwrap(), (MAX_TERMINAL_DELIVERIES - 1) as u64);
             assert!(
                 outbox
-                    .get(
-                        DeliveryId::from_bytes(0_u128.to_be_bytes())
-                            .as_bytes()
-                            .as_slice()
-                    )
+                    .get(delivered_id.as_bytes().as_slice())
                     .unwrap()
                     .is_none()
             );
@@ -366,6 +488,18 @@ mod tests {
                     .get(receipt_archive_key.as_slice())
                     .unwrap()
                     .is_none()
+            );
+            let ownerships = write.open_table(schema::ROOM_INVITE_DELIVERIES).unwrap();
+            assert_eq!(
+                crate::room_invite_delivery::delivery_ownership_from_table(
+                    &ownerships,
+                    delivered_id,
+                )
+                .unwrap(),
+                Some(crate::room_invite_delivery::generic_delivery_ownership(
+                    AccountId::from_bytes([1; 32]),
+                    delivered_id,
+                ))
             );
         }
         write.commit().unwrap();

@@ -92,6 +92,9 @@ impl Store {
         }
         crate::room_revision_audit::audit(&store.database)?;
         crate::room_join_request::audit(&store.database)?;
+        crate::room_invite_delivery::audit(&store.database)?;
+        crate::outbox::audit_room_invite_dispatch(&store.database)?;
+        crate::outbox::audit_room_join_request_dispatch(&store.database)?;
         crate::room_account_authority::audit(&store.database)?;
         crate::content_meta::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
@@ -350,6 +353,11 @@ impl Store {
     #[must_use]
     pub fn room_join_requests(&self) -> crate::RoomJoinRequestRepository<'_> {
         crate::RoomJoinRequestRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_invite_deliveries(&self) -> crate::RoomInviteDeliveryRepository<'_> {
+        crate::RoomInviteDeliveryRepository::new(self)
     }
 
     #[must_use]
