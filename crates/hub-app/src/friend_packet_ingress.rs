@@ -16,7 +16,9 @@ use hub_core::{
     manifest_authority::ManifestAuthorityPage,
     packet::PacketEnvelope,
     receipt::ReceiptUnsigned,
-    room_join::{ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE},
+    room_join::{
+        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
+    },
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
@@ -214,6 +216,9 @@ impl FriendPacketIngress {
             ROOM_JOIN_REQUEST_CONTENT_TYPE => Some(
                 decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(&plaintext)?.room_id,
             ),
+            ROOM_JOIN_GRANTED_CONTENT_TYPE => Some(
+                decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(&plaintext)?.room_id,
+            ),
             _ => None,
         };
         #[cfg(test)]
@@ -248,6 +253,12 @@ impl FriendPacketIngress {
                 build_receipt,
             )?,
             ROOM_JOIN_REQUEST_CONTENT_TYPE => self.app.store().inbox().receive_room_join_request(
+                &verified_packet,
+                &authority_guard,
+                &plaintext,
+                build_receipt,
+            )?,
+            ROOM_JOIN_GRANTED_CONTENT_TYPE => self.app.store().inbox().receive_room_join_granted(
                 &verified_packet,
                 &authority_guard,
                 &plaintext,

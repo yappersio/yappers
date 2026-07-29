@@ -52,7 +52,10 @@ use hub_core::{
     },
     relationship_proof::RelationshipLaneProofCarrier,
     room::{RoomLimitProfile, RoomVisibility},
-    room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinRequest},
+    room_join::{
+        ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinGranted,
+        RoomJoinRequest,
+    },
     wire::{
         ActivityDirection, ContentType, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
         PacketKind, PayloadClass, RelationshipEventKind, WireVersion,
@@ -507,6 +510,38 @@ fn room_join_body(
         },
         &plaintext,
         &mut PatternEntropy(64),
+    )
+    .unwrap();
+    FriendPacketBody {
+        version: WireVersion::new(),
+        sender_manifest_governance_proof: sender.authority(&packet),
+        packet,
+    }
+}
+
+fn room_join_grant_body(
+    sender: &AccountFixture,
+    receiver_manifest: &hub_core::manifest::DeviceManifest,
+    grant: &RoomJoinGranted,
+) -> FriendPacketBody {
+    let plaintext = encode_canonical_body(grant).unwrap();
+    let packet = encrypt_packet(
+        &sender.device,
+        &sender.proof.manifest,
+        receiver_manifest,
+        PacketMetadata {
+            delivery_id: DeliveryId::from_bytes([64; 16]),
+            delivery_revision: 0,
+            packet_seq: 3,
+            created_at_ms: 1_300,
+            expires_at_ms: None,
+            kind: PacketKind::GENERIC,
+            content_type: ContentType::new(ROOM_JOIN_GRANTED_CONTENT_TYPE.to_owned()).unwrap(),
+            schema_version: 1,
+            payload_class: PayloadClass::INLINE,
+        },
+        &plaintext,
+        &mut PatternEntropy(65),
     )
     .unwrap();
     FriendPacketBody {
@@ -1688,6 +1723,141 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             .grant,
         approved.grant
     );
+}
+
+#[tokio::test]
+async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
+    let provider = AccountFixture::new(SENDER_MNEMONIC, 20);
+    let member = AccountFixture::new(RECEIVER_MNEMONIC, 41);
+    let live = support::live_authenticated_peer(provider.endpoint_secret.clone()).await;
+    let provider_account = provider.root.account_id();
+    let member_account = member.root.account_id();
+    let member_proof = member.proof_bytes();
+    let member_card = member.card();
+    let member_manifest = member.proof.manifest.clone();
+    let friend_request = request_body(&provider, &member);
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &member, RECEIVER_MNEMONIC, 41);
+    let member_device = Arc::new(member.device);
+    let request_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&member_device),
+        member_proof.clone(),
+        fixed_time,
+    )
+    .unwrap();
+    request_ingress
+        .receive(live.peer(), FriendControlBody::Request(friend_request))
+        .unwrap();
+    app.friend_authoring()
+        .accept(
+            Arc::clone(&member_device),
+            member_proof.clone(),
+            &member_card,
+            provider_account,
+            FriendRequestId::from_bytes([41; 16]),
+            2_500,
+            &mut PatternEntropy(92),
+        )
+        .unwrap();
+
+    let grant = RoomJoinGranted {
+        version: WireVersion::new(),
+        room_id: hub_core::ids::RoomId::from_bytes([82; 32]),
+        member_account_id: member_account,
+        member_grant_operation_id: hub_core::ids::RoomOperationId::from_bytes([83; 32]),
+        provider_account_id: provider_account,
+        bootstrap_nonce: [84; 32],
+    };
+    let body = room_join_grant_body(&provider, &member_manifest, &grant);
+    let packet_id = body.packet.packet_id;
+    let packet_ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&app),
+        Arc::clone(&member_device),
+        member_proof,
+        later_time,
+    )
+    .unwrap();
+    let mut invalidations = app.subscribe_state_invalidations();
+    let first_receipt = packet_ingress.receive(live.peer(), body.clone()).unwrap();
+    let replayed_receipt = packet_ingress.receive(live.peer(), body).unwrap();
+    assert_eq!(first_receipt, replayed_receipt);
+    let invalidation = invalidations.try_recv().unwrap();
+    assert_eq!(invalidation.account_id, member_account);
+    assert_eq!(
+        invalidation.scopes.as_slice(),
+        [
+            StateInvalidationScope::Space {
+                room_id: grant.room_id,
+            },
+            StateInvalidationScope::SpaceLifecycle {
+                room_id: grant.room_id,
+            },
+        ]
+    );
+    assert!(matches!(
+        invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert!(
+        app.store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap()
+            .is_some()
+    );
+    let stored = app
+        .store()
+        .room_join_grants()
+        .get(
+            member_account,
+            hub_store::RoomJoinGrantDirection::Incoming,
+            grant.room_id,
+            grant.member_grant_operation_id,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.grant, grant);
+    assert_eq!(stored.packet_id, packet_id);
+    assert_eq!(stored.recorded_at_ms, 1_300);
+    assert!(
+        app.store()
+            .room_core()
+            .get(grant.room_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(app.current_room_authority(grant.room_id).is_err());
+
+    drop(packet_ingress);
+    drop(request_ingress);
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .store()
+            .room_join_grants()
+            .get(
+                member_account,
+                hub_store::RoomJoinGrantDirection::Incoming,
+                grant.room_id,
+                grant.member_grant_operation_id,
+            )
+            .unwrap()
+            .unwrap()
+            .grant,
+        grant
+    );
+    assert!(
+        reopened
+            .store()
+            .room_core()
+            .get(grant.room_id)
+            .unwrap()
+            .is_none()
+    );
+    assert!(reopened.current_room_authority(grant.room_id).is_err());
 }
 
 #[test]
