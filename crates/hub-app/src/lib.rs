@@ -348,20 +348,21 @@ pub use room_runtime::{
     RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection, RoomRuntimeState,
 };
 pub use rooms::{
-    MAX_ROOM_HISTORY_PAGE_MESSAGES, OutgoingRoomInvitePlan, OutgoingRoomInvitePlanPage,
-    OutgoingRoomInvitePlanStatus, OutgoingRoomInviteTargetPlanPage, RoomChannelAuthoringError,
-    RoomChannelCreate, RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange,
-    RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomCreate, RoomCreateOutcome,
-    RoomCreateWrite, RoomCreationError, RoomDeliveryError, RoomDeliveryRetryReport,
-    RoomDeliveryUseCases, RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
+    MAX_ROOM_HISTORY_PAGE_MESSAGES, MAX_ROOM_LIST_PAGE_RECORDS, OutgoingRoomInvitePlan,
+    OutgoingRoomInvitePlanPage, OutgoingRoomInvitePlanStatus, OutgoingRoomInviteTargetPlanPage,
+    RoomCapability, RoomChannelAuthoringError, RoomChannelCreate, RoomChannelHistory,
+    RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate, RoomChannelWrite,
+    RoomChannelWriteOutcome, RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError,
+    RoomDeliveryError, RoomDeliveryRetryReport, RoomDeliveryUseCases, RoomDetail,
+    RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
     RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomInvitePlanningError,
     RoomJoinAcceptanceDeliveryState, RoomJoinAcceptanceError, RoomJoinAcceptanceOutcome,
     RoomJoinAcceptanceWrite, RoomJoinApprovalError, RoomJoinApprovalOutcome, RoomJoinApprovalWrite,
-    RoomList, RoomMessageActionOutcome, RoomMessageActionRequest, RoomMessageActionWrite,
-    RoomMessageAuthoringError, RoomMessageCreate, RoomMessageWrite, RoomMessageWriteOutcome,
-    RoomQueryError, RoomRetentionOutcome, RoomRetentionWrite, RoomRetryPolicy,
-    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite,
-    RoomSummary, RoomUseCases,
+    RoomList, RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole, RoomMessageActionOutcome,
+    RoomMessageActionRequest, RoomMessageActionWrite, RoomMessageAuthoringError, RoomMessageCreate,
+    RoomMessageWrite, RoomMessageWriteOutcome, RoomQueryError, RoomRetentionOutcome,
+    RoomRetentionWrite, RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite,
+    RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use state_invalidation::{
