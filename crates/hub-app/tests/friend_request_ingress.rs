@@ -2284,7 +2284,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         receiver_device.generation(),
     )
     .unwrap();
-    let mut retry_runtime = DeliveryRetryRuntime::spawn(
+    let mut retry_runtime = DeliveryRetryRuntime::spawn_generic_only(
         Arc::clone(&reopened),
         client.clone(),
         Vec::new(),
@@ -3204,7 +3204,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let packet_id = authored_packet.packet.packet.packet_id;
     let packet_ciphertext_bytes =
         u64::try_from(authored_packet.packet.packet.ciphertext.len()).unwrap();
-    let runtime = DeliveryRetryRuntime::spawn(
+    let runtime = DeliveryRetryRuntime::spawn_generic_only(
         Arc::clone(&sender_app),
         sender_router.endpoint().clone(),
         Vec::new(),

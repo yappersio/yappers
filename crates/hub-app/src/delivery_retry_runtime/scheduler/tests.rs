@@ -1,7 +1,32 @@
 use hub_core::ids::AccountId;
 
-use super::super::DeliveryRetryRuntimeReport;
-use super::{PendingTriggers, merge_report};
+use super::super::{DeliveryRetryRuntimeReport, DeliveryRetryTrigger};
+use super::{
+    PendingTriggers, ensure_cursor, merge_report, merge_room_join_request_report, remove_cursor,
+};
+
+#[test]
+fn cursor_upsert_preserves_existing_cursor_and_initializes_new_route() {
+    let existing = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let new = (
+        AccountId::from_bytes([3; 32]),
+        AccountId::from_bytes([4; 32]),
+    );
+    let mut cursors = std::collections::BTreeMap::from([(existing, Some(7_u8))]);
+
+    ensure_cursor(&mut cursors, existing);
+    ensure_cursor(&mut cursors, new);
+
+    assert_eq!(cursors.get(&existing), Some(&Some(7)));
+    assert_eq!(cursors.get(&new), Some(&None));
+
+    remove_cursor(&mut cursors, &existing);
+    assert!(!cursors.contains_key(&existing));
+    assert_eq!(cursors.get(&new), Some(&None));
+}
 
 #[test]
 fn pending_triggers_preserve_target_routes_and_interval_semantics() {
@@ -87,10 +112,79 @@ fn batched_reports_saturatingly_accumulate_every_route() {
             routes_considered: 9,
             attempted: 1,
             failed_routes: 2,
+            mailbox_acknowledged: 4,
+            mailbox_failed: 5,
+            room_invites_planned: 3,
+            room_invites_terminal: 2,
+            room_invites_mailbox_acknowledged: 6,
+            room_invites_mailbox_failed: 7,
+            room_join_requests_planned: 8,
+            room_join_requests_terminal: 9,
+            room_join_requests_mailbox_acknowledged: 10,
+            room_join_requests_mailbox_failed: 11,
             ..DeliveryRetryRuntimeReport::default()
         },
     );
     assert_eq!(total.routes_considered, 17);
     assert_eq!(total.attempted, u32::MAX);
     assert_eq!(total.failed_routes, 2);
+    assert_eq!(total.mailbox_acknowledged, 4);
+    assert_eq!(total.mailbox_failed, 5);
+    assert_eq!(total.room_invites_planned, 3);
+    assert_eq!(total.room_invites_terminal, 2);
+    assert_eq!(total.room_invites_mailbox_acknowledged, 6);
+    assert_eq!(total.room_invites_mailbox_failed, 7);
+    assert_eq!(total.room_join_requests_planned, 8);
+    assert_eq!(total.room_join_requests_terminal, 9);
+    assert_eq!(total.room_join_requests_mailbox_acknowledged, 10);
+    assert_eq!(total.room_join_requests_mailbox_failed, 11);
+}
+
+#[test]
+fn join_request_report_updates_generic_and_typed_totals() {
+    let mut total = DeliveryRetryRuntimeReport::default();
+    merge_room_join_request_report(
+        &mut total,
+        super::super::room_join_requests::RoomJoinRequestSupervisorReport {
+            planned: 1,
+            ready: 2,
+            terminal: 3,
+            deferred: 4,
+            attempted: 5,
+            delivered: 6,
+            failed: 7,
+            mailbox_acknowledged: 8,
+            mailbox_failed: 9,
+        },
+    );
+
+    assert_eq!(total.attempted, 5);
+    assert_eq!(total.delivered, 6);
+    assert_eq!(total.deferred, 4);
+    assert_eq!(total.mailbox_acknowledged, 8);
+    assert_eq!(total.mailbox_failed, 9);
+    assert_eq!(total.room_join_requests_planned, 1);
+    assert_eq!(total.room_join_requests_ready, 2);
+    assert_eq!(total.room_join_requests_terminal, 3);
+    assert_eq!(total.room_join_requests_deferred, 4);
+    assert_eq!(total.room_join_requests_attempted, 5);
+    assert_eq!(total.room_join_requests_delivered, 6);
+    assert_eq!(total.room_join_requests_failed, 7);
+    assert_eq!(total.room_join_requests_mailbox_acknowledged, 8);
+    assert_eq!(total.room_join_requests_mailbox_failed, 9);
+}
+
+#[test]
+fn interval_keeps_backoff_while_recovery_triggers_reset_it() {
+    assert!(!DeliveryRetryTrigger::Interval.resets_backoff());
+    for trigger in [
+        DeliveryRetryTrigger::Startup,
+        DeliveryRetryTrigger::EndpointAddressChanged,
+        DeliveryRetryTrigger::ConnectionEstablished,
+        DeliveryRetryTrigger::ConnectionEventsLagged,
+        DeliveryRetryTrigger::RecoveryCoalesced,
+        DeliveryRetryTrigger::Manual,
+    ] {
+        assert!(trigger.resets_backoff());
+    }
 }

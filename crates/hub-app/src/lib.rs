@@ -343,17 +343,20 @@ pub use room_membership_authoring::{
     RoomMembershipWriteOutcome,
 };
 pub use rooms::{
-    MAX_ROOM_HISTORY_PAGE_MESSAGES, RoomChannelAuthoringError, RoomChannelCreate,
-    RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate,
-    RoomChannelWrite, RoomChannelWriteOutcome, RoomCreate, RoomCreateOutcome, RoomCreateWrite,
-    RoomCreationError, RoomDeliveryError, RoomDeliveryRetryReport, RoomDeliveryUseCases,
-    RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
-    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomJoinApprovalError, RoomJoinApprovalOutcome,
-    RoomJoinApprovalWrite, RoomList, RoomMessageActionOutcome, RoomMessageActionRequest,
-    RoomMessageActionWrite, RoomMessageAuthoringError, RoomMessageCreate, RoomMessageWrite,
-    RoomMessageWriteOutcome, RoomQueryError, RoomRetentionOutcome, RoomRetentionWrite,
-    RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome,
-    RoomSegmentRotateWrite, RoomSummary, RoomUseCases,
+    MAX_ROOM_HISTORY_PAGE_MESSAGES, OutgoingRoomInvitePlan, OutgoingRoomInvitePlanPage,
+    OutgoingRoomInvitePlanStatus, OutgoingRoomInviteTargetPlanPage, RoomChannelAuthoringError,
+    RoomChannelCreate, RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange,
+    RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomCreate, RoomCreateOutcome,
+    RoomCreateWrite, RoomCreationError, RoomDeliveryError, RoomDeliveryRetryReport,
+    RoomDeliveryUseCases, RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceWrite,
+    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomInvitePlanningError,
+    RoomJoinAcceptanceDeliveryState, RoomJoinAcceptanceError, RoomJoinAcceptanceOutcome,
+    RoomJoinAcceptanceWrite, RoomJoinApprovalError, RoomJoinApprovalOutcome, RoomJoinApprovalWrite,
+    RoomList, RoomMessageActionOutcome, RoomMessageActionRequest, RoomMessageActionWrite,
+    RoomMessageAuthoringError, RoomMessageCreate, RoomMessageWrite, RoomMessageWriteOutcome,
+    RoomQueryError, RoomRetentionOutcome, RoomRetentionWrite, RoomRetryPolicy,
+    RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite,
+    RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};

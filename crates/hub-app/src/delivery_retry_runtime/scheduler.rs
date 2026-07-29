@@ -6,8 +6,9 @@ use std::{
 
 use hub_core::ids::AccountId;
 use hub_net::{HubConnectionEvent, IrohEndpoint, wait_for_endpoint_addr_change};
+use hub_store::{AcceptedIncomingRoomInviteTargetCursor, OutgoingRoomInviteTargetCursor};
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{Mutex, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -16,11 +17,20 @@ use crate::HubApp;
 use super::{
     DeliveryRetryRoute, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
-    MAX_DELIVERY_RETRY_ROUTES, RuntimeCommand,
+    MAX_DELIVERY_RETRY_ROUTES, RoomControlRetryDrivers, RuntimeCommand, room_invites,
+    room_join_requests,
 };
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
 type RetryRouteKey = (AccountId, AccountId);
+type RetryCursorMap<C> = Arc<Mutex<BTreeMap<RetryRouteKey, Option<C>>>>;
+
+#[derive(Clone)]
+struct RoomControlRetryState {
+    drivers: RoomControlRetryDrivers,
+    invite_cursors: RetryCursorMap<OutgoingRoomInviteTargetCursor>,
+    join_request_cursors: RetryCursorMap<AcceptedIncomingRoomInviteTargetCursor>,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
@@ -32,6 +42,7 @@ pub(super) fn spawn_runtime(
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
+    room_control_drivers: RoomControlRetryDrivers,
 ) -> Result<JoinHandle<()>, DeliveryRetryRuntimeError> {
     let routes = initial_route_map(initial_routes)?;
     Ok(tokio::spawn(run_runtime(
@@ -44,6 +55,7 @@ pub(super) fn spawn_runtime(
             command_rx,
             snapshots,
             startup_reply,
+            room_control_drivers,
         },
     )))
 }
@@ -112,6 +124,7 @@ struct RuntimeInputs {
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
+    room_control_drivers: RoomControlRetryDrivers,
 }
 
 async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeInputs) {
@@ -122,8 +135,18 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         mut command_rx,
         snapshots,
         startup_reply,
+        room_control_drivers,
     } = inputs;
     let mut route_cursor = 0_usize;
+    let room_control = RoomControlRetryState {
+        drivers: room_control_drivers,
+        invite_cursors: Arc::new(Mutex::new(
+            routes.keys().copied().map(|key| (key, None)).collect(),
+        )),
+        join_request_cursors: Arc::new(Mutex::new(
+            routes.keys().copied().map(|key| (key, None)).collect(),
+        )),
+    };
     let mut flushes = tokio::task::JoinSet::new();
     let mut pending = PendingTriggers::default();
     let mut observed_addr = endpoint.addr();
@@ -142,6 +165,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         snapshots.clone(),
         DeliveryRetryTrigger::Startup,
         Some(startup_reply),
+        room_control.clone(),
     );
     loop {
         tokio::select! {
@@ -152,13 +176,35 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     {
                         Err(DeliveryRetryRuntimeError::RouteCapacityExceeded)
                     } else {
-                        routes.insert(route.key(), *route);
+                        let key = route.key();
+                        routes.insert(key, *route);
+                        {
+                            let mut invite_cursors = room_control.invite_cursors.lock().await;
+                            ensure_cursor(&mut *invite_cursors, key);
+                        }
+                        {
+                            let mut join_request_cursors =
+                                room_control.join_request_cursors.lock().await;
+                            ensure_cursor(&mut *join_request_cursors, key);
+                        }
                         Ok(())
                     };
                     let _ = reply.send(result);
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
-                    let _ = reply.send(routes.remove(&key).is_some());
+                    let removed = routes.remove(&key).is_some();
+                    if removed {
+                        {
+                            let mut invite_cursors = room_control.invite_cursors.lock().await;
+                            remove_cursor(&mut *invite_cursors, &key);
+                        }
+                        {
+                            let mut join_request_cursors =
+                                room_control.join_request_cursors.lock().await;
+                            remove_cursor(&mut *join_request_cursors, &key);
+                        }
+                    }
+                    let _ = reply.send(removed);
                 }
                 Some(RuntimeCommand::FlushAll { now_ms, reply }) => {
                     if flushes.is_empty() {
@@ -172,6 +218,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             snapshots.clone(),
                             DeliveryRetryTrigger::Manual,
                             Some(reply),
+                            room_control.clone(),
                         );
                     } else {
                         let _ = reply.send(Err(DeliveryRetryRuntimeError::RuntimeBusy));
@@ -200,6 +247,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         config,
                         &snapshots,
                         DeliveryRetryTrigger::ConnectionEstablished,
+                        room_control.clone(),
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
@@ -214,6 +262,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         config,
                         &snapshots,
                         DeliveryRetryTrigger::ConnectionEventsLagged,
+                        room_control.clone(),
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -232,6 +281,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     config,
                     &snapshots,
                     DeliveryRetryTrigger::EndpointAddressChanged,
+                    room_control.clone(),
                 );
             },
             _ = interval.tick() => {
@@ -246,6 +296,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     config,
                     &snapshots,
                     DeliveryRetryTrigger::RecoveryCoalesced,
+                    room_control.clone(),
                 );
             },
             Some(_) = flushes.join_next(), if !flushes.is_empty() => {
@@ -259,10 +310,19 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     config,
                     &snapshots,
                     DeliveryRetryTrigger::RecoveryCoalesced,
+                    room_control.clone(),
                 );
             },
         }
     }
+}
+
+fn ensure_cursor<K: Ord, V>(cursors: &mut BTreeMap<K, Option<V>>, key: K) {
+    cursors.entry(key).or_insert(None);
+}
+
+fn remove_cursor<K: Ord, V>(cursors: &mut BTreeMap<K, Option<V>>, key: &K) {
+    cursors.remove(key);
 }
 
 fn select_interval_routes(
@@ -298,6 +358,7 @@ fn spawn_pending_if_idle(
     config: DeliveryRetryRuntimeConfig,
     snapshots: &watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     recovery_trigger: DeliveryRetryTrigger,
+    room_control: RoomControlRetryState,
 ) {
     if !flushes.is_empty() {
         return;
@@ -315,6 +376,7 @@ fn spawn_pending_if_idle(
             snapshots.clone(),
             recovery_trigger,
             None,
+            room_control,
         );
     } else if pending.take_interval() {
         spawn_flush(
@@ -327,6 +389,7 @@ fn spawn_pending_if_idle(
             snapshots.clone(),
             DeliveryRetryTrigger::Interval,
             None,
+            room_control,
         );
     }
 }
@@ -342,6 +405,7 @@ fn spawn_batched_flush(
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     trigger: DeliveryRetryTrigger,
     reply: Option<oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
+    room_control: RoomControlRetryState,
 ) {
     flushes.spawn(async move {
         let mut report = DeliveryRetryRuntimeReport::default();
@@ -353,6 +417,7 @@ fn spawn_batched_flush(
                 now_ms,
                 config,
                 trigger.resets_backoff(),
+                room_control.clone(),
             )
             .await;
             merge_report(&mut report, batch_report);
@@ -375,6 +440,7 @@ fn spawn_flush(
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     trigger: DeliveryRetryTrigger,
     reply: Option<oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
+    room_control: RoomControlRetryState,
 ) {
     debug_assert!(routes.len() <= MAX_ROUTES_PER_TRIGGER);
     flushes.spawn(async move {
@@ -385,6 +451,7 @@ fn spawn_flush(
             now_ms,
             config,
             trigger.resets_backoff(),
+            room_control,
         )
         .await;
         publish_snapshot(&snapshots, trigger, report);
@@ -407,6 +474,60 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
         .saturating_add(report.mailbox_acknowledged);
     total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
     total.failed_routes = total.failed_routes.saturating_add(report.failed_routes);
+    total.room_invites_planned = total
+        .room_invites_planned
+        .saturating_add(report.room_invites_planned);
+    total.room_invites_ready = total
+        .room_invites_ready
+        .saturating_add(report.room_invites_ready);
+    total.room_invites_terminal = total
+        .room_invites_terminal
+        .saturating_add(report.room_invites_terminal);
+    total.room_invites_deferred = total
+        .room_invites_deferred
+        .saturating_add(report.room_invites_deferred);
+    total.room_invites_attempted = total
+        .room_invites_attempted
+        .saturating_add(report.room_invites_attempted);
+    total.room_invites_delivered = total
+        .room_invites_delivered
+        .saturating_add(report.room_invites_delivered);
+    total.room_invites_failed = total
+        .room_invites_failed
+        .saturating_add(report.room_invites_failed);
+    total.room_invites_mailbox_acknowledged = total
+        .room_invites_mailbox_acknowledged
+        .saturating_add(report.room_invites_mailbox_acknowledged);
+    total.room_invites_mailbox_failed = total
+        .room_invites_mailbox_failed
+        .saturating_add(report.room_invites_mailbox_failed);
+    total.room_join_requests_planned = total
+        .room_join_requests_planned
+        .saturating_add(report.room_join_requests_planned);
+    total.room_join_requests_ready = total
+        .room_join_requests_ready
+        .saturating_add(report.room_join_requests_ready);
+    total.room_join_requests_terminal = total
+        .room_join_requests_terminal
+        .saturating_add(report.room_join_requests_terminal);
+    total.room_join_requests_deferred = total
+        .room_join_requests_deferred
+        .saturating_add(report.room_join_requests_deferred);
+    total.room_join_requests_attempted = total
+        .room_join_requests_attempted
+        .saturating_add(report.room_join_requests_attempted);
+    total.room_join_requests_delivered = total
+        .room_join_requests_delivered
+        .saturating_add(report.room_join_requests_delivered);
+    total.room_join_requests_failed = total
+        .room_join_requests_failed
+        .saturating_add(report.room_join_requests_failed);
+    total.room_join_requests_mailbox_acknowledged = total
+        .room_join_requests_mailbox_acknowledged
+        .saturating_add(report.room_join_requests_mailbox_acknowledged);
+    total.room_join_requests_mailbox_failed = total
+        .room_join_requests_mailbox_failed
+        .saturating_add(report.room_join_requests_mailbox_failed);
 }
 
 async fn flush_routes(
@@ -416,6 +537,7 @@ async fn flush_routes(
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
     reset_backoff: bool,
+    room_control: RoomControlRetryState,
 ) -> DeliveryRetryRuntimeReport {
     let mut report = DeliveryRetryRuntimeReport {
         routes_considered: u32::try_from(routes.len()).unwrap_or(u32::MAX),
@@ -425,33 +547,175 @@ async fn flush_routes(
     for route in routes {
         let app = Arc::clone(&app);
         let endpoint = endpoint.clone();
+        let room_control = room_control.clone();
         attempts.spawn(async move {
+            let route_key = route.key();
+            let invite_after = {
+                let cursors = room_control.invite_cursors.lock().await;
+                cursors.get(&route_key).copied().flatten()
+            };
+            let join_request_after = {
+                let cursors = room_control.join_request_cursors.lock().await;
+                cursors.get(&route_key).copied().flatten()
+            };
             let retry = app.delivery_retry().with_policy(config.policy);
-            route
+            let generic = route
                 .flush(&retry, &endpoint, now_ms, config.batch_limit, reset_backoff)
-                .await
+                .await;
+            let room_invites = room_invites::supervise_route(
+                app.as_ref(),
+                &endpoint,
+                &route,
+                room_control.drivers.room_invite(),
+                invite_after,
+                now_ms,
+                config.batch_limit,
+                reset_backoff,
+            )
+            .await;
+            if let Ok(result) = &room_invites {
+                if let Some(cursor) = room_control.invite_cursors.lock().await.get_mut(&route_key) {
+                    *cursor = result.next_cursor;
+                }
+            }
+            let room_join_requests = room_join_requests::supervise_route(
+                app.as_ref(),
+                &endpoint,
+                &route,
+                room_control.drivers.room_join_request(),
+                join_request_after,
+                now_ms,
+                config.batch_limit,
+                reset_backoff,
+            )
+            .await;
+            if let Ok(result) = &room_join_requests {
+                if let Some(cursor) = room_control
+                    .join_request_cursors
+                    .lock()
+                    .await
+                    .get_mut(&route_key)
+                {
+                    *cursor = result.next_cursor;
+                }
+            }
+            (generic, room_invites, room_join_requests)
         });
     }
     while let Some(result) = attempts.join_next().await {
         match result {
-            Ok(Ok(route_report)) => {
-                report.attempted = report.attempted.saturating_add(route_report.attempted);
-                report.delivered = report.delivered.saturating_add(route_report.delivered);
-                report.deferred = report.deferred.saturating_add(route_report.deferred);
-                report.unsupported = report.unsupported.saturating_add(route_report.unsupported);
-                report.mailbox_acknowledged = report
-                    .mailbox_acknowledged
-                    .saturating_add(route_report.mailbox_acknowledged);
-                report.mailbox_failed = report
-                    .mailbox_failed
-                    .saturating_add(route_report.mailbox_failed);
+            Ok((generic, room_invites, room_join_requests)) => {
+                let route_failed =
+                    generic.is_err() || room_invites.is_err() || room_join_requests.is_err();
+                match generic {
+                    Ok(route_report) => {
+                        report.attempted = report.attempted.saturating_add(route_report.attempted);
+                        report.delivered = report.delivered.saturating_add(route_report.delivered);
+                        report.deferred = report.deferred.saturating_add(route_report.deferred);
+                        report.unsupported =
+                            report.unsupported.saturating_add(route_report.unsupported);
+                        report.mailbox_acknowledged = report
+                            .mailbox_acknowledged
+                            .saturating_add(route_report.mailbox_acknowledged);
+                        report.mailbox_failed = report
+                            .mailbox_failed
+                            .saturating_add(route_report.mailbox_failed);
+                    }
+                    Err(_) => {}
+                }
+                match room_invites {
+                    Ok(room_result) => merge_room_invite_report(&mut report, room_result.report),
+                    Err(_) => {
+                        report.room_invites_failed = report.room_invites_failed.saturating_add(1);
+                    }
+                }
+                match room_join_requests {
+                    Ok(room_result) => {
+                        merge_room_join_request_report(&mut report, room_result.report)
+                    }
+                    Err(_) => {
+                        report.room_join_requests_failed =
+                            report.room_join_requests_failed.saturating_add(1);
+                    }
+                }
+                if route_failed {
+                    report.failed_routes = report.failed_routes.saturating_add(1);
+                }
             }
-            Ok(Err(_)) | Err(_) => {
+            Err(_) => {
                 report.failed_routes = report.failed_routes.saturating_add(1);
             }
         }
     }
     report
+}
+
+fn merge_room_invite_report(
+    total: &mut DeliveryRetryRuntimeReport,
+    report: room_invites::RoomInviteSupervisorReport,
+) {
+    total.attempted = total.attempted.saturating_add(report.attempted);
+    total.delivered = total.delivered.saturating_add(report.delivered);
+    total.deferred = total.deferred.saturating_add(report.deferred);
+    total.room_invites_planned = total.room_invites_planned.saturating_add(report.planned);
+    total.room_invites_ready = total.room_invites_ready.saturating_add(report.ready);
+    total.room_invites_terminal = total.room_invites_terminal.saturating_add(report.terminal);
+    total.room_invites_deferred = total.room_invites_deferred.saturating_add(report.deferred);
+    total.room_invites_attempted = total
+        .room_invites_attempted
+        .saturating_add(report.attempted);
+    total.room_invites_delivered = total
+        .room_invites_delivered
+        .saturating_add(report.delivered);
+    total.room_invites_failed = total.room_invites_failed.saturating_add(report.failed);
+    total.mailbox_acknowledged = total
+        .mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
+    total.room_invites_mailbox_acknowledged = total
+        .room_invites_mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.room_invites_mailbox_failed = total
+        .room_invites_mailbox_failed
+        .saturating_add(report.mailbox_failed);
+}
+
+fn merge_room_join_request_report(
+    total: &mut DeliveryRetryRuntimeReport,
+    report: room_join_requests::RoomJoinRequestSupervisorReport,
+) {
+    total.attempted = total.attempted.saturating_add(report.attempted);
+    total.delivered = total.delivered.saturating_add(report.delivered);
+    total.deferred = total.deferred.saturating_add(report.deferred);
+    total.room_join_requests_planned = total
+        .room_join_requests_planned
+        .saturating_add(report.planned);
+    total.room_join_requests_ready = total.room_join_requests_ready.saturating_add(report.ready);
+    total.room_join_requests_terminal = total
+        .room_join_requests_terminal
+        .saturating_add(report.terminal);
+    total.room_join_requests_deferred = total
+        .room_join_requests_deferred
+        .saturating_add(report.deferred);
+    total.room_join_requests_attempted = total
+        .room_join_requests_attempted
+        .saturating_add(report.attempted);
+    total.room_join_requests_delivered = total
+        .room_join_requests_delivered
+        .saturating_add(report.delivered);
+    total.room_join_requests_failed = total
+        .room_join_requests_failed
+        .saturating_add(report.failed);
+    total.mailbox_acknowledged = total
+        .mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
+    total.room_join_requests_mailbox_acknowledged = total
+        .room_join_requests_mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.room_join_requests_mailbox_failed = total
+        .room_join_requests_mailbox_failed
+        .saturating_add(report.mailbox_failed);
 }
 
 fn publish_snapshot(
