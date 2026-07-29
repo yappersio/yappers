@@ -461,6 +461,125 @@ impl<'store> OutboxRepository<'store> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh_room_join_grant<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        sender_manifest: &hub_core::manifest::DeviceManifest,
+        expected_sender_frontier: &[GovernanceOpId],
+        expected_room_revision: u64,
+        candidate: &hub_room::AcceptedRoomCoreCandidate,
+        authority_guards: &[crate::RoomAccountAuthorityGuard],
+        intent: &crate::OutgoingRoomJoinGrantIntent,
+        entropy: &mut E,
+    ) -> Result<RoomJoinGrantRefreshOutcome, OutboxStoreError> {
+        let current = self
+            .pending_room_join_grant_delivery(
+                intent.local_account_id,
+                intent.grant.room_id,
+                intent.grant.member_grant_operation_id,
+            )?
+            .ok_or(OutboxStoreError::NotPending)?;
+        require_refresh_mailbox_copy_retired(current.delivery.mailbox_copy)?;
+        let (recipient, recipient_descriptor) = self
+            .store
+            .hub_cards()
+            .current_with_descriptor(intent.grant.member_account_id)?;
+        let recipient = recipient.ok_or(OutboxStoreError::RecipientHubCardMissing)?;
+        let hook = RoomJoinGrantRefreshHook {
+            expected_room_revision,
+            candidate,
+            authority_guards,
+            intent,
+            device,
+            recipient_descriptor,
+        };
+        {
+            let write = durable_write(self.store.database())?;
+            let writer = crate::pairing_bootstrap::PairingWriterSelector {
+                account_id: intent.local_account_id,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            };
+            crate::pairing_bootstrap::enforce_writer_selector_in_write(&write, writer)?;
+            crate::governance::assert_frontier_in_write(
+                &write,
+                intent.local_account_id,
+                expected_sender_frontier,
+            )?;
+            crate::pairing_bootstrap::enforce_writer_in_write(
+                &write,
+                writer,
+                sender_manifest.manifest_id,
+            )?;
+            crate::hub_card::assert_current_descriptor_in_write(
+                &write,
+                &hook.recipient_descriptor,
+            )?;
+            require_accepted_contact(
+                &write,
+                intent.local_account_id,
+                intent.grant.member_account_id,
+            )?;
+            let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let meta = outbox
+                .get(current.dispatch.delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| decode_meta(value.value()))
+                .transpose()?
+                .ok_or(OutboxStoreError::DeliveryNotFound)?;
+            require_refresh_mailbox_copy_retired(meta.mailbox_copy)?;
+            room_join_grant::assert_refresh_source_in_write(
+                &write,
+                meta,
+                &current.delivery.envelope,
+                &hook,
+            )?;
+            drop(outbox);
+            write.commit().map_err(StoreError::from)?;
+        }
+        if current.delivery.envelope.sender_manifest_id == sender_manifest.manifest_id
+            && current.delivery.envelope.recipient_manifest_id == recipient.manifest().manifest_id
+        {
+            return Ok(RoomJoinGrantRefreshOutcome::NoChange(current.delivery));
+        }
+        let dispatched_at_ms = current.dispatch.dispatched_at_ms;
+        let delivery = self.refresh_revision_inner(
+            current.dispatch.delivery_id,
+            Some(expected_sender_frontier),
+            None,
+            Some(hook),
+            entropy,
+            |allocation, entropy| {
+                let plaintext = encode_canonical_body(&intent.grant)?;
+                let envelope = hub_crypto::encrypt_packet_with_nonce(
+                    device,
+                    sender_manifest,
+                    recipient.manifest(),
+                    hub_crypto::PacketMetadata {
+                        delivery_id: allocation.delivery_id,
+                        delivery_revision: allocation.delivery_revision,
+                        packet_seq: allocation.packet_seq,
+                        created_at_ms: dispatched_at_ms,
+                        expires_at_ms: None,
+                        kind: PacketKind::GENERIC,
+                        content_type: hub_core::wire::ContentType::new(
+                            ROOM_JOIN_GRANTED_CONTENT_TYPE.to_owned(),
+                        )
+                        .map_err(|_| crate::RoomJoinGrantStoreError::InvalidRecord)?,
+                        schema_version: 1,
+                        payload_class: PayloadClass::INLINE,
+                    },
+                    allocation.nonce,
+                    &plaintext,
+                    entropy,
+                )?;
+                Ok((envelope, None, None))
+            },
+        )?;
+        Ok(RoomJoinGrantRefreshOutcome::Refreshed(delivery))
+    }
+
     pub fn accept_room_invite<E: EntropySource>(
         &self,
         device: &DeviceKeyBundle,
@@ -677,9 +796,7 @@ impl<'store> OutboxRepository<'store> {
                 .revisions
                 .last()
                 .expect("validated room invite dispatch");
-            if meta.mailbox_copy.is_some() {
-                return Err(OutboxStoreError::MailboxCopyRetirementRequired);
-            }
+            require_refresh_mailbox_copy_retired(meta.mailbox_copy)?;
             if meta.state != OutboxState::Pending
                 || meta.owner != DeliveryOwner::RoomInvite
                 || meta.sender != sender
@@ -1665,6 +1782,7 @@ impl<'store> OutboxRepository<'store> {
             current_delivery.envelope.delivery_id,
             Some(expected_sender_frontier),
             Some(hook),
+            None,
             entropy,
             |allocation, entropy| {
                 let plaintext = encode_canonical_body(&request)?;
@@ -1736,11 +1854,18 @@ impl<'store> OutboxRepository<'store> {
         E: EntropySource,
         F: FnOnce(OutboxAllocation, &mut E) -> Result<PacketEnvelope, CryptoError>,
     {
-        self.refresh_revision_inner(delivery_id, None, None, entropy, |allocation, entropy| {
-            build(allocation, entropy)
-                .map(|envelope| (envelope, None, None))
-                .map_err(Into::into)
-        })
+        self.refresh_revision_inner(
+            delivery_id,
+            None,
+            None,
+            None,
+            entropy,
+            |allocation, entropy| {
+                build(allocation, entropy)
+                    .map(|envelope| (envelope, None, None))
+                    .map_err(Into::into)
+            },
+        )
     }
 
     pub fn refresh_revision_at_governance_frontier<E, F>(
@@ -1757,6 +1882,7 @@ impl<'store> OutboxRepository<'store> {
         self.refresh_revision_inner(
             delivery_id,
             Some(expected_frontier),
+            None,
             None,
             entropy,
             |allocation, entropy| {
@@ -1781,6 +1907,7 @@ impl<'store> OutboxRepository<'store> {
         self.refresh_revision_inner(
             delivery_id,
             Some(expected_frontier),
+            None,
             None,
             entropy,
             |allocation, entropy| {
@@ -1808,6 +1935,7 @@ impl<'store> OutboxRepository<'store> {
             delivery_id,
             Some(expected_frontier),
             None,
+            None,
             entropy,
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source, offer)| {
@@ -1822,6 +1950,7 @@ impl<'store> OutboxRepository<'store> {
         delivery_id: DeliveryId,
         expected_frontier: Option<&[GovernanceOpId]>,
         room_join_request: Option<RoomJoinRequestRefreshHook<'_>>,
+        room_join_grant: Option<RoomJoinGrantRefreshHook<'_>>,
         entropy: &mut E,
         build: F,
     ) -> Result<OutboxDelivery, OutboxStoreError>
@@ -1835,6 +1964,11 @@ impl<'store> OutboxRepository<'store> {
             OutboxStoreError,
         >,
     {
+        if room_join_request.is_some() && room_join_grant.is_some() {
+            return Err(OutboxStoreError::Corrupt(
+                "outbox refresh has multiple typed room control owners",
+            ));
+        }
         let write = durable_write(self.store.database())?;
         let delivery;
         {
@@ -1899,6 +2033,13 @@ impl<'store> OutboxRepository<'store> {
                     meta,
                     &current_envelope,
                     room_join_request.as_ref().expect("checked"),
+                )?;
+            } else if room_join_grant.is_some() {
+                room_join_grant::assert_refresh_source_in_write(
+                    &write,
+                    meta,
+                    &current_envelope,
+                    room_join_grant.as_ref().expect("checked"),
                 )?;
             } else {
                 room_invite::assert_generic_mutation_allowed_in_write(
@@ -1992,6 +2133,11 @@ impl<'store> OutboxRepository<'store> {
                     envelope.content_type.as_str(),
                     DeliveryOwner::RoomJoinRequest,
                 )?;
+            } else if room_join_grant.is_some() {
+                enforce_room_control_path(
+                    envelope.content_type.as_str(),
+                    DeliveryOwner::RoomJoinGrant,
+                )?;
             } else {
                 enforce_generic_mutation_content_type(envelope.content_type.as_str())?;
             }
@@ -2056,6 +2202,48 @@ impl<'store> OutboxRepository<'store> {
                     binding.revision != next_revision || binding.packet_id != envelope.packet_id
                 }) {
                     return Err(crate::RoomInviteDeliveryStoreError::Conflict.into());
+                }
+            } else if let Some(hook) = room_join_grant.as_ref() {
+                crate::hub_card::assert_current_descriptor_in_write(
+                    &write,
+                    &hook.recipient_descriptor,
+                )?;
+                let dispatch = {
+                    let lifecycle = write
+                        .open_table(schema::ROOM_INVITE_DELIVERIES)
+                        .map_err(StoreError::from)?;
+                    room_join_grant::load_by_identity(
+                        &lifecycle,
+                        hook.intent.local_account_id,
+                        hook.intent.grant.room_id,
+                        hook.intent.grant.member_grant_operation_id,
+                    )?
+                    .ok_or(crate::RoomJoinGrantStoreError::Conflict)?
+                };
+                let source = revisions
+                    .get(payload_source_key(delivery_id).as_slice())
+                    .map_err(StoreError::from)?
+                    .map(|value| decode_payload_source(value.value()).map(ToOwned::to_owned))
+                    .transpose()?
+                    .ok_or(OutboxStoreError::Corrupt(
+                        "room join grant sealed source is missing",
+                    ))?;
+                let source = hub_crypto::SealedOutboxPayload::decode(&source)?;
+                let refreshed = room_join_grant::append_refreshed_binding_in_write(
+                    &write,
+                    &dispatch,
+                    &envelope,
+                    OutgoingRoomJoinGrantRevisionBinding {
+                        revision: next_revision,
+                        packet_id: envelope.packet_id,
+                        recipient_manifest_id: envelope.recipient_manifest_id,
+                        plaintext_commitment: *source.plaintext_commitment(),
+                    },
+                )?;
+                if refreshed.revisions.last().is_none_or(|binding| {
+                    binding.revision != next_revision || binding.packet_id != envelope.packet_id
+                }) {
+                    return Err(crate::RoomJoinGrantStoreError::Conflict.into());
                 }
             }
             let encoded_revision = encode_revision(&encode_canonical_body(&envelope)?)?;
@@ -3270,6 +3458,15 @@ fn matches_owner_filter(owner: DeliveryOwner, owner_filter: Option<DeliveryOwner
     owner_filter.is_none_or(|expected_owner| owner == expected_owner)
 }
 
+fn require_refresh_mailbox_copy_retired(
+    mailbox_copy: Option<OutboxMailboxCopyState>,
+) -> Result<(), OutboxStoreError> {
+    if mailbox_copy.is_some() {
+        return Err(OutboxStoreError::MailboxCopyRetirementRequired);
+    }
+    Ok(())
+}
+
 fn require_pending_delivery_for_route_in_read<O, R, S, N>(
     outbox: &O,
     revisions: &R,
@@ -3373,6 +3570,22 @@ mod tests {
         assert!(!matches_owner_filter(
             DeliveryOwner::RoomJoinGrant,
             Some(DeliveryOwner::Generic)
+        ));
+    }
+
+    #[test]
+    fn grant_no_change_rejects_mailbox_copy_added_after_snapshot() {
+        let current_transaction_mailbox = Some(OutboxMailboxCopyState {
+            delivery_revision: 0,
+            mailbox_endpoint_id: IrohEndpointId::from_bytes([1; 32]),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
+            submission_capability_id: CapabilityId::from_bytes([3; 32]),
+            acknowledged_at_ms: 4,
+            requested_copy_expires_at_ms: 5,
+        });
+        assert!(matches!(
+            require_refresh_mailbox_copy_retired(current_transaction_mailbox),
+            Err(OutboxStoreError::MailboxCopyRetirementRequired)
         ));
     }
 }

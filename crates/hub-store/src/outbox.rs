@@ -191,6 +191,15 @@ struct RoomJoinGrantEnqueueHook<'grant> {
     recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
 }
 
+struct RoomJoinGrantRefreshHook<'grant> {
+    expected_room_revision: u64,
+    candidate: &'grant AcceptedRoomCoreCandidate,
+    authority_guards: &'grant [crate::RoomAccountAuthorityGuard],
+    intent: &'grant crate::OutgoingRoomJoinGrantIntent,
+    device: &'grant DeviceKeyBundle,
+    recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
+}
+
 struct RoomJoinRequestRefreshHook<'request> {
     incoming: &'request crate::RoomInviteDeliveryRecord,
     request: &'request hub_core::room_join::RoomJoinRequest,
@@ -227,6 +236,7 @@ pub use room_join_grant::{
     MAX_ROOM_JOIN_GRANT_PACKET_REVISIONS, OutgoingRoomJoinGrantDispatch,
     OutgoingRoomJoinGrantDispatchStatus, OutgoingRoomJoinGrantReceipt,
     OutgoingRoomJoinGrantRevisionBinding, PendingRoomJoinGrantDelivery,
+    RoomJoinGrantRefreshOutcome,
 };
 pub(crate) use room_join_grant::{
     audit as audit_room_join_grant_dispatch, owns_tag as owns_room_join_grant_tag,

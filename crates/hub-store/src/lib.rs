@@ -157,8 +157,8 @@ pub use outbox::{
     OutgoingRoomJoinRequestDispatchStatus, OutgoingRoomJoinRequestReceipt,
     OutgoingRoomJoinRequestRevisionBinding, PendingRoomInviteDelivery,
     PendingRoomJoinGrantDelivery, PendingRoomJoinRequestDelivery, RoomInviteRefreshOutcome,
-    RoomJoinRequestAcceptOutcome, RoomJoinRequestAcceptWrite, RoomJoinRequestDeliveryState,
-    RoomJoinRequestRefreshOutcome, SenderSelector,
+    RoomJoinGrantRefreshOutcome, RoomJoinRequestAcceptOutcome, RoomJoinRequestAcceptWrite,
+    RoomJoinRequestDeliveryState, RoomJoinRequestRefreshOutcome, SenderSelector,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{
