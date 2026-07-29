@@ -269,9 +269,9 @@ pub use room_invite_delivery::{
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
-    MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinApprovalCommit, RoomJoinRequestInsertOutcome,
-    RoomJoinRequestRecord, RoomJoinRequestRepository, RoomJoinRequestStatus,
-    RoomJoinRequestStoreError,
+    MAX_ROOM_JOIN_REQUEST_RESULTS, RoomJoinApprovalCommit, RoomJoinRequestCursor,
+    RoomJoinRequestInsertOutcome, RoomJoinRequestPage, RoomJoinRequestRecord,
+    RoomJoinRequestRepository, RoomJoinRequestStatus, RoomJoinRequestStoreError,
 };
 pub use room_joined_closure::{
     InstalledJoinedRoomClosure, RoomJoinedClosureRepository, RoomJoinedClosureStoreError,
