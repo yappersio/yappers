@@ -65,6 +65,18 @@ fn sealed_outbox_payload_round_trips_through_durable_bytes() {
     let encoded = sealed.encode().unwrap();
     let decoded = SealedOutboxPayload::decode(&encoded).unwrap();
     assert_eq!(decoded, sealed);
+    let resealed = seal_outbox_payload(
+        &device,
+        account_id,
+        DeliveryId::from_bytes([10; 16]),
+        plaintext,
+        &mut PatternEntropy(81),
+    )
+    .unwrap();
+    assert_ne!(
+        decoded.plaintext_commitment(),
+        resealed.plaintext_commitment()
+    );
     assert_eq!(
         open_outbox_payload(&device, account_id, delivery_id, &decoded).unwrap(),
         plaintext
@@ -123,6 +135,35 @@ fn wrong_device_or_binding_cannot_open_payload() {
 }
 
 #[test]
+fn tampered_plaintext_commitment_cannot_open() {
+    let device = make_device(1, 1);
+    let account_id = AccountId::from_bytes([7; 32]);
+    let delivery_id = DeliveryId::from_bytes([9; 16]);
+    let sealed = seal_outbox_payload(
+        &device,
+        account_id,
+        delivery_id,
+        b"commitment-bound",
+        &mut PatternEntropy(80),
+    )
+    .unwrap();
+    let commitment = *sealed.plaintext_commitment();
+    let mut encoded = sealed.encode().unwrap();
+    let commitment_offset = encoded
+        .windows(commitment.len())
+        .position(|window| window == commitment)
+        .expect("durable encoding contains plaintext commitment");
+    encoded[commitment_offset] ^= 1;
+    let tampered = SealedOutboxPayload::decode(&encoded).unwrap();
+
+    assert_ne!(tampered.plaintext_commitment(), &commitment);
+    assert_eq!(
+        open_outbox_payload(&device, account_id, delivery_id, &tampered),
+        Err(OutboxPayloadError::OpenFailed)
+    );
+}
+
+#[test]
 fn tampered_durable_payload_cannot_open() {
     let device = make_device(1, 1);
     let account_id = AccountId::from_bytes([7; 32]);
@@ -146,7 +187,7 @@ fn tampered_durable_payload_cannot_open() {
 }
 
 #[test]
-fn inline_payload_rejects_bulk_content() {
+fn inline_payload_limit_round_trips_through_durable_bytes() {
     let device = make_device(1, 1);
     let account_id = AccountId::from_bytes([7; 32]);
     let delivery_id = DeliveryId::from_bytes([9; 16]);
@@ -159,8 +200,11 @@ fn inline_payload_rejects_bulk_content() {
         &mut PatternEntropy(80),
     )
     .unwrap();
+    let encoded = sealed.encode().unwrap();
+    assert!(encoded.len() <= hub_crypto::MAX_SEALED_OUTBOX_PAYLOAD_BYTES);
+    let decoded = SealedOutboxPayload::decode(&encoded).unwrap();
     assert_eq!(
-        open_outbox_payload(&device, account_id, delivery_id, &sealed).unwrap(),
+        open_outbox_payload(&device, account_id, delivery_id, &decoded).unwrap(),
         exact
     );
 
@@ -174,6 +218,26 @@ fn inline_payload_rejects_bulk_content() {
             &mut PatternEntropy(120),
         ),
         Err(OutboxPayloadError::PayloadTooLarge)
+    );
+}
+
+#[test]
+fn decoder_rejects_pre_commitment_record_magic() {
+    let device = make_device(1, 1);
+    let sealed = seal_outbox_payload(
+        &device,
+        AccountId::from_bytes([7; 32]),
+        DeliveryId::from_bytes([9; 16]),
+        b"current-only",
+        &mut PatternEntropy(80),
+    )
+    .unwrap();
+    let mut encoded = sealed.encode().unwrap();
+    encoded[..8].copy_from_slice(b"HUBOUT\0\0");
+
+    assert_eq!(
+        SealedOutboxPayload::decode(&encoded),
+        Err(OutboxPayloadError::InvalidEncoding)
     );
 }
 

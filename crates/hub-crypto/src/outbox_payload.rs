@@ -16,9 +16,12 @@ use crate::{
     provider::{open_payload, seal_payload, unwrap_content_key, wrap_content_key},
 };
 
-const RECORD_MAGIC: &[u8; 8] = b"HUBOUT\0\0";
+const RECORD_MAGIC: &[u8; 8] = b"HUBOCMT\0";
 const CONTENT_KEY_AAD_DOMAIN: &[u8] = b"hub.local-outbox-content-key-aad.v1";
 const PAYLOAD_AAD_DOMAIN: &[u8] = b"hub.local-outbox-payload-aad.v1";
+const PLAINTEXT_COMMITMENT_KEY_DOMAIN: &str = "hub.local-outbox-plaintext-commitment-key.v1";
+const PLAINTEXT_COMMITMENT_DOMAIN: &[u8] = b"hub.local-outbox-plaintext-commitment.v1";
+const PLAINTEXT_COMMITMENT_BYTES: usize = 32;
 const AAD_SELECTOR_BYTES: usize = AccountId::BYTE_LEN
     + DeliveryId::BYTE_LEN
     + hub_core::ids::DeviceId::BYTE_LEN
@@ -26,7 +29,7 @@ const AAD_SELECTOR_BYTES: usize = AccountId::BYTE_LEN
 
 /// Maximum durable encoding accepted by [`SealedOutboxPayload::decode`].
 pub const MAX_SEALED_OUTBOX_PAYLOAD_BYTES: usize =
-    RECORD_MAGIC.len() + PAYLOAD_CIPHERTEXT_BYTES + 128;
+    RECORD_MAGIC.len() + PAYLOAD_CIPHERTEXT_BYTES + 192;
 
 /// Opaque device-local encrypted payload suitable for durable outbox storage.
 #[derive(Clone, PartialEq, Eq)]
@@ -35,6 +38,7 @@ pub struct SealedOutboxPayload {
     nonce: PacketNonce,
     encapsulated_key: HpkeEncapsulation,
     wrapped_key: WrappedKeyCiphertext,
+    plaintext_commitment: [u8; PLAINTEXT_COMMITMENT_BYTES],
     ciphertext: BoundedBytes<PAYLOAD_CIPHERTEXT_BYTES>,
 }
 
@@ -44,6 +48,7 @@ struct SealedOutboxPayloadWire {
     nonce: PacketNonce,
     encapsulated_key: HpkeEncapsulation,
     wrapped_key: WrappedKeyCiphertext,
+    plaintext_commitment: [u8; PLAINTEXT_COMMITMENT_BYTES],
     ciphertext: BoundedBytes<PAYLOAD_CIPHERTEXT_BYTES>,
 }
 
@@ -95,6 +100,14 @@ impl SealedOutboxPayload {
         self.ciphertext.len()
     }
 
+    /// Opaque per-delivery plaintext commitment for local integrity audits.
+    ///
+    /// Commitments are content-keyed and cannot be compared across deliveries.
+    #[must_use]
+    pub const fn plaintext_commitment(&self) -> &[u8; 32] {
+        &self.plaintext_commitment
+    }
+
     fn validate(&self) -> Result<(), OutboxPayloadError> {
         if self.version != WireVersion::new()
             || !(16..=PAYLOAD_CIPHERTEXT_BYTES).contains(&self.ciphertext.len())
@@ -123,6 +136,7 @@ impl From<&SealedOutboxPayload> for SealedOutboxPayloadWire {
             nonce: payload.nonce,
             encapsulated_key: payload.encapsulated_key,
             wrapped_key: payload.wrapped_key,
+            plaintext_commitment: payload.plaintext_commitment,
             ciphertext: payload.ciphertext.clone(),
         }
     }
@@ -135,6 +149,7 @@ impl From<SealedOutboxPayloadWire> for SealedOutboxPayload {
             nonce: payload.nonce,
             encapsulated_key: payload.encapsulated_key,
             wrapped_key: payload.wrapped_key,
+            plaintext_commitment: payload.plaintext_commitment,
             ciphertext: payload.ciphertext,
         }
     }
@@ -161,8 +176,9 @@ pub fn seal_outbox_payload(
         .fill(&mut content_key[..])
         .map_err(|_| OutboxPayloadError::EntropyUnavailable)?;
 
+    let plaintext_commitment = plaintext_commitment(&content_key, plaintext);
     let key_aad = binding_aad(CONTENT_KEY_AAD_DOMAIN, device, account_id, delivery_id);
-    let payload_aad = binding_aad(PAYLOAD_AAD_DOMAIN, device, account_id, delivery_id);
+    let payload_aad = payload_aad(device, account_id, delivery_id, &plaintext_commitment);
     let (encapsulated_key, wrapped_key) = wrap_content_key(
         device.encryption_key().public_key(),
         &content_key,
@@ -178,6 +194,7 @@ pub fn seal_outbox_payload(
         nonce: PacketNonce::from_bytes(nonce),
         encapsulated_key: HpkeEncapsulation::from_bytes(encapsulated_key),
         wrapped_key: WrappedKeyCiphertext::from_bytes(wrapped_key),
+        plaintext_commitment,
         ciphertext: BoundedBytes::new(ciphertext).map_err(|_| OutboxPayloadError::SealFailed)?,
     })
 }
@@ -198,7 +215,12 @@ pub fn open_outbox_payload(
         &key_aad,
     )
     .map_err(|_| OutboxPayloadError::OpenFailed)?;
-    let payload_aad = binding_aad(PAYLOAD_AAD_DOMAIN, device, account_id, delivery_id);
+    let payload_aad = payload_aad(
+        device,
+        account_id,
+        delivery_id,
+        &payload.plaintext_commitment,
+    );
     let plaintext = open_payload(
         &content_key,
         payload.nonce.as_bytes(),
@@ -209,7 +231,36 @@ pub fn open_outbox_payload(
     if plaintext.len() > INLINE_PLAINTEXT_PAYLOAD_BYTES {
         return Err(OutboxPayloadError::OpenFailed);
     }
+    if plaintext_commitment(&content_key, &plaintext) != payload.plaintext_commitment {
+        return Err(OutboxPayloadError::OpenFailed);
+    }
     Ok(plaintext)
+}
+
+fn plaintext_commitment(
+    content_key: &[u8; 32],
+    plaintext: &[u8],
+) -> [u8; PLAINTEXT_COMMITMENT_BYTES] {
+    let commitment_key = Zeroizing::new(blake3::derive_key(
+        PLAINTEXT_COMMITMENT_KEY_DOMAIN,
+        content_key,
+    ));
+    let mut hasher = Zeroizing::new(blake3::Hasher::new_keyed(&commitment_key));
+    hasher.update(PLAINTEXT_COMMITMENT_DOMAIN);
+    hasher.update(plaintext);
+    *hasher.finalize().as_bytes()
+}
+
+fn payload_aad(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    delivery_id: DeliveryId,
+    plaintext_commitment: &[u8; PLAINTEXT_COMMITMENT_BYTES],
+) -> Vec<u8> {
+    let mut aad = binding_aad(PAYLOAD_AAD_DOMAIN, device, account_id, delivery_id);
+    aad.reserve(PLAINTEXT_COMMITMENT_BYTES);
+    aad.extend_from_slice(plaintext_commitment);
+    aad
 }
 
 fn binding_aad(
