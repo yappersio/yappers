@@ -349,6 +349,7 @@ pub use room_membership_authoring::{
     RoomMembershipWriteOutcome,
 };
 pub use room_runtime::{
+    RoomDeliveryRuntimeEntry, RoomLifecycleRuntimeEntry, RoomLifecycleRuntimeProjection,
     RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection, RoomRuntimeState,
 };
 pub use rooms::{
@@ -763,6 +764,21 @@ impl HubApp {
         self.room_runtime.snapshot()
     }
 
+    pub fn room_lifecycle_runtime_projection(
+        &self,
+        local_account_id: hub_core::ids::AccountId,
+    ) -> Result<RoomLifecycleRuntimeProjection, RoomRuntimeError> {
+        let current = self
+            .store()
+            .local_identity()
+            .map_err(|_| RoomRuntimeError::Unavailable)?
+            .ok_or(RoomRuntimeError::AccountScopeMismatch)?;
+        if current.account_id() != local_account_id {
+            return Err(RoomRuntimeError::AccountScopeMismatch);
+        }
+        self.room_runtime.lifecycle_snapshot(local_account_id)
+    }
+
     pub(crate) fn transition_room_runtime(
         &self,
         account_id: hub_core::ids::AccountId,
@@ -831,6 +847,14 @@ impl HubApp {
         source: room_runtime::RoomRuntimeSource,
         state: Option<RoomRuntimeState>,
     ) -> Result<bool, RoomRuntimeError> {
+        let current = self
+            .store()
+            .local_identity()
+            .map_err(|_| RoomRuntimeError::Unavailable)?
+            .ok_or(RoomRuntimeError::AccountScopeMismatch)?;
+        if current.account_id() != account_id {
+            return Err(RoomRuntimeError::AccountScopeMismatch);
+        }
         let changed = self.room_runtime.transition(room_id, source, state)?;
         if changed {
             let _ = self.publish_state_invalidation(
