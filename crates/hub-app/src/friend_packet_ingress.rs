@@ -16,7 +16,7 @@ use hub_core::{
     manifest_authority::ManifestAuthorityPage,
     packet::PacketEnvelope,
     receipt::ReceiptUnsigned,
-    room_join::ROOM_JOIN_REQUEST_CONTENT_TYPE,
+    room_join::{ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE},
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
@@ -242,6 +242,13 @@ impl FriendPacketIngress {
                 &verified_packet,
                 &authority_guard,
                 &plaintext,
+                build_receipt,
+            )?,
+            ROOM_INVITE_CONTENT_TYPE => self.app.store().inbox().receive_room_invite(
+                &verified_packet,
+                &authority_guard,
+                &plaintext,
+                now_ms,
                 build_receipt,
             )?,
             CONTENT_OFFER_CONTENT_TYPE => {
