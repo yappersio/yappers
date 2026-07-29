@@ -622,6 +622,10 @@ impl HubApp {
                 StateInvalidationScope::NetworkRoutes,
             ],
         );
+        self.notify_legacy_account_state_changed(account_id);
+    }
+
+    pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.account_changes.send(AccountStateChange { account_id });
     }
 
@@ -1386,7 +1390,7 @@ impl HubApp {
 
     #[must_use]
     pub fn deliveries(&self) -> DeliveryUseCases<'_> {
-        DeliveryUseCases::new(&self.store)
+        DeliveryUseCases::new(self)
     }
 
     #[must_use]

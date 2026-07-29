@@ -74,13 +74,14 @@ impl RelationshipPublicationActivationRecoveryError {
 }
 
 pub(crate) fn recover_pending_for_activation(
-    store: &Store,
+    app: &crate::HubApp,
     local_account: AccountId,
 ) -> Result<
     RelationshipPublicationActivationRecoveryReport,
     RelationshipPublicationActivationRecoveryError,
 > {
-    let recovery = RelationshipPublicationRecovery::new(store);
+    let store = app.store();
+    let recovery = RelationshipPublicationRecovery::new(app);
     let mut report = RelationshipPublicationActivationRecoveryReport::default();
     let mut cursor = None;
     loop {
@@ -144,8 +145,8 @@ pub(crate) fn first_pending_for_activation(
         .map_err(|error| RelationshipPublicationActivationRecoveryError::Page(Box::new(error)))
 }
 
-pub(crate) struct RelationshipPublicationRecovery<'store> {
-    store: &'store Store,
+pub(crate) struct RelationshipPublicationRecovery<'app> {
+    app: &'app crate::HubApp,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,9 +175,9 @@ pub(crate) struct RelationshipPublicationRecoveryPage {
     pub(crate) next_cursor: Option<PacketId>,
 }
 
-impl<'store> RelationshipPublicationRecovery<'store> {
-    pub(crate) const fn new(store: &'store Store) -> Self {
-        Self { store }
+impl<'app> RelationshipPublicationRecovery<'app> {
+    pub(crate) const fn new(app: &'app crate::HubApp) -> Self {
+        Self { app }
     }
 
     pub(crate) fn reconcile_one(
@@ -187,7 +188,17 @@ impl<'store> RelationshipPublicationRecovery<'store> {
         for _ in 0..MAX_RECONCILE_RACE_RETRIES {
             match self.reconcile_once(local_account, packet_id) {
                 Err(error) if error.is_publication_race() => continue,
-                result => return result,
+                Ok(outcome) => {
+                    if matches!(
+                        outcome,
+                        RelationshipPublicationRecoveryOutcome::StagedCompleted
+                            | RelationshipPublicationRecoveryOutcome::PublishedCompleted
+                    ) {
+                        notify_relationship_state_changed(self.app, local_account);
+                    }
+                    return Ok(outcome);
+                }
+                Err(error) => return Err(error),
             }
         }
         Err(RelationshipPublicationError::PublicationChanged)
@@ -216,10 +227,11 @@ impl<'store> RelationshipPublicationRecovery<'store> {
         after: Option<PacketId>,
         limit: usize,
     ) -> Result<RelationshipPublicationRecoveryPage, RelationshipPublicationError> {
-        let page = self
-            .store
-            .relationships()
-            .page_publications(local_account, after, limit)?;
+        let page =
+            self.app
+                .store()
+                .relationships()
+                .page_publications(local_account, after, limit)?;
         let mut report = RelationshipPublicationRecoveryPage {
             scanned: page.records.len(),
             next_cursor: page.next_cursor,
@@ -249,17 +261,19 @@ impl<'store> RelationshipPublicationRecovery<'store> {
         local_account: AccountId,
         packet_id: PacketId,
     ) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
-        match publication_state(self.store, local_account, packet_id)? {
+        let store = self.app.store();
+        match publication_state(store, local_account, packet_id)? {
             Some(RelationshipPublicationState::STAGED) => {
                 let candidate = match self
-                    .store
+                    .app
+                    .store()
                     .relationships()
                     .load_staged_publication(local_account, packet_id)
                 {
                     Ok(Some(candidate)) => candidate,
                     Ok(None) => return Err(RelationshipPublicationError::PublicationChanged),
                     Err(_error)
-                        if publication_state(self.store, local_account, packet_id)?
+                        if publication_state(store, local_account, packet_id)?
                             != Some(RelationshipPublicationState::STAGED) =>
                     {
                         return Err(RelationshipPublicationError::PublicationChanged);
@@ -269,12 +283,12 @@ impl<'store> RelationshipPublicationRecovery<'store> {
                 self.reconcile_staged(candidate)
             }
             Some(RelationshipPublicationState::PUBLISHED) => {
-                finalize_account_view(self.store, local_account, packet_id)?;
+                finalize_account_view(store, local_account, packet_id)?;
                 Ok(RelationshipPublicationRecoveryOutcome::PublishedCompleted)
             }
             Some(_) => Err(RelationshipPublicationError::InvalidPublicationState),
             None => {
-                reconcile_rebuilt_checkpoint(self.store, local_account)?;
+                reconcile_rebuilt_checkpoint(store, local_account)?;
                 Ok(RelationshipPublicationRecoveryOutcome::AlreadyReconciled)
             }
         }
@@ -284,11 +298,12 @@ impl<'store> RelationshipPublicationRecovery<'store> {
         &self,
         candidate: StagedRelationshipPublication,
     ) -> Result<RelationshipPublicationRecoveryOutcome, RelationshipPublicationError> {
-        let recovered = match reconstruct_current_lane(self.store, &candidate) {
+        let store = self.app.store();
+        let recovered = match reconstruct_current_lane(store, &candidate) {
             Ok(recovered) => recovered,
             Err(error) if error.is_retryable() => return Err(error),
             Err(error) if error.is_terminal_authority() => {
-                return terminate_with_hold(self.store, &candidate.marker);
+                return terminate_with_hold(store, &candidate.marker);
             }
             Err(error) => return Err(error),
         };
@@ -307,7 +322,8 @@ impl<'store> RelationshipPublicationRecovery<'store> {
         #[cfg(test)]
         run_recovery_before_publish_hook(candidate.marker.packet_id);
         match self
-            .store
+            .app
+            .store()
             .relationships()
             .publish_recovered_staged_relationship(
                 &candidate,
@@ -317,14 +333,14 @@ impl<'store> RelationshipPublicationRecovery<'store> {
             ) {
             Ok(_) => {
                 finalize_account_view(
-                    self.store,
+                    store,
                     candidate.marker.local_account,
                     candidate.marker.packet_id,
                 )?;
                 Ok(RelationshipPublicationRecoveryOutcome::StagedCompleted)
             }
             Err(RelationshipStoreError::InvalidStagingAuthority) => {
-                terminate_with_hold(self.store, &candidate.marker)
+                terminate_with_hold(store, &candidate.marker)
             }
             Err(error) => Err(error.into()),
         }
@@ -350,11 +366,12 @@ fn publication_state(
 }
 
 pub(crate) fn publish_staged_relationship(
-    store: &Store,
+    app: &crate::HubApp,
     local_account: AccountId,
     packet_id: PacketId,
     verified_lane: &RelationshipLaneReduction,
 ) -> Result<Option<PublishedRelationshipPublication>, RelationshipPublicationError> {
+    let store = app.store();
     let repository = store.relationships();
     let Some(candidate) = repository.load_staged_publication(local_account, packet_id)? else {
         let Some(recovery) = repository.load_published_publication(local_account, packet_id)?
@@ -362,10 +379,12 @@ pub(crate) fn publish_staged_relationship(
             return Ok(None);
         };
         finalize_account_view(store, local_account, packet_id)?;
-        return Ok(Some(PublishedRelationshipPublication {
+        let published = PublishedRelationshipPublication {
             marker: recovery.marker,
             document: recovery.document,
-        }));
+        };
+        notify_relationship_state_changed(app, local_account);
+        return Ok(Some(published));
     };
     let publication = prepare_relationship_document_publication(
         candidate.staging.relationship_descriptor.clone(),
@@ -383,7 +402,19 @@ pub(crate) fn publish_staged_relationship(
         .publish_staged_relationship(&candidate, verified_lane, &publication)
         .map_err(RelationshipPublicationError::from)?;
     finalize_account_view(store, local_account, packet_id)?;
+    notify_relationship_state_changed(app, local_account);
     Ok(Some(published))
+}
+
+fn notify_relationship_state_changed(app: &crate::HubApp, local_account: AccountId) {
+    let _ = app.publish_state_invalidation(
+        local_account,
+        [
+            crate::StateInvalidationScope::AccountProjection,
+            crate::StateInvalidationScope::NetworkRoutes,
+        ],
+    );
+    app.notify_legacy_account_state_changed(local_account);
 }
 
 fn reconstruct_current_lane(

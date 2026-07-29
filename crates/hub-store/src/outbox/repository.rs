@@ -2724,6 +2724,17 @@ impl<'store> OutboxRepository<'store> {
         authority_guard: &crate::PeerGovernanceFrontierGuard,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, OutboxStoreError> {
+        Ok(self
+            .apply_receipt_with_outcome(verified, authority_guard, observed_at_ms)?
+            .status)
+    }
+
+    pub fn apply_receipt_with_outcome(
+        &self,
+        verified: VerifiedReceipt,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
         let receipt = verified.receipt();
         let unsigned = &receipt.unsigned;
         let canonical_receipt = encode_canonical_body(receipt)?;
@@ -2784,12 +2795,15 @@ impl<'store> OutboxRepository<'store> {
                     room_join_request::assert_duplicate_receipt_in_write(
                         &write, meta.owner, unsigned,
                     )?;
-                    return Ok(OutboxStatus {
-                        state: meta.state,
-                        attempt_count: meta.attempt_count,
-                        next_retry_at_ms: meta.next_retry_at_ms,
-                        last_attempt_at_ms: meta.last_attempt_at_ms,
-                        terminal_at_ms: meta.terminal_at_ms,
+                    return Ok(OutboxReceiptApplyOutcome {
+                        status: OutboxStatus {
+                            state: meta.state,
+                            attempt_count: meta.attempt_count,
+                            next_retry_at_ms: meta.next_retry_at_ms,
+                            last_attempt_at_ms: meta.last_attempt_at_ms,
+                            terminal_at_ms: meta.terminal_at_ms,
+                        },
+                        kind: OutboxReceiptApplyKind::AlreadyDelivered,
                     });
                 }
                 return Err(OutboxStoreError::NotPending);
@@ -2920,7 +2934,10 @@ impl<'store> OutboxRepository<'store> {
             };
         }
         write.commit().map_err(StoreError::from)?;
-        Ok(status)
+        Ok(OutboxReceiptApplyOutcome {
+            status,
+            kind: OutboxReceiptApplyKind::Applied,
+        })
     }
 
     fn transition_terminal(

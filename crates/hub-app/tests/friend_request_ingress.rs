@@ -14,8 +14,8 @@ use hub_app::{
     FriendPacketIngressError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
     LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, RoomCreate, RoomJoinApprovalWrite, prepare_content_download,
-    prepare_outgoing_content, reconcile_content_pins,
+    RetryPolicy, RoomCreate, RoomJoinApprovalWrite, StateInvalidationScope,
+    prepare_content_download, prepare_outgoing_content, reconcile_content_pins,
 };
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
@@ -1689,12 +1689,28 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         fixed_time,
     )
     .unwrap();
+    let mut receiver_relationship_invalidations = receiver_app.subscribe_state_invalidations();
+    let request_body = request.request.clone();
     let request_receipt = receiver_request_ingress
-        .receive(
-            sender_live.peer(),
-            FriendControlBody::Request(request.request),
-        )
+        .receive_from_mailbox(FriendControlBody::Request(request.request))
         .unwrap();
+    let relationship_invalidation = receiver_relationship_invalidations.try_recv().unwrap();
+    assert_eq!(relationship_invalidation.account_id, receiver_account);
+    assert_eq!(
+        relationship_invalidation.scopes.as_slice(),
+        [
+            StateInvalidationScope::AccountProjection,
+            StateInvalidationScope::NetworkRoutes,
+        ]
+    );
+    let replay_receipt = receiver_request_ingress
+        .receive_from_mailbox(FriendControlBody::Request(request_body))
+        .unwrap();
+    assert_eq!(replay_receipt, request_receipt);
+    assert!(matches!(
+        receiver_relationship_invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     sender_app
         .deliveries()
         .apply_receipt_body(&request_receipt, 2_100)
@@ -1718,12 +1734,22 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         later_time,
     )
     .unwrap();
+    let mut sender_relationship_invalidations = sender_app.subscribe_state_invalidations();
     let decision_receipt = sender_request_ingress
         .receive(
             receiver_live.peer(),
             FriendControlBody::Decision(accepted.decision),
         )
         .unwrap();
+    let decision_invalidation = sender_relationship_invalidations.try_recv().unwrap();
+    assert_eq!(decision_invalidation.account_id, sender_account);
+    assert_eq!(
+        decision_invalidation.scopes.as_slice(),
+        [
+            StateInvalidationScope::AccountProjection,
+            StateInvalidationScope::NetworkRoutes,
+        ]
+    );
     receiver_app
         .deliveries()
         .apply_receipt_body(&decision_receipt, 2_700)
@@ -1738,7 +1764,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             receiver_account,
             ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
             plaintext,
-            2_800,
+            ACTIVITY_BASE_MS + 2_800,
             &mut PatternEntropy(160),
         )
         .unwrap();
@@ -1770,29 +1796,140 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         later_time,
     )
     .unwrap();
-    receiver_packet_ingress
+    let mut receiver_invalidations = receiver_app.subscribe_state_invalidations();
+    let text_receipt = receiver_packet_ingress
         .receive(sender_live.peer(), text.packet)
         .unwrap();
+    let received_invalidation = receiver_invalidations.try_recv().unwrap();
+    assert_eq!(received_invalidation.account_id, receiver_account);
+    assert_eq!(
+        received_invalidation.scopes.as_slice(),
+        [StateInvalidationScope::Conversation {
+            peer_account_id: sender_account,
+        }]
+    );
+    assert!(
+        sender_app
+            .activity()
+            .current(sender_account)
+            .unwrap()
+            .iter()
+            .any(|item| item.delivery_id == text_receipt.receipt.unsigned.delivery_id)
+    );
+    let mut sender_invalidations = sender_app.subscribe_state_invalidations();
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&text_receipt, 2_850)
+        .unwrap();
+    let receipt_invalidation = sender_invalidations.try_recv().unwrap();
+    assert_eq!(receipt_invalidation.account_id, sender_account);
+    assert_eq!(
+        receipt_invalidation.scopes.as_slice(),
+        [
+            StateInvalidationScope::Conversation {
+                peer_account_id: receiver_account,
+            },
+            StateInvalidationScope::Activity,
+            StateInvalidationScope::Delivery {
+                peer_account_id: receiver_account,
+                delivery_id: text_receipt.receipt.unsigned.delivery_id,
+            },
+        ]
+    );
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&text_receipt, 2_851)
+        .unwrap();
+    assert!(matches!(
+        sender_invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    let mailbox_text = sender_app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            receiver_account,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"durable mailbox text",
+            ACTIVITY_BASE_MS + 2_900,
+            &mut PatternEntropy(165),
+        )
+        .unwrap();
+    let authored_activity_invalidation = sender_invalidations.try_recv().unwrap();
+    assert_eq!(authored_activity_invalidation.account_id, sender_account);
+    assert_eq!(
+        authored_activity_invalidation.scopes.as_slice(),
+        [StateInvalidationScope::Activity]
+    );
+    let mailbox_text_receipt = receiver_packet_ingress
+        .receive_from_mailbox(mailbox_text.packet)
+        .unwrap();
+    let mailbox_message_invalidation = receiver_invalidations.try_recv().unwrap();
+    assert_eq!(mailbox_message_invalidation.account_id, receiver_account);
+    assert_eq!(
+        mailbox_message_invalidation.scopes.as_slice(),
+        [StateInvalidationScope::Conversation {
+            peer_account_id: sender_account,
+        }]
+    );
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&mailbox_text_receipt, ACTIVITY_BASE_MS + 2_950)
+        .unwrap();
+    let mailbox_receipt_invalidation = sender_invalidations.try_recv().unwrap();
+    assert_eq!(mailbox_receipt_invalidation.account_id, sender_account);
+    assert_eq!(
+        mailbox_receipt_invalidation.scopes.as_slice(),
+        [
+            StateInvalidationScope::Conversation {
+                peer_account_id: receiver_account,
+            },
+            StateInvalidationScope::Activity,
+            StateInvalidationScope::Delivery {
+                peer_account_id: receiver_account,
+                delivery_id: mailbox_text_receipt.receipt.unsigned.delivery_id,
+            },
+        ]
+    );
+    sender_app
+        .deliveries()
+        .apply_receipt_body(&mailbox_text_receipt, ACTIVITY_BASE_MS + 2_951)
+        .unwrap();
+    assert!(matches!(
+        sender_invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     let receiver_page = receiver_app
         .store()
         .message_archive()
         .page(receiver_account, sender_account, None, 10)
         .unwrap();
-    assert_eq!(receiver_page.messages.len(), 1);
-    assert_eq!(
-        receiver_page.messages[0].direction(),
-        LocalMessageDirection::Incoming
+    assert_eq!(receiver_page.messages.len(), 2);
+    assert!(
+        receiver_page
+            .messages
+            .iter()
+            .all(|message| message.direction() == LocalMessageDirection::Incoming)
     );
-    assert_eq!(
-        open_local_message(
-            &receiver_device,
-            &receiver_page.messages[0].binding(&receiver_device).unwrap(),
-            receiver_page.messages[0].sealed(),
-        )
-        .unwrap()
-        .as_bytes(),
-        plaintext
-    );
+    let mut receiver_plaintexts = receiver_page
+        .messages
+        .iter()
+        .map(|message| {
+            open_local_message(
+                &receiver_device,
+                &message.binding(&receiver_device).unwrap(),
+                message.sealed(),
+            )
+            .unwrap()
+            .as_bytes()
+            .to_vec()
+        })
+        .collect::<Vec<_>>();
+    receiver_plaintexts.sort();
+    let mut expected_plaintexts = vec![plaintext.to_vec(), b"durable mailbox text".to_vec()];
+    expected_plaintexts.sort();
+    assert_eq!(receiver_plaintexts, expected_plaintexts);
 
     let octets = sender_app
         .friend_packet_authoring()
@@ -1816,7 +1953,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             .usage(sender_account, receiver_account)
             .unwrap()
             .conversation_messages,
-        1
+        2
     );
     assert_eq!(
         receiver_app
@@ -1825,7 +1962,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             .usage(receiver_account, sender_account)
             .unwrap()
             .conversation_messages,
-        1
+        2
     );
 }
 

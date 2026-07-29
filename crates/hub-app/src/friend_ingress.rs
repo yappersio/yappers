@@ -295,13 +295,12 @@ impl FriendRequestIngress {
             )?;
 
         // Receipt is durable now. Publication failure leaves its recovery marker intact.
-        let publication = publish_staged_relationship_live(
-            self.app.store(),
+        if let Err(error) = publish_staged_relationship_live(
+            &self.app,
             envelope.to_account,
             envelope.packet_id,
             &lane,
-        );
-        if let Err(error) = publication {
+        ) {
             self.app
                 .signal_relationship_publication_failure(envelope.to_account, error.to_string());
         }
@@ -311,7 +310,6 @@ impl FriendRequestIngress {
             envelope,
             &outcome.receipt,
         );
-
         let receipt_authority = self
             .recipient_authority
             .for_receipt(&self.recipient, &outcome.receipt)?;
@@ -323,7 +321,6 @@ impl FriendRequestIngress {
         receipt
             .validate_shape()
             .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
-        self.app.notify_account_state_changed(envelope.to_account);
         Ok(FriendReceipt {
             body: receipt,
             authority_pages: receipt_authority.pages,
@@ -351,7 +348,7 @@ impl FriendRequestIngress {
 }
 
 fn publish_staged_relationship_live(
-    store: &hub_store::Store,
+    app: &HubApp,
     local_account: hub_core::ids::AccountId,
     packet_id: hub_core::ids::PacketId,
     lane: &RelationshipLaneReduction,
@@ -365,7 +362,7 @@ fn publish_staged_relationship_live(
             crate::relationship_publication::RelationshipPublicationError::PublicationChanged,
         );
     }
-    publish_staged_relationship(store, local_account, packet_id, lane)
+    publish_staged_relationship(app, local_account, packet_id, lane)
 }
 
 #[cfg(test)]

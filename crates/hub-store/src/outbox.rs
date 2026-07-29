@@ -85,6 +85,18 @@ pub struct OutboxStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutboxReceiptApplyKind {
+    Applied,
+    AlreadyDelivered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutboxReceiptApplyOutcome {
+    pub status: OutboxStatus,
+    pub kind: OutboxReceiptApplyKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutboxReceivedReceiptIdentity {
     pub delivery_revision: u32,
     pub packet_id: PacketId,

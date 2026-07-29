@@ -865,7 +865,7 @@ fn staged_crash_reopen_recovers_document_checkpoint_and_gate_once() {
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
-    let recovery = RelationshipPublicationRecovery::new(reopened.store());
+    let recovery = RelationshipPublicationRecovery::new(&reopened);
     assert_eq!(
         recovery
             .reconcile_one(pair.local.account_id(), staged.packet_id)
@@ -940,7 +940,7 @@ fn published_crash_reopen_recovers_checkpoint_only() {
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
-    let recovery = RelationshipPublicationRecovery::new(reopened.store());
+    let recovery = RelationshipPublicationRecovery::new(&reopened);
     assert_eq!(
         recovery
             .reconcile_one(pair.local.account_id(), staged.packet_id)
@@ -985,7 +985,7 @@ fn concurrent_live_publication_and_recovery_complete_once() {
         let live = scope.spawn(move || {
             live_barrier.wait();
             publish_staged_relationship(
-                app.store(),
+                app,
                 pair.local.account_id(),
                 staged.packet_id,
                 &staged.lane,
@@ -993,7 +993,7 @@ fn concurrent_live_publication_and_recovery_complete_once() {
         });
         let recovery = scope.spawn(move || {
             recovery_barrier.wait();
-            RelationshipPublicationRecovery::new(app.store())
+            RelationshipPublicationRecovery::new(app)
                 .reconcile_one(pair.local.account_id(), staged.packet_id)
         });
         barrier.wait();
@@ -1001,7 +1001,7 @@ fn concurrent_live_publication_and_recovery_complete_once() {
         let recovery = recovery.join().unwrap();
         assert!(live.is_ok() || recovery.is_ok());
     });
-    RelationshipPublicationRecovery::new(app.store())
+    RelationshipPublicationRecovery::new(&app)
         .reconcile_one(pair.local.account_id(), staged.packet_id)
         .unwrap();
     assert_eq!(
@@ -1029,7 +1029,7 @@ fn permanent_authority_change_installs_hold_and_retires_marker() {
     pair.revoke_sender(app.store());
 
     assert_eq!(
-        RelationshipPublicationRecovery::new(app.store())
+        RelationshipPublicationRecovery::new(&app)
             .reconcile_one(pair.local.account_id(), staged.packet_id)
             .unwrap(),
         RelationshipPublicationRecoveryOutcome::TerminalHoldInstalled
@@ -1075,7 +1075,7 @@ fn account_page_recovery_is_prefix_isolated() {
     first.stage(app.store(), 71);
     let second_staged = second.stage(app.store(), 91);
 
-    let report = RelationshipPublicationRecovery::new(app.store())
+    let report = RelationshipPublicationRecovery::new(&app)
         .reconcile_page(first.local.account_id(), None, 1)
         .unwrap();
     assert_eq!(report.scanned, 1);
@@ -1105,7 +1105,7 @@ fn retryable_missing_governance_leaves_marker_untouched() {
         .unwrap()
         .marker;
 
-    let error = RelationshipPublicationRecovery::new(app.store())
+    let error = RelationshipPublicationRecovery::new(&app)
         .reconcile_one(pair.local.account_id(), staged.packet_id)
         .unwrap_err();
     assert!(error.is_retryable());
@@ -1144,7 +1144,7 @@ fn staged_recovery_accepts_benign_governance_advance() {
     pair.advance_sender_benignly(app.store());
 
     assert_eq!(
-        RelationshipPublicationRecovery::new(app.store())
+        RelationshipPublicationRecovery::new(&app)
             .reconcile_one(pair.local.account_id(), staged.packet_id)
             .unwrap(),
         RelationshipPublicationRecoveryOutcome::StagedCompleted
@@ -1277,7 +1277,7 @@ fn unrelated_permanent_account_view_failure_preserves_published_marker_and_gate(
         .unwrap();
 
     set_force_unrelated_account_view_failure(true);
-    let disposition = RelationshipPublicationRecovery::new(app.store())
+    let disposition = RelationshipPublicationRecovery::new(&app)
         .reconcile_one_disposition(pair.local.account_id(), staged.packet_id);
     set_force_unrelated_account_view_failure(false);
 
@@ -1360,7 +1360,7 @@ fn concurrent_same_event_count_document_update_is_retryable_then_recovers() {
 
     let initial = pair.stage(app.store(), 131);
     assert_eq!(
-        RelationshipPublicationRecovery::new(app.store())
+        RelationshipPublicationRecovery::new(&app)
             .reconcile_one(pair.local.account_id(), initial.packet_id)
             .unwrap(),
         RelationshipPublicationRecoveryOutcome::StagedCompleted
@@ -1447,7 +1447,7 @@ fn concurrent_same_event_count_document_update_is_retryable_then_recovers() {
     );
     let first_attempt = std::thread::scope(|scope| {
         let worker = scope.spawn(|| {
-            RelationshipPublicationRecovery::new(app.store())
+            RelationshipPublicationRecovery::new(&app)
                 .reconcile_one(pair.local.account_id(), staged.packet_id)
         });
         loaded.wait();
@@ -1502,7 +1502,7 @@ fn concurrent_same_event_count_document_update_is_retryable_then_recovers() {
     );
 
     assert_eq!(
-        RelationshipPublicationRecovery::new(app.store())
+        RelationshipPublicationRecovery::new(&app)
             .reconcile_one(pair.local.account_id(), staged.packet_id)
             .unwrap(),
         RelationshipPublicationRecoveryOutcome::StagedCompleted

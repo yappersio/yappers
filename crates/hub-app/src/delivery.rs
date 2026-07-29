@@ -4,17 +4,21 @@ use hub_core::{
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
-    OutboxAllocation, OutboxDelivery, OutboxMailboxCopyState, OutboxStatus, OutboxStoreError,
-    SenderSelector, Store,
+    OutboxAllocation, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyKind,
+    OutboxReceiptApplyOutcome, OutboxStatus, OutboxStoreError, SenderSelector, Store,
 };
 
 pub struct DeliveryUseCases<'store> {
+    app: &'store crate::HubApp,
     store: &'store Store,
 }
 
 impl<'store> DeliveryUseCases<'store> {
-    pub(crate) const fn new(store: &'store Store) -> Self {
-        Self { store }
+    pub(crate) fn new(app: &'store crate::HubApp) -> Self {
+        Self {
+            app,
+            store: app.store(),
+        }
     }
 
     pub fn enqueue<E, F>(
@@ -332,12 +336,13 @@ impl<'store> DeliveryUseCases<'store> {
         recipient_manifest: &DeviceManifest,
         authority_guard: &hub_store::PeerGovernanceFrontierGuard,
         observed_at_ms: u64,
-    ) -> Result<OutboxStatus, ApplyReceiptError> {
+    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
         let verified = verify_receipt_for_manifest(receipt, recipient_manifest)?;
-        Ok(self
-            .store
-            .outbox()
-            .apply_receipt(verified, authority_guard, observed_at_ms)?)
+        Ok(self.store.outbox().apply_receipt_with_outcome(
+            verified,
+            authority_guard,
+            observed_at_ms,
+        )?)
     }
 
     pub fn apply_receipt_body(
@@ -383,12 +388,40 @@ impl<'store> DeliveryUseCases<'store> {
             crate::friend_ingress::UnknownPeerAuthority::Permit,
         )
         .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
-        self.apply_receipt(
+        let outcome = self.apply_receipt(
             &body.receipt,
             &recipient.manifest,
             &authority_guard,
             observed_at_ms,
-        )
+        )?;
+        if outcome.kind == OutboxReceiptApplyKind::Applied {
+            let unsigned = &body.receipt.unsigned;
+            let mut scopes = vec![
+                crate::StateInvalidationScope::Conversation {
+                    peer_account_id: unsigned.receiver_account,
+                },
+                crate::StateInvalidationScope::Delivery {
+                    peer_account_id: unsigned.receiver_account,
+                    delivery_id: unsigned.delivery_id,
+                },
+            ];
+            if self
+                .app
+                .activity()
+                .current(unsigned.sender_account)
+                .is_ok_and(|items| {
+                    items
+                        .iter()
+                        .any(|item| item.delivery_id == unsigned.delivery_id)
+                })
+            {
+                scopes.push(crate::StateInvalidationScope::Activity);
+            }
+            let _ = self
+                .app
+                .publish_state_invalidation(unsigned.sender_account, scopes);
+        }
+        Ok(outcome.status)
     }
 }
 

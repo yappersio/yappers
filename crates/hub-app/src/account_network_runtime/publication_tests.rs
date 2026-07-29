@@ -13,7 +13,7 @@ use iroh::SecretKey;
 
 use super::*;
 use crate::{
-    InitialVaultProtector,
+    InitialVaultProtector, StateInvalidationScope,
     account_protocol_server::{clear_protocol_bind_hook, set_protocol_bind_hook},
     friend_ingress::fail_next_live_publication,
     relationship_publication_runtime::fail_next_store_recovery_page,
@@ -181,6 +181,7 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
     drop(receiver_app);
 
     let reopened = HubApp::open(Some(receiver_directory.path())).unwrap();
+    let mut invalidations = reopened.subscribe_state_invalidations();
     assert_eq!(
         reopened
             .activate_local_account()
@@ -205,6 +206,15 @@ async fn forced_live_failure_persists_receipt_marker_and_governance_before_reope
             .unwrap()
             .is_some()
     );
+    let invalidation = invalidations.try_recv().unwrap();
+    assert_eq!(invalidation.account_id, receiver_account);
+    assert_eq!(
+        invalidation.scopes.as_ref(),
+        &[
+            StateInvalidationScope::AccountProjection,
+            StateInvalidationScope::NetworkRoutes,
+        ]
+    );
     mailbox.close().await;
 }
 
@@ -228,6 +238,7 @@ async fn friend_failure_returns_receipt_and_wake_recovers_marker() {
     let packet_id = authored.request.packet.packet_id;
     let receiver_account = receiver_runtime.identity().account_id();
     let mut snapshots = receiver_runtime.subscribe_relationship_publication();
+    let mut invalidations = receiver.app.subscribe_state_invalidations();
     fail_next_live_publication(packet_id);
 
     let receipt = send_request(&sender_server, receiver_runtime.endpoint_addr(), &authored).await;
@@ -253,6 +264,16 @@ async fn friend_failure_returns_receipt_and_wake_recovers_marker() {
             .unwrap()
             .is_none()
     );
+    let relationship_invalidation = std::iter::from_fn(|| invalidations.try_recv().ok())
+        .find(|event| {
+            event.scopes.as_ref()
+                == &[
+                    StateInvalidationScope::AccountProjection,
+                    StateInvalidationScope::NetworkRoutes,
+                ]
+        })
+        .unwrap();
+    assert_eq!(relationship_invalidation.account_id, receiver_account);
 
     sender_server.shutdown().await.unwrap();
     receiver_runtime.shutdown().await.unwrap();

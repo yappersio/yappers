@@ -768,7 +768,7 @@ impl RecoveryWorker for StoreRecoveryWorker {
     }
 
     fn reconcile(&self, local_account: AccountId, packet_id: PacketId) -> WorkResult {
-        match RelationshipPublicationRecovery::new(self.app.store())
+        match RelationshipPublicationRecovery::new(&self.app)
             .reconcile_one_disposition(local_account, packet_id)
         {
             RelationshipPublicationRecoveryDisposition::Completed(_) => WorkResult::Completed,
@@ -1142,7 +1142,7 @@ impl HubApp {
                 }
                 _ => crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable,
             })?;
-        crate::relationship_publication::recover_pending_for_activation(self.store(), local_account)
+        crate::relationship_publication::recover_pending_for_activation(self, local_account)
     }
 
     pub(crate) fn ensure_no_pending_relationship_publications_for_activation(

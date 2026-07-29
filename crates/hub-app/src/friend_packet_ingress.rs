@@ -31,13 +31,13 @@ use hub_net::{
     AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError, FriendReceipt,
 };
 use hub_store::{
-    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    InboxReceiveKind, LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
 use hub_viewbase::validate_complete_governance;
 
 use crate::{
-    HubApp,
+    HubApp, StateInvalidationScope,
     friend_ingress::{
         ValidatedManifestAuthority, validate_manifest_authority, validate_manifest_proof,
     },
@@ -364,6 +364,16 @@ impl FriendPacketIngress {
             envelope,
             &outcome.receipt,
         );
+        if outcome.kind == InboxReceiveKind::NewDelivery
+            && envelope.content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE
+        {
+            let _ = self.app.publish_state_invalidation(
+                envelope.to_account,
+                [StateInvalidationScope::Conversation {
+                    peer_account_id: envelope.from_account,
+                }],
+            );
+        }
         let receipt_authority = self
             .recipient_authority
             .for_receipt(&self.recipient, &outcome.receipt)?;
