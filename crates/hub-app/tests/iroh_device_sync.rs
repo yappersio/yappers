@@ -10,11 +10,12 @@ use automerge::{
 };
 use hub_app::{
     DeviceCatalogIngress, HubApp, LocalDiagnosticDirection, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, PeerGovernanceIngress, SyncAuthorityStateError,
+    LocalDiagnosticProtocol, PeerGovernanceIngress, StateInvalidationScope,
+    SyncAuthorityStateError,
     sync::{
-        AccountDocumentDescriptor, AuthorizedPeerError, DeviceSyncClient, DeviceSyncHandler,
-        DeviceSyncNetworkError, DeviceSyncRuntimeConfig, DeviceSyncTarget, DocumentActor,
-        DocumentLimits, DocumentRegistry,
+        AccountDocumentDescriptor, AuthorizedPeerError, DeviceSyncAppliedDocument,
+        DeviceSyncClient, DeviceSyncHandler, DeviceSyncNetworkError, DeviceSyncRuntimeConfig,
+        DeviceSyncTarget, DocumentActor, DocumentLimits, DocumentRegistry,
     },
 };
 use hub_core::{
@@ -225,6 +226,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         )
         .unwrap();
     let mut account_changes = fixture.app_a.subscribe_account_state_changes();
+    let mut invalidations = fixture.app_a.subscribe_state_invalidations();
 
     let router = HubRouterBuilder::new(fixture.endpoint_b)
         .accept_handler(
@@ -238,7 +240,8 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
         .unwrap()
         .spawn()
         .unwrap();
-    timeout(
+    let destination = router.endpoint().addr();
+    let report = timeout(
         TEST_TIMEOUT,
         DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()).sync_relationship_document(
             &fixture.app_a,
@@ -246,7 +249,7 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
             DeviceSyncTarget::new(
                 fixture.device_b.device_id(),
                 fixture.device_b.generation(),
-                router.endpoint().addr(),
+                destination.clone(),
             )
             .unwrap(),
             &fixture.device_a,
@@ -256,11 +259,24 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     .await
     .unwrap()
     .unwrap();
+    assert_eq!(
+        report.applied_document,
+        Some(DeviceSyncAppliedDocument::Relationship)
+    );
     let change = timeout(TEST_TIMEOUT, account_changes.recv())
         .await
         .unwrap()
         .unwrap();
     assert_eq!(change.account_id(), account_id);
+    let invalidation = invalidations.try_recv().unwrap();
+    assert_eq!(invalidation.account_id, account_id);
+    assert_eq!(
+        invalidation.scopes.as_ref(),
+        &[
+            StateInvalidationScope::AccountProjection,
+            StateInvalidationScope::NetworkRoutes,
+        ]
+    );
     assert_eq!(
         fixture
             .app_a
@@ -291,6 +307,31 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     )
     .unwrap();
     assert_eq!(preview.display_name.as_str(), "Peer");
+
+    let replay = timeout(
+        TEST_TIMEOUT,
+        DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()).sync_relationship_document(
+            &fixture.app_a,
+            &fixture.endpoint_a,
+            DeviceSyncTarget::new(
+                fixture.device_b.device_id(),
+                fixture.device_b.generation(),
+                destination,
+            )
+            .unwrap(),
+            &fixture.device_a,
+            relationship.clone(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(replay.applied_changes, 0);
+    assert_eq!(replay.applied_document, None);
+    assert!(matches!(
+        invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 
     fixture.endpoint_a.close().await;
     router.shutdown().await.unwrap();
@@ -1212,6 +1253,7 @@ async fn local_iroh_device_sync_converges_two_sided_history() {
 #[tokio::test]
 async fn local_iroh_device_sync_converges_one_sided_history() {
     let fixture = Fixture::new(61, true).await;
+    let mut invalidations = fixture.app_a.subscribe_state_invalidations();
     let operation = signed_operation(&fixture.device_b, &fixture.descriptor, fixture.manifest_id);
     fixture
         .app_b
@@ -1261,7 +1303,15 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
 
     assert!(report.received_messages > 0);
     assert!(report.applied_changes > 0);
+    assert_eq!(
+        report.applied_document,
+        Some(DeviceSyncAppliedDocument::AccountCore)
+    );
     assert!(report.turns > 0);
+    assert!(matches!(
+        invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     let snapshot_a = document_snapshot(&fixture.app_a, &fixture.descriptor)
         .expect("A document exists after sync");
     let snapshot_b =
@@ -1286,6 +1336,7 @@ async fn local_iroh_device_sync_converges_one_sided_history() {
 #[tokio::test]
 async fn concurrent_signed_room_membership_converges_across_account_devices() {
     let fixture = Fixture::new(131, true).await;
+    let mut invalidations = fixture.app_a.subscribe_state_invalidations();
     let joined = RoomMembershipJoined {
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([201; 32]),
@@ -1333,7 +1384,7 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
         .spawn()
         .expect("spawn B router");
 
-    timeout(
+    let report = timeout(
         TEST_TIMEOUT,
         DeviceSyncClient::new(DeviceSyncRuntimeConfig::production()).sync_document(
             &fixture.app_a,
@@ -1351,6 +1402,16 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
     .await
     .expect("room membership sync timeout")
     .expect("room membership sync succeeds");
+    assert_eq!(
+        report.applied_document,
+        Some(DeviceSyncAppliedDocument::AccountCore)
+    );
+    let invalidation = invalidations.try_recv().unwrap();
+    assert_eq!(invalidation.account_id, fixture.descriptor.account_id);
+    assert_eq!(
+        invalidation.scopes.as_ref(),
+        &[StateInvalidationScope::AccountProjection]
+    );
 
     let reduction_a = fixture
         .app_a

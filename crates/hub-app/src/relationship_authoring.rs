@@ -196,6 +196,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             ContactState::PENDING,
             delivery.envelope.delivery_id,
         )?;
+        self.app.notify_account_state_changed(local_account);
         let authority = self
             .app
             .current_manifest_authority(local_account)?
@@ -360,6 +361,7 @@ impl<'app> FriendRequestAuthoring<'app> {
             ContactState::ACCEPTED,
             delivery.envelope.delivery_id,
         )?;
+        self.app.notify_account_state_changed(local_account);
         let authority = self
             .app
             .current_manifest_authority(local_account)?

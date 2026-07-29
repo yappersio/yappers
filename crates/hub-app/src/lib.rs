@@ -625,6 +625,12 @@ impl HubApp {
         self.notify_legacy_account_state_changed(account_id);
     }
 
+    pub(crate) fn notify_account_projection_changed(&self, account_id: hub_core::ids::AccountId) {
+        let _ = self
+            .publish_state_invalidation(account_id, [StateInvalidationScope::AccountProjection]);
+        self.notify_legacy_account_state_changed(account_id);
+    }
+
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.account_changes.send(AccountStateChange { account_id });
     }

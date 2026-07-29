@@ -35,6 +35,7 @@ pub struct AcceptedContactManifestAdoption {
     manifest_id: ManifestId,
     peer_governance_frontier: PeerGovernanceFrontier,
     hub_card_outcome: HubCardPutOutcome,
+    changed: bool,
 }
 
 impl AcceptedContactManifestAdoption {
@@ -61,6 +62,11 @@ impl AcceptedContactManifestAdoption {
     #[must_use]
     pub const fn hub_card_outcome(&self) -> HubCardPutOutcome {
         self.hub_card_outcome
+    }
+
+    #[must_use]
+    pub const fn changed(&self) -> bool {
+        self.changed
     }
 }
 
@@ -174,8 +180,9 @@ fn apply_prepared_accepted_contact_adoption(
     .map_err(map_current_contact_error)?;
     let checked_cards =
         hub_card::check_prepared_hub_card_batch_in_write(&write, &prepared.hub_cards)?;
-    peer_governance::prepared_delta::apply_prepared_in_write(&write, &prepared.governance)
-        .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
+    let governance_outcome =
+        peer_governance::prepared_delta::apply_prepared_in_write(&write, &prepared.governance)
+            .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?;
     let frontier = prepared.governance.proposed_frontier().clone();
     let outcomes = hub_card::apply_checked_hub_card_batch_in_write(checked_cards)?;
     let hub_card_outcome = match outcomes.as_slice() {
@@ -198,6 +205,8 @@ fn apply_prepared_accepted_contact_adoption(
         manifest_id: prepared.manifest_id,
         peer_governance_frontier: frontier,
         hub_card_outcome,
+        changed: governance_outcome == crate::PeerGovernanceDeltaApplyOutcome::Applied
+            || hub_card_outcome != HubCardPutOutcome::AlreadyPresent,
     })
 }
 
@@ -716,7 +725,7 @@ mod tests {
             peer.manifest.manifest_id(),
             ContactState::ACCEPTED,
         );
-        store
+        let first_adoption = store
             .adopt_accepted_contact_manifest(
                 first,
                 peer.account,
@@ -725,6 +734,7 @@ mod tests {
                 &peer.card,
             )
             .unwrap();
+        assert!(first_adoption.changed());
         install_checkpoint(
             &store,
             second,
@@ -746,6 +756,7 @@ mod tests {
             adopted.hub_card_outcome(),
             HubCardPutOutcome::AlreadyPresent
         );
+        assert!(adopted.changed());
         assert!(
             store
                 .peer_governance()

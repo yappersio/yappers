@@ -3,7 +3,7 @@ use hub_crypto::VaultPassword;
 use hub_store::{DocumentRecoveryCursor, SourceSelector};
 
 use crate::{
-    HubApp, InitialVaultProtector,
+    HubApp, InitialVaultProtector, StateInvalidationScope,
     sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits, DocumentRegistry},
 };
 
@@ -29,12 +29,19 @@ fn profile_text_write_is_durable_and_idempotent() {
         .identity();
     let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
     let profile = update("Ada", Some("building Hub"), Some("available"));
+    let mut invalidations = app.subscribe_state_invalidations();
 
     let first = app
         .profile_authoring()
         .set_text(unlocked.signing_device(), profile.clone(), 2)
         .unwrap();
     assert_eq!(first.write, ProfileWrite::Inserted);
+    let invalidation = invalidations.try_recv().unwrap();
+    assert_eq!(invalidation.account_id, identity.account_id());
+    assert_eq!(
+        invalidation.scopes.as_ref(),
+        &[StateInvalidationScope::AccountProjection]
+    );
     assert_eq!(first.profile.display_name.as_str(), "Ada");
     assert_eq!(
         first.profile.about.as_ref().unwrap().as_str(),
@@ -48,6 +55,10 @@ fn profile_text_write_is_durable_and_idempotent() {
         .unwrap();
     assert_eq!(repeated.write, ProfileWrite::AlreadyApplied);
     assert_eq!(repeated.operation_id, first.operation_id);
+    assert!(matches!(
+        invalidations.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
 
     unlocked.lock();
     drop(app);

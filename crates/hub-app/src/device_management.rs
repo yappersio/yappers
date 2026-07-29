@@ -493,7 +493,15 @@ impl<'app> DeviceManagementUseCases<'app> {
             )
             .is_err();
         let view_rebuild_failed = self.app.rebuild_account_view(prepared.account_id).is_err();
-        let view_refresh_degraded = account_rebuild_failed || view_rebuild_failed;
+        let authority_rebuild_failed = self
+            .app
+            .rebuild_current_account_authority(prepared.account_id)
+            .is_err();
+        let view_refresh_degraded =
+            account_rebuild_failed || view_rebuild_failed || authority_rebuild_failed;
+        if !view_refresh_degraded {
+            self.app.notify_account_state_changed(prepared.account_id);
+        }
         Ok(DeviceRevokeReport {
             account_id: prepared.account_id,
             device_id: prepared.target_device_id,

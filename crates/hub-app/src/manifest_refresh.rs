@@ -135,6 +135,12 @@ impl HubApp {
         let validated_manifest = catalog
             .validated_manifest(target.manifest().manifest_id)
             .ok_or(AcceptedContactManifestRefreshError::TargetAuthorityMismatch)?;
+        let baseline = self
+            .store
+            .account_views()
+            .load_current_checkpoint(unsigned.requester_account)
+            .ok()
+            .flatten();
         let durable = self.store.adopt_accepted_contact_manifest(
             unsigned.requester_account,
             unsigned.responder_account,
@@ -142,12 +148,20 @@ impl HubApp {
             &validated_manifest,
             &verified_card,
         )?;
-        self.notify_account_state_changed(unsigned.requester_account);
-        if let Err(source) = self.rebuild_account_view(unsigned.requester_account) {
-            return Err(AcceptedContactManifestRefreshError::PostCommit {
-                adoption: Box::new(durable),
-                source: Box::new(source),
-            });
+        let rebuilt = match self.rebuild_account_view(unsigned.requester_account) {
+            Ok(rebuilt) => rebuilt,
+            Err(source) => {
+                return Err(AcceptedContactManifestRefreshError::PostCommit {
+                    adoption: Box::new(durable),
+                    source: Box::new(source),
+                });
+            }
+        };
+        let projection_changed = baseline.is_none_or(|checkpoint| {
+            checkpoint.snapshot.id_body.contacts != rebuilt.snapshot.id_body.contacts
+        });
+        if durable.changed() || projection_changed {
+            self.notify_account_state_changed(unsigned.requester_account);
         }
         Ok(AcceptedContactManifestRefreshReport { durable })
     }
@@ -259,15 +273,18 @@ impl HubApp {
             return Err(SameAccountManifestRefreshError::RouteCardBindingMismatch);
         }
 
+        let baseline = self
+            .store
+            .account_views()
+            .load_current_checkpoint(unsigned.requester_account)
+            .ok()
+            .flatten();
         let durable = self.store.adopt_same_account_manifest(
             request,
             &requester_token,
             &assembled,
             now_ms,
         )?;
-        if durable.changed {
-            self.notify_account_state_changed(unsigned.requester_account);
-        }
         let live = match self.rebuild_current_account_authority(unsigned.requester_account) {
             Ok(live) => live,
             Err(source) => {
@@ -277,6 +294,21 @@ impl HubApp {
                 });
             }
         };
+        let rebuilt = match self.rebuild_account_view(unsigned.requester_account) {
+            Ok(rebuilt) => rebuilt,
+            Err(source) => {
+                return Err(SameAccountManifestRefreshError::PostCommitView {
+                    adoption: Box::new(durable),
+                    source: Box::new(source),
+                });
+            }
+        };
+        let projection_changed = baseline.is_none_or(|checkpoint| {
+            checkpoint.snapshot.id_body.manifest != rebuilt.snapshot.id_body.manifest
+        });
+        if durable.changed || projection_changed {
+            self.notify_account_state_changed(unsigned.requester_account);
+        }
         Ok(SameAccountManifestRefreshReport { durable, live })
     }
 
@@ -383,6 +415,12 @@ pub enum SameAccountManifestRefreshError {
         adoption: Box<SameAccountManifestAdoption>,
         #[source]
         source: Box<CurrentAccountAuthorityError>,
+    },
+    #[error("manifest refresh committed durably but account-view rebuild failed: {source}")]
+    PostCommitView {
+        adoption: Box<SameAccountManifestAdoption>,
+        #[source]
+        source: Box<crate::RebuildAccountViewError>,
     },
     #[error(transparent)]
     Shape(#[from] hub_core::manifest_refresh::ManifestRefreshShapeError),

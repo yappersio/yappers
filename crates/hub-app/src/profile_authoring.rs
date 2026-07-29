@@ -116,7 +116,7 @@ impl<'app> ProfileAuthoring<'app> {
                 Ok(_) => {
                     let profile =
                         finish_committed(self.app, account_id, operation.unsigned.operation_id)?;
-                    self.app.notify_account_state_changed(account_id);
+                    self.app.notify_account_projection_changed(account_id);
                     return Ok(ProfileWriteOutcome {
                         operation_id: operation.unsigned.operation_id,
                         write: ProfileWrite::Inserted,
@@ -133,7 +133,7 @@ impl<'app> ProfileAuthoring<'app> {
                                     account_id,
                                     operation.unsigned.operation_id,
                                 )?;
-                                self.app.notify_account_state_changed(account_id);
+                                self.app.notify_account_projection_changed(account_id);
                                 return Ok(ProfileWriteOutcome {
                                     operation_id: operation.unsigned.operation_id,
                                     write: ProfileWrite::Inserted,
@@ -141,7 +141,6 @@ impl<'app> ProfileAuthoring<'app> {
                                 });
                             }
                             Err(source) => {
-                                self.app.notify_account_state_changed(account_id);
                                 return Err(ProfileAuthoringError::CommittedRecoveryPending {
                                     operation_id: operation.unsigned.operation_id,
                                     source: Box::new(source),
@@ -198,7 +197,6 @@ fn finish_committed(
     let rebuilt = match rebuild_after_commit(app, account_id) {
         Ok(rebuilt) => rebuilt,
         Err(source) => {
-            app.notify_account_state_changed(account_id);
             return Err(ProfileAuthoringError::CommittedProjectionPending {
                 operation_id,
                 source: Box::new(source),

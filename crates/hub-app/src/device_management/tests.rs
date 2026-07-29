@@ -23,7 +23,7 @@ use hub_viewbase::{
 };
 
 use super::*;
-use crate::{AccountInitializationOutcome, InitialVaultProtector};
+use crate::{AccountInitializationOutcome, InitialVaultProtector, StateInvalidationScope};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -273,11 +273,21 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
         .devices()
         .prepare_revoke(target.device_id(), target.generation())
         .unwrap();
+    let mut invalidations = app.subscribe_state_invalidations();
     let report = app
         .devices()
         .commit_revoke(unlock_root(&app, account_id, &password), prepared)
         .unwrap();
     assert!(!report.view_refresh_degraded);
+    let invalidation = invalidations.try_recv().unwrap();
+    assert_eq!(invalidation.account_id, account_id);
+    assert_eq!(
+        invalidation.scopes.as_ref(),
+        &[
+            StateInvalidationScope::AccountProjection,
+            StateInvalidationScope::NetworkRoutes,
+        ]
+    );
     let descriptor = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
         version: WireVersion::new(),
         owner_account: account_id,

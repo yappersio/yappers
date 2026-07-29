@@ -91,6 +91,7 @@ impl DeviceSyncHandler {
             .await?
             .decode_sync_open()?;
         let descriptor = descriptor_from_open(&remote_open)?;
+        let invalidation = SyncInvalidationBaseline::capture(self.app.as_ref(), &descriptor)?;
         let rebuild_retention = matches!(
             &descriptor,
             SelectedDocument::Account(descriptor)
@@ -167,8 +168,9 @@ impl DeviceSyncHandler {
         {
             let _ = self.app.rebuild_account_view(account_id);
         }
-        if report.applied_changes > 0 {
-            self.app.notify_account_state_changed(account_id);
+        let finalization = invalidation.finalize(self.app.as_ref(), account_id, report);
+        if result.is_ok() {
+            finalization?;
         }
         result
     }
@@ -277,6 +279,7 @@ impl DeviceSyncClient {
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let account_id = descriptor.account_id;
         let selected = SelectedDocument::Account(descriptor);
+        let invalidation = SyncInvalidationBaseline::capture(app, &selected)?;
         let context = app.authorize_sync_peer(
             selected.account_id(),
             target.device_id,
@@ -338,8 +341,9 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
-        if report.applied_changes > 0 {
-            app.notify_account_state_changed(account_id);
+        let finalization = invalidation.finalize(app, account_id, &mut report);
+        if result.is_ok() {
+            finalization?;
         }
         result.map(|()| report)
     }
@@ -354,6 +358,7 @@ impl DeviceSyncClient {
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let account_id = descriptor.account_id();
         let selected = SelectedDocument::Relationship(descriptor);
+        let invalidation = SyncInvalidationBaseline::capture(app, &selected)?;
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let context = app.authorize_sync_peer(
@@ -416,8 +421,9 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
-        if report.applied_changes > 0 {
-            app.notify_account_state_changed(account_id);
+        let finalization = invalidation.finalize(app, account_id, &mut report);
+        if result.is_ok() {
+            finalization?;
         }
         result.map(|()| report)
     }
@@ -428,9 +434,18 @@ pub struct DeviceSyncReport {
     pub sent_messages: u32,
     pub received_messages: u32,
     pub applied_changes: u32,
+    pub applied_document: Option<DeviceSyncAppliedDocument>,
     pub turns: u32,
     pub sent_bytes: u64,
     pub received_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceSyncAppliedDocument {
+    AccountCore,
+    Activity,
+    OtherAccount,
+    Relationship,
 }
 
 impl DeviceSyncReport {
@@ -836,6 +851,23 @@ enum SelectedDocument {
 }
 
 impl SelectedDocument {
+    fn applied_document(&self) -> DeviceSyncAppliedDocument {
+        match self {
+            Self::Account(descriptor)
+                if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE =>
+            {
+                DeviceSyncAppliedDocument::AccountCore
+            }
+            Self::Account(descriptor)
+                if descriptor.body.document_kind == DocumentKind::ACTIVITY =>
+            {
+                DeviceSyncAppliedDocument::Activity
+            }
+            Self::Account(_) => DeviceSyncAppliedDocument::OtherAccount,
+            Self::Relationship(_) => DeviceSyncAppliedDocument::Relationship,
+        }
+    }
+
     fn account_id(&self) -> hub_core::ids::AccountId {
         match self {
             Self::Account(descriptor) => descriptor.account_id,
@@ -857,6 +889,116 @@ impl SelectedDocument {
                 SyncDocumentDescriptor::relationship(descriptor.id_body.clone())
             }
         }
+    }
+}
+
+struct SyncInvalidationBaseline {
+    applied_document: DeviceSyncAppliedDocument,
+    checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
+}
+
+impl SyncInvalidationBaseline {
+    fn capture(
+        app: &HubApp,
+        descriptor: &SelectedDocument,
+    ) -> Result<Self, AccountViewCheckpointStoreError> {
+        Ok(Self {
+            applied_document: descriptor.applied_document(),
+            checkpoint: app
+                .store()
+                .account_views()
+                .load_current_checkpoint(descriptor.account_id())?,
+        })
+    }
+
+    fn finalize(
+        self,
+        app: &HubApp,
+        account_id: AccountId,
+        report: &mut DeviceSyncReport,
+    ) -> Result<(), DeviceSyncNetworkError> {
+        if report.applied_changes == 0 {
+            return Ok(());
+        }
+        report.applied_document = Some(self.applied_document);
+        let rebuilt = app.rebuild_account_view(account_id)?;
+        let (projection_changed, routes_changed) = match self.applied_document {
+            DeviceSyncAppliedDocument::AccountCore => self.checkpoint.as_ref().map_or_else(
+                || {
+                    let contacts_changed = !rebuilt.snapshot.id_body.contacts.is_empty();
+                    (
+                        rebuilt.snapshot.id_body.profile.is_some()
+                            || !rebuilt.snapshot.id_body.room_memberships.is_empty()
+                            || contacts_changed,
+                        contacts_changed,
+                    )
+                },
+                |checkpoint| {
+                    let contacts_changed =
+                        checkpoint.snapshot.id_body.contacts != rebuilt.snapshot.id_body.contacts;
+                    (
+                        checkpoint.snapshot.id_body.profile != rebuilt.snapshot.id_body.profile
+                            || checkpoint.snapshot.id_body.room_memberships
+                                != rebuilt.snapshot.id_body.room_memberships
+                            || contacts_changed,
+                        contacts_changed,
+                    )
+                },
+            ),
+            DeviceSyncAppliedDocument::Activity => self.checkpoint.as_ref().map_or_else(
+                || {
+                    (
+                        rebuilt.snapshot.id_body.activity_retention.is_some()
+                            || !rebuilt.snapshot.id_body.activity.is_empty(),
+                        false,
+                    )
+                },
+                |checkpoint| {
+                    (
+                        checkpoint.snapshot.id_body.activity_retention
+                            != rebuilt.snapshot.id_body.activity_retention
+                            || checkpoint.snapshot.id_body.activity
+                                != rebuilt.snapshot.id_body.activity,
+                        false,
+                    )
+                },
+            ),
+            DeviceSyncAppliedDocument::Relationship => self.checkpoint.as_ref().map_or_else(
+                || {
+                    let changed = !rebuilt.snapshot.id_body.relationship_heads.is_empty()
+                        || !rebuilt.snapshot.id_body.contacts.is_empty();
+                    (changed, changed)
+                },
+                |checkpoint| {
+                    let changed = checkpoint.snapshot.id_body.relationship_heads
+                        != rebuilt.snapshot.id_body.relationship_heads
+                        || checkpoint.snapshot.id_body.contacts
+                            != rebuilt.snapshot.id_body.contacts;
+                    (changed, changed)
+                },
+            ),
+            DeviceSyncAppliedDocument::OtherAccount => (false, false),
+        };
+        if !projection_changed && !routes_changed {
+            return Ok(());
+        }
+        let mut scopes = Vec::with_capacity(2);
+        if projection_changed {
+            scopes.push(match self.applied_document {
+                DeviceSyncAppliedDocument::Activity => crate::StateInvalidationScope::Activity,
+                DeviceSyncAppliedDocument::AccountCore
+                | DeviceSyncAppliedDocument::Relationship => {
+                    crate::StateInvalidationScope::AccountProjection
+                }
+                DeviceSyncAppliedDocument::OtherAccount => return Ok(()),
+            });
+        }
+        if routes_changed {
+            scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+        }
+        let _ = app.publish_state_invalidation(account_id, scopes);
+        app.notify_legacy_account_state_changed(account_id);
+        Ok(())
     }
 }
 

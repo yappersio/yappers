@@ -19,7 +19,7 @@ use crate::{
     HubApp, PairingClock, SystemPairingClock,
     pairing_authorization::{
         PairingRootAuthorizationError, PreparedPairingAuthorizationCeremony,
-        QuarantinedDeviceAuthorization, authorize_prepared_pairing_device,
+        QuarantinedDeviceAuthorization, authorize_prepared_pairing_device_with_outcome,
         prepare_pairing_authorization,
     },
     pairing_bootstrap_source::{PairingBootstrapSource, PairingBootstrapSourceError},
@@ -47,6 +47,7 @@ pub struct AuthorizedPairingDevice {
     transcript: PairingPreAuthorizationTranscript,
     authorization: QuarantinedDeviceAuthorization,
     clock: Arc<dyn PairingClock>,
+    view_refresh_degraded: bool,
 }
 
 /// Exact root-free bundle, governance closure, and approver key reused by retries.
@@ -150,12 +151,37 @@ impl<'app> PairingApprovalUseCases<'app> {
             prepared.clock.now().monotonic_ms(),
             prepared.root_authorization_deadline_ms,
         )?;
-        let authorization =
-            authorize_prepared_pairing_device(root, prepared.ceremony, self.app.store())?;
+        let outcome = authorize_prepared_pairing_device_with_outcome(
+            root,
+            prepared.ceremony,
+            self.app.store(),
+        )?;
+        let account_id = outcome.authorization.manifest().id_body.account_id;
+        let governance_heads = outcome.authorization.governance().frontier();
+        let checkpoint_stale = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .ok()
+            .flatten()
+            .is_none_or(|checkpoint| {
+                checkpoint.frontier.governance_heads.as_slice() != governance_heads
+            });
+        let authority_refresh_degraded = self
+            .app
+            .rebuild_current_account_authority(account_id)
+            .is_err();
+        let view_refresh_degraded =
+            authority_refresh_degraded || self.app.rebuild_account_view(account_id).is_err();
+        if !view_refresh_degraded && (outcome.changed || checkpoint_stale) {
+            self.app.notify_account_state_changed(account_id);
+        }
         Ok(AuthorizedPairingDevice {
             transcript: prepared.transcript,
-            authorization,
+            authorization: outcome.authorization,
             clock: prepared.clock,
+            view_refresh_degraded,
         })
     }
 
@@ -244,6 +270,11 @@ impl AuthorizedPairingDevice {
     pub const fn device_generation(&self) -> u32 {
         self.transcript.offer.proposed_device_generation
     }
+
+    #[must_use]
+    pub const fn view_refresh_degraded(&self) -> bool {
+        self.view_refresh_degraded
+    }
 }
 
 impl fmt::Debug for ReceivedPairingAuthorization {
@@ -312,6 +343,10 @@ pub enum PairingApprovalError {
     Authorization(#[from] PairingRootAuthorizationError),
     #[error(transparent)]
     Bootstrap(#[from] PairingBootstrapSourceError),
+    #[error(transparent)]
+    CurrentAuthority(#[from] crate::CurrentAccountAuthorityError),
+    #[error(transparent)]
+    RebuildAccountView(#[from] crate::RebuildAccountViewError),
 }
 
 #[cfg(test)]

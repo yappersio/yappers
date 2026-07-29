@@ -71,11 +71,25 @@ pub(crate) fn prepare_pairing_authorization(
 
 /// Consumes one freshly unlocked root session and persists at most one
 /// frontier-CAS-protected authorization operation. Output remains quarantined.
+#[cfg(test)]
 pub(crate) fn authorize_prepared_pairing_device(
     vault: RootVaultSession,
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
 ) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
+    Ok(authorize_prepared_pairing_device_with_outcome(vault, prepared, store)?.authorization)
+}
+
+pub(crate) struct PairingDeviceAuthorizationOutcome {
+    pub(crate) authorization: QuarantinedDeviceAuthorization,
+    pub(crate) changed: bool,
+}
+
+pub(crate) fn authorize_prepared_pairing_device_with_outcome(
+    vault: RootVaultSession,
+    prepared: PreparedPairingAuthorizationCeremony,
+    store: &Store,
+) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
     authorize_prepared_with_ttl(vault, prepared, store, ROOT_AUTHORIZATION_SESSION_TTL)
 }
 
@@ -84,7 +98,7 @@ fn authorize_prepared_with_ttl(
     prepared: PreparedPairingAuthorizationCeremony,
     store: &Store,
     ttl: Duration,
-) -> Result<QuarantinedDeviceAuthorization, PairingRootAuthorizationError> {
+) -> Result<PairingDeviceAuthorizationOutcome, PairingRootAuthorizationError> {
     let mut root = RootLockGuard::new(vault);
     let result = (|| {
         let account_id = root.root().account_id();
@@ -103,11 +117,11 @@ fn authorize_prepared_with_ttl(
     root.lock();
     let plan = result?;
 
-    let output = match plan {
+    let (output, changed) = match plan {
         AuthorizationPlan::Existing(output) => {
             let manifest = validated_manifest(&output, output.governance().operations())?;
             store.put_manifest_at_governance_frontier(&prepared.snapshot.frontier, &manifest)?;
-            output
+            (output, false)
         }
         AuthorizationPlan::Append(output) => {
             let manifest = validated_manifest(&output, output.governance().operations())?;
@@ -116,10 +130,13 @@ fn authorize_prepared_with_ttl(
                 &prepared.snapshot.frontier,
                 &manifest,
             )?;
-            output
+            (output, true)
         }
     };
-    Ok(output)
+    Ok(PairingDeviceAuthorizationOutcome {
+        authorization: output,
+        changed,
+    })
 }
 
 fn validated_manifest(

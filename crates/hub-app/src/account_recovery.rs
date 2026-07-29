@@ -319,7 +319,31 @@ fn merge_claim(
                 .iter()
                 .any(|operation| operation.unsigned.governance_op_id == *incoming_id)
         });
+    let projection_stale = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(context.account_id)?
+        .is_none_or(|checkpoint| {
+            checkpoint.frontier.governance_heads.as_slice()
+                != current.complete().reduction().governance_heads.as_slice()
+        });
     if already_member {
+        let binding_outcome = app.store().transport_bindings().reconcile_current(
+            context.account_id,
+            payload.device_id,
+            payload.device_generation,
+        )?;
+        app.rebuild_current_account_authority(context.account_id)?;
+        app.rebuild_account_view(context.account_id)?;
+        if projection_stale
+            || matches!(
+                binding_outcome,
+                hub_store::TransportBindingInstallOutcome::Inserted
+                    | hub_store::TransportBindingInstallOutcome::Updated
+            )
+        {
+            app.notify_account_state_changed(context.account_id);
+        }
         return Ok(());
     }
     let mut operations = current.operations().to_vec();
@@ -355,6 +379,8 @@ fn merge_claim(
         payload.device_id,
         payload.device_generation,
     )?;
+    app.rebuild_current_account_authority(context.account_id)?;
+    app.rebuild_account_view(context.account_id)?;
     app.notify_account_state_changed(context.account_id);
     Ok(())
 }
@@ -417,6 +443,12 @@ pub enum AccountRecoveryError {
     GovernanceStore(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
     TransportBinding(#[from] hub_store::TransportBindingStoreError),
+    #[error(transparent)]
+    CurrentAuthority(#[from] crate::CurrentAccountAuthorityError),
+    #[error(transparent)]
+    RebuildAccountView(#[from] crate::RebuildAccountViewError),
+    #[error(transparent)]
+    AccountViewCheckpoint(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error(transparent)]
     GovernanceValidation(#[from] hub_viewbase::CompleteGovernanceError),
     #[error(transparent)]
@@ -486,6 +518,8 @@ mod tests {
         );
         let mut first_changes = first.subscribe_account_state_changes();
         let mut second_changes = second.subscribe_account_state_changes();
+        let mut first_invalidations = first.subscribe_state_invalidations();
+        let mut second_invalidations = second.subscribe_state_invalidations();
 
         recover_from_endpoint(
             &first,
@@ -514,6 +548,20 @@ mod tests {
         }
         first_changes.try_recv().unwrap();
         second_changes.try_recv().unwrap();
+        for (receiver, account_id) in [
+            (&mut first_invalidations, account_id),
+            (&mut second_invalidations, account_id),
+        ] {
+            let invalidation = receiver.try_recv().unwrap();
+            assert_eq!(invalidation.account_id, account_id);
+            assert_eq!(
+                invalidation.scopes.as_ref(),
+                &[
+                    crate::StateInvalidationScope::AccountProjection,
+                    crate::StateInvalidationScope::NetworkRoutes,
+                ]
+            );
+        }
         let first_frontier = first.store().governance().frontier(account_id).unwrap();
         let second_frontier = second.store().governance().frontier(account_id).unwrap();
 
@@ -545,6 +593,14 @@ mod tests {
                 .await
                 .is_err()
         );
+        assert!(matches!(
+            first_invalidations.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        assert!(matches!(
+            second_invalidations.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
         first_server.shutdown().await.unwrap();
         second_server.shutdown().await.unwrap();
 
