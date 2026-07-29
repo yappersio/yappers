@@ -1610,6 +1610,23 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         )
         .unwrap();
     assert_eq!(approved.write, RoomJoinApprovalWrite::Inserted);
+    assert_eq!(approved.grant.room_id, room.room_id);
+    assert_eq!(approved.grant.member_account_id, sender_account);
+    assert_eq!(
+        approved.grant.member_grant_operation_id,
+        approved.grant_operation_id
+    );
+    assert_eq!(approved.grant.provider_account_id, receiver_account);
+    assert_ne!(approved.grant.bootstrap_nonce, [0; 32]);
+    assert_eq!(
+        app.store()
+            .room_join_grants()
+            .outgoing_intent(receiver_account, room.room_id, approved.grant_operation_id)
+            .unwrap()
+            .unwrap()
+            .grant,
+        approved.grant
+    );
     assert!(
         app.rooms()
             .pending_join_requests(receiver_account, room.room_id, 10)
@@ -1636,6 +1653,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .unwrap();
     assert_eq!(repeated.write, RoomJoinApprovalWrite::AlreadyApproved);
     assert_eq!(repeated.grant_operation_id, approved.grant_operation_id);
+    assert_eq!(repeated.grant, approved.grant);
     drop(packet_ingress);
     drop(request_ingress);
     drop(app);
@@ -1659,6 +1677,16 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             room_revision: approved.room_revision,
             approved_at_ms: 3_100,
         }
+    );
+    assert_eq!(
+        reopened
+            .store()
+            .room_join_grants()
+            .outgoing_intent(receiver_account, room.room_id, approved.grant_operation_id)
+            .unwrap()
+            .unwrap()
+            .grant,
+        approved.grant
     );
 }
 

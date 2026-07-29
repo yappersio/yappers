@@ -59,7 +59,7 @@ pub use admission::{
     RoomAuthorityRebindInput, RoomCoreAdmissionError, RoomCoreAdmissionInput,
     RoomCoreRecoveryInput, RoomCoreRetentionRecoveryInput, RoomCoreUpdateAdmissionInput,
     admit_room_core_candidate, admit_room_core_update_candidate, rebind_room_authority,
-    recover_room_core, recover_room_core_from_retention,
+    recover_room_core, recover_room_core_from_retention, reduce_authority_admitted_room_governance,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
