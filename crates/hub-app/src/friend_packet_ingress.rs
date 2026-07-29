@@ -207,6 +207,15 @@ impl FriendPacketIngress {
             envelope,
             now_ms,
         )?;
+        let room_lifecycle_id = match envelope.content_type.as_str() {
+            ROOM_INVITE_CONTENT_TYPE => {
+                Some(decode_canonical_body::<hub_core::room_join::RoomInvite>(&plaintext)?.room_id)
+            }
+            ROOM_JOIN_REQUEST_CONTENT_TYPE => Some(
+                decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(&plaintext)?.room_id,
+            ),
+            _ => None,
+        };
         #[cfg(test)]
         if let Some(hook) = &self.before_store_receive {
             hook();
@@ -373,6 +382,14 @@ impl FriendPacketIngress {
                     peer_account_id: envelope.from_account,
                 }],
             );
+        }
+        if outcome.kind == InboxReceiveKind::NewDelivery {
+            if let Some(room_id) = room_lifecycle_id {
+                self.app.publish_room_invalidation(
+                    envelope.to_account,
+                    crate::RoomInvalidation::Lifecycle { room_id },
+                );
+            }
         }
         let receipt_authority = self
             .recipient_authority

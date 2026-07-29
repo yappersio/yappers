@@ -75,6 +75,7 @@ mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
 mod room_membership_authoring;
+mod room_runtime;
 mod rooms;
 #[cfg(test)]
 mod rooms_tests;
@@ -343,6 +344,9 @@ pub use room_membership_authoring::{
     RoomMembershipAuthoring, RoomMembershipAuthoringError, RoomMembershipWrite,
     RoomMembershipWriteOutcome,
 };
+pub use room_runtime::{
+    RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection, RoomRuntimeState,
+};
 pub use rooms::{
     MAX_ROOM_HISTORY_PAGE_MESSAGES, OutgoingRoomInvitePlan, OutgoingRoomInvitePlanPage,
     OutgoingRoomInvitePlanStatus, OutgoingRoomInviteTargetPlanPage, RoomChannelAuthoringError,
@@ -447,6 +451,7 @@ pub struct HubApp {
     document_owners: sync::DocumentOwners,
     room_owners: sync::RoomOwners,
     room_authority: sync::RoomAuthorityRegistry,
+    room_runtime: room_runtime::RoomRuntimeRegistry,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
@@ -541,6 +546,24 @@ pub struct AccountStateChange {
     account_id: hub_core::ids::AccountId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomInvalidation {
+    Room {
+        room_id: hub_core::ids::RoomId,
+    },
+    Core {
+        room_id: hub_core::ids::RoomId,
+        lifecycle: bool,
+    },
+    Channel {
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+    },
+    Lifecycle {
+        room_id: hub_core::ids::RoomId,
+    },
+}
+
 impl AccountStateChange {
     #[must_use]
     pub const fn account_id(self) -> hub_core::ids::AccountId {
@@ -575,6 +598,7 @@ impl HubApp {
             document_owners: sync::DocumentOwners::default(),
             room_owners: sync::RoomOwners::default(),
             room_authority: sync::RoomAuthorityRegistry::default(),
+            room_runtime: room_runtime::RoomRuntimeRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:
@@ -633,6 +657,100 @@ impl HubApp {
 
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
         let _ = self.account_changes.send(AccountStateChange { account_id });
+    }
+
+    pub(crate) fn publish_room_invalidation(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        effect: RoomInvalidation,
+    ) {
+        let scopes = match effect {
+            RoomInvalidation::Room { room_id } => {
+                vec![StateInvalidationScope::Space { room_id }]
+            }
+            RoomInvalidation::Core { room_id, lifecycle } => {
+                let mut scopes = vec![
+                    StateInvalidationScope::SpaceList,
+                    StateInvalidationScope::Space { room_id },
+                ];
+                if lifecycle {
+                    scopes.push(StateInvalidationScope::SpaceLifecycle { room_id });
+                }
+                scopes
+            }
+            RoomInvalidation::Channel {
+                room_id,
+                channel_id,
+            } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+            ],
+            RoomInvalidation::Lifecycle { room_id } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceLifecycle { room_id },
+            ],
+        };
+        let _ = self.publish_state_invalidation(account_id, scopes);
+    }
+
+    pub(crate) fn publish_room_recovery_invalidations(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        core_changed: bool,
+        channel_ids: impl IntoIterator<Item = hub_core::ids::RoomChannelId>,
+    ) {
+        let mut channel_ids = channel_ids.into_iter().collect::<Vec<_>>();
+        channel_ids.sort_unstable();
+        channel_ids.dedup();
+        if channel_ids.is_empty() {
+            if core_changed {
+                self.publish_room_invalidation(
+                    account_id,
+                    RoomInvalidation::Core {
+                        room_id,
+                        lifecycle: false,
+                    },
+                );
+            }
+            return;
+        }
+        for (index, chunk) in channel_ids.chunks(14).enumerate() {
+            let mut scopes = vec![StateInvalidationScope::Space { room_id }];
+            if core_changed && index == 0 {
+                scopes.push(StateInvalidationScope::SpaceList);
+            }
+            scopes.extend(chunk.iter().copied().map(|channel_id| {
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                }
+            }));
+            let _ = self.publish_state_invalidation(account_id, scopes);
+        }
+    }
+
+    pub fn room_runtime_projection(&self) -> Result<RoomRuntimeProjection, RoomRuntimeError> {
+        self.room_runtime.snapshot()
+    }
+
+    pub(crate) fn transition_room_runtime(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        state: RoomRuntimeState,
+    ) -> Result<bool, RoomRuntimeError> {
+        let changed = self.room_runtime.transition(room_id, state)?;
+        if changed {
+            let _ = self.publish_state_invalidation(
+                account_id,
+                [StateInvalidationScope::SpaceRuntime { room_id }],
+            );
+        }
+        Ok(changed)
     }
 
     pub(crate) fn signal_relationship_publication_failure(
@@ -812,7 +930,7 @@ impl HubApp {
             .lock()
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
         let prepared = self.room_authority.prepare_joined_room_install(closure)?;
-        self.room_authority.install_prepared_joined_room(
+        let revision = self.room_authority.install_prepared_joined_room(
             self.store(),
             prepared,
             local_account_id,
@@ -822,7 +940,16 @@ impl HubApp {
             &provider_authority_guard,
             &freezes,
             &genesis_freezes,
-        )
+        )?;
+        drop(_guard);
+        self.publish_room_invalidation(
+            local_account_id,
+            RoomInvalidation::Core {
+                room_id,
+                lifecycle: true,
+            },
+        );
+        Ok(revision)
     }
 
     pub fn rebind_local_room_authority(
