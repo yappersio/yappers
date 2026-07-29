@@ -396,6 +396,10 @@ impl FriendPacketIngress {
             );
         }
         if outcome.kind == InboxReceiveKind::NewDelivery {
+            if envelope.content_type.as_str() == ROOM_JOIN_GRANTED_CONTENT_TYPE {
+                self.app
+                    .signal_room_join_bootstrap(envelope.to_account, envelope.from_account);
+            }
             if let Some(room_id) = room_lifecycle_id {
                 self.app.publish_room_invalidation(
                     envelope.to_account,

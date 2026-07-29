@@ -74,6 +74,7 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
+mod room_join_bootstrap_runtime;
 mod room_membership_authoring;
 mod room_runtime;
 mod rooms;
@@ -340,6 +341,9 @@ pub use relationship_publication_runtime::{
     RelationshipPublicationRuntimeTrigger,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
+pub use room_join_bootstrap_runtime::{
+    RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,
+};
 pub use room_membership_authoring::{
     RoomMembershipAuthoring, RoomMembershipAuthoringError, RoomMembershipWrite,
     RoomMembershipWriteOutcome,
@@ -462,6 +466,8 @@ pub struct HubApp {
         relationship_publication_runtime::RelationshipPublicationOwnerRegistry,
     relationship_publication_wakes:
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
+    room_join_bootstrap_owners: room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry,
+    room_join_bootstrap_wakes: room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
@@ -613,6 +619,10 @@ impl HubApp {
             relationship_publication_wakes: Arc::new(
                 relationship_publication_runtime::RelationshipPublicationWakeRegistry::default(),
             ),
+            room_join_bootstrap_owners:
+                room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry::default(),
+            room_join_bootstrap_wakes:
+                room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry::new(),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             content_blob_operations: tokio::sync::Mutex::new(()),

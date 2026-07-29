@@ -25,6 +25,10 @@ use crate::{
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot,
     delivery_retry_runtime::RoomControlRetryDrivers,
+    room_join_bootstrap_runtime::{
+        RoomJoinBootstrapRoute, RoomJoinBootstrapRuntime, RoomJoinBootstrapRuntimeConfig,
+        RoomJoinBootstrapRuntimeError,
+    },
     rooms::{
         ProductionRoomInviteRetryDriver, ProductionRoomJoinGrantRetryDriver,
         ProductionRoomJoinRequestRetryDriver,
@@ -57,6 +61,7 @@ impl AccountContentRuntimeConfig {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AccountNetworkRouteReport {
     pub delivery_routes: u16,
+    pub room_join_bootstrap_routes: u16,
     pub direct_only_peers: u16,
     pub unresolved_delivery_peers: u16,
     pub manifest_refresh_routes: u16,
@@ -71,6 +76,8 @@ pub struct AccountNetworkReconcileReport {
     pub mailbox_destinations_changed: bool,
     pub delivery_routes_applied: u16,
     pub delivery_routes_removed: u16,
+    pub room_join_bootstrap_routes_applied: u16,
+    pub room_join_bootstrap_routes_removed: u16,
     pub manifest_routes_applied: u16,
     pub manifest_routes_removed: u16,
     pub account_sync_routes_applied: u16,
@@ -80,6 +87,7 @@ pub struct AccountNetworkReconcileReport {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AccountNetworkRuntimeConfig {
     pub delivery_retry: DeliveryRetryRuntimeConfig,
+    pub room_join_bootstrap: RoomJoinBootstrapRuntimeConfig,
     pub mailbox_poll: MailboxPollRuntimeConfig,
     pub manifest_refresh: ManifestRefreshRetryRuntimeConfig,
     pub account_sync: AccountSyncRuntimeConfig,
@@ -90,9 +98,11 @@ pub struct AccountNetworkRuntime {
     app: Arc<HubApp>,
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
+    room_join_bootstrap_peers: BTreeSet<AccountId>,
     manifest_devices: BTreeSet<(DeviceId, u32)>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
+    room_join_bootstrap: RoomJoinBootstrapRuntime,
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
@@ -280,9 +290,11 @@ impl AccountNetworkRuntime {
                 app,
                 authority_manifest_id: backgrounds.authority_manifest_id,
                 delivery_peers: backgrounds.delivery_peers,
+                room_join_bootstrap_peers: backgrounds.room_join_bootstrap_peers,
                 manifest_devices: backgrounds.manifest_devices,
                 route_report: backgrounds.route_report,
                 delivery_retry: backgrounds.delivery_retry,
+                room_join_bootstrap: backgrounds.room_join_bootstrap,
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
@@ -340,6 +352,7 @@ impl AccountNetworkRuntime {
             });
         }
         let delivery_peers = routes.delivery_peers.clone();
+        let room_join_bootstrap_peers = routes.room_join_bootstrap_peers.clone();
         let manifest_devices = routes.manifest_devices.clone();
         let endpoint = server.endpoint().clone();
         let inbound_events = server.connection_events();
@@ -361,6 +374,14 @@ impl AccountNetworkRuntime {
                     room_join_grant_driver,
                 ),
             )?;
+        let room_join_bootstrap = RoomJoinBootstrapRuntime::spawn(
+            Arc::clone(&app),
+            endpoint.clone(),
+            identity.account_id(),
+            routes.room_join_bootstrap,
+            config.room_join_bootstrap,
+            inbound_events.clone(),
+        )?;
         let manifest_refresh = ManifestRefreshRetryRuntime::spawn_with_connection_events(
             Arc::clone(&app),
             endpoint.clone(),
@@ -403,9 +424,11 @@ impl AccountNetworkRuntime {
         Ok(AccountNetworkBackgrounds {
             authority_manifest_id,
             delivery_peers,
+            room_join_bootstrap_peers,
             manifest_devices,
             route_report: routes.report,
             delivery_retry,
+            room_join_bootstrap,
             mailbox_poll,
             manifest_refresh,
             account_sync,
@@ -481,12 +504,18 @@ impl AccountNetworkRuntime {
             .difference(&routes.delivery_peers)
             .copied()
             .collect::<Vec<_>>();
+        let stale_room_join_bootstrap = self
+            .room_join_bootstrap_peers
+            .difference(&routes.room_join_bootstrap_peers)
+            .copied()
+            .collect::<Vec<_>>();
         let stale_manifest = self
             .manifest_devices
             .difference(&routes.manifest_devices)
             .copied()
             .collect::<Vec<_>>();
         let delivery_routes_applied = routes.delivery.len() as u16;
+        let room_join_bootstrap_routes_applied = routes.room_join_bootstrap.len() as u16;
         let manifest_routes_applied = routes.manifest_refresh.len() as u16;
         let account_sync_routes_applied = routes.account_sync.len() as u16;
         let mailbox_destinations_changed = self
@@ -496,6 +525,9 @@ impl AccountNetworkRuntime {
         for route in routes.delivery {
             self.delivery_retry.upsert_route(route).await?;
         }
+        for route in routes.room_join_bootstrap {
+            self.room_join_bootstrap.upsert_route(route).await?;
+        }
         for route in routes.manifest_refresh {
             self.manifest_refresh.upsert_route(route).await?;
         }
@@ -504,6 +536,11 @@ impl AccountNetworkRuntime {
         }
         for peer_account in &stale_delivery {
             self.delivery_retry
+                .remove_route(identity.account_id(), *peer_account)
+                .await?;
+        }
+        for peer_account in &stale_room_join_bootstrap {
+            self.room_join_bootstrap
                 .remove_route(identity.account_id(), *peer_account)
                 .await?;
         }
@@ -517,12 +554,15 @@ impl AccountNetworkRuntime {
         }
         self.route_report = routes.report;
         self.delivery_peers = routes.delivery_peers;
+        self.room_join_bootstrap_peers = routes.room_join_bootstrap_peers;
         self.manifest_devices = routes.manifest_devices;
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
             mailbox_destinations_changed,
             delivery_routes_applied,
             delivery_routes_removed: stale_delivery.len() as u16,
+            room_join_bootstrap_routes_applied,
+            room_join_bootstrap_routes_removed: stale_room_join_bootstrap.len() as u16,
             manifest_routes_applied,
             manifest_routes_removed: stale_manifest.len() as u16,
             account_sync_routes_applied,
@@ -533,6 +573,7 @@ impl AccountNetworkRuntime {
     pub async fn shutdown(self) -> Result<(), AccountNetworkRuntimeError> {
         let Self {
             delivery_retry,
+            room_join_bootstrap,
             mailbox_poll,
             manifest_refresh,
             account_sync,
@@ -546,6 +587,7 @@ impl AccountNetworkRuntime {
         if let Some(recovery_discovery) = recovery_discovery {
             failed |= recovery_discovery.shutdown().await.is_err();
         }
+        failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
@@ -581,9 +623,11 @@ impl AccountContentRuntimes {
 struct AccountNetworkBackgrounds {
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
+    room_join_bootstrap_peers: BTreeSet<AccountId>,
     manifest_devices: BTreeSet<(DeviceId, u32)>,
     route_report: AccountNetworkRouteReport,
     delivery_retry: DeliveryRetryRuntime,
+    room_join_bootstrap: RoomJoinBootstrapRuntime,
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
@@ -593,9 +637,11 @@ struct AccountNetworkBackgrounds {
 struct AccountNetworkRoutes {
     authority_manifest_id: ManifestId,
     delivery_peers: BTreeSet<AccountId>,
+    room_join_bootstrap_peers: BTreeSet<AccountId>,
     manifest_devices: BTreeSet<(DeviceId, u32)>,
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
+    room_join_bootstrap: Vec<RoomJoinBootstrapRoute>,
     manifest_refresh: Vec<ManifestRefreshRetryRoute>,
     account_sync: Vec<AccountSyncRoute>,
 }
@@ -615,7 +661,9 @@ fn build_routes(
         });
     }
     let mut delivery = Vec::new();
+    let mut room_join_bootstrap = Vec::new();
     let mut delivery_peers = BTreeSet::new();
+    let mut room_join_bootstrap_peers = BTreeSet::new();
     let mut direct_only_peers = 0_u16;
     let mut unresolved_delivery_peers = 0_u16;
     for contact in checkpoint
@@ -655,6 +703,15 @@ fn build_routes(
             &card.unsigned.mailbox_service_direct_addresses,
             &card.unsigned.mailbox_service_relay_urls,
         );
+        if contact.state == ContactState::ACCEPTED {
+            room_join_bootstrap.push(RoomJoinBootstrapRoute::new(
+                Arc::clone(&device),
+                identity.account_id(),
+                contact.peer_account,
+                direct.clone(),
+            )?);
+            room_join_bootstrap_peers.insert(contact.peer_account);
+        }
         let route = DeliveryRetryRoute::new(
             app,
             Arc::clone(&device),
@@ -718,6 +775,7 @@ fn build_routes(
 
     let report = AccountNetworkRouteReport {
         delivery_routes: delivery.len() as u16,
+        room_join_bootstrap_routes: room_join_bootstrap.len() as u16,
         direct_only_peers,
         unresolved_delivery_peers,
         manifest_refresh_routes: manifest_refresh.len() as u16,
@@ -728,9 +786,11 @@ fn build_routes(
     Ok(AccountNetworkRoutes {
         authority_manifest_id: manifest.manifest_id,
         delivery_peers,
+        room_join_bootstrap_peers,
         manifest_devices,
         report,
         delivery,
+        room_join_bootstrap,
         manifest_refresh,
         account_sync,
     })
@@ -797,6 +857,8 @@ pub enum AccountNetworkRuntimeError {
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
     DeliveryRetry(#[from] DeliveryRetryRuntimeError),
+    #[error(transparent)]
+    RoomJoinBootstrap(#[from] RoomJoinBootstrapRuntimeError),
     #[error(transparent)]
     MailboxInbox(#[from] MailboxInboxError),
     #[error(transparent)]

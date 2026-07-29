@@ -3,7 +3,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
-    ids::{AccountId, DocumentId, GovernanceOpId, PacketId, RoomId, RoomOperationId},
+    ids::{AccountId, DocumentId, GovernanceOpId, ManifestId, PacketId, RoomId, RoomOperationId},
     manifest::DeviceManifest,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -729,6 +729,30 @@ pub(crate) fn prepare_current_accepted_contact_in_read(
         _seal: PreparedCurrentAcceptedContactSeal,
     };
     prepared.digest = derive_prepared_current_accepted_contact_digest(&prepared);
+    Ok(prepared)
+}
+
+pub(crate) fn prepare_current_accepted_contact_manifest_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+    expected_manifest_id: ManifestId,
+) -> Result<PreparedCurrentAcceptedContact, PreparedCurrentAcceptedContactError> {
+    let prepared = prepare_current_accepted_contact_in_read(read, local_account, peer_account)?;
+    let checkpoint = read
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentAcceptedContactError::AccountViewUnavailable)?;
+    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
+        return Err(PreparedCurrentAcceptedContactError::InvalidAccountView);
+    }
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentAcceptedContactError::InvalidAccountView)?;
+    if checkpoint.snapshot.id_body.manifest.manifest_id != expected_manifest_id {
+        return Err(PreparedCurrentAcceptedContactError::PreparedStateChanged);
+    }
     Ok(prepared)
 }
 
