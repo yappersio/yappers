@@ -2,7 +2,8 @@ use hub_core::ids::AccountId;
 
 use super::super::{DeliveryRetryRuntimeReport, DeliveryRetryTrigger};
 use super::{
-    PendingTriggers, ensure_cursor, merge_report, merge_room_join_request_report, remove_cursor,
+    PendingTriggers, ensure_cursor, join_grant_cursor_should_reset, merge_report,
+    merge_room_join_grant_report, merge_room_join_request_report, remove_cursor,
 };
 
 #[test]
@@ -122,6 +123,10 @@ fn batched_reports_saturatingly_accumulate_every_route() {
             room_join_requests_terminal: 9,
             room_join_requests_mailbox_acknowledged: 10,
             room_join_requests_mailbox_failed: 11,
+            room_join_grants_planned: 12,
+            room_join_grants_terminal: 13,
+            room_join_grants_mailbox_acknowledged: 14,
+            room_join_grants_mailbox_failed: 15,
             ..DeliveryRetryRuntimeReport::default()
         },
     );
@@ -138,6 +143,59 @@ fn batched_reports_saturatingly_accumulate_every_route() {
     assert_eq!(total.room_join_requests_terminal, 9);
     assert_eq!(total.room_join_requests_mailbox_acknowledged, 10);
     assert_eq!(total.room_join_requests_mailbox_failed, 11);
+    assert_eq!(total.room_join_grants_planned, 12);
+    assert_eq!(total.room_join_grants_terminal, 13);
+    assert_eq!(total.room_join_grants_mailbox_acknowledged, 14);
+    assert_eq!(total.room_join_grants_mailbox_failed, 15);
+}
+
+#[test]
+fn join_grant_report_updates_generic_and_typed_totals() {
+    let mut total = DeliveryRetryRuntimeReport::default();
+    merge_room_join_grant_report(
+        &mut total,
+        super::super::room_join_grants::RoomJoinGrantSupervisorReport {
+            planned: 1,
+            ready: 2,
+            terminal: 3,
+            deferred: 4,
+            attempted: 5,
+            delivered: 6,
+            failed: 7,
+            mailbox_acknowledged: 8,
+            mailbox_failed: 9,
+        },
+    );
+
+    assert_eq!(total.attempted, 5);
+    assert_eq!(total.delivered, 6);
+    assert_eq!(total.deferred, 4);
+    assert_eq!(total.mailbox_acknowledged, 8);
+    assert_eq!(total.mailbox_failed, 9);
+    assert_eq!(total.room_join_grants_planned, 1);
+    assert_eq!(total.room_join_grants_ready, 2);
+    assert_eq!(total.room_join_grants_terminal, 3);
+    assert_eq!(total.room_join_grants_deferred, 4);
+    assert_eq!(total.room_join_grants_attempted, 5);
+    assert_eq!(total.room_join_grants_delivered, 6);
+    assert_eq!(total.room_join_grants_failed, 7);
+    assert_eq!(total.room_join_grants_mailbox_acknowledged, 8);
+    assert_eq!(total.room_join_grants_mailbox_failed, 9);
+}
+
+#[test]
+fn stale_or_removed_join_grant_cursor_resets_but_scope_errors_do_not() {
+    use crate::rooms::RoomJoinGrantPlanningError;
+
+    assert!(join_grant_cursor_should_reset(
+        &RoomJoinGrantPlanningError::Store(hub_store::RoomJoinGrantStoreError::StaleCursor)
+    ));
+    assert!(join_grant_cursor_should_reset(
+        &RoomJoinGrantPlanningError::Store(hub_store::RoomJoinGrantStoreError::InvalidCursor)
+    ));
+    assert!(!join_grant_cursor_should_reset(
+        &RoomJoinGrantPlanningError::Store(hub_store::RoomJoinGrantStoreError::CursorScopeMismatch)
+    ));
 }
 
 #[test]

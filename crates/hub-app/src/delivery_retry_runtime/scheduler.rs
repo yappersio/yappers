@@ -6,7 +6,10 @@ use std::{
 
 use hub_core::ids::AccountId;
 use hub_net::{HubConnectionEvent, IrohEndpoint, wait_for_endpoint_addr_change};
-use hub_store::{AcceptedIncomingRoomInviteTargetCursor, OutgoingRoomInviteTargetCursor};
+use hub_store::{
+    AcceptedIncomingRoomInviteTargetCursor, OutgoingRoomInviteTargetCursor,
+    OutgoingRoomJoinGrantTargetCursor,
+};
 use tokio::{
     sync::{Mutex, broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -18,7 +21,7 @@ use super::{
     DeliveryRetryRoute, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
     MAX_DELIVERY_RETRY_ROUTES, RoomControlRetryDrivers, RuntimeCommand, room_invites,
-    room_join_requests,
+    room_join_grants, room_join_requests,
 };
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
@@ -30,6 +33,7 @@ struct RoomControlRetryState {
     drivers: RoomControlRetryDrivers,
     invite_cursors: RetryCursorMap<OutgoingRoomInviteTargetCursor>,
     join_request_cursors: RetryCursorMap<AcceptedIncomingRoomInviteTargetCursor>,
+    join_grant_cursors: RetryCursorMap<OutgoingRoomJoinGrantTargetCursor>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -146,6 +150,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         join_request_cursors: Arc::new(Mutex::new(
             routes.keys().copied().map(|key| (key, None)).collect(),
         )),
+        join_grant_cursors: Arc::new(Mutex::new(
+            routes.keys().copied().map(|key| (key, None)).collect(),
+        )),
     };
     let mut flushes = tokio::task::JoinSet::new();
     let mut pending = PendingTriggers::default();
@@ -187,6 +194,11 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 room_control.join_request_cursors.lock().await;
                             ensure_cursor(&mut *join_request_cursors, key);
                         }
+                        {
+                            let mut join_grant_cursors =
+                                room_control.join_grant_cursors.lock().await;
+                            ensure_cursor(&mut *join_grant_cursors, key);
+                        }
                         Ok(())
                     };
                     let _ = reply.send(result);
@@ -202,6 +214,11 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             let mut join_request_cursors =
                                 room_control.join_request_cursors.lock().await;
                             remove_cursor(&mut *join_request_cursors, &key);
+                        }
+                        {
+                            let mut join_grant_cursors =
+                                room_control.join_grant_cursors.lock().await;
+                            remove_cursor(&mut *join_grant_cursors, &key);
                         }
                     }
                     let _ = reply.send(removed);
@@ -528,6 +545,33 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
     total.room_join_requests_mailbox_failed = total
         .room_join_requests_mailbox_failed
         .saturating_add(report.room_join_requests_mailbox_failed);
+    total.room_join_grants_planned = total
+        .room_join_grants_planned
+        .saturating_add(report.room_join_grants_planned);
+    total.room_join_grants_ready = total
+        .room_join_grants_ready
+        .saturating_add(report.room_join_grants_ready);
+    total.room_join_grants_terminal = total
+        .room_join_grants_terminal
+        .saturating_add(report.room_join_grants_terminal);
+    total.room_join_grants_deferred = total
+        .room_join_grants_deferred
+        .saturating_add(report.room_join_grants_deferred);
+    total.room_join_grants_attempted = total
+        .room_join_grants_attempted
+        .saturating_add(report.room_join_grants_attempted);
+    total.room_join_grants_delivered = total
+        .room_join_grants_delivered
+        .saturating_add(report.room_join_grants_delivered);
+    total.room_join_grants_failed = total
+        .room_join_grants_failed
+        .saturating_add(report.room_join_grants_failed);
+    total.room_join_grants_mailbox_acknowledged = total
+        .room_join_grants_mailbox_acknowledged
+        .saturating_add(report.room_join_grants_mailbox_acknowledged);
+    total.room_join_grants_mailbox_failed = total
+        .room_join_grants_mailbox_failed
+        .saturating_add(report.room_join_grants_mailbox_failed);
 }
 
 async fn flush_routes(
@@ -556,6 +600,10 @@ async fn flush_routes(
             };
             let join_request_after = {
                 let cursors = room_control.join_request_cursors.lock().await;
+                cursors.get(&route_key).copied().flatten()
+            };
+            let join_grant_after = {
+                let cursors = room_control.join_grant_cursors.lock().await;
                 cursors.get(&route_key).copied().flatten()
             };
             let retry = app.delivery_retry().with_policy(config.policy);
@@ -599,14 +647,49 @@ async fn flush_routes(
                     *cursor = result.next_cursor;
                 }
             }
-            (generic, room_invites, room_join_requests)
+            let room_join_grants = room_join_grants::supervise_route(
+                app.as_ref(),
+                &endpoint,
+                &route,
+                room_control.drivers.room_join_grant(),
+                join_grant_after,
+                now_ms,
+                config.batch_limit,
+                reset_backoff,
+            )
+            .await;
+            if let Ok(result) = &room_join_grants {
+                if let Some(cursor) = room_control
+                    .join_grant_cursors
+                    .lock()
+                    .await
+                    .get_mut(&route_key)
+                {
+                    *cursor = result.next_cursor;
+                }
+            } else if room_join_grants
+                .as_ref()
+                .is_err_and(join_grant_cursor_should_reset)
+            {
+                if let Some(cursor) = room_control
+                    .join_grant_cursors
+                    .lock()
+                    .await
+                    .get_mut(&route_key)
+                {
+                    *cursor = None;
+                }
+            }
+            (generic, room_invites, room_join_requests, room_join_grants)
         });
     }
     while let Some(result) = attempts.join_next().await {
         match result {
-            Ok((generic, room_invites, room_join_requests)) => {
-                let route_failed =
-                    generic.is_err() || room_invites.is_err() || room_join_requests.is_err();
+            Ok((generic, room_invites, room_join_requests, room_join_grants)) => {
+                let route_failed = generic.is_err()
+                    || room_invites.is_err()
+                    || room_join_requests.is_err()
+                    || room_join_grants.is_err();
                 match generic {
                     Ok(route_report) => {
                         report.attempted = report.attempted.saturating_add(route_report.attempted);
@@ -636,6 +719,15 @@ async fn flush_routes(
                     Err(_) => {
                         report.room_join_requests_failed =
                             report.room_join_requests_failed.saturating_add(1);
+                    }
+                }
+                match room_join_grants {
+                    Ok(room_result) => {
+                        merge_room_join_grant_report(&mut report, room_result.report)
+                    }
+                    Err(_) => {
+                        report.room_join_grants_failed =
+                            report.room_join_grants_failed.saturating_add(1);
                     }
                 }
                 if route_failed {
@@ -716,6 +808,52 @@ fn merge_room_join_request_report(
     total.room_join_requests_mailbox_failed = total
         .room_join_requests_mailbox_failed
         .saturating_add(report.mailbox_failed);
+}
+
+fn merge_room_join_grant_report(
+    total: &mut DeliveryRetryRuntimeReport,
+    report: room_join_grants::RoomJoinGrantSupervisorReport,
+) {
+    total.attempted = total.attempted.saturating_add(report.attempted);
+    total.delivered = total.delivered.saturating_add(report.delivered);
+    total.deferred = total.deferred.saturating_add(report.deferred);
+    total.room_join_grants_planned = total
+        .room_join_grants_planned
+        .saturating_add(report.planned);
+    total.room_join_grants_ready = total.room_join_grants_ready.saturating_add(report.ready);
+    total.room_join_grants_terminal = total
+        .room_join_grants_terminal
+        .saturating_add(report.terminal);
+    total.room_join_grants_deferred = total
+        .room_join_grants_deferred
+        .saturating_add(report.deferred);
+    total.room_join_grants_attempted = total
+        .room_join_grants_attempted
+        .saturating_add(report.attempted);
+    total.room_join_grants_delivered = total
+        .room_join_grants_delivered
+        .saturating_add(report.delivered);
+    total.room_join_grants_failed = total.room_join_grants_failed.saturating_add(report.failed);
+    total.mailbox_acknowledged = total
+        .mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
+    total.room_join_grants_mailbox_acknowledged = total
+        .room_join_grants_mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.room_join_grants_mailbox_failed = total
+        .room_join_grants_mailbox_failed
+        .saturating_add(report.mailbox_failed);
+}
+
+fn join_grant_cursor_should_reset(error: &crate::rooms::RoomJoinGrantPlanningError) -> bool {
+    matches!(
+        error,
+        crate::rooms::RoomJoinGrantPlanningError::Store(
+            hub_store::RoomJoinGrantStoreError::StaleCursor
+                | hub_store::RoomJoinGrantStoreError::InvalidCursor
+        )
+    )
 }
 
 fn publish_snapshot(

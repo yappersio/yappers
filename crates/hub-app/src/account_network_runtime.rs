@@ -25,7 +25,10 @@ use crate::{
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot,
     delivery_retry_runtime::RoomControlRetryDrivers,
-    rooms::{ProductionRoomInviteRetryDriver, ProductionRoomJoinRequestRetryDriver},
+    rooms::{
+        ProductionRoomInviteRetryDriver, ProductionRoomJoinGrantRetryDriver,
+        ProductionRoomJoinRequestRetryDriver,
+    },
 };
 
 #[derive(Clone, Debug)]
@@ -343,6 +346,8 @@ impl AccountNetworkRuntime {
         let room_invite_driver = Arc::new(ProductionRoomInviteRetryDriver::new(Arc::clone(&app)));
         let room_join_request_driver =
             Arc::new(ProductionRoomJoinRequestRetryDriver::new(Arc::clone(&app)));
+        let room_join_grant_driver =
+            Arc::new(ProductionRoomJoinGrantRetryDriver::new(Arc::clone(&app)));
         let delivery_retry =
             DeliveryRetryRuntime::spawn_with_connection_events_and_room_control_drivers(
                 Arc::clone(&app),
@@ -350,7 +355,11 @@ impl AccountNetworkRuntime {
                 routes.delivery,
                 config.delivery_retry,
                 inbound_events.clone(),
-                RoomControlRetryDrivers::production(room_invite_driver, room_join_request_driver),
+                RoomControlRetryDrivers::production(
+                    room_invite_driver,
+                    room_join_request_driver,
+                    room_join_grant_driver,
+                ),
             )?;
         let manifest_refresh = ManifestRefreshRetryRuntime::spawn_with_connection_events(
             Arc::clone(&app),

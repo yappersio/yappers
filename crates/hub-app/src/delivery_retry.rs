@@ -264,11 +264,15 @@ enum ExactDeliveryOwner {
     Generic,
     RoomInvite,
     RoomJoinRequest(hub_store::RoomInviteDeliveryRecord),
+    RoomJoinGrant(hub_store::OutgoingRoomJoinGrantIntent),
 }
 
 impl ExactDeliveryOwner {
     const fn is_typed(&self) -> bool {
-        matches!(self, Self::RoomInvite | Self::RoomJoinRequest(_))
+        matches!(
+            self,
+            Self::RoomInvite | Self::RoomJoinRequest(_) | Self::RoomJoinGrant(_)
+        )
     }
 }
 
@@ -319,6 +323,21 @@ impl DeliveryRetryBatch {
             reset_backoff,
             delivery_id: Some(delivery_id),
             exact_owner: Some(ExactDeliveryOwner::RoomJoinRequest(accepted_invite.clone())),
+        }
+    }
+
+    fn room_join_grant_delivery(
+        now_ms: u64,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        delivery_id: DeliveryId,
+        reset_backoff: bool,
+    ) -> Self {
+        Self {
+            now_ms,
+            limit: 1,
+            reset_backoff,
+            delivery_id: Some(delivery_id),
+            exact_owner: Some(ExactDeliveryOwner::RoomJoinGrant(intent.clone())),
         }
     }
 }
@@ -656,6 +675,30 @@ impl<'app> DeliveryRetry<'app> {
             DeliveryRetryBatch::room_join_request_delivery(
                 now_ms,
                 accepted_invite,
+                delivery_id,
+                reset_backoff,
+            ),
+        )
+        .await
+    }
+
+    pub(crate) async fn flush_room_join_grant_delivery_configured(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: DeliveryRetryTarget<'_>,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+        reset_backoff: bool,
+    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
+        self.ensure_room_join_grant_exact_delivery(target, intent, delivery_id)?;
+        self.flush_route_configured(
+            endpoint,
+            target,
+            None,
+            DeliveryRetryBatch::room_join_grant_delivery(
+                now_ms,
+                intent,
                 delivery_id,
                 reset_backoff,
             ),
@@ -1069,6 +1112,25 @@ impl<'app> DeliveryRetry<'app> {
                 )?;
                 Ok(pending.delivery)
             }
+            ExactDeliveryOwner::RoomJoinGrant(intent) => {
+                let pending = self
+                    .app
+                    .store()
+                    .outbox()
+                    .require_pending_room_join_grant_delivery_for_route(
+                        local_account,
+                        peer_account,
+                        delivery_id,
+                    )?;
+                self.ensure_room_join_grant_lifecycle(
+                    intent,
+                    &pending,
+                    local_account,
+                    peer_account,
+                    delivery_id,
+                )?;
+                Ok(pending.delivery)
+            }
         }
     }
 
@@ -1093,6 +1155,14 @@ impl<'app> DeliveryRetry<'app> {
                     local_account,
                     peer_account,
                     accepted_invite,
+                    delivery_id,
+                ),
+            ExactDeliveryOwner::RoomJoinGrant(intent) => self
+                .current_room_join_grant_network_delivery(
+                    local_device,
+                    local_account,
+                    peer_account,
+                    intent,
                     delivery_id,
                 ),
             ExactDeliveryOwner::Generic => {
@@ -1162,6 +1232,59 @@ impl<'app> DeliveryRetry<'app> {
             || envelope.kind != PacketKind::GENERIC
         {
             return Err(DeliveryRetryError::RoomJoinRequestIdentityMismatch);
+        }
+        Ok(())
+    }
+
+    fn ensure_room_join_grant_lifecycle(
+        &self,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        pending: &hub_store::PendingRoomJoinGrantDelivery,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: DeliveryId,
+    ) -> Result<(), DeliveryRetryError> {
+        let current_intent = self
+            .app
+            .store()
+            .room_join_grants()
+            .outgoing_intent(
+                intent.local_account_id,
+                intent.grant.room_id,
+                intent.grant.member_grant_operation_id,
+            )
+            .map_err(|_| DeliveryRetryError::RoomJoinGrantIdentityMismatch)?
+            .ok_or(DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
+        let dispatch = &pending.dispatch;
+        let envelope = &pending.delivery.envelope;
+        let Some(binding) = dispatch.revisions.last() else {
+            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
+        };
+        if current_intent != *intent
+            || intent.local_account_id != local_account
+            || intent.grant.provider_account_id != local_account
+            || intent.grant.member_account_id != peer_account
+            || dispatch.local_account_id != local_account
+            || dispatch.room_id != intent.grant.room_id
+            || dispatch.member_account_id != peer_account
+            || dispatch.grant_operation_id != intent.grant.member_grant_operation_id
+            || dispatch.delivery_id != delivery_id
+            || dispatch.approved_at_ms != intent.approved_at_ms
+            || dispatch.status != hub_store::OutgoingRoomJoinGrantDispatchStatus::Pending
+            || binding.revision != envelope.delivery_revision
+            || binding.packet_id != envelope.packet_id
+            || binding.recipient_manifest_id != envelope.recipient_manifest_id
+            || envelope.delivery_id != delivery_id
+            || envelope.from_account != local_account
+            || envelope.to_account != peer_account
+            || envelope.created_at_ms != dispatch.dispatched_at_ms
+            || envelope.expires_at_ms.is_some()
+            || envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != hub_core::room_join::ROOM_JOIN_GRANTED_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+        {
+            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
         }
         Ok(())
     }
@@ -1240,6 +1363,81 @@ impl<'app> DeliveryRetry<'app> {
         )
     }
 
+    fn ensure_room_join_grant_exact_delivery(
+        &self,
+        target: DeliveryRetryTarget<'_>,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        delivery_id: DeliveryId,
+    ) -> Result<(), DeliveryRetryError> {
+        self.ensure_room_join_grant_current_authority(intent)?;
+        let pending = self
+            .app
+            .store()
+            .outbox()
+            .require_pending_room_join_grant_delivery_for_route(
+                target.local_account,
+                target.peer_account,
+                delivery_id,
+            )?;
+        self.ensure_room_join_grant_lifecycle(
+            intent,
+            &pending,
+            target.local_account,
+            target.peer_account,
+            delivery_id,
+        )?;
+        let envelope = &pending.delivery.envelope;
+        if envelope.from_device != target.local_device.device_id()
+            || envelope.from_device_generation != target.local_device.generation()
+        {
+            return Err(DeliveryRetryError::DeliveryRouteMismatch);
+        }
+        let sender = self.app.current_manifest_authority(target.local_account)?;
+        ensure_room_join_grant_sender_authorized(
+            sender.manifest(),
+            target.local_device,
+            envelope,
+            RoomJoinGrantSenderManifestPolicy::CurrentForSend,
+        )
+    }
+
+    fn ensure_room_join_grant_retirement_delivery(
+        &self,
+        target: DeliveryRetryTarget<'_>,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        delivery_id: DeliveryId,
+    ) -> Result<(), DeliveryRetryError> {
+        let pending = self
+            .app
+            .store()
+            .outbox()
+            .require_pending_room_join_grant_delivery_for_route(
+                target.local_account,
+                target.peer_account,
+                delivery_id,
+            )?;
+        self.ensure_room_join_grant_lifecycle(
+            intent,
+            &pending,
+            target.local_account,
+            target.peer_account,
+            delivery_id,
+        )?;
+        let envelope = &pending.delivery.envelope;
+        if envelope.from_device != target.local_device.device_id()
+            || envelope.from_device_generation != target.local_device.generation()
+        {
+            return Err(DeliveryRetryError::DeliveryRouteMismatch);
+        }
+        let sender = self.app.current_manifest_authority(target.local_account)?;
+        ensure_room_join_grant_sender_authorized(
+            sender.manifest(),
+            target.local_device,
+            envelope,
+            RoomJoinGrantSenderManifestPolicy::HistoricalForMailboxRetirement,
+        )
+    }
+
     fn current_room_join_request_network_delivery(
         &self,
         local_device: &DeviceKeyBundle,
@@ -1299,6 +1497,85 @@ impl<'app> DeliveryRetry<'app> {
             return Ok(None);
         }
         Ok(Some(pending.delivery))
+    }
+
+    fn current_room_join_grant_network_delivery(
+        &self,
+        local_device: &DeviceKeyBundle,
+        local_account: AccountId,
+        peer_account: AccountId,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        delivery_id: DeliveryId,
+    ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
+        self.ensure_room_join_grant_current_authority(intent)?;
+        let pending = self
+            .app
+            .store()
+            .outbox()
+            .require_pending_room_join_grant_delivery_for_route(
+                local_account,
+                peer_account,
+                delivery_id,
+            )?;
+        self.ensure_room_join_grant_lifecycle(
+            intent,
+            &pending,
+            local_account,
+            peer_account,
+            delivery_id,
+        )?;
+        let envelope = &pending.delivery.envelope;
+        let sender = self.app.current_manifest_authority(local_account)?;
+        if envelope.sender_manifest_id != sender.manifest().manifest_id {
+            return Ok(None);
+        }
+        let Some(entry) = sender
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == envelope.from_device
+                    && entry.device_generation == envelope.from_device_generation
+            })
+        else {
+            return Ok(None);
+        };
+        if envelope.from_device != local_device.device_id()
+            || envelope.from_device_generation != local_device.generation()
+            || entry.signing_public_key != local_device.signing_key().public_key()
+            || entry.encryption_public_key != local_device.encryption_key().public_key()
+        {
+            return Ok(None);
+        }
+        if verify_packet_signature(entry.signing_public_key, envelope).is_err() {
+            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
+        }
+        let Some(recipient) = self.app.store().hub_cards().current(peer_account)? else {
+            return Ok(None);
+        };
+        if envelope.recipient_manifest_id != recipient.manifest_id() {
+            return Ok(None);
+        }
+        Ok(Some(pending.delivery))
+    }
+
+    fn ensure_room_join_grant_current_authority(
+        &self,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+    ) -> Result<(), DeliveryRetryError> {
+        let authority = self
+            .app
+            .current_room_authority(intent.grant.room_id)
+            .map_err(|_| DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
+        if !matches!(
+            crate::rooms::plan_current_join_grant_intent(intent, &authority),
+            crate::rooms::OutgoingRoomJoinGrantPlanStatus::Ready { .. }
+        ) {
+            return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
+        }
+        Ok(())
     }
 
     fn ensure_room_invite_exact_delivery(
@@ -1582,6 +1859,117 @@ impl<'app> DeliveryRetry<'app> {
                 target.local_account,
                 crate::RoomInvalidation::LifecycleDelivery {
                     room_id: accepted_invite.invite.room_id,
+                },
+            );
+        }
+        Ok(cleared)
+    }
+
+    pub(crate) async fn retire_room_join_grant_mailbox_copy_configured(
+        &self,
+        endpoint: &IrohEndpoint,
+        target: DeliveryRetryTarget<'_>,
+        intent: &hub_store::OutgoingRoomJoinGrantIntent,
+        delivery_id: DeliveryId,
+        now_ms: u64,
+    ) -> Result<bool, DeliveryRetryError> {
+        self.ensure_room_join_grant_retirement_delivery(target, intent, delivery_id)?;
+        let pending = self
+            .app
+            .store()
+            .outbox()
+            .require_pending_room_join_grant_delivery_for_route(
+                target.local_account,
+                target.peer_account,
+                delivery_id,
+            )?;
+        self.ensure_room_join_grant_lifecycle(
+            intent,
+            &pending,
+            target.local_account,
+            target.peer_account,
+            delivery_id,
+        )?;
+        let delivery = pending.delivery;
+        let Some(copy) = delivery.mailbox_copy else {
+            return Ok(true);
+        };
+        if copy.requested_copy_expires_at_ms > now_ms {
+            let Some(mailbox) = target.mailbox else {
+                return Ok(false);
+            };
+            if !self
+                .delete_mailbox_copy(
+                    endpoint,
+                    &mailbox.delete_target(),
+                    &delivery.envelope,
+                    copy,
+                    now_ms,
+                )
+                .await
+            {
+                return Ok(false);
+            }
+        }
+        let snapshot = DeliverySnapshot::new(&delivery);
+        let lock = self
+            .app
+            .delivery_lock(delivery_id)
+            .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
+        let guard = lock.lock().await;
+        self.ensure_room_join_grant_retirement_delivery(target, intent, delivery_id)?;
+        let current = self
+            .app
+            .store()
+            .outbox()
+            .require_pending_room_join_grant_delivery_for_route(
+                target.local_account,
+                target.peer_account,
+                delivery_id,
+            )?;
+        self.ensure_room_join_grant_lifecycle(
+            intent,
+            &current,
+            target.local_account,
+            target.peer_account,
+            delivery_id,
+        )?;
+        if !snapshot.matches(&current.delivery) || current.delivery.mailbox_copy != Some(copy) {
+            return Ok(false);
+        }
+        self.app.store().outbox().clear_mailbox_copy_if_matches(
+            delivery_id,
+            delivery.envelope.packet_id,
+            copy,
+        )?;
+        self.ensure_room_join_grant_retirement_delivery(target, intent, delivery_id)?;
+        let cleared = self
+            .app
+            .store()
+            .outbox()
+            .require_pending_room_join_grant_delivery_for_route(
+                target.local_account,
+                target.peer_account,
+                delivery_id,
+            )
+            .is_ok_and(|pending| {
+                self.ensure_room_join_grant_lifecycle(
+                    intent,
+                    &pending,
+                    target.local_account,
+                    target.peer_account,
+                    delivery_id,
+                )
+                .is_ok()
+                    && snapshot.matches(&pending.delivery)
+                    && pending.delivery.mailbox_copy.is_none()
+            });
+        drop(guard);
+        if cleared {
+            self.app.publish_room_invalidation(
+                target.local_account,
+                crate::RoomInvalidation::LifecycleDelivery {
+                    room_id: intent.grant.room_id,
                 },
             );
         }
@@ -2254,6 +2642,42 @@ enum RoomJoinRequestSenderManifestPolicy {
     HistoricalForMailboxRetirement,
 }
 
+fn ensure_room_join_grant_sender_authorized(
+    current_manifest: &hub_core::manifest::DeviceManifest,
+    local_device: &DeviceKeyBundle,
+    envelope: &hub_core::packet::PacketEnvelope,
+    manifest_policy: RoomJoinGrantSenderManifestPolicy,
+) -> Result<(), DeliveryRetryError> {
+    if manifest_policy == RoomJoinGrantSenderManifestPolicy::CurrentForSend
+        && envelope.sender_manifest_id != current_manifest.manifest_id
+    {
+        return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
+    }
+    let entry = current_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == envelope.from_device
+                && entry.device_generation == envelope.from_device_generation
+        })
+        .ok_or(DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
+    if entry.signing_public_key != local_device.signing_key().public_key()
+        || entry.encryption_public_key != local_device.encryption_key().public_key()
+        || verify_packet_signature(entry.signing_public_key, envelope).is_err()
+    {
+        return Err(DeliveryRetryError::RoomJoinGrantIdentityMismatch);
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoomJoinGrantSenderManifestPolicy {
+    CurrentForSend,
+    HistoricalForMailboxRetirement,
+}
+
 fn current_peer_manifest_id(
     app: &HubApp,
     peer_account: AccountId,
@@ -2557,6 +2981,8 @@ pub enum DeliveryRetryError {
     RoomInvitePlanMismatch,
     #[error("room join request delivery does not match its accepted invite")]
     RoomJoinRequestIdentityMismatch,
+    #[error("room join grant delivery does not match its durable grant intent")]
+    RoomJoinGrantIdentityMismatch,
     #[error("retry policy requires a positive base delay bounded by its maximum")]
     InvalidPolicy,
     #[error("friend packet revision authoring failed: {0}")]

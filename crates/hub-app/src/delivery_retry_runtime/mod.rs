@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod room_invites;
+mod room_join_grants;
 mod room_join_requests;
 mod scheduler;
 
@@ -161,6 +162,14 @@ impl DeliveryRetryRoute {
             self.peer_account,
         )
     }
+
+    fn room_join_grant_route(&self) -> room_join_grants::RoomJoinGrantRetryRoute {
+        room_join_grants::RoomJoinGrantRetryRoute::new(
+            Arc::clone(&self.local_device),
+            self.local_account,
+            self.peer_account,
+        )
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -225,6 +234,15 @@ pub struct DeliveryRetryRuntimeReport {
     pub room_join_requests_failed: u32,
     pub room_join_requests_mailbox_acknowledged: u32,
     pub room_join_requests_mailbox_failed: u32,
+    pub room_join_grants_planned: u32,
+    pub room_join_grants_ready: u32,
+    pub room_join_grants_terminal: u32,
+    pub room_join_grants_deferred: u32,
+    pub room_join_grants_attempted: u32,
+    pub room_join_grants_delivered: u32,
+    pub room_join_grants_failed: u32,
+    pub room_join_grants_mailbox_acknowledged: u32,
+    pub room_join_grants_mailbox_failed: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -263,16 +281,19 @@ pub struct DeliveryRetryRuntime {
 pub(crate) struct RoomControlRetryDrivers {
     room_invite: Option<Arc<dyn RoomInviteRetryDriver>>,
     room_join_request: Option<Arc<dyn RoomJoinRequestRetryDriver>>,
+    room_join_grant: Option<Arc<dyn RoomJoinGrantRetryDriver>>,
 }
 
 impl RoomControlRetryDrivers {
     pub(crate) fn production(
         room_invite: Arc<dyn RoomInviteRetryDriver>,
         room_join_request: Arc<dyn RoomJoinRequestRetryDriver>,
+        room_join_grant: Arc<dyn RoomJoinGrantRetryDriver>,
     ) -> Self {
         Self {
             room_invite: Some(room_invite),
             room_join_request: Some(room_join_request),
+            room_join_grant: Some(room_join_grant),
         }
     }
 
@@ -282,6 +303,10 @@ impl RoomControlRetryDrivers {
 
     fn room_join_request(&self) -> Option<&Arc<dyn RoomJoinRequestRetryDriver>> {
         self.room_join_request.as_ref()
+    }
+
+    fn room_join_grant(&self) -> Option<&Arc<dyn RoomJoinGrantRetryDriver>> {
+        self.room_join_grant.as_ref()
     }
 }
 
@@ -443,6 +468,10 @@ impl DeliveryRetryRuntime {
 
 pub(crate) use room_invites::{
     RoomInviteRetryDriver, RoomInviteRetryDriverOutcome, RoomInviteRetryRoute,
+};
+pub(crate) use room_join_grants::{
+    ExactRoomJoinGrantDelivery, RoomJoinGrantRetryDriver, RoomJoinGrantRetryDriverOutcome,
+    RoomJoinGrantRetryRoute,
 };
 pub(crate) use room_join_requests::{
     ExactRoomJoinRequestDelivery, RoomJoinRequestRetryDriver, RoomJoinRequestRetryDriverOutcome,
