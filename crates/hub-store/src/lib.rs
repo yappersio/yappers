@@ -146,16 +146,19 @@ pub use message_archive::{
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
-    MAX_ROOM_INVITE_PACKET_REVISIONS, MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutboxAllocation,
-    OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyKind,
-    OutboxReceiptApplyOutcome, OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState,
-    OutboxStatus, OutboxStoreError, OutgoingRoomInviteDispatch, OutgoingRoomInviteDispatchStatus,
-    OutgoingRoomInviteReceipt, OutgoingRoomInviteRevisionBinding, OutgoingRoomJoinRequestDispatch,
+    MAX_ROOM_INVITE_PACKET_REVISIONS, MAX_ROOM_JOIN_GRANT_PACKET_REVISIONS,
+    MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutboxAllocation, OutboxAttempt, OutboxDelivery,
+    OutboxMailboxCopyState, OutboxReceiptApplyKind, OutboxReceiptApplyOutcome,
+    OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError,
+    OutgoingRoomInviteDispatch, OutgoingRoomInviteDispatchStatus, OutgoingRoomInviteReceipt,
+    OutgoingRoomInviteRevisionBinding, OutgoingRoomJoinGrantDispatch,
+    OutgoingRoomJoinGrantDispatchStatus, OutgoingRoomJoinGrantReceipt,
+    OutgoingRoomJoinGrantRevisionBinding, OutgoingRoomJoinRequestDispatch,
     OutgoingRoomJoinRequestDispatchStatus, OutgoingRoomJoinRequestReceipt,
     OutgoingRoomJoinRequestRevisionBinding, PendingRoomInviteDelivery,
-    PendingRoomJoinRequestDelivery, RoomInviteRefreshOutcome, RoomJoinRequestAcceptOutcome,
-    RoomJoinRequestAcceptWrite, RoomJoinRequestDeliveryState, RoomJoinRequestRefreshOutcome,
-    SenderSelector,
+    PendingRoomJoinGrantDelivery, PendingRoomJoinRequestDelivery, RoomInviteRefreshOutcome,
+    RoomJoinRequestAcceptOutcome, RoomJoinRequestAcceptWrite, RoomJoinRequestDeliveryState,
+    RoomJoinRequestRefreshOutcome, SenderSelector,
 };
 pub use packet_persistence::PacketPersistenceSnapshot;
 pub use pairing_bootstrap::{

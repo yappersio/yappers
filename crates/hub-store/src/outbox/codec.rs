@@ -246,6 +246,7 @@ pub(super) fn encode_meta(meta: DeliveryMeta) -> [u8; META_BYTES] {
         DeliveryOwner::Generic => 1,
         DeliveryOwner::RoomInvite => 2,
         DeliveryOwner::RoomJoinRequest => 3,
+        DeliveryOwner::RoomJoinGrant => 4,
     };
     bytes
 }
@@ -359,6 +360,7 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
         1 => DeliveryOwner::Generic,
         2 => DeliveryOwner::RoomInvite,
         3 => DeliveryOwner::RoomJoinRequest,
+        4 => DeliveryOwner::RoomJoinGrant,
         _ => {
             return Err(OutboxStoreError::Corrupt(
                 "outbox delivery owner is invalid",
@@ -419,6 +421,7 @@ mod tests {
             DeliveryOwner::Generic,
             DeliveryOwner::RoomInvite,
             DeliveryOwner::RoomJoinRequest,
+            DeliveryOwner::RoomJoinGrant,
         ] {
             assert_eq!(decode_meta(&encode_meta(meta(owner))).unwrap().owner, owner);
         }

@@ -72,6 +72,7 @@ pub enum OutboxState {
 pub(crate) enum DeliveryOwner {
     RoomInvite,
     RoomJoinRequest,
+    RoomJoinGrant,
     Generic,
 }
 
@@ -185,6 +186,11 @@ struct RoomJoinRequestAcceptHook<'request> {
     recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
 }
 
+struct RoomJoinGrantEnqueueHook<'grant> {
+    intent: &'grant crate::OutgoingRoomJoinGrantIntent,
+    recipient_descriptor: crate::hub_card::HubCardCurrentDescriptorGuard,
+}
+
 struct RoomJoinRequestRefreshHook<'request> {
     incoming: &'request crate::RoomInviteDeliveryRecord,
     request: &'request hub_core::room_join::RoomJoinRequest,
@@ -200,6 +206,7 @@ mod audit;
 mod codec;
 mod repository;
 mod room_invite;
+mod room_join_grant;
 mod room_join_request;
 mod support;
 
@@ -215,6 +222,15 @@ pub use room_invite::{
 pub(crate) use room_invite::{
     audit as audit_room_invite_dispatch, owns_tag as owns_room_invite_tag,
     packet_ids_for_audit as room_invite_packet_ids_for_audit,
+};
+pub use room_join_grant::{
+    MAX_ROOM_JOIN_GRANT_PACKET_REVISIONS, OutgoingRoomJoinGrantDispatch,
+    OutgoingRoomJoinGrantDispatchStatus, OutgoingRoomJoinGrantReceipt,
+    OutgoingRoomJoinGrantRevisionBinding, PendingRoomJoinGrantDelivery,
+};
+pub(crate) use room_join_grant::{
+    audit as audit_room_join_grant_dispatch, owns_tag as owns_room_join_grant_tag,
+    packet_ids_for_audit as room_join_grant_packet_ids_for_audit,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutgoingRoomJoinRequestDispatch,
@@ -276,6 +292,8 @@ pub enum OutboxStoreError {
     RoomCore(#[from] crate::RoomCoreStoreError),
     #[error(transparent)]
     RoomInviteDelivery(#[from] crate::RoomInviteDeliveryStoreError),
+    #[error(transparent)]
+    RoomJoinGrant(#[from] crate::RoomJoinGrantStoreError),
     #[error("outbox sender selector is invalid")]
     InvalidSender,
     #[error("outbox delivery does not exist")]
@@ -390,6 +408,13 @@ mod tests {
             )
             .is_ok()
         );
+        assert!(
+            enforce_room_control_path(
+                ROOM_JOIN_GRANTED_CONTENT_TYPE,
+                DeliveryOwner::RoomJoinGrant,
+            )
+            .is_ok()
+        );
         for content_type in [
             ROOM_INVITE_CONTENT_TYPE,
             ROOM_JOIN_REQUEST_CONTENT_TYPE,
@@ -402,6 +427,13 @@ mod tests {
         }
         assert!(matches!(
             enforce_room_control_path(ROOM_JOIN_REQUEST_CONTENT_TYPE, DeliveryOwner::RoomInvite,),
+            Err(OutboxStoreError::ReservedRoomControlContent)
+        ));
+        assert!(matches!(
+            enforce_room_control_path(
+                ROOM_JOIN_GRANTED_CONTENT_TYPE,
+                DeliveryOwner::RoomJoinRequest,
+            ),
             Err(OutboxStoreError::ReservedRoomControlContent)
         ));
         assert!(

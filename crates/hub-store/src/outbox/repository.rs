@@ -34,6 +34,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -55,6 +56,7 @@ impl<'store> OutboxRepository<'store> {
             |allocation, entropy| {
                 build(allocation, entropy).map(|(envelope, source)| (envelope, Some(source)))
             },
+            None,
             None,
             None,
             None,
@@ -88,6 +90,7 @@ impl<'store> OutboxRepository<'store> {
             },
             None,
             Some(expected_frontier),
+            None,
             None,
             None,
             None,
@@ -132,6 +135,7 @@ impl<'store> OutboxRepository<'store> {
                 plaintext,
                 admitted_at_ms,
             }),
+            None,
             None,
             None,
         )
@@ -185,6 +189,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -220,6 +225,7 @@ impl<'store> OutboxRepository<'store> {
                 published,
                 now_ms,
             }),
+            None,
             None,
             None,
             None,
@@ -263,6 +269,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             None,
+            None,
         )
     }
 
@@ -293,6 +300,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(control),
+            None,
             None,
             None,
             None,
@@ -328,6 +336,7 @@ impl<'store> OutboxRepository<'store> {
             None,
             None,
             Some(control),
+            None,
             None,
             None,
             None,
@@ -384,6 +393,7 @@ impl<'store> OutboxRepository<'store> {
                 dispatched_at_ms,
             )),
             None,
+            None,
         );
         match result {
             Err(OutboxStoreError::RoomInviteDelivery(
@@ -402,6 +412,53 @@ impl<'store> OutboxRepository<'store> {
             ),
             other => other,
         }
+    }
+
+    pub fn enqueue_room_join_grant<E: EntropySource>(
+        &self,
+        device: &DeviceKeyBundle,
+        sender_manifest: &hub_core::manifest::DeviceManifest,
+        expected_sender_frontier: &[GovernanceOpId],
+        intent: &crate::OutgoingRoomJoinGrantIntent,
+        dispatched_at_ms: u64,
+        entropy: &mut E,
+    ) -> Result<OutboxDelivery, OutboxStoreError> {
+        let (recipient, recipient_descriptor) = self
+            .store
+            .hub_cards()
+            .current_with_descriptor(intent.grant.member_account_id)?;
+        let recipient = recipient.ok_or(OutboxStoreError::RecipientHubCardMissing)?;
+        let sender = SenderSelector {
+            account_id: intent.local_account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let hook = RoomJoinGrantEnqueueHook {
+            intent,
+            recipient_descriptor,
+        };
+        self.enqueue_new_inner(
+            sender,
+            intent.grant.member_account_id,
+            entropy,
+            |_, _| unreachable!("typed room join grant path owns packet construction"),
+            None,
+            Some(expected_sender_frontier),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some((
+                hook,
+                device,
+                sender_manifest,
+                recipient.manifest(),
+                dispatched_at_ms,
+            )),
+            None,
+        )
     }
 
     pub fn accept_room_invite<E: EntropySource>(
@@ -447,6 +504,7 @@ impl<'store> OutboxRepository<'store> {
             |_, _| unreachable!("typed room join request path owns packet construction"),
             None,
             Some(expected_sender_frontier),
+            None,
             None,
             None,
             None,
@@ -1138,6 +1196,13 @@ impl<'store> OutboxRepository<'store> {
             &hub_core::manifest::DeviceManifest,
             u64,
         )>,
+        room_join_grant: Option<(
+            RoomJoinGrantEnqueueHook<'_>,
+            &DeviceKeyBundle,
+            &hub_core::manifest::DeviceManifest,
+            &hub_core::manifest::DeviceManifest,
+            u64,
+        )>,
         room_join_request: Option<(
             RoomJoinRequestAcceptHook<'_>,
             &DeviceKeyBundle,
@@ -1184,6 +1249,7 @@ impl<'store> OutboxRepository<'store> {
 
         let delivery;
         let prepared_room_invite;
+        let prepared_room_join_grant;
         let prepared_room_join_request;
         {
             let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
@@ -1275,6 +1341,30 @@ impl<'store> OutboxRepository<'store> {
                 let source = prepared.source().encode()?;
                 let envelope = prepared.envelope().clone();
                 prepared_room_invite = Some(prepared);
+                prepared_room_join_grant = None;
+                prepared_room_join_request = None;
+                (envelope, Some(source))
+            } else if let Some((
+                hook,
+                device,
+                sender_manifest,
+                recipient_manifest,
+                dispatched_at_ms,
+            )) = room_join_grant.as_ref()
+            {
+                let prepared = room_join_grant::PreparedRoomJoinGrantDispatch::new(
+                    hook.intent,
+                    device,
+                    sender_manifest,
+                    recipient_manifest,
+                    allocation,
+                    *dispatched_at_ms,
+                    entropy,
+                )?;
+                let source = prepared.source().encode()?;
+                let envelope = prepared.envelope().clone();
+                prepared_room_invite = None;
+                prepared_room_join_grant = Some(prepared);
                 prepared_room_join_request = None;
                 (envelope, Some(source))
             } else if let Some((
@@ -1297,16 +1387,20 @@ impl<'store> OutboxRepository<'store> {
                 let source = prepared.source().encode()?;
                 let envelope = prepared.envelope().clone();
                 prepared_room_invite = None;
+                prepared_room_join_grant = None;
                 prepared_room_join_request = Some(prepared);
                 (envelope, Some(source))
             } else {
                 prepared_room_invite = None;
+                prepared_room_join_grant = None;
                 prepared_room_join_request = None;
                 build(allocation, entropy)?
             };
             validate_envelope(&envelope, allocation, sender, to_account)?;
             let owner = if prepared_room_invite.is_some() {
                 DeliveryOwner::RoomInvite
+            } else if prepared_room_join_grant.is_some() {
+                DeliveryOwner::RoomJoinGrant
             } else if prepared_room_join_request.is_some() {
                 DeliveryOwner::RoomJoinRequest
             } else {
@@ -1449,6 +1543,15 @@ impl<'store> OutboxRepository<'store> {
                 hook.intent,
             )?;
             room_invite::bind_in_write(&write, prepared)?;
+        }
+        if let (Some((hook, ..)), Some(prepared)) =
+            (room_join_grant.as_ref(), prepared_room_join_grant.as_ref())
+        {
+            crate::hub_card::assert_current_descriptor_in_write(
+                &write,
+                &hook.recipient_descriptor,
+            )?;
+            room_join_grant::bind_in_write(&write, prepared)?;
         }
         if let (Some((hook, ..)), Some(prepared)) = (
             room_join_request.as_ref(),
@@ -1804,6 +1907,11 @@ impl<'store> OutboxRepository<'store> {
                     &current_envelope,
                 )?;
                 room_join_request::assert_generic_mutation_allowed_in_write(
+                    &write,
+                    meta,
+                    &current_envelope,
+                )?;
+                room_join_grant::assert_generic_mutation_allowed_in_write(
                     &write,
                     meta,
                     &current_envelope,
@@ -2189,6 +2297,11 @@ impl<'store> OutboxRepository<'store> {
             local_account_id,
             delivery_id,
         )?;
+        room_join_grant::assert_no_dispatch_by_delivery_in_read(
+            &lifecycle,
+            local_account_id,
+            delivery_id,
+        )?;
         Ok(delivery)
     }
 
@@ -2269,6 +2382,45 @@ impl<'store> OutboxRepository<'store> {
         )?;
         room_join_request::require_pending_delivery_in_read(
             &lifecycle,
+            meta,
+            delivery,
+            local_account_id,
+            peer_account_id,
+        )
+    }
+
+    pub fn require_pending_room_join_grant_delivery_for_route(
+        &self,
+        local_account_id: AccountId,
+        peer_account_id: AccountId,
+        delivery_id: DeliveryId,
+    ) -> Result<PendingRoomJoinGrantDelivery, OutboxStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+        let revisions = read
+            .open_table(schema::OUTBOX_REVISIONS)
+            .map_err(StoreError::from)?;
+        let sequences = read
+            .open_table(schema::PACKET_SEQUENCES)
+            .map_err(StoreError::from)?;
+        let nonces = read
+            .open_table(schema::PACKET_NONCES)
+            .map_err(StoreError::from)?;
+        let (meta, delivery) = require_pending_delivery_for_route_in_read(
+            &outbox,
+            &revisions,
+            &sequences,
+            &nonces,
+            local_account_id,
+            peer_account_id,
+            delivery_id,
+        )?;
+        room_join_grant::require_pending_delivery_in_read(
+            &read,
             meta,
             delivery,
             local_account_id,
@@ -2795,6 +2947,9 @@ impl<'store> OutboxRepository<'store> {
                     room_join_request::assert_duplicate_receipt_in_write(
                         &write, meta.owner, unsigned,
                     )?;
+                    room_join_grant::assert_duplicate_receipt_in_write(
+                        &write, meta.owner, unsigned,
+                    )?;
                     return Ok(OutboxReceiptApplyOutcome {
                         status: OutboxStatus {
                             state: meta.state,
@@ -2856,6 +3011,13 @@ impl<'store> OutboxRepository<'store> {
                 observed_at_ms,
             )?;
             room_join_request::settle_received_in_write(
+                &write,
+                meta.owner,
+                unsigned,
+                &envelope,
+                observed_at_ms,
+            )?;
+            room_join_grant::settle_received_in_write(
                 &write,
                 meta.owner,
                 unsigned,
@@ -2995,6 +3157,7 @@ impl<'store> OutboxRepository<'store> {
             .map_err(|_| OutboxStoreError::Corrupt("stored envelope identity is invalid"))?;
             room_invite::assert_generic_mutation_allowed_in_write(&write, meta, &envelope)?;
             room_join_request::assert_generic_mutation_allowed_in_write(&write, meta, &envelope)?;
+            room_join_grant::assert_generic_mutation_allowed_in_write(&write, meta, &envelope)?;
             enforce_generic_mutation_content_type(envelope.content_type.as_str())?;
             if require_expiry
                 && envelope
@@ -3207,6 +3370,10 @@ mod tests {
             DeliveryOwner::RoomJoinRequest,
             Some(DeliveryOwner::Generic)
         ));
+        assert!(!matches_owner_filter(
+            DeliveryOwner::RoomJoinGrant,
+            Some(DeliveryOwner::Generic)
+        ));
     }
 }
 
@@ -3242,6 +3409,7 @@ pub(super) fn enforce_room_control_path(
         DeliveryOwner::Generic => !is_reserved_room_control(content_type),
         DeliveryOwner::RoomInvite => content_type == ROOM_INVITE_CONTENT_TYPE,
         DeliveryOwner::RoomJoinRequest => content_type == ROOM_JOIN_REQUEST_CONTENT_TYPE,
+        DeliveryOwner::RoomJoinGrant => content_type == ROOM_JOIN_GRANTED_CONTENT_TYPE,
     };
     if !matches_owner {
         return Err(OutboxStoreError::ReservedRoomControlContent);

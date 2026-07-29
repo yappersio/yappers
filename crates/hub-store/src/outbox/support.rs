@@ -419,6 +419,12 @@ pub(super) fn prune_terminal_history(
         meta.sender.account_id,
         delivery_id,
     )?;
+    room_join_grant::prune_terminal_in_write(
+        write,
+        meta.owner,
+        meta.sender.account_id,
+        delivery_id,
+    )?;
     for key in receipt_keys {
         receipts.remove(key.as_slice()).map_err(StoreError::from)?;
     }
