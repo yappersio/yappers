@@ -273,11 +273,12 @@ pub use room_invite_delivery::{
 };
 pub use room_join_grant::{
     MAX_OUTGOING_ROOM_JOIN_GRANT_INTENT_BYTES_TOTAL, MAX_OUTGOING_ROOM_JOIN_GRANT_INTENTS,
+    MAX_ROOM_JOIN_BOOTSTRAP_CLAIMS, MAX_ROOM_JOIN_BOOTSTRAP_LEASE_MS,
     MAX_ROOM_JOIN_GRANT_BYTES_TOTAL, MAX_ROOM_JOIN_GRANT_RECORDS, MAX_ROOM_JOIN_GRANT_RESULTS,
     OutgoingRoomJoinGrantIntent, OutgoingRoomJoinGrantTargetCursor,
-    OutgoingRoomJoinGrantTargetPage, RoomJoinGrantCursor, RoomJoinGrantDirection,
-    RoomJoinGrantInsertOutcome, RoomJoinGrantPage, RoomJoinGrantRecord, RoomJoinGrantRepository,
-    RoomJoinGrantStoreError,
+    OutgoingRoomJoinGrantTargetPage, RoomJoinBootstrapClaim, RoomJoinBootstrapState,
+    RoomJoinGrantCursor, RoomJoinGrantDirection, RoomJoinGrantInsertOutcome, RoomJoinGrantPage,
+    RoomJoinGrantRecord, RoomJoinGrantRepository, RoomJoinGrantStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,

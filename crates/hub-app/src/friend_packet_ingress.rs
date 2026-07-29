@@ -262,6 +262,7 @@ impl FriendPacketIngress {
                 &verified_packet,
                 &authority_guard,
                 &plaintext,
+                now_ms,
                 build_receipt,
             )?,
             ROOM_INVITE_CONTENT_TYPE => self.app.store().inbox().receive_room_invite(

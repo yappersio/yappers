@@ -249,7 +249,7 @@ fn room_join_grant_ingress_is_atomic_and_restart_safe() {
     let authority_guard = fixture.authority_guard(&store);
     let outcome = store
         .inbox()
-        .receive_room_join_granted(&packet, &authority_guard, &body, |context| {
+        .receive_room_join_granted(&packet, &authority_guard, &body, 10_000, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -299,7 +299,7 @@ fn duplicate_delivery_cannot_project_a_different_room_join_grant() {
     let authority_guard = fixture.authority_guard(&store);
     store
         .inbox()
-        .receive_room_join_granted(&first, &authority_guard, &first_body, |context| {
+        .receive_room_join_granted(&first, &authority_guard, &first_body, 10_000, |context| {
             Ok(fixture.verified_receipt(context))
         })
         .unwrap();
@@ -308,6 +308,7 @@ fn duplicate_delivery_cannot_project_a_different_room_join_grant() {
             &second,
             &authority_guard,
             &second_body,
+            10_001,
             |context| Ok(fixture.verified_receipt(context))
         ),
         Err(InboxStoreError::RoomJoinGrant(

@@ -373,6 +373,7 @@ impl<'store> InboxRepository<'store> {
         verified: &VerifiedPacket,
         authority_guard: &crate::PeerGovernanceFrontierGuard,
         plaintext: &[u8],
+        received_at_ms: u64,
         build_receipt: F,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
@@ -400,7 +401,12 @@ impl<'store> InboxRepository<'store> {
             |write, kind| {
                 match kind {
                     InboxReceiveKind::NewDelivery => {
-                        crate::room_join_grant::insert_incoming_in_write(write, envelope, &grant)?;
+                        crate::room_join_grant::insert_incoming_in_write(
+                            write,
+                            envelope,
+                            &grant,
+                            received_at_ms,
+                        )?;
                     }
                     InboxReceiveKind::DuplicateDelivery => {
                         crate::room_join_grant::assert_duplicate_in_write(write, envelope, &grant)?;
