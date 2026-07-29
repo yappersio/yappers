@@ -368,6 +368,49 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_room_join_granted<F>(
+        &self,
+        verified: &VerifiedPacket,
+        authority_guard: &crate::PeerGovernanceFrontierGuard,
+        plaintext: &[u8],
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::RoomJoinGrantPlaintextMismatch);
+        }
+        let grant = decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(plaintext)?;
+        let envelope = verified.envelope();
+        self.receive_with_kind_hook(
+            verified,
+            build_receipt,
+            |write| {
+                require_accepted_contact(
+                    write,
+                    authority_guard,
+                    envelope.to_account,
+                    envelope.from_account,
+                    envelope.sender_manifest_id,
+                    envelope.from_device,
+                    envelope.from_device_generation,
+                )
+            },
+            |write, kind| {
+                match kind {
+                    InboxReceiveKind::NewDelivery => {
+                        crate::room_join_grant::insert_incoming_in_write(write, envelope, &grant)?;
+                    }
+                    InboxReceiveKind::DuplicateDelivery => {
+                        crate::room_join_grant::assert_duplicate_in_write(write, envelope, &grant)?;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
     pub fn receive_room_invite<F>(
         &self,
         verified: &VerifiedPacket,
@@ -1320,6 +1363,8 @@ pub enum InboxStoreError {
     #[error(transparent)]
     RoomJoinRequest(#[from] crate::RoomJoinRequestStoreError),
     #[error(transparent)]
+    RoomJoinGrant(#[from] crate::RoomJoinGrantStoreError),
+    #[error(transparent)]
     RoomInviteDelivery(#[from] crate::RoomInviteDeliveryStoreError),
     #[error(transparent)]
     ContentTransfer(#[from] crate::ContentTransferStoreError),
@@ -1381,6 +1426,8 @@ pub enum InboxStoreError {
     TextMessagePlaintextMismatch,
     #[error("room join request plaintext does not match verified packet")]
     RoomJoinPlaintextMismatch,
+    #[error("room join grant plaintext does not match verified packet")]
+    RoomJoinGrantPlaintextMismatch,
     #[error("room invite plaintext does not match verified packet")]
     RoomInvitePlaintextMismatch,
     #[error("content offer plaintext does not match verified packet")]

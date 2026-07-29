@@ -151,6 +151,10 @@ pub(crate) const ROOM_DURABILITY_BOOKS: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_OUTBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_outbox");
 pub(crate) const ROOM_JOIN_REQUESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_requests");
+pub(crate) const ROOM_JOIN_GRANTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_join_grants");
+pub(crate) const ROOM_JOIN_GRANT_COMMITMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_join_grant_commitments");
 pub(crate) const ROOM_INVITE_DELIVERIES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_invite_deliveries");
 pub(crate) const ROOM_ACCOUNT_AUTHORITY_STATE: TableDefinition<&[u8], &[u8]> =
@@ -229,7 +233,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 103] = [
+pub(crate) const TABLE_NAMES: [&str; 105] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -312,6 +316,8 @@ pub(crate) const TABLE_NAMES: [&str; 103] = [
     "room_durability_books",
     "room_outbox",
     "room_join_requests",
+    "room_join_grants",
+    "room_join_grant_commitments",
     "room_invite_deliveries",
     "room_account_authority_state",
     "room_account_authority_governance",

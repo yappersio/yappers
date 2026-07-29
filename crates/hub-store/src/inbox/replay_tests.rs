@@ -3,7 +3,10 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use crate::{InboxReceiveContext, InboxReceiveKind, InboxStoreError, Store, StoreError, schema};
+use crate::{
+    InboxReceiveContext, InboxReceiveKind, InboxStoreError, RoomJoinGrantStoreError, Store,
+    StoreError, schema,
+};
 use hub_core::{
     account_view::{
         AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,
@@ -27,7 +30,9 @@ use hub_core::{
     receipt::{Receipt, ReceiptUnsigned},
     relationship_store::RelationshipQuarantineFrontier,
     room::{RoomName, RoomVisibility},
-    room_join::{ROOM_INVITE_CONTENT_TYPE, RoomInvite},
+    room_join::{
+        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, RoomInvite, RoomJoinGranted,
+    },
     view::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads,
@@ -224,6 +229,99 @@ fn duplicate_delivery_cannot_create_second_invite_row() {
     assert_eq!(page.records[0].invite, first_invite);
     assert_eq!(page.records[0].received_at_ms, 5_000);
 }
+
+#[test]
+fn room_join_grant_ingress_is_atomic_and_restart_safe() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let grant = RoomJoinGranted {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([31; 32]),
+        member_account_id: fixture.receiver_manifest.id_body.account_id,
+        member_grant_operation_id: RoomOperationId::from_bytes([32; 32]),
+        provider_account_id: fixture.sender_account,
+        bootstrap_nonce: [33; 32],
+    };
+    let body = encode_canonical_body(&grant).unwrap();
+    let packet = fixture.packet_with_payload(31, 32, 0, ROOM_JOIN_GRANTED_CONTENT_TYPE, &body);
+    let store = Store::open(Some(temp.path())).unwrap();
+    install_accepted_contact(&store, &fixture);
+    let authority_guard = fixture.authority_guard(&store);
+    let outcome = store
+        .inbox()
+        .receive_room_join_granted(&packet, &authority_guard, &body, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap();
+    assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
+    assert_eq!(
+        store
+            .room_join_grants()
+            .incoming_for_account(grant.member_account_id, 10)
+            .unwrap()[0]
+            .grant,
+        grant
+    );
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let records = reopened
+        .room_join_grants()
+        .incoming_for_account(grant.member_account_id, 10)
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].grant, grant);
+}
+
+#[test]
+fn duplicate_delivery_cannot_project_a_different_room_join_grant() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let first_grant = RoomJoinGranted {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([41; 32]),
+        member_account_id: fixture.receiver_manifest.id_body.account_id,
+        member_grant_operation_id: RoomOperationId::from_bytes([42; 32]),
+        provider_account_id: fixture.sender_account,
+        bootstrap_nonce: [43; 32],
+    };
+    let mut second_grant = first_grant.clone();
+    second_grant.room_id = RoomId::from_bytes([44; 32]);
+    second_grant.member_grant_operation_id = RoomOperationId::from_bytes([45; 32]);
+    second_grant.bootstrap_nonce = [46; 32];
+    let first_body = encode_canonical_body(&first_grant).unwrap();
+    let second_body = encode_canonical_body(&second_grant).unwrap();
+    let first = fixture.packet_with_payload(41, 42, 0, ROOM_JOIN_GRANTED_CONTENT_TYPE, &first_body);
+    let second =
+        fixture.packet_with_payload(42, 42, 1, ROOM_JOIN_GRANTED_CONTENT_TYPE, &second_body);
+    let store = Store::open(Some(temp.path())).unwrap();
+    install_accepted_contact(&store, &fixture);
+    let authority_guard = fixture.authority_guard(&store);
+    store
+        .inbox()
+        .receive_room_join_granted(&first, &authority_guard, &first_body, |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap();
+    assert!(matches!(
+        store.inbox().receive_room_join_granted(
+            &second,
+            &authority_guard,
+            &second_body,
+            |context| Ok(fixture.verified_receipt(context))
+        ),
+        Err(InboxStoreError::RoomJoinGrant(
+            RoomJoinGrantStoreError::Conflict
+        ))
+    ));
+    let records = store
+        .room_join_grants()
+        .incoming_for_account(first_grant.member_account_id, 10)
+        .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].grant, first_grant);
+}
+
 fn room_invite(fixture: &Fixture, room: u8, operation: u8) -> RoomInvite {
     RoomInvite {
         version: WireVersion::new(),

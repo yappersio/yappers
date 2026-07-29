@@ -100,6 +100,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_DURABILITY_BOOKS)?;
     write.open_table(schema::ROOM_OUTBOX)?;
     write.open_table(schema::ROOM_JOIN_REQUESTS)?;
+    write.open_table(schema::ROOM_JOIN_GRANTS)?;
+    write.open_table(schema::ROOM_JOIN_GRANT_COMMITMENTS)?;
     write.open_table(schema::ROOM_INVITE_DELIVERIES)?;
     write.open_table(schema::CONTENT_TRANSFERS)?;
     write.open_table(schema::CONTENT_PINS)?;

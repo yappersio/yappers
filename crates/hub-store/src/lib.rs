@@ -46,6 +46,7 @@ mod room_existing_recovery;
 mod room_freeze;
 mod room_genesis_freeze;
 mod room_invite_delivery;
+mod room_join_grant;
 mod room_join_request;
 mod room_joined_closure;
 mod room_outbox_store;
@@ -266,6 +267,11 @@ pub use room_invite_delivery::{
     OutgoingRoomInvitePage, OutgoingRoomInviteTargetCursor, OutgoingRoomInviteTargetPage,
     RoomInviteDeliveryRecord, RoomInviteDeliveryRepository, RoomInviteDeliveryStatus,
     RoomInviteDeliveryStoreError,
+};
+pub use room_join_grant::{
+    MAX_ROOM_JOIN_GRANT_BYTES_TOTAL, MAX_ROOM_JOIN_GRANT_RECORDS, MAX_ROOM_JOIN_GRANT_RESULTS,
+    RoomJoinGrantCursor, RoomJoinGrantDirection, RoomJoinGrantInsertOutcome, RoomJoinGrantPage,
+    RoomJoinGrantRecord, RoomJoinGrantRepository, RoomJoinGrantStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
