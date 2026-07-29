@@ -34,6 +34,8 @@ export function createActivityQueryAdapter({
 } = {}) {
   let recentVisible = false;
   let pageVisible = false;
+  let recentStaleRevision: number | null = null;
+  let pageStaleRevision: number | null = null;
 
   async function loadRecent(revision: number, force: boolean) {
     if (!recentVisible) return false;
@@ -75,6 +77,12 @@ export function createActivityQueryAdapter({
           errorCode: null,
         },
       });
+      if (
+        recentStaleRevision !== null &&
+        recentStaleRevision <= revision
+      ) {
+        recentStaleRevision = null;
+      }
       return true;
     } catch (error) {
       const latest = store.getState().recent;
@@ -143,6 +151,9 @@ export function createActivityQueryAdapter({
           errorCode: null,
         },
       });
+      if (pageStaleRevision !== null && pageStaleRevision <= revision) {
+        pageStaleRevision = null;
+      }
       return true;
     } catch (error) {
       const latest = store.getState().page;
@@ -163,9 +174,21 @@ export function createActivityQueryAdapter({
   return {
     openRecent(revision: number) {
       recentVisible = true;
-      return loadRecent(revision, store.getState().recent.items === null);
+      const requiredRevision = Math.max(
+        revision,
+        recentStaleRevision ?? revision,
+      );
+      return loadRecent(
+        requiredRevision,
+        store.getState().recent.items === null ||
+          recentStaleRevision !== null,
+      );
     },
     invalidateRecent(revision: number) {
+      recentStaleRevision = Math.max(
+        recentStaleRevision ?? -1,
+        revision,
+      );
       return loadRecent(revision, false);
     },
     retryRecent(revision: number) {
@@ -183,9 +206,19 @@ export function createActivityQueryAdapter({
     },
     openPage(cursor: ActivityCursorSnapshot | null, revision: number) {
       pageVisible = true;
-      return loadPage(cursor, revision, store.getState().page.items === null);
+      const requiredRevision = Math.max(
+        revision,
+        pageStaleRevision ?? revision,
+      );
+      return loadPage(
+        cursor,
+        requiredRevision,
+        store.getState().page.items === null ||
+          pageStaleRevision !== null,
+      );
     },
     invalidatePage(cursor: ActivityCursorSnapshot | null, revision: number) {
+      pageStaleRevision = Math.max(pageStaleRevision ?? -1, revision);
       return loadPage(cursor, revision, false);
     },
     retryPage() {

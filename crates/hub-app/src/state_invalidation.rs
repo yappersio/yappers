@@ -263,4 +263,63 @@ mod tests {
 
         assert!(matches!(receiver.try_recv(), Err(TryRecvError::Lagged(1))));
     }
+
+    #[test]
+    fn room_core_recovery_includes_lifecycle_with_bounded_channel_chunks() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let mut receiver = app.subscribe_state_invalidations();
+        let account_id = account(4);
+        let room_id = RoomId::from_bytes([5; RoomId::BYTE_LEN]);
+        let channels = (0_u8..14)
+            .map(|marker| RoomChannelId::from_bytes([marker; RoomChannelId::BYTE_LEN]))
+            .collect::<Vec<_>>();
+
+        app.publish_room_recovery_invalidations(account_id, room_id, true, true, channels);
+
+        let first = receiver.try_recv().unwrap();
+        assert_eq!(first.scopes.len(), MAX_STATE_INVALIDATION_SCOPES);
+        assert!(
+            first
+                .scopes
+                .as_slice()
+                .contains(&StateInvalidationScope::SpaceLifecycle { room_id },)
+        );
+        let second = receiver.try_recv().unwrap();
+        assert_eq!(
+            second.scopes.as_slice(),
+            [
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id: RoomChannelId::from_bytes([13; RoomChannelId::BYTE_LEN]),
+                },
+            ],
+        );
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn room_delivery_change_invalidates_lifecycle_and_activity() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let mut receiver = app.subscribe_state_invalidations();
+        let account_id = account(6);
+        let room_id = RoomId::from_bytes([7; RoomId::BYTE_LEN]);
+
+        app.publish_room_invalidation(
+            account_id,
+            crate::RoomInvalidation::LifecycleDelivery { room_id },
+        );
+
+        assert_eq!(
+            receiver.try_recv().unwrap().scopes.as_slice(),
+            [
+                StateInvalidationScope::Activity,
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceLifecycle { room_id },
+            ],
+        );
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+    }
 }

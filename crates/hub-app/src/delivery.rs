@@ -388,6 +388,25 @@ impl<'store> DeliveryUseCases<'store> {
             crate::friend_ingress::UnknownPeerAuthority::Permit,
         )
         .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
+        let unsigned = &body.receipt.unsigned;
+        let room_invite = self
+            .store
+            .outbox()
+            .outgoing_room_invite_dispatch_by_delivery(
+                unsigned.sender_account,
+                unsigned.delivery_id,
+            )?;
+        let room_delivery = if let Some(dispatch) = room_invite {
+            Some((dispatch.room_id, dispatch.invite_operation_id))
+        } else {
+            self.store
+                .outbox()
+                .outgoing_room_join_request_dispatch_by_delivery(
+                    unsigned.sender_account,
+                    unsigned.delivery_id,
+                )?
+                .map(|dispatch| (dispatch.room_id, dispatch.invite_operation_id))
+        };
         let outcome = self.apply_receipt(
             &body.receipt,
             &recipient.manifest,
@@ -395,31 +414,42 @@ impl<'store> DeliveryUseCases<'store> {
             observed_at_ms,
         )?;
         if outcome.kind == OutboxReceiptApplyKind::Applied {
-            let unsigned = &body.receipt.unsigned;
-            let mut scopes = vec![
-                crate::StateInvalidationScope::Conversation {
-                    peer_account_id: unsigned.receiver_account,
-                },
-                crate::StateInvalidationScope::Delivery {
-                    peer_account_id: unsigned.receiver_account,
-                    delivery_id: unsigned.delivery_id,
-                },
-            ];
-            if self
-                .app
-                .activity()
-                .current(unsigned.sender_account)
-                .is_ok_and(|items| {
-                    items
-                        .iter()
-                        .any(|item| item.delivery_id == unsigned.delivery_id)
-                })
-            {
-                scopes.push(crate::StateInvalidationScope::Activity);
+            if let Some((room_id, invite_operation_id)) = room_delivery {
+                self.app.publish_room_invalidation(
+                    unsigned.sender_account,
+                    crate::RoomInvalidation::LifecycleDelivery { room_id },
+                );
+                let _ = self.app.clear_room_delivery_runtime(
+                    unsigned.sender_account,
+                    room_id,
+                    invite_operation_id,
+                );
+            } else {
+                let mut scopes = vec![
+                    crate::StateInvalidationScope::Conversation {
+                        peer_account_id: unsigned.receiver_account,
+                    },
+                    crate::StateInvalidationScope::Delivery {
+                        peer_account_id: unsigned.receiver_account,
+                        delivery_id: unsigned.delivery_id,
+                    },
+                ];
+                if self
+                    .app
+                    .activity()
+                    .current(unsigned.sender_account)
+                    .is_ok_and(|items| {
+                        items
+                            .iter()
+                            .any(|item| item.delivery_id == unsigned.delivery_id)
+                    })
+                {
+                    scopes.push(crate::StateInvalidationScope::Activity);
+                }
+                let _ = self
+                    .app
+                    .publish_state_invalidation(unsigned.sender_account, scopes);
             }
-            let _ = self
-                .app
-                .publish_state_invalidation(unsigned.sender_account, scopes);
         }
         Ok(outcome.status)
     }

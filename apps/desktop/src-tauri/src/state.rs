@@ -1112,15 +1112,27 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return None;
-        }
-        if self.event_account_id() != Some(invalidated_account_id) {
-            return None;
+        {
+            let _operation = self.operations.lock().await;
+            if self.shutting_down.load(Ordering::Acquire)
+                || self.event_account_id() != Some(invalidated_account_id)
+            {
+                return None;
+            }
         }
         if refresh_network {
+            let _transition = self.network_owner_transition.lock().await;
+            if self.shutting_down.load(Ordering::Acquire)
+                || self.event_account_id() != Some(invalidated_account_id)
+            {
+                return None;
+            }
             self.refresh_network_for_invalidation().await;
+        }
+        if self.shutting_down.load(Ordering::Acquire)
+            || self.event_account_id() != Some(invalidated_account_id)
+        {
+            return None;
         }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }

@@ -34,7 +34,6 @@ export const ConversationPanel = memo(function ConversationPanel({
   renderCount.current += 1;
   const key = conversationKey(accountId, contact.accountId);
   const entry = useConversationEntry(key);
-  const lastRefreshRevision = useRef(-1);
   const [projectionGeneration, setProjectionGeneration] = useState(0);
   const [sendSession, setSendSession] = useState<{
     peerAccountId: string;
@@ -48,28 +47,13 @@ export const ConversationPanel = memo(function ConversationPanel({
   );
 
   useEffect(() => {
-    lastRefreshRevision.current = canonicalRevision;
     setProjectionGeneration(0);
     setSendSession({ peerAccountId: contact.accountId, responses: {} });
-    void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
+    void conversationQueryAdapter.open(accountId, contact.accountId);
+    return () => {
+      conversationQueryAdapter.close(accountId, contact.accountId);
+    };
   }, [accountId, contact.accountId]);
-
-  useEffect(() => {
-    if (
-      entry.status === "ready" &&
-      canonicalRevision > entry.revision &&
-      canonicalRevision > lastRefreshRevision.current
-    ) {
-      lastRefreshRevision.current = canonicalRevision;
-      void conversationQueryAdapter.loadNewest(accountId, contact.accountId);
-    }
-  }, [
-    accountId,
-    canonicalRevision,
-    contact.accountId,
-    entry.revision,
-    entry.status,
-  ]);
 
   const markVisibleIncoming = useCallback(
     (archiveSeq: string) => {

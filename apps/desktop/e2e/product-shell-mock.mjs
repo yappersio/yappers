@@ -758,11 +758,22 @@ export function installTauriMock(initial) {
     },
     releaseNextSnapshot: () => nextSnapshotRelease?.(),
     emitStateChanged(revision) {
+      const accountId =
+        snapshot.account.state === "ready" ||
+        snapshot.account.state === "recovery_required"
+          ? snapshot.account.accountId
+          : null;
       for (const [eventId, callbackId] of listeners) {
         callbacks[callbackId]?.({
           event: "app-state-changed",
           id: eventId,
-          payload: { revision },
+          payload: {
+            revision,
+            accountId,
+            sessionId: 1,
+            full: true,
+            scopes: [],
+          },
         });
       }
     },

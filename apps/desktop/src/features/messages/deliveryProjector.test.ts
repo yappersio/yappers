@@ -5,7 +5,12 @@ import type {
   ConversationMessageSnapshot,
   PacketDeliveryResponse,
 } from "../../bridge/backend";
-import { projectMessageDelivery } from "./deliveryProjector";
+import {
+  invalidateDeliveryProjection,
+  invalidateVisibleDeliveryProjections,
+  projectMessageDelivery,
+  subscribeDeliveryProjectionInvalidations,
+} from "./deliveryProjector";
 
 const message: ConversationMessageSnapshot = {
   direction: "outgoing",
@@ -104,6 +109,35 @@ describe("message delivery projector", () => {
   it("never carries message text into the delivery projection", () => {
     expect(JSON.stringify(projectMessageDelivery(message, undefined, []))).not
       .toContain(message.text);
+  });
+
+  it("invalidates only mounted exact delivery projections", () => {
+    const first: number[] = [];
+    const second: number[] = [];
+    const stopFirst = subscribeDeliveryProjectionInvalidations(
+      "account",
+      "first",
+      (revision) => first.push(revision),
+    );
+    const stopSecond = subscribeDeliveryProjectionInvalidations(
+      "account",
+      "second",
+      (revision) => second.push(revision),
+    );
+
+    invalidateDeliveryProjection("account", "first", 7);
+    expect(first).toEqual([7]);
+    expect(second).toEqual([]);
+
+    invalidateVisibleDeliveryProjections("account", 8);
+    expect(first).toEqual([7, 8]);
+    expect(second).toEqual([8]);
+
+    stopFirst();
+    stopSecond();
+    invalidateVisibleDeliveryProjections("account", 9);
+    expect(first).toEqual([7, 8]);
+    expect(second).toEqual([8]);
   });
 });
 

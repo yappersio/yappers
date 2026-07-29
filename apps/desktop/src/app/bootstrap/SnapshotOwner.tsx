@@ -10,13 +10,17 @@ import {
   createDesktopSnapshotCoordinator,
   type SnapshotCoordinator,
 } from "./snapshotCoordinator";
+import { createDesktopInvalidationCoordinator } from "./invalidationCoordinator";
 
 const SnapshotCoordinatorContext = createContext<SnapshotCoordinator | null>(
   null,
 );
 
 export function SnapshotOwner({ children }: PropsWithChildren) {
-  const coordinator = useMemo(createDesktopSnapshotCoordinator, []);
+  const coordinator = useMemo(() => {
+    const snapshot = createDesktopSnapshotCoordinator();
+    return createDesktopInvalidationCoordinator(snapshot);
+  }, []);
 
   useEffect(() => {
     void coordinator.start();

@@ -956,18 +956,27 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
         NetworkSnapshot::Ready
     ));
 
-    let operation = state.operations.lock().await;
+    let transition = state.network_owner_transition.lock().await;
     let queued_change = state.apply_state_invalidation(account_id, true);
-    let shutdown = state.shutdown_network();
     tokio::pin!(queued_change);
-    tokio::pin!(shutdown);
     tokio::select! {
-        biased;
-        result = &mut queued_change => panic!("queued change completed early: {result:?}"),
-        result = &mut shutdown => panic!("shutdown completed while operation lock held: {result:?}"),
+        result = &mut queued_change => panic!("route refresh completed while transition held: {result:?}"),
         () = tokio::task::yield_now() => {}
     }
-    drop(operation);
+    assert!(
+        state.operations.try_lock().is_ok(),
+        "route refresh held operation ownership while waiting"
+    );
+
+    let shutdown = state.shutdown_network();
+    tokio::pin!(shutdown);
+    tokio::select! {
+        result = &mut queued_change => panic!("queued change completed early: {result:?}"),
+        result = &mut shutdown => panic!("shutdown completed while transition held: {result:?}"),
+        () = tokio::task::yield_now() => {}
+    }
+    assert!(state.shutting_down.load(Ordering::Acquire));
+    drop(transition);
 
     assert_eq!(queued_change.await, None);
     let stopped_revision = shutdown.await.unwrap();

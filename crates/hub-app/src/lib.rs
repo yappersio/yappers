@@ -562,6 +562,9 @@ pub(crate) enum RoomInvalidation {
     Lifecycle {
         room_id: hub_core::ids::RoomId,
     },
+    LifecycleDelivery {
+        room_id: hub_core::ids::RoomId,
+    },
 }
 
 impl AccountStateChange {
@@ -692,6 +695,11 @@ impl HubApp {
                 StateInvalidationScope::Space { room_id },
                 StateInvalidationScope::SpaceLifecycle { room_id },
             ],
+            RoomInvalidation::LifecycleDelivery { room_id } => vec![
+                StateInvalidationScope::Activity,
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceLifecycle { room_id },
+            ],
         };
         let _ = self.publish_state_invalidation(account_id, scopes);
     }
@@ -701,6 +709,7 @@ impl HubApp {
         account_id: hub_core::ids::AccountId,
         room_id: hub_core::ids::RoomId,
         core_changed: bool,
+        lifecycle_changed: bool,
         channel_ids: impl IntoIterator<Item = hub_core::ids::RoomChannelId>,
     ) {
         let mut channel_ids = channel_ids.into_iter().collect::<Vec<_>>();
@@ -712,16 +721,19 @@ impl HubApp {
                     account_id,
                     RoomInvalidation::Core {
                         room_id,
-                        lifecycle: false,
+                        lifecycle: lifecycle_changed,
                     },
                 );
             }
             return;
         }
-        for (index, chunk) in channel_ids.chunks(14).enumerate() {
+        for (index, chunk) in channel_ids.chunks(13).enumerate() {
             let mut scopes = vec![StateInvalidationScope::Space { room_id }];
             if core_changed && index == 0 {
                 scopes.push(StateInvalidationScope::SpaceList);
+            }
+            if lifecycle_changed && index == 0 {
+                scopes.push(StateInvalidationScope::SpaceLifecycle { room_id });
             }
             scopes.extend(chunk.iter().copied().map(|channel_id| {
                 StateInvalidationScope::SpaceChannel {
@@ -743,7 +755,69 @@ impl HubApp {
         room_id: hub_core::ids::RoomId,
         state: RoomRuntimeState,
     ) -> Result<bool, RoomRuntimeError> {
-        let changed = self.room_runtime.transition(room_id, state)?;
+        self.transition_room_runtime_source(
+            account_id,
+            room_id,
+            room_runtime::RoomRuntimeSource::Sync,
+            Some(state),
+        )
+    }
+
+    pub(crate) fn transition_room_bootstrap_runtime(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        state: RoomRuntimeState,
+    ) -> Result<bool, RoomRuntimeError> {
+        self.transition_room_runtime_source(
+            account_id,
+            room_id,
+            room_runtime::RoomRuntimeSource::Bootstrap,
+            Some(state),
+        )
+    }
+
+    pub(crate) fn transition_room_delivery_runtime(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        invite_operation_id: hub_core::ids::RoomOperationId,
+        state: RoomRuntimeState,
+    ) -> Result<bool, RoomRuntimeError> {
+        self.transition_room_runtime_source(
+            account_id,
+            room_id,
+            room_runtime::RoomRuntimeSource::Delivery {
+                invite_operation_id,
+            },
+            Some(state),
+        )
+    }
+
+    pub(crate) fn clear_room_delivery_runtime(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        invite_operation_id: hub_core::ids::RoomOperationId,
+    ) -> Result<bool, RoomRuntimeError> {
+        self.transition_room_runtime_source(
+            account_id,
+            room_id,
+            room_runtime::RoomRuntimeSource::Delivery {
+                invite_operation_id,
+            },
+            None,
+        )
+    }
+
+    pub(crate) fn transition_room_runtime_source(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        source: room_runtime::RoomRuntimeSource,
+        state: Option<RoomRuntimeState>,
+    ) -> Result<bool, RoomRuntimeError> {
+        let changed = self.room_runtime.transition(room_id, source, state)?;
         if changed {
             let _ = self.publish_state_invalidation(
                 account_id,

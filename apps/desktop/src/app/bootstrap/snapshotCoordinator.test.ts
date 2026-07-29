@@ -44,22 +44,11 @@ function harness(
 ) {
   const store = createCanonicalStore();
   const order: string[] = [];
-  const listeners = new Set<(revision: number) => void>();
-  let unlistenCount = 0;
   const coordinator = createSnapshotCoordinator({
     store,
     async getSnapshot() {
       order.push("fetch");
       return getSnapshot();
-    },
-    async listen(listener) {
-      order.push("listen");
-      listeners.add(listener);
-      return () => {
-        if (listeners.delete(listener)) {
-          unlistenCount += 1;
-        }
-      };
     },
     errorCode(error) {
       if (typeof error === "object" && error !== null && "code" in error) {
@@ -73,12 +62,8 @@ function harness(
     order,
     coordinator,
     emit(revision: number) {
-      for (const listener of listeners) {
-        listener(revision);
-      }
+      coordinator.invalidate(revision);
     },
-    activeListeners: () => listeners.size,
-    unlistenCount: () => unlistenCount,
   };
 }
 
@@ -89,14 +74,13 @@ async function settle() {
 }
 
 describe("snapshot coordinator", () => {
-  it("registers the listener before the initial snapshot fetch", async () => {
+  it("fetches the initial snapshot", async () => {
     const test = harness(async () => snapshot(1));
 
     await test.coordinator.start();
 
-    expect(test.order).toEqual(["listen", "fetch"]);
+    expect(test.order).toEqual(["fetch"]);
     expect(test.store.getState().revision).toBe(1);
-    expect(test.activeListeners()).toBe(1);
   });
 
   it("ignores older and equal snapshots", () => {
@@ -204,8 +188,7 @@ describe("snapshot coordinator", () => {
 
     await test.coordinator.retryStartup();
 
-    expect(test.order).toEqual(["listen", "fetch", "listen", "fetch"]);
-    expect(test.unlistenCount()).toBe(1);
+    expect(test.order).toEqual(["fetch", "fetch"]);
     expect(test.store.getState().revision).toBe(5);
   });
 
@@ -215,7 +198,7 @@ describe("snapshot coordinator", () => {
     const first = test.coordinator.start();
     const second = test.coordinator.retryStartup();
     await settle();
-    expect(test.order).toEqual(["listen", "fetch"]);
+    expect(test.order).toEqual(["fetch"]);
     request.resolve(snapshot(2));
     await Promise.all([first, second]);
     expect(test.store.getState().revision).toBe(2);
@@ -231,8 +214,6 @@ describe("snapshot coordinator", () => {
     request.resolve(snapshot(9));
     await starting;
 
-    expect(test.unlistenCount()).toBe(1);
-    expect(test.activeListeners()).toBe(0);
     expect(test.store.getState().revision).toBe(-1);
     expect(test.store.getState().loadState).toEqual({ kind: "loading" });
   });

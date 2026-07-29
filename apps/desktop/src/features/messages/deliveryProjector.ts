@@ -82,6 +82,54 @@ export function projectMessageDelivery(
 }
 
 const inFlight = new Map<string, Promise<RecentActivityResponse>>();
+type DeliveryInvalidationListener = (revision: number) => void;
+const visibleDeliveryQueries = new Map<
+  string,
+  Set<DeliveryInvalidationListener>
+>();
+
+function deliveryQueryKey(accountId: string, peerAccountId: string) {
+  return `${accountId}:${peerAccountId}`;
+}
+
+export function subscribeDeliveryProjectionInvalidations(
+  accountId: string,
+  peerAccountId: string,
+  listener: DeliveryInvalidationListener,
+): () => void {
+  const key = deliveryQueryKey(accountId, peerAccountId);
+  const listeners =
+    visibleDeliveryQueries.get(key) ?? new Set<DeliveryInvalidationListener>();
+  listeners.add(listener);
+  visibleDeliveryQueries.set(key, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (listeners.size === 0) visibleDeliveryQueries.delete(key);
+  };
+}
+
+export function invalidateDeliveryProjection(
+  accountId: string,
+  peerAccountId: string,
+  revision: number,
+) {
+  for (const listener of
+    visibleDeliveryQueries.get(deliveryQueryKey(accountId, peerAccountId)) ??
+    []) {
+    listener(revision);
+  }
+}
+
+export function invalidateVisibleDeliveryProjections(
+  accountId: string,
+  revision: number,
+) {
+  const prefix = `${accountId}:`;
+  for (const [key, listeners] of visibleDeliveryQueries) {
+    if (!key.startsWith(prefix)) continue;
+    for (const listener of listeners) listener(revision);
+  }
+}
 
 export function useDeliveryProjection(
   accountId: string,
@@ -96,6 +144,29 @@ export function useDeliveryProjection(
   const generation = useRef(0);
   const target = `${accountId}:${peerAccountId}`;
   const previousTarget = useRef(target);
+  const [eventFloor, setEventFloor] = useState({
+    target,
+    revision: -1,
+  });
+  const invalidationRevision =
+    eventFloor.target === target ? eventFloor.revision : -1;
+
+  useEffect(
+    () =>
+      subscribeDeliveryProjectionInvalidations(
+        accountId,
+        peerAccountId,
+        (nextRevision) => {
+          setEventFloor((current) =>
+            current.target === target &&
+            current.revision >= nextRevision
+              ? current
+              : { target, revision: nextRevision },
+          );
+        },
+      ),
+    [accountId, peerAccountId, target],
+  );
 
   useEffect(() => {
     generation.current += 1;
@@ -111,7 +182,8 @@ export function useDeliveryProjection(
             status: current.items.length === 0 ? "loading" : "refreshing",
           };
     });
-    const requestKey = `${accountId}:${peerAccountId}:${revision}:${refreshGeneration}`;
+    const requestRevision = Math.max(revision, invalidationRevision);
+    const requestKey = `${accountId}:${peerAccountId}:${requestRevision}:${refreshGeneration}`;
     let request = inFlight.get(requestKey);
     if (request === undefined) {
       request = getRecentActivity();
@@ -145,6 +217,7 @@ export function useDeliveryProjection(
     };
   }, [
     accountId,
+    invalidationRevision,
     peerAccountId,
     refreshGeneration,
     revision,

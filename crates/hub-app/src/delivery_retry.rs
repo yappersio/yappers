@@ -1466,6 +1466,14 @@ impl<'app> DeliveryRetry<'app> {
                 snapshot.matches(&pending.delivery) && pending.delivery.mailbox_copy.is_none()
             });
         drop(guard);
+        if cleared {
+            self.app.publish_room_invalidation(
+                target.local_account,
+                crate::RoomInvalidation::LifecycleDelivery {
+                    room_id: plan.intent.invite.room_id,
+                },
+            );
+        }
         Ok(cleared)
     }
 
@@ -1569,6 +1577,14 @@ impl<'app> DeliveryRetry<'app> {
                     && pending.delivery.mailbox_copy.is_none()
             });
         drop(guard);
+        if cleared {
+            self.app.publish_room_invalidation(
+                target.local_account,
+                crate::RoomInvalidation::LifecycleDelivery {
+                    room_id: accepted_invite.invite.room_id,
+                },
+            );
+        }
         Ok(cleared)
     }
 

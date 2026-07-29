@@ -27,6 +27,12 @@ const backendBridge: ConversationBridge = {
 };
 
 export class ConversationQueryAdapter {
+  private readonly visible = new Map<
+    string,
+    { accountId: string; peerAccountId: string }
+  >();
+  private readonly staleRevision = new Map<string, number>();
+
   constructor(
     private readonly store: ConversationStore = conversationStore,
     private readonly bridge: ConversationBridge = backendBridge,
@@ -35,6 +41,7 @@ export class ConversationQueryAdapter {
   async loadNewest(
     accountId: string,
     peerAccountId: string,
+    invalidationRevision?: number,
   ): Promise<boolean> {
     const state = this.store.getState();
     if (state.accountId === null) {
@@ -47,8 +54,8 @@ export class ConversationQueryAdapter {
     if (current?.clear.status === "pending") return false;
     if (current?.window.mode === "archive") return false;
     if (
-      current?.status === "loading" ||
-      current?.status === "refreshing"
+      invalidationRevision === undefined &&
+      (current?.status === "loading" || current?.status === "refreshing")
     ) {
       return false;
     }
@@ -56,18 +63,98 @@ export class ConversationQueryAdapter {
       current === undefined || current.window.pages.length === 0
         ? "replace"
         : "refresh";
-    const generation = this.store.getState().beginNewest(key, strategy);
+    const generation = this.store
+      .getState()
+      .beginNewest(key, strategy, invalidationRevision);
     if (generation === null) return false;
     try {
       const page = await this.bridge.getPage(peerAccountId, null);
-      return this.store
+      const applied = this.store
         .getState()
         .applyNewest(key, generation, page, strategy);
+      if (
+        applied &&
+        invalidationRevision !== undefined &&
+        (this.staleRevision.get(key) ?? -1) <= invalidationRevision
+      ) {
+        this.staleRevision.delete(key);
+      }
+      return applied;
     } catch {
       return this.store
         .getState()
         .failNewest(key, generation, "message_history_failed");
     }
+  }
+
+  open(accountId: string, peerAccountId: string): Promise<boolean> {
+    const key = conversationKey(accountId, peerAccountId);
+    this.visible.set(key, { accountId, peerAccountId });
+    const staleRevision = this.staleRevision.get(key);
+    const appliedRevision =
+      this.store.getState().entries[key]?.newestInvalidationRevision ?? -1;
+    return this.loadNewest(
+      accountId,
+      peerAccountId,
+      staleRevision !== undefined && staleRevision > appliedRevision
+        ? staleRevision
+        : undefined,
+    );
+  }
+
+  close(accountId: string, peerAccountId: string) {
+    const key = conversationKey(accountId, peerAccountId);
+    this.visible.delete(key);
+    queueMicrotask(() => {
+      if (!this.visible.has(key)) {
+        this.store.getState().cancelNewest(key);
+      }
+    });
+  }
+
+  invalidateNewest(
+    accountId: string,
+    peerAccountId: string,
+    revision: number,
+  ): Promise<boolean> {
+    const key = conversationKey(accountId, peerAccountId);
+    this.pruneStaleRevisions();
+    if (
+      !this.visible.has(key) &&
+      this.store.getState().entries[key] === undefined
+    ) {
+      return Promise.resolve(false);
+    }
+    this.staleRevision.set(
+      key,
+      Math.max(this.staleRevision.get(key) ?? -1, revision),
+    );
+    if (!this.visible.has(key)) return Promise.resolve(false);
+    return this.loadNewest(accountId, peerAccountId, revision);
+  }
+
+  private pruneStaleRevisions() {
+    const entries = this.store.getState().entries;
+    for (const key of this.staleRevision.keys()) {
+      if (entries[key] === undefined) this.staleRevision.delete(key);
+    }
+  }
+
+  async invalidateVisible(
+    accountId: string,
+    revision: number,
+  ): Promise<void> {
+    await Promise.all(
+      [...this.visible.values()]
+        .filter((entry) => entry.accountId === accountId)
+        .map((entry) =>
+          this.invalidateNewest(
+            entry.accountId,
+            entry.peerAccountId,
+            revision,
+          ),
+        ),
+    );
   }
 
   async returnToNewest(

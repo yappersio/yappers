@@ -459,6 +459,87 @@ describe("conversation query adapter", () => {
     ).toEqual(["20"]);
   });
 
+  it("marks hidden conversations stale without fetching until opened", async () => {
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockResolvedValueOnce(page(["10"], null))
+      .mockResolvedValueOnce(page(["12"], null))
+      .mockResolvedValueOnce(page(["13"], null));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+
+    expect(await adapter.open("account", "peer")).toBe(true);
+    adapter.close("account", "peer");
+    expect(await adapter.invalidateNewest("account", "peer", 7)).toBe(false);
+    expect(bridge.getPage).toHaveBeenCalledOnce();
+
+    expect(await adapter.open("account", "peer")).toBe(true);
+    expect(bridge.getPage).toHaveBeenCalledTimes(2);
+    expect(
+      store.getState().entries[conversationKey("account", "peer")]
+        ?.newestInvalidationRevision,
+    ).toBe(7);
+
+    adapter.close("account", "peer");
+    expect(await adapter.open("account", "peer")).toBe(true);
+    expect(bridge.getPage).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not retain hidden invalidations for conversations never queried", async () => {
+    const bridge = bridgeMock();
+    bridge.getPage.mockResolvedValue(page(["12"], null));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+
+    expect(await adapter.invalidateNewest("account", "peer", 7)).toBe(false);
+    expect(await adapter.open("account", "peer")).toBe(true);
+    expect(
+      store.getState().entries[conversationKey("account", "peer")]
+        ?.newestInvalidationRevision,
+    ).toBe(-1);
+  });
+
+  it("lets a newer visible invalidation supersede an older request", async () => {
+    const older = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage
+      .mockReturnValueOnce(older.promise)
+      .mockResolvedValueOnce(page(["20"], null));
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+    const key = conversationKey("account", "peer");
+
+    const initial = adapter.open("account", "peer");
+    expect(await adapter.invalidateNewest("account", "peer", 11)).toBe(true);
+    older.resolve(page(["10"], null));
+
+    expect(await initial).toBe(false);
+    expect(
+      store.getState().entries[key]?.messages.map((item) => item.archiveSeq),
+    ).toEqual(["20"]);
+    expect(
+      store.getState().entries[key]?.newestInvalidationRevision,
+    ).toBe(11);
+  });
+
+  it("preserves one in-flight request across an immediate strict-mode remount", async () => {
+    const request = deferred<ConversationPageResponse>();
+    const bridge = bridgeMock();
+    bridge.getPage.mockReturnValue(request.promise);
+    const store = createConversationStore();
+    const adapter = new ConversationQueryAdapter(store, bridge);
+
+    const firstMount = adapter.open("account", "peer");
+    adapter.close("account", "peer");
+    const secondMount = adapter.open("account", "peer");
+    await Promise.resolve();
+    request.resolve(page(["10"], null));
+
+    expect(await firstMount).toBe(true);
+    expect(await secondMount).toBe(false);
+    expect(bridge.getPage).toHaveBeenCalledOnce();
+  });
+
   it("clears only the target entry and rejects late history generations", () => {
     const store = createConversationStore();
     const target = conversationKey("account", "peer");

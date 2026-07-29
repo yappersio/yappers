@@ -50,6 +50,43 @@ describe("ActivityQueryAdapter", () => {
     expect(store.getState().recent.errorCode).toBe("store_unavailable");
   });
 
+  it("refreshes retained hidden queries when they reopen after an event", async () => {
+    const store = createActivityStore();
+    const recent = vi
+      .fn<() => Promise<RecentActivityResponse>>()
+      .mockResolvedValueOnce(recentResponse(4, 1, "old"))
+      .mockResolvedValueOnce(recentResponse(9, 1, "new"));
+    const page = vi
+      .fn<
+        (
+          cursor: ActivityCursorSnapshot | null,
+        ) => Promise<ActivityPageResponse>
+      >()
+      .mockResolvedValueOnce(pageResponse(4, "old"))
+      .mockResolvedValueOnce(pageResponse(9, "new"));
+    const adapter = createActivityQueryAdapter({
+      store,
+      queries: { recent, page },
+    });
+    const cursor = { createdAtMs: 4, deliveryId: "cursor" };
+
+    await adapter.openRecent(4);
+    await adapter.openPage(cursor, 4);
+    adapter.closeRecent();
+    adapter.closePage();
+    expect(await adapter.invalidateRecent(9)).toBe(false);
+    expect(await adapter.invalidatePage(cursor, 9)).toBe(false);
+    expect(recent).toHaveBeenCalledOnce();
+    expect(page).toHaveBeenCalledOnce();
+
+    await adapter.openRecent(4);
+    await adapter.openPage(cursor, 4);
+    expect(recent).toHaveBeenCalledTimes(2);
+    expect(page).toHaveBeenCalledTimes(2);
+    expect(store.getState().recent.items?.[0]?.deliveryId).toBe("new-0");
+    expect(store.getState().page.items?.[0]?.deliveryId).toBe("new-0");
+  });
+
   it("projects only approved activity metadata into memory state", async () => {
     const store = createActivityStore();
     const unsafeItem = {

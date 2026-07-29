@@ -3,18 +3,14 @@ import {
   getAppSnapshot,
   type AppSnapshot,
 } from "../../bridge/backend";
-import { listenForStateChanges } from "../../bridge/stateEvents";
 import {
   canonicalStore,
   type CanonicalStore,
 } from "../../state/canonical/canonicalStore";
 
-type Unlisten = () => void;
-
 export interface SnapshotCoordinatorDependencies {
   store: CanonicalStore;
   getSnapshot(): Promise<AppSnapshot>;
-  listen(onRevision: (revision: number) => void): Promise<Unlisten>;
   errorCode(error: unknown): string;
 }
 
@@ -22,6 +18,8 @@ export interface SnapshotCoordinator {
   start(): Promise<void>;
   retryStartup(): Promise<void>;
   refresh(): Promise<void>;
+  invalidate(revision: number): void;
+  failStartup(error: unknown): void;
   stop(): void;
 }
 
@@ -30,18 +28,12 @@ export function createSnapshotCoordinator(
 ): SnapshotCoordinator {
   let generation = 0;
   let running = false;
-  let unlisten: Unlisten | null = null;
   let refreshPromise: Promise<void> | null = null;
   let startupPromise: Promise<void> | null = null;
   let requiredRevision = -1;
 
   function current(runGeneration: number): boolean {
     return running && generation === runGeneration;
-  }
-
-  function detachListener() {
-    unlisten?.();
-    unlisten = null;
   }
 
   async function fetchSnapshot(
@@ -126,29 +118,6 @@ export function createSnapshotCoordinator(
     running = true;
     refreshPromise = null;
     requiredRevision = dependencies.store.getState().revision;
-    detachListener();
-
-    try {
-      const stopListening = await dependencies.listen((revision) => {
-        invalidate(runGeneration, revision);
-      });
-      if (!current(runGeneration)) {
-        stopListening();
-        return;
-      }
-      unlisten = stopListening;
-    } catch (error) {
-      if (current(runGeneration)) {
-        const code = dependencies.errorCode(error);
-        if (startingRevision >= 0) {
-          dependencies.store.getState().failRefresh(code);
-        } else {
-          dependencies.store.getState().failStartup(code);
-        }
-      }
-      return;
-    }
-
     try {
       await fetchSnapshot(runGeneration, "startup", startingRevision);
     } catch {
@@ -181,12 +150,22 @@ export function createSnapshotCoordinator(
       }
       await fetchSnapshot(runGeneration, "refresh");
     },
+    invalidate(revision) {
+      invalidate(generation, revision);
+    },
+    failStartup(error) {
+      const code = dependencies.errorCode(error);
+      if (dependencies.store.getState().revision >= 0) {
+        dependencies.store.getState().failRefresh(code);
+      } else {
+        dependencies.store.getState().failStartup(code);
+      }
+    },
     stop() {
       running = false;
       generation += 1;
       refreshPromise = null;
       startupPromise = null;
-      detachListener();
     },
   };
 }
@@ -195,7 +174,6 @@ export function createDesktopSnapshotCoordinator(): SnapshotCoordinator {
   return createSnapshotCoordinator({
     store: canonicalStore,
     getSnapshot: getAppSnapshot,
-    listen: listenForStateChanges,
     errorCode: commandErrorCode,
   });
 }
