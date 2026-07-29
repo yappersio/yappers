@@ -308,6 +308,174 @@ export interface ClearConversationHistoryResponse {
   removed: number;
 }
 
+export type SpaceVisibility = "public" | "unlisted";
+export type SpaceRole = "owner" | "admin" | "member";
+export type SpaceSyncState =
+  | "bootstrap_pending"
+  | "catching_up"
+  | "retrying"
+  | "ready"
+  | "denied"
+  | "degraded";
+export type SpaceCapability =
+  | "send_messages"
+  | "manage_channels"
+  | "invite_members"
+  | "review_join_requests"
+  | "manage_members"
+  | "manage_admins"
+  | "transfer_ownership"
+  | "ban_members";
+export type SpaceControlDeliveryState =
+  | "not_started"
+  | "pending"
+  | "received"
+  | "retired";
+export type SpaceMembershipState =
+  | "unavailable"
+  | "not_member"
+  | "grant_pending"
+  | "bootstrap_pending"
+  | "catching_up"
+  | "ready"
+  | "degraded";
+
+export interface SpaceSummary {
+  spaceId: string;
+  revision: string;
+  name: string;
+  visibility: SpaceVisibility;
+  role: SpaceRole;
+  syncState: SpaceSyncState | null;
+}
+
+export interface SpacesPageResponse {
+  revision: string;
+  accountId: string;
+  spaces: SpaceSummary[];
+  nextCursor: string | null;
+}
+
+export interface SpaceChannelSummary {
+  channelId: string;
+  kind: "text";
+  name: string;
+  topic: string | null;
+  position: number;
+  archived: boolean;
+  allowedActions: Array<"update" | "archive">;
+}
+
+export interface SpaceDetail {
+  spaceId: string;
+  revision: string;
+  name: string;
+  visibility: SpaceVisibility;
+  role: SpaceRole;
+  isMember: boolean;
+  isBanned: boolean;
+  channels: SpaceChannelSummary[];
+  capabilities: SpaceCapability[];
+  runtimeRevision: string;
+  syncState: SpaceSyncState | null;
+}
+
+export interface SpaceDetailResponse {
+  revision: string;
+  space: SpaceDetail;
+}
+
+export interface SpaceMessageReaction {
+  accountId: string;
+  reaction: string;
+}
+
+export interface SpaceMessage {
+  messageId: string;
+  authorAccountId: string;
+  createdAtMs: string;
+  logicalOrder: string;
+  contentBase64: string | null;
+  attachmentRefsBase64: string[];
+  edited: boolean;
+  deleted: boolean;
+  pinned: boolean;
+  reactions: SpaceMessageReaction[];
+  threadParentMessageId: string | null;
+}
+
+export interface SpaceMessagesPageResponse {
+  revision: string;
+  spaceId: string;
+  channelId: string;
+  spaceRevision: string;
+  messages: SpaceMessage[];
+  nextCursor: string | null;
+}
+
+export interface IncomingSpaceInvite {
+  direction: "incoming";
+  spaceId: string;
+  inviteOperationId: string;
+  inviterAccountId: string;
+  targetAccountId: string;
+  name: string;
+  visibility: SpaceVisibility;
+  receivedAtMs: string;
+  inviteState: "active" | "revoked" | "consumed" | "invalid" | "unavailable";
+  joinDeliveryState: SpaceControlDeliveryState;
+  membershipState: SpaceMembershipState;
+  allowedActions: Array<"accept">;
+}
+
+export interface IncomingSpaceInvitesPageResponse {
+  revision: string;
+  accountId: string;
+  records: IncomingSpaceInvite[];
+  nextCursor: string | null;
+}
+
+export interface OutgoingSpaceInvite {
+  direction: "outgoing";
+  spaceId: string;
+  inviteOperationId: string;
+  inviterAccountId: string;
+  targetAccountId: string;
+  name: string;
+  visibility: SpaceVisibility;
+  authoredAtMs: string;
+  dispatchedAtMs: string | null;
+  inviteState: "active" | "revoked" | "consumed" | "invalid" | "unavailable";
+  inviteDeliveryState: SpaceControlDeliveryState;
+  allowedActions: Array<"revoke">;
+}
+
+export interface OutgoingSpaceInvitesPageResponse {
+  revision: string;
+  accountId: string;
+  records: OutgoingSpaceInvite[];
+  nextCursor: string | null;
+}
+
+export interface SpaceJoinRequest {
+  spaceId: string;
+  requesterAccountId: string;
+  inviteOperationId: string;
+  requestNonce: string;
+  requestedAtMs: string;
+  state: "pending" | "approved";
+  allowedActions: Array<"approve">;
+}
+
+export interface SpaceJoinRequestsPageResponse {
+  revision: string;
+  accountId: string;
+  spaceId: string;
+  spaceRevision: string;
+  records: SpaceJoinRequest[];
+  nextCursor: string | null;
+}
+
 export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
 }
@@ -458,6 +626,63 @@ export function clearConversationHistory(
 ): Promise<ClearConversationHistoryResponse> {
   return invoke<ClearConversationHistoryResponse>("clear_conversation_history", {
     peerAccountId,
+  });
+}
+
+export function getSpacesPage(
+  cursor: string | null,
+  limit: number,
+): Promise<SpacesPageResponse> {
+  return invoke<SpacesPageResponse>("get_spaces_page", { cursor, limit });
+}
+
+export function getSpaceDetail(spaceId: string): Promise<SpaceDetailResponse> {
+  return invoke<SpaceDetailResponse>("get_space_detail", { spaceId });
+}
+
+export function getSpaceMessages(
+  spaceId: string,
+  channelId: string,
+  cursor: string | null,
+  limit: number,
+): Promise<SpaceMessagesPageResponse> {
+  return invoke<SpaceMessagesPageResponse>("get_space_messages", {
+    spaceId,
+    channelId,
+    cursor,
+    limit,
+  });
+}
+
+export function getIncomingSpaceInvitesPage(
+  cursor: string | null,
+  limit: number,
+): Promise<IncomingSpaceInvitesPageResponse> {
+  return invoke<IncomingSpaceInvitesPageResponse>(
+    "get_incoming_space_invites_page",
+    { cursor, limit },
+  );
+}
+
+export function getOutgoingSpaceInvitesPage(
+  cursor: string | null,
+  limit: number,
+): Promise<OutgoingSpaceInvitesPageResponse> {
+  return invoke<OutgoingSpaceInvitesPageResponse>(
+    "get_outgoing_space_invites_page",
+    { cursor, limit },
+  );
+}
+
+export function getSpaceJoinRequests(
+  spaceId: string,
+  cursor: string | null,
+  limit: number,
+): Promise<SpaceJoinRequestsPageResponse> {
+  return invoke<SpaceJoinRequestsPageResponse>("get_space_join_requests", {
+    spaceId,
+    cursor,
+    limit,
   });
 }
 

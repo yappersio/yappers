@@ -8,12 +8,24 @@ import {
   commandErrorCode,
   createAccount,
   getConversationPage,
+  getIncomingSpaceInvitesPage,
+  getOutgoingSpaceInvitesPage,
+  getSpaceDetail,
+  getSpaceJoinRequests,
+  getSpaceMessages,
+  getSpacesPage,
   ignoreContact,
   markConversationRead,
   resumeAccountBackup,
   type AccountBackupResponse,
   type ContactSnapshot,
   type ConversationPageResponse,
+  type IncomingSpaceInvitesPageResponse,
+  type OutgoingSpaceInvitesPageResponse,
+  type SpaceDetailResponse,
+  type SpaceJoinRequestsPageResponse,
+  type SpaceMessagesPageResponse,
+  type SpacesPageResponse,
 } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -182,5 +194,189 @@ describe("conversation history bridge contract", () => {
     expect(commandErrorCode({ code: "message_history_failed" })).toBe(
       "message_history_failed",
     );
+  });
+});
+
+describe("spaces query bridge contract", () => {
+  const aboveSafeInteger = "18446744073709551615";
+  const spacesPage = {
+    revision: aboveSafeInteger,
+    accountId: "account-id",
+    spaces: [
+      {
+        spaceId: "space-id",
+        revision: "9007199254740993",
+        name: "Cave",
+        visibility: "unlisted",
+        role: "owner",
+        syncState: "ready",
+      },
+    ],
+    nextCursor: "010203",
+  } satisfies SpacesPageResponse;
+  const detail = {
+    revision: aboveSafeInteger,
+    space: {
+      spaceId: "space-id",
+      revision: "9007199254740993",
+      name: "Cave",
+      visibility: "unlisted",
+      role: "owner",
+      isMember: true,
+      isBanned: false,
+      channels: [
+        {
+          channelId: "channel-id",
+          kind: "text",
+          name: "general",
+          topic: null,
+          position: 0,
+          archived: false,
+          allowedActions: ["update", "archive"],
+        },
+      ],
+      capabilities: ["send_messages", "manage_channels"],
+      runtimeRevision: "9007199254740994",
+      syncState: "ready",
+    },
+  } satisfies SpaceDetailResponse;
+  const messagesPage = {
+    revision: aboveSafeInteger,
+    spaceId: "space-id",
+    channelId: "channel-id",
+    spaceRevision: "9007199254740993",
+    messages: [
+      {
+        messageId: "message-id",
+        authorAccountId: "author-id",
+        createdAtMs: "9007199254740995",
+        logicalOrder: "9007199254740996",
+        contentBase64: "aGVsbG8=",
+        attachmentRefsBase64: ["YXR0YWNobWVudA=="],
+        edited: false,
+        deleted: false,
+        pinned: false,
+        reactions: [{ accountId: "peer-id", reaction: "stone" }],
+        threadParentMessageId: null,
+      },
+    ],
+    nextCursor: "020304",
+  } satisfies SpaceMessagesPageResponse;
+  const incomingPage = {
+    revision: aboveSafeInteger,
+    accountId: "account-id",
+    records: [
+      {
+        direction: "incoming",
+        spaceId: "space-id",
+        inviteOperationId: "invite-id",
+        inviterAccountId: "inviter-id",
+        targetAccountId: "account-id",
+        name: "Cave",
+        visibility: "unlisted",
+        receivedAtMs: "9007199254740997",
+        inviteState: "active",
+        joinDeliveryState: "not_started",
+        membershipState: "not_member",
+        allowedActions: ["accept"],
+      },
+    ],
+    nextCursor: "030405",
+  } satisfies IncomingSpaceInvitesPageResponse;
+  const outgoingPage = {
+    revision: aboveSafeInteger,
+    accountId: "account-id",
+    records: [
+      {
+        direction: "outgoing",
+        spaceId: "space-id",
+        inviteOperationId: "invite-id",
+        inviterAccountId: "account-id",
+        targetAccountId: "target-id",
+        name: "Cave",
+        visibility: "unlisted",
+        authoredAtMs: "9007199254740998",
+        dispatchedAtMs: null,
+        inviteState: "active",
+        inviteDeliveryState: "pending",
+        allowedActions: ["revoke"],
+      },
+    ],
+    nextCursor: "040506",
+  } satisfies OutgoingSpaceInvitesPageResponse;
+  const joinRequestsPage = {
+    revision: aboveSafeInteger,
+    accountId: "account-id",
+    spaceId: "space-id",
+    spaceRevision: "9007199254740993",
+    records: [
+      {
+        spaceId: "space-id",
+        requesterAccountId: "requester-id",
+        inviteOperationId: "invite-id",
+        requestNonce: "nonce-id",
+        requestedAtMs: "9007199254740999",
+        state: "pending",
+        allowedActions: ["approve"],
+      },
+    ],
+    nextCursor: "050607",
+  } satisfies SpaceJoinRequestsPageResponse;
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("uses exact registered query names and camelCase arguments", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(spacesPage)
+      .mockResolvedValueOnce(detail)
+      .mockResolvedValueOnce(messagesPage)
+      .mockResolvedValueOnce(incomingPage)
+      .mockResolvedValueOnce(outgoingPage)
+      .mockResolvedValueOnce(joinRequestsPage);
+
+    await getSpacesPage(null, 25);
+    expect(invoke).toHaveBeenLastCalledWith("get_spaces_page", {
+      cursor: null,
+      limit: 25,
+    });
+    await getSpaceDetail("space-id");
+    expect(invoke).toHaveBeenLastCalledWith("get_space_detail", {
+      spaceId: "space-id",
+    });
+    await getSpaceMessages("space-id", "channel-id", "020304", 50);
+    expect(invoke).toHaveBeenLastCalledWith("get_space_messages", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      cursor: "020304",
+      limit: 50,
+    });
+    await getIncomingSpaceInvitesPage("030405", 20);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "get_incoming_space_invites_page",
+      { cursor: "030405", limit: 20 },
+    );
+    await getOutgoingSpaceInvitesPage("040506", 20);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "get_outgoing_space_invites_page",
+      { cursor: "040506", limit: 20 },
+    );
+    await getSpaceJoinRequests("space-id", "050607", 20);
+    expect(invoke).toHaveBeenLastCalledWith("get_space_join_requests", {
+      spaceId: "space-id",
+      cursor: "050607",
+      limit: 20,
+    });
+  });
+
+  it("keeps every Space u64 field above the safe integer boundary as text", () => {
+    expect(spacesPage.revision).toBe(aboveSafeInteger);
+    expect(detail.space.runtimeRevision).toBe("9007199254740994");
+    expect(messagesPage.messages[0]?.createdAtMs).toBe("9007199254740995");
+    expect(messagesPage.messages[0]?.logicalOrder).toBe("9007199254740996");
+    expect(incomingPage.records[0]?.receivedAtMs).toBe("9007199254740997");
+    expect(outgoingPage.records[0]?.authoredAtMs).toBe("9007199254740998");
+    expect(joinRequestsPage.records[0]?.requestedAtMs).toBe("9007199254740999");
   });
 });
