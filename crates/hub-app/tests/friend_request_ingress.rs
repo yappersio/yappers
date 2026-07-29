@@ -14,7 +14,8 @@ use hub_app::{
     FriendPacketIngressError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
     LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, RoomCreate, RoomJoinApprovalWrite, StateInvalidationScope,
+    RetryPolicy, RoomCreate, RoomJoinApprovalError, RoomJoinApprovalWrite, RoomJoinRequestAction,
+    RoomJoinRequestQueryCursor, RoomJoinRequestQueryState, StateInvalidationScope,
     prepare_content_download, prepare_outgoing_content, reconcile_content_pins,
 };
 use hub_core::{
@@ -485,14 +486,14 @@ fn content_offer_body(
 
 fn room_join_body(
     sender: &AccountFixture,
-    receiver: &AccountFixture,
+    receiver_manifest: &hub_core::manifest::DeviceManifest,
     request: &RoomJoinRequest,
 ) -> FriendPacketBody {
     let plaintext = encode_canonical_body(request).unwrap();
     let packet = encrypt_packet(
         &sender.device,
         &sender.proof.manifest,
-        &receiver.proof.manifest,
+        receiver_manifest,
         PacketMetadata {
             delivery_id: DeliveryId::from_bytes([63; 16]),
             delivery_revision: 0,
@@ -1461,35 +1462,6 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
     let directory = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 38);
-    let room = app
-        .rooms()
-        .create_room(
-            &receiver.device,
-            RoomCreate {
-                idempotency_key: [71; 32],
-                name: "Join test".to_owned(),
-                visibility: RoomVisibility::UNLISTED,
-                limits: RoomLimitProfile {
-                    max_channels: 8,
-                    segment_max_operations: 128,
-                    segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
-                },
-            },
-            1_250,
-        )
-        .unwrap();
-    let invite = app
-        .rooms()
-        .create_invite(&receiver.device, room.room_id, sender_account, 1_300)
-        .unwrap();
-    let request = RoomJoinRequest {
-        version: WireVersion::new(),
-        room_id: room.room_id,
-        invite_operation_id: invite.operation_id.unwrap(),
-        requester_account_id: sender_account,
-        request_nonce: [73; 32],
-    };
-    let body = room_join_body(&sender, &receiver, &request);
     let receiver_device = Arc::new(receiver.device);
     let request_ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
@@ -1513,6 +1485,36 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         )
         .unwrap();
 
+    let room = app
+        .rooms()
+        .create_room(
+            &receiver_device,
+            RoomCreate {
+                idempotency_key: [71; 32],
+                name: "Join test".to_owned(),
+                visibility: RoomVisibility::UNLISTED,
+                limits: RoomLimitProfile {
+                    max_channels: 8,
+                    segment_max_operations: 128,
+                    segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
+                },
+            },
+            2_600,
+        )
+        .unwrap();
+    let invite = app
+        .rooms()
+        .create_invite(&receiver_device, room.room_id, sender_account, 2_700)
+        .unwrap();
+    app.rebuild_account_view(receiver_account).unwrap();
+    let request = RoomJoinRequest {
+        version: WireVersion::new(),
+        room_id: room.room_id,
+        invite_operation_id: invite.operation_id.unwrap(),
+        requester_account_id: sender_account,
+        request_nonce: [73; 32],
+    };
+    let body = room_join_body(&sender, &receiver.proof.manifest, &request);
     let packet_id = body.packet.packet_id;
     let packet_ingress = FriendPacketIngress::with_clock(
         Arc::clone(&app),
@@ -1543,13 +1545,60 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.request, request);
+    let pending = app
+        .rooms()
+        .pending_join_requests_page(receiver_account, room.room_id, None, 10)
+        .unwrap();
+    assert_eq!(pending.records.len(), 1);
+    assert_eq!(pending.records[0].room_id, room.room_id);
+    assert_eq!(pending.records[0].requester_account_id, sender_account);
     assert_eq!(
-        app.rooms()
-            .pending_join_requests(receiver_account, room.room_id, 10)
-            .unwrap()
-            .len(),
-        1
+        pending.records[0].invite_operation_id,
+        request.invite_operation_id
     );
+    assert_eq!(pending.records[0].request_nonce, request.request_nonce);
+    assert_eq!(pending.records[0].state, RoomJoinRequestQueryState::Pending);
+    assert_eq!(
+        pending.records[0].allowed_actions,
+        vec![RoomJoinRequestAction::Approve]
+    );
+    assert!(matches!(
+        app.rooms()
+            .pending_join_requests(sender_account, room.room_id, 10),
+        Err(RoomJoinApprovalError::AccountMismatch)
+    ));
+    assert!(matches!(
+        app.rooms().pending_join_requests_page(
+            receiver_account,
+            room.room_id,
+            Some(RoomJoinRequestQueryCursor::new(
+                AccountId::from_bytes([99; 32]),
+                room.room_id,
+                pending.room_revision,
+                [1; 32],
+                sender_account,
+                request.request_nonce,
+            )),
+            10,
+        ),
+        Err(RoomJoinApprovalError::CursorScopeMismatch)
+    ));
+    assert!(matches!(
+        app.rooms().pending_join_requests_page(
+            receiver_account,
+            room.room_id,
+            Some(RoomJoinRequestQueryCursor::new(
+                receiver_account,
+                room.room_id,
+                pending.room_revision + 1,
+                [1; 32],
+                sender_account,
+                request.request_nonce,
+            )),
+            10,
+        ),
+        Err(RoomJoinApprovalError::StaleCursor)
+    ));
     let approved = app
         .rooms()
         .approve_join_request(
