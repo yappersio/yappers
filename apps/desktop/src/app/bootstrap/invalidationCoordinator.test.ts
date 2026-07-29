@@ -67,20 +67,20 @@ function harness() {
     visibleDeliveries(account, revision) {
       calls.push(`visible-deliveries:${account}:${revision}`);
     },
-    spaceList(revision) {
-      calls.push(`space-list:${revision}`);
+    spaceList(account, revision) {
+      calls.push(`space-list:${account}:${revision}`);
     },
-    space(spaceId, revision) {
-      calls.push(`space:${spaceId}:${revision}`);
+    space(account, spaceId, revision) {
+      calls.push(`space:${account}:${spaceId}:${revision}`);
     },
-    spaceChannel(spaceId, channelId, revision) {
-      calls.push(`channel:${spaceId}:${channelId}:${revision}`);
+    spaceChannel(account, spaceId, channelId, revision) {
+      calls.push(`channel:${account}:${spaceId}:${channelId}:${revision}`);
     },
-    spaceLifecycle(spaceId, revision) {
-      calls.push(`lifecycle:${spaceId}:${revision}`);
+    spaceLifecycle(account, spaceId, revision) {
+      calls.push(`lifecycle:${account}:${spaceId}:${revision}`);
     },
-    spaceRuntime(spaceId, revision) {
-      calls.push(`runtime:${spaceId}:${revision}`);
+    spaceRuntime(account, spaceId, revision) {
+      calls.push(`runtime:${account}:${spaceId}:${revision}`);
     },
     full(account, revision) {
       calls.push(`full:${account ?? "none"}:${revision}`);
@@ -160,11 +160,11 @@ describe("invalidation coordinator", () => {
 
     expect(test.snapshotInvalidations).toEqual([8]);
     expect(test.calls).toEqual([
-      "space-list:8",
-      "space:space:8",
-      "channel:space:channel:8",
-      "lifecycle:space:8",
-      "runtime:space:8",
+      "space-list:account-a:8",
+      "space:account-a:space:8",
+      "channel:account-a:space:channel:8",
+      "lifecycle:account-a:space:8",
+      "runtime:account-a:space:8",
     ]);
   });
 

@@ -10,6 +10,7 @@ import {
   invalidateDeliveryProjection,
   invalidateVisibleDeliveryProjections,
 } from "../../features/messages/deliveryProjector";
+import { spaceQueryAdapter } from "../../features/spaces/SpaceQueryAdapter";
 import { canonicalStore } from "../../state/canonical/canonicalStore";
 import type { SnapshotCoordinator } from "./snapshotCoordinator";
 
@@ -30,11 +31,16 @@ export interface ScopedInvalidationTargets {
     revision: number,
   ): void;
   visibleDeliveries(accountId: string, revision: number): void;
-  spaceList(revision: number): void;
-  space(spaceId: string, revision: number): void;
-  spaceChannel(spaceId: string, channelId: string, revision: number): void;
-  spaceLifecycle(spaceId: string, revision: number): void;
-  spaceRuntime(spaceId: string, revision: number): void;
+  spaceList(accountId: string, revision: number): void;
+  space(accountId: string, spaceId: string, revision: number): void;
+  spaceChannel(
+    accountId: string,
+    spaceId: string,
+    channelId: string,
+    revision: number,
+  ): void;
+  spaceLifecycle(accountId: string, spaceId: string, revision: number): void;
+  spaceRuntime(accountId: string, spaceId: string, revision: number): void;
   full(accountId: string | null, revision: number): void;
 }
 
@@ -250,23 +256,38 @@ function routeScope(
       }
       break;
     case "spaceList":
-      dependencies.targets.spaceList(revision);
+      if (accountId !== null) {
+        dependencies.targets.spaceList(accountId, revision);
+      }
       break;
     case "space":
-      dependencies.targets.space(scope.spaceId, revision);
+      if (accountId !== null) {
+        dependencies.targets.space(accountId, scope.spaceId, revision);
+      }
       break;
     case "spaceChannel":
-      dependencies.targets.spaceChannel(
-        scope.spaceId,
-        scope.channelId,
-        revision,
-      );
+      if (accountId !== null) {
+        dependencies.targets.spaceChannel(
+          accountId,
+          scope.spaceId,
+          scope.channelId,
+          revision,
+        );
+      }
       break;
     case "spaceLifecycle":
-      dependencies.targets.spaceLifecycle(scope.spaceId, revision);
+      if (accountId !== null) {
+        dependencies.targets.spaceLifecycle(
+          accountId,
+          scope.spaceId,
+          revision,
+        );
+      }
       break;
     case "spaceRuntime":
-      dependencies.targets.spaceRuntime(scope.spaceId, revision);
+      if (accountId !== null) {
+        dependencies.targets.spaceRuntime(accountId, scope.spaceId, revision);
+      }
       break;
   }
 }
@@ -299,18 +320,10 @@ function activeAccountId(): string | null {
     : null;
 }
 
-const deferredSpaceInvalidations = {
-  spaceList(_revision: number) {},
-  space(_spaceId: string, _revision: number) {},
-  spaceChannel(_spaceId: string, _channelId: string, _revision: number) {},
-  spaceLifecycle(_spaceId: string, _revision: number) {},
-  spaceRuntime(_spaceId: string, _revision: number) {},
-};
-
 export function createDesktopInvalidationCoordinator(
   snapshot: SnapshotCoordinator,
 ): SnapshotCoordinator {
-  return createInvalidationCoordinator({
+  const coordinator = createInvalidationCoordinator({
     snapshot,
     listen: listenForInvalidations,
     activeAccountId,
@@ -337,12 +350,80 @@ export function createDesktopInvalidationCoordinator(
       visibleDeliveries(accountId, revision) {
         invalidateVisibleDeliveryProjections(accountId, revision);
       },
-      ...deferredSpaceInvalidations,
+      spaceList(accountId, revision) {
+        void spaceQueryAdapter.invalidateList(accountId, revision);
+      },
+      space(accountId, spaceId, revision) {
+        void spaceQueryAdapter.invalidateSpace(accountId, spaceId, revision);
+      },
+      spaceChannel(accountId, spaceId, channelId, revision) {
+        void spaceQueryAdapter.invalidateChannel(
+          accountId,
+          spaceId,
+          channelId,
+          revision,
+        );
+      },
+      spaceLifecycle(accountId, spaceId, revision) {
+        void spaceQueryAdapter.invalidateLifecycle(
+          accountId,
+          spaceId,
+          revision,
+        );
+      },
+      spaceRuntime(accountId, spaceId, revision) {
+        void spaceQueryAdapter.invalidateRuntime(
+          accountId,
+          spaceId,
+          revision,
+        );
+      },
       full(accountId, revision) {
         void activityQueryAdapter.invalidateRecent(revision);
         const cursor = activityStore.getState().page.cursor;
         void activityQueryAdapter.invalidatePage(cursor, revision);
+        if (accountId === null) {
+          spaceQueryAdapter.reset();
+        } else {
+          void spaceQueryAdapter.invalidateVisible(accountId, revision);
+        }
       },
     },
   });
+  let unsubscribeAccount: (() => void) | null = null;
+  let observedAccountId: string | null | undefined;
+
+  function reconcileSpaceAccount() {
+    const accountId = activeAccountId();
+    if (accountId === observedAccountId) return;
+    observedAccountId = accountId;
+    if (accountId === null) {
+      spaceQueryAdapter.reset();
+    } else {
+      spaceQueryAdapter.activateAccount(accountId);
+    }
+  }
+
+  function start() {
+    if (unsubscribeAccount === null) {
+      reconcileSpaceAccount();
+      unsubscribeAccount = canonicalStore.subscribe(reconcileSpaceAccount);
+    }
+    return coordinator.start();
+  }
+
+  return {
+    start,
+    retryStartup: start,
+    refresh: () => coordinator.refresh(),
+    invalidate: (revision) => coordinator.invalidate(revision),
+    failStartup: (error) => coordinator.failStartup(error),
+    stop() {
+      unsubscribeAccount?.();
+      unsubscribeAccount = null;
+      observedAccountId = undefined;
+      spaceQueryAdapter.reset();
+      coordinator.stop();
+    },
+  };
 }
