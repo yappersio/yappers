@@ -17,6 +17,7 @@ import {
   ignoreContact,
   markConversationRead,
   resumeAccountBackup,
+  sendSpaceMessage,
   type AccountBackupResponse,
   type ContactSnapshot,
   type ConversationPageResponse,
@@ -26,6 +27,7 @@ import {
   type SpaceJoinRequestsPageResponse,
   type SpaceMessagesPageResponse,
   type SpacesPageResponse,
+  type SendSpaceMessageResponse,
 } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -380,5 +382,28 @@ describe("spaces query bridge contract", () => {
     expect(incomingPage.records[0]?.receivedAtMs).toBe("9007199254740997");
     expect(outgoingPage.records[0]?.authoredAtMs).toBe("9007199254740998");
     expect(joinRequestsPage.records[0]?.requestedAtMs).toBe("9007199254740999");
+  });
+
+  it("sends base64 content and preserves only truthful durable outcome state", async () => {
+    const sent = {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      operationId: "operation-id",
+      roomRevision: "18446744073709551615",
+      write: "inserted",
+      outboxWrite: "enqueued",
+      durabilityState: "pending",
+    } satisfies SendSpaceMessageResponse;
+    vi.mocked(invoke).mockResolvedValue(sent);
+
+    expect(
+      await sendSpaceMessage("space-id", "channel-id", "aGVsbG8="),
+    ).toEqual(sent);
+    expect(invoke).toHaveBeenLastCalledWith("send_space_message", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      contentBase64: "aGVsbG8=",
+    });
   });
 });

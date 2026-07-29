@@ -63,6 +63,7 @@ pub fn run() {
             commands::get_incoming_space_invites_page,
             commands::get_outgoing_space_invites_page,
             commands::get_space_join_requests,
+            commands::send_space_message,
             commands::get_conversation_page,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
@@ -130,7 +131,7 @@ fn spawn_content_gc(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn run_registers_every_space_query_command() {
+    fn run_registers_every_space_command() {
         let source = include_str!("lib.rs");
         let handler = source
             .split_once(".invoke_handler(tauri::generate_handler![")
@@ -144,6 +145,7 @@ mod tests {
             "commands::get_incoming_space_invites_page",
             "commands::get_outgoing_space_invites_page",
             "commands::get_space_join_requests",
+            "commands::send_space_message",
         ] {
             assert!(
                 handler.contains(command),

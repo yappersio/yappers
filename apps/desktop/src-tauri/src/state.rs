@@ -66,8 +66,9 @@ pub use device::DeviceRevokeResponse;
 mod profile;
 mod rooms;
 pub use rooms::{
-    IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse, SpaceDetailResponse,
-    SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse, SpacesPageResponse,
+    IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse, SendSpaceMessageResponse,
+    SpaceDetailResponse, SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse,
+    SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -311,6 +312,8 @@ pub enum DesktopStateError {
     SpaceAuthorityUnavailable,
     SpaceProjection,
     SpaceJoinRequestNotFound,
+    InvalidSpaceMessage,
+    SpaceMessageDeliveryFailed,
 }
 
 fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {

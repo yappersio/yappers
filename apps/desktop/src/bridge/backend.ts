@@ -413,6 +413,17 @@ export interface SpaceMessagesPageResponse {
   nextCursor: string | null;
 }
 
+export interface SendSpaceMessageResponse {
+  spaceId: string;
+  channelId: string;
+  messageId: string;
+  operationId: string;
+  roomRevision: string;
+  write: "inserted" | "already_applied";
+  outboxWrite: "enqueued" | "duplicate";
+  durabilityState: "pending" | "replicated" | "expired" | "dead_letter";
+}
+
 export interface IncomingSpaceInvite {
   direction: "incoming";
   spaceId: string;
@@ -685,6 +696,18 @@ export function getSpaceJoinRequests(
     spaceId,
     cursor,
     limit,
+  });
+}
+
+export function sendSpaceMessage(
+  spaceId: string,
+  channelId: string,
+  contentBase64: string,
+): Promise<SendSpaceMessageResponse> {
+  return invoke<SendSpaceMessageResponse>("send_space_message", {
+    spaceId,
+    channelId,
+    contentBase64,
   });
 }
 

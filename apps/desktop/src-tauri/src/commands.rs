@@ -8,8 +8,8 @@ use crate::state::{
     DesktopState, DesktopStateError, DeviceRevokeResponse, FriendControlResponse,
     IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError, MarkConversationReadResponse,
     OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse, RecentActivityResponse,
-    SpaceDetailResponse, SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse,
-    SpacesPageResponse, StartedJoinerPairing,
+    SendSpaceMessageResponse, SpaceDetailResponse, SpaceJoinRequestsPageResponse,
+    SpaceMessagesPageResponse, SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -99,6 +99,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::SpaceProjection => "backend_unavailable",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
+            DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
+            DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
         };
         Self { code }
     }
@@ -455,6 +457,19 @@ pub async fn get_space_join_requests(
 }
 
 #[tauri::command]
+pub async fn send_space_message(
+    space_id: String,
+    channel_id: String,
+    content_base64: String,
+    state: State<'_, DesktopState>,
+) -> Result<SendSpaceMessageResponse, CommandError> {
+    state
+        .send_space_message(space_id, channel_id, content_base64)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_conversation_page(
     peer_account_id: String,
     before_seq: Option<String>,
@@ -683,6 +698,14 @@ mod tests {
             (
                 DesktopStateError::SpaceJoinRequestNotFound,
                 "space_join_request_not_found",
+            ),
+            (
+                DesktopStateError::InvalidSpaceMessage,
+                "space_message_invalid",
+            ),
+            (
+                DesktopStateError::SpaceMessageDeliveryFailed,
+                "space_message_delivery_failed",
             ),
             (DesktopStateError::SpaceProjection, "backend_unavailable"),
         ];
