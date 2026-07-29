@@ -79,6 +79,7 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod search;
+mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
@@ -359,6 +360,10 @@ pub use rooms::{
     RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use state_invalidation::{
+    BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
+    StateInvalidationPublishError, StateInvalidationScope,
+};
 pub use stream_control_authoring::{StreamControlAuthoring, StreamControlAuthoringError};
 pub use stream_progress::{
     STREAM_PROGRESS_MAX_INTERVAL_MS, STREAM_PROGRESS_MIN_BYTES, StreamProgressError,
@@ -454,6 +459,7 @@ pub struct HubApp {
     content_blob_operations: tokio::sync::Mutex<()>,
     content_gc_recovery_cursor: Mutex<Option<hub_core::ids::ContentId>>,
     content_provider_health: Mutex<hub_net::ProviderHealth>,
+    state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
 }
 
@@ -581,8 +587,24 @@ impl HubApp {
             content_blob_operations: tokio::sync::Mutex::new(()),
             content_gc_recovery_cursor: Mutex::new(None),
             content_provider_health: Mutex::new(hub_net::ProviderHealth::new()),
+            state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
         }
+    }
+
+    #[must_use]
+    pub fn subscribe_state_invalidations(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
+        self.state_invalidations.subscribe()
+    }
+
+    pub(crate) fn publish_state_invalidation(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        scopes: impl IntoIterator<Item = StateInvalidationScope>,
+    ) -> Result<StateInvalidation, StateInvalidationPublishError> {
+        self.state_invalidations.publish(account_id, scopes)
     }
 
     #[must_use]
@@ -593,6 +615,13 @@ impl HubApp {
     }
 
     pub(crate) fn notify_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
+        let _ = self.publish_state_invalidation(
+            account_id,
+            [
+                StateInvalidationScope::AccountProjection,
+                StateInvalidationScope::NetworkRoutes,
+            ],
+        );
         let _ = self.account_changes.send(AccountStateChange { account_id });
     }
 
