@@ -155,6 +155,11 @@ impl RoomGovernanceReduction {
                 (invite.target_account_id == target_account_id).then_some(invite.state)
             })
     }
+
+    #[must_use]
+    pub fn accepted_invites(&self) -> &[AcceptedRoomInvite] {
+        &self.accepted_invites
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
