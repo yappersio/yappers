@@ -10,12 +10,11 @@ use std::{
 
 use hub_app::{
     AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
-    AccountInitializationOutcome, AccountPairingApprovalError, AccountStateChange,
-    BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError,
-    ContentPinReconciliationReport, ContentResourceSignals, FriendPrivateDecisionError, HubApp,
-    InitialVaultProtector, LocalAccountActivationError, ProfileAuthoringError,
-    RelationshipPublicationRuntimeSnapshot, collect_next_content_gc, reconcile_content_pins,
-    recover_content_gc_claims,
+    AccountInitializationOutcome, AccountPairingApprovalError, BACKUP_VERIFICATION_POSITIONS,
+    BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
+    ContentResourceSignals, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
+    LocalAccountActivationError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
+    StateInvalidation, collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -39,6 +38,7 @@ const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
+static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
 pub use friendship::FriendControlResponse;
@@ -67,6 +67,7 @@ mod profile;
 
 pub struct DesktopState {
     app: Arc<HubApp>,
+    session_id: u64,
     revision: AtomicU64,
     schema_version: u64,
     prerelease_data_archived: bool,
@@ -390,6 +391,7 @@ impl DesktopState {
         let (network_generation, _) = tokio::sync::watch::channel(0);
         Ok(Self {
             app,
+            session_id: NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed),
             revision: AtomicU64::new(0),
             schema_version,
             prerelease_data_archived: archived_data.is_some(),
@@ -551,10 +553,33 @@ impl DesktopState {
     }
 
     #[must_use]
-    pub fn subscribe_account_state_changes(
+    pub fn subscribe_state_invalidations(
         &self,
-    ) -> tokio::sync::broadcast::Receiver<AccountStateChange> {
-        self.app.subscribe_account_state_changes()
+    ) -> tokio::sync::broadcast::Receiver<StateInvalidation> {
+        self.app.subscribe_state_invalidations()
+    }
+
+    #[must_use]
+    pub const fn event_session_id(&self) -> u64 {
+        self.session_id
+    }
+
+    #[must_use]
+    pub fn event_account_id(&self) -> Option<AccountId> {
+        let account_id = self.account.lock().ok().and_then(|account| match *account {
+            StartupAccount::Ready(identity)
+            | StartupAccount::Recovering(identity)
+            | StartupAccount::RecoveryRequired(Some(identity)) => Some(identity.account_id()),
+            StartupAccount::Uninitialized | StartupAccount::RecoveryRequired(None) => None,
+        });
+        account_id.or_else(|| {
+            self.app
+                .store()
+                .pending_paired_identity()
+                .ok()
+                .flatten()
+                .map(|identity| identity.account_id())
+        })
     }
 
     pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
@@ -937,6 +962,23 @@ impl DesktopState {
         revision
     }
 
+    async fn refresh_network_for_invalidation(&self) {
+        let mut network = self.network.lock().await;
+        if !network.is_configured() {
+            self.network_status
+                .store(NetworkStatus::Unconfigured as u8, Ordering::Release);
+            return;
+        }
+        self.network_status
+            .store(NetworkStatus::Starting as u8, Ordering::Release);
+        let status = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkStatus::Ready,
+            Ok(false) => NetworkStatus::Unconfigured,
+            Err(_) => NetworkStatus::Error,
+        };
+        self.network_status.store(status as u8, Ordering::Release);
+    }
+
     pub async fn ignore_contact(
         &self,
         peer_account_id: String,
@@ -1062,9 +1104,10 @@ impl DesktopState {
         self.build_snapshot(account, revision)
     }
 
-    pub async fn apply_account_state_change(
+    pub async fn apply_state_invalidation(
         &self,
-        change: Option<AccountStateChange>,
+        invalidated_account_id: AccountId,
+        refresh_network: bool,
     ) -> Option<u64> {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
@@ -1073,20 +1116,13 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
-        let account_id = match self.account.lock() {
-            Ok(account) => match *account {
-                StartupAccount::Ready(identity) => identity.account_id(),
-                _ => return None,
-            },
-            Err(_) => return self.set_network_status(NetworkStatus::Error),
-        };
-        if change.is_some_and(|change| change.account_id() != account_id) {
+        if self.event_account_id() != Some(invalidated_account_id) {
             return None;
         }
-        let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.refresh_network_after_mutation()
-            .await
-            .or(Some(mutation_revision))
+        if refresh_network {
+            self.refresh_network_for_invalidation().await;
+        }
+        Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
 
     pub async fn shutdown_network(&self) -> Option<u64> {

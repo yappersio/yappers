@@ -1,6 +1,7 @@
 #[cfg(target_os = "windows")]
 pub mod audio;
 mod commands;
+mod invalidation;
 mod network;
 mod projection;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -36,7 +37,7 @@ pub fn run() {
             tauri::async_runtime::block_on(state.initialize_content_storage())?;
             app.manage(state);
             window_lifecycle::install(app)?;
-            spawn_account_state_listener(app.handle().clone());
+            invalidation::spawn(app.handle().clone());
             spawn_network_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
             Ok(())
@@ -96,28 +97,6 @@ fn spawn_network_start(app: AppHandle) {
             .await
         {
             commands::emit_revision(&app, snapshot.revision());
-        }
-    });
-}
-
-fn spawn_account_state_listener(app: AppHandle) {
-    let mut changes = app
-        .state::<state::DesktopState>()
-        .subscribe_account_state_changes();
-    tauri::async_runtime::spawn(async move {
-        loop {
-            let change = match changes.recv().await {
-                Ok(change) => Some(change),
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => None,
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            };
-            if let Some(revision) = app
-                .state::<state::DesktopState>()
-                .apply_account_state_change(change)
-                .await
-            {
-                commands::emit_revision(&app, revision);
-            }
         }
     });
 }

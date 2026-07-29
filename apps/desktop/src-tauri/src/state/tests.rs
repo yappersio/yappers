@@ -874,6 +874,25 @@ async fn serialized_create_response_contains_seed_but_not_debug_label() {
     assert!(!encoded.contains("[REDACTED]"));
 }
 
+#[tokio::test]
+async fn event_binding_covers_pre_account_session_and_recovering_identity() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    assert!(state.event_session_id() > 0);
+    assert_eq!(state.event_account_id(), None);
+
+    let created = state.create_account().await.unwrap();
+    let AccountSnapshot::Ready(account) = created.snapshot.account else {
+        panic!("created account should be ready");
+    };
+    let identity = state.app.store().local_identity().unwrap().unwrap();
+    *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
+    assert_eq!(
+        state.event_account_id(),
+        Some(parse_account_id(&account.account_id).unwrap())
+    );
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn account_network_starts_after_onboarding_and_stops_explicitly() {
@@ -917,7 +936,13 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     };
     assert!(account.friend_invite.is_some());
 
-    let external_revision = state.apply_account_state_change(None).await.unwrap();
+    let account_id = state.event_account_id().unwrap();
+    let revision_before_invalidation = state.revision();
+    let external_revision = state
+        .apply_state_invalidation(account_id, true)
+        .await
+        .unwrap();
+    assert_eq!(external_revision, revision_before_invalidation + 1);
     let reconciled = state.snapshot().unwrap();
     assert_eq!(reconciled.revision, external_revision);
     assert!(matches!(reconciled.backend.network, NetworkSnapshot::Ready));
@@ -932,7 +957,7 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     ));
 
     let operation = state.operations.lock().await;
-    let queued_change = state.apply_account_state_change(None);
+    let queued_change = state.apply_state_invalidation(account_id, true);
     let shutdown = state.shutdown_network();
     tokio::pin!(queued_change);
     tokio::pin!(shutdown);
@@ -1164,6 +1189,10 @@ async fn created_account_can_approve_real_local_pairing() {
                 .attempt
                 .complete(started.cancel, move |progress| {
                     progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
+                    assert!(
+                        progress_joiner.event_account_id().is_some(),
+                        "pairing progress must expose its staged account binding"
+                    );
                 })
                 .await;
             task_joiner.finish_joiner_pairing(attempt_id, result).await;

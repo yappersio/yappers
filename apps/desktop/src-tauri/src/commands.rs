@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
@@ -13,14 +13,6 @@ use crate::state::{
 #[derive(Debug, Serialize)]
 pub struct CommandError {
     code: &'static str,
-}
-
-const STATE_CHANGED_EVENT: &str = "app-state-changed";
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StateChangedEvent {
-    revision: u64,
 }
 
 impl From<DesktopStateError> for CommandError {
@@ -549,19 +541,11 @@ fn emit_delivery_action_result(
 }
 
 pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
-    let _ = app.emit(STATE_CHANGED_EVENT, StateChangedEvent { revision });
+    crate::invalidation::emit_full(app, revision);
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn state_event_contains_revision_only() {
-        let encoded = serde_json::to_value(StateChangedEvent { revision: 9 }).unwrap();
-        assert_eq!(encoded, serde_json::json!({ "revision": 9 }));
-    }
-
     #[test]
     fn main_capability_keeps_minimal_runtime_permissions() {
         let capability: serde_json::Value =
