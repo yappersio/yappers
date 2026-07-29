@@ -3,7 +3,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
-    ids::{AccountId, DocumentId, GovernanceOpId, PacketId},
+    ids::{AccountId, DocumentId, GovernanceOpId, PacketId, RoomId, RoomOperationId},
     manifest::DeviceManifest,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -50,6 +50,22 @@ impl PreparedCurrentAcceptedContact {
         self.digest
     }
 }
+
+/// Sealed proof that one exact room-membership view was present in a
+/// checkpoint whose complete persisted account evidence was current.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedCurrentRoomMembership {
+    local_account: AccountId,
+    room_id: RoomId,
+    member_grant_operation_id: RoomOperationId,
+    provider_account_id: AccountId,
+    evidence: PreparedAccountEvidenceCas,
+    digest: [u8; 32],
+    _seal: PreparedCurrentRoomMembershipSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedCurrentRoomMembershipSeal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewSourceChainEvidence {
@@ -736,6 +752,156 @@ pub(crate) fn check_prepared_current_accepted_contact_in_write(
     })
 }
 
+pub(crate) fn prepare_current_room_membership_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    room_id: RoomId,
+    member_grant_operation_id: RoomOperationId,
+    provider_account_id: AccountId,
+) -> Result<PreparedCurrentRoomMembership, PreparedCurrentRoomMembershipError> {
+    let checkpoint = current_checkpoint_for_membership_in_read(read, local_account)?;
+    let evidence = load_evidence_in_read(read, local_account, None)
+        .map_err(map_current_room_membership_evidence_error)?;
+    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
+        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+        || !has_exact_room_membership(
+            &checkpoint,
+            room_id,
+            member_grant_operation_id,
+            provider_account_id,
+        )
+    {
+        return Err(PreparedCurrentRoomMembershipError::MembershipUnavailable);
+    }
+    let evidence = evidence
+        .prepared_account_cas()
+        .cloned()
+        .ok_or(PreparedCurrentRoomMembershipError::InvalidPrepared)?;
+    let mut prepared = PreparedCurrentRoomMembership {
+        local_account,
+        room_id,
+        member_grant_operation_id,
+        provider_account_id,
+        evidence,
+        digest: [0; 32],
+        _seal: PreparedCurrentRoomMembershipSeal,
+    };
+    prepared.digest = derive_prepared_current_room_membership_digest(&prepared);
+    Ok(prepared)
+}
+
+pub(crate) fn check_prepared_current_room_membership_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedCurrentRoomMembership,
+) -> Result<(), PreparedCurrentRoomMembershipError> {
+    if prepared.local_account == prepared.provider_account_id
+        || prepared.evidence.account_id() != prepared.local_account
+        || prepared.digest != derive_prepared_current_room_membership_digest(prepared)
+    {
+        return Err(PreparedCurrentRoomMembershipError::InvalidPrepared);
+    }
+    prepared_cas::check_sealed_in_write(write, &prepared.evidence).map_err(
+        |error| match error {
+            AccountViewCheckpointStoreError::Store(error) => {
+                PreparedCurrentRoomMembershipError::Store(error)
+            }
+            AccountViewCheckpointStoreError::CandidateChanged => {
+                PreparedCurrentRoomMembershipError::PreparedStateChanged
+            }
+            _ => PreparedCurrentRoomMembershipError::InvalidPrepared,
+        },
+    )?;
+    let checkpoints = write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?;
+    let checkpoint = checkpoints
+        .get(prepared.local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentRoomMembershipError::MembershipUnavailable)?;
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentRoomMembershipError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PreparedCurrentRoomMembershipError::InvalidAccountView)?;
+    if checkpoint.account_id != prepared.local_account
+        || !has_exact_room_membership(
+            &checkpoint,
+            prepared.room_id,
+            prepared.member_grant_operation_id,
+            prepared.provider_account_id,
+        )
+    {
+        return Err(PreparedCurrentRoomMembershipError::MembershipUnavailable);
+    }
+    Ok(())
+}
+
+fn current_checkpoint_for_membership_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+) -> Result<AccountViewCheckpoint, PreparedCurrentRoomMembershipError> {
+    let checkpoint = read
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentRoomMembershipError::AccountViewUnavailable)?;
+    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
+        return Err(PreparedCurrentRoomMembershipError::InvalidAccountView);
+    }
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentRoomMembershipError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PreparedCurrentRoomMembershipError::InvalidAccountView)?;
+    if checkpoint.account_id != local_account {
+        return Err(PreparedCurrentRoomMembershipError::InvalidAccountView);
+    }
+    Ok(checkpoint)
+}
+
+fn has_exact_room_membership(
+    checkpoint: &AccountViewCheckpoint,
+    room_id: RoomId,
+    member_grant_operation_id: RoomOperationId,
+    provider_account_id: AccountId,
+) -> bool {
+    checkpoint
+        .snapshot
+        .id_body
+        .room_memberships
+        .as_slice()
+        .iter()
+        .any(|membership| {
+            membership.room_id == room_id
+                && membership.member_grant_operation_id == member_grant_operation_id
+                && membership.provider_account_id == provider_account_id
+        })
+}
+
+fn derive_prepared_current_room_membership_digest(
+    prepared: &PreparedCurrentRoomMembership,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.current-room-membership.v1");
+    hasher.update(prepared.local_account.as_bytes());
+    hasher.update(prepared.room_id.as_bytes());
+    hasher.update(prepared.member_grant_operation_id.as_bytes());
+    hasher.update(prepared.provider_account_id.as_bytes());
+    hasher.update(&prepared.evidence.digest());
+    *hasher.finalize().as_bytes()
+}
+
+fn map_current_room_membership_evidence_error(
+    error: AccountViewEvidenceStoreError,
+) -> PreparedCurrentRoomMembershipError {
+    match error {
+        AccountViewEvidenceStoreError::Store(error) => {
+            PreparedCurrentRoomMembershipError::Store(error)
+        }
+        _ => PreparedCurrentRoomMembershipError::InvalidAccountView,
+    }
+}
+
 pub(crate) fn verify_prepared_current_accepted_contact(
     prepared: &PreparedCurrentAcceptedContact,
     local_account: AccountId,
@@ -980,6 +1146,22 @@ pub(crate) enum PreparedCurrentAcceptedContactError {
     #[error("accepted-contact prepared state changed before commit")]
     PreparedStateChanged,
     #[error("accepted-contact prepared transition is invalid")]
+    InvalidPrepared,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PreparedCurrentRoomMembershipError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("current account-view checkpoint is unavailable")]
+    AccountViewUnavailable,
+    #[error("current account-view checkpoint is invalid")]
+    InvalidAccountView,
+    #[error("exact current room membership is unavailable")]
+    MembershipUnavailable,
+    #[error("room-membership prepared state changed before commit")]
+    PreparedStateChanged,
+    #[error("room-membership prepared transition is invalid")]
     InvalidPrepared,
 }
 

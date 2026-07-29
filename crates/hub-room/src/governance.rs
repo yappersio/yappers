@@ -91,6 +91,7 @@ impl RoomGovernanceState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomGovernanceReduction {
     state: RoomGovernanceState,
+    current_member_grants: Vec<(AccountId, RoomOperationId)>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
 }
@@ -109,6 +110,18 @@ impl RoomGovernanceReduction {
     #[must_use]
     pub fn rejected(&self) -> &[RejectedSemanticRoomGovernance] {
         &self.rejected
+    }
+
+    #[must_use]
+    pub fn has_current_member_grant(
+        &self,
+        account_id: AccountId,
+        operation_id: RoomOperationId,
+    ) -> bool {
+        self.current_member_grants
+            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
+            .ok()
+            .is_some_and(|index| self.current_member_grants[index].1 == operation_id)
     }
 }
 
@@ -144,6 +157,7 @@ struct BanRecord {
 struct InternalState {
     owner: OwnerClaim,
     members: BTreeMap<AccountId, RoleEvent>,
+    member_grants: BTreeMap<AccountId, RoleEvent>,
     admins: BTreeMap<AccountId, RoleEvent>,
     invites: BTreeMap<AccountId, RoleEvent>,
     bans: BTreeMap<AccountId, BanRecord>,
@@ -157,6 +171,7 @@ impl InternalState {
                 account_id: owner,
             },
             members: BTreeMap::new(),
+            member_grants: BTreeMap::new(),
             admins: BTreeMap::new(),
             invites: BTreeMap::new(),
             bans: BTreeMap::new(),
@@ -493,9 +508,11 @@ fn apply_action(
                     return Ok(Err(RoomGovernanceRejectionReason::TargetBanned));
                 }
                 state.members.insert(target, event(true));
+                state.member_grants.insert(target, event(true));
                 state.invites.insert(target, event(false));
             } else {
                 state.members.insert(target, event(false));
+                state.member_grants.insert(target, event(false));
                 state.admins.insert(target, event(false));
             }
         }
@@ -520,6 +537,7 @@ fn apply_action(
                 cutoff,
             });
             state.members.insert(target, event(false));
+            state.member_grants.insert(target, event(false));
             state.admins.insert(target, event(false));
             state.invites.insert(target, event(false));
         }
@@ -592,6 +610,7 @@ fn merge_states(
 ) -> Result<InternalState, RoomGovernanceReduceError> {
     left.owner = merge_owner(&left.owner, &right.owner, graph)?;
     merge_role_maps(&mut left.members, &right.members, graph)?;
+    merge_role_maps(&mut left.member_grants, &right.member_grants, graph)?;
     merge_role_maps(&mut left.admins, &right.admins, graph)?;
     merge_role_maps(&mut left.invites, &right.invites, graph)?;
     for (account, ban) in &right.bans {
@@ -673,6 +692,12 @@ fn finish_reduction(
     let genesis = InternalState::genesis(dag.creator_account_id());
     let final_state = merge_parent_states(dag.heads(), &pass.states, &genesis, graph)?;
     let state = public_state(&final_state);
+    let current_member_grants = final_state
+        .member_grants
+        .iter()
+        .filter(|(account_id, event)| event.granted && !final_state.is_banned(**account_id))
+        .map(|(account_id, event)| (*account_id, event.operation_id))
+        .collect();
     let accepted = pass
         .accepted
         .into_iter()
@@ -688,6 +713,7 @@ fn finish_reduction(
         .collect();
     Ok(RoomGovernanceReduction {
         state,
+        current_member_grants,
         accepted,
         rejected,
     })
