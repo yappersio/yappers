@@ -103,9 +103,10 @@ pub use generated_channel_index::{
     project_retained_room_segments_after_retention,
 };
 pub use governance::{
-    AcceptedRoomGovernance, RejectedSemanticRoomGovernance, RoomGovernanceInput,
-    RoomGovernanceReduceError, RoomGovernanceReduction, RoomGovernanceRejectionReason,
-    RoomGovernanceState, RoomGovernanceStateBan, RoomGovernanceStateInvite, reduce_room_governance,
+    AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,
+    RejectedSemanticRoomGovernance, RoomGovernanceInput, RoomGovernanceReduceError,
+    RoomGovernanceReduction, RoomGovernanceRejectionReason, RoomGovernanceState,
+    RoomGovernanceStateBan, RoomGovernanceStateInvite, reduce_room_governance,
 };
 pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,

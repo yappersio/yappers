@@ -39,6 +39,20 @@ pub struct RejectedSemanticRoomGovernance {
     pub reason: RoomGovernanceRejectionReason,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptedRoomInviteState {
+    Active,
+    Consumed,
+    Revoked,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptedRoomInvite {
+    pub target_account_id: AccountId,
+    pub operation_id: RoomOperationId,
+    pub state: AcceptedRoomInviteState,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomGovernanceStateBan {
     pub account_id: AccountId,
@@ -92,6 +106,7 @@ impl RoomGovernanceState {
 pub struct RoomGovernanceReduction {
     state: RoomGovernanceState,
     current_member_grants: Vec<(AccountId, RoomOperationId)>,
+    accepted_invites: Vec<AcceptedRoomInvite>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
 }
@@ -122,6 +137,21 @@ impl RoomGovernanceReduction {
             .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
             .ok()
             .is_some_and(|index| self.current_member_grants[index].1 == operation_id)
+    }
+
+    #[must_use]
+    pub fn accepted_invite(
+        &self,
+        target_account_id: AccountId,
+        operation_id: RoomOperationId,
+    ) -> Option<AcceptedRoomInviteState> {
+        self.accepted_invites
+            .binary_search_by_key(&operation_id, |invite| invite.operation_id)
+            .ok()
+            .and_then(|index| {
+                let invite = self.accepted_invites[index];
+                (invite.target_account_id == target_account_id).then_some(invite.state)
+            })
     }
 }
 
@@ -278,6 +308,7 @@ impl DagGraph {
 struct PassResult {
     states: BTreeMap<RoomOperationId, InternalState>,
     accepted: BTreeSet<RoomOperationId>,
+    consumed_invites: BTreeSet<RoomOperationId>,
     rejected: BTreeMap<RoomOperationId, RoomGovernanceRejectionReason>,
 }
 
@@ -432,6 +463,7 @@ fn reduce_once(
     let mut output = PassResult {
         states: BTreeMap::new(),
         accepted: BTreeSet::new(),
+        consumed_invites: BTreeSet::new(),
         rejected: BTreeMap::new(),
     };
     for node in dag.admitted() {
@@ -439,6 +471,11 @@ fn reduce_once(
         let operation_id = operation.unsigned.operation_id;
         let parents = node.causal_governance_parents();
         let mut state = merge_parent_states(parents, &output.states, &genesis, graph)?;
+        let consumed_invite = (node.action().action_kind == RoomGovernanceActionKind::ROLE_GRANTED)
+            .then(|| state.invites.get(&node.action().target_account_id))
+            .flatten()
+            .filter(|event| event.granted)
+            .map(|event| event.operation_id);
         if let Some(reason) = forced.get(&operation_id) {
             output.rejected.insert(operation_id, *reason);
         } else if let Err(reason) = apply_action(
@@ -450,6 +487,9 @@ fn reduce_once(
             output.rejected.insert(operation_id, reason);
         } else {
             output.accepted.insert(operation_id);
+            if let Some(invite_operation_id) = consumed_invite {
+                output.consumed_invites.insert(invite_operation_id);
+            }
         }
         output.states.insert(operation_id, state);
     }
@@ -698,6 +738,37 @@ fn finish_reduction(
         .filter(|(account_id, event)| event.granted && !final_state.is_banned(**account_id))
         .map(|(account_id, event)| (*account_id, event.operation_id))
         .collect();
+    let mut accepted_invites = dag
+        .admitted()
+        .iter()
+        .filter(|node| {
+            node.action().action_kind == RoomGovernanceActionKind::INVITE_CREATED
+                && pass
+                    .accepted
+                    .contains(&node.operation().unsigned.operation_id)
+        })
+        .map(|node| {
+            let operation_id = node.operation().unsigned.operation_id;
+            let target_account_id = node.action().target_account_id;
+            let state = if final_state
+                .invites
+                .get(&target_account_id)
+                .is_some_and(|event| event.granted && event.operation_id == operation_id)
+            {
+                AcceptedRoomInviteState::Active
+            } else if pass.consumed_invites.contains(&operation_id) {
+                AcceptedRoomInviteState::Consumed
+            } else {
+                AcceptedRoomInviteState::Revoked
+            };
+            AcceptedRoomInvite {
+                target_account_id,
+                operation_id,
+                state,
+            }
+        })
+        .collect::<Vec<_>>();
+    accepted_invites.sort_unstable_by_key(|invite| invite.operation_id);
     let accepted = pass
         .accepted
         .into_iter()
@@ -714,6 +785,7 @@ fn finish_reduction(
     Ok(RoomGovernanceReduction {
         state,
         current_member_grants,
+        accepted_invites,
         accepted,
         rejected,
     })
