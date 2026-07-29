@@ -42,7 +42,9 @@ pub struct RejectedSemanticRoomGovernance {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptedRoomInviteState {
     Active,
-    Consumed,
+    Consumed {
+        member_grant_operation_id: Option<RoomOperationId>,
+    },
     Revoked,
 }
 
@@ -308,7 +310,7 @@ impl DagGraph {
 struct PassResult {
     states: BTreeMap<RoomOperationId, InternalState>,
     accepted: BTreeSet<RoomOperationId>,
-    consumed_invites: BTreeSet<RoomOperationId>,
+    consumed_invites: BTreeMap<RoomOperationId, Option<RoomOperationId>>,
     rejected: BTreeMap<RoomOperationId, RoomGovernanceRejectionReason>,
 }
 
@@ -463,7 +465,7 @@ fn reduce_once(
     let mut output = PassResult {
         states: BTreeMap::new(),
         accepted: BTreeSet::new(),
-        consumed_invites: BTreeSet::new(),
+        consumed_invites: BTreeMap::new(),
         rejected: BTreeMap::new(),
     };
     for node in dag.admitted() {
@@ -488,7 +490,15 @@ fn reduce_once(
         } else {
             output.accepted.insert(operation_id);
             if let Some(invite_operation_id) = consumed_invite {
-                output.consumed_invites.insert(invite_operation_id);
+                output
+                    .consumed_invites
+                    .entry(invite_operation_id)
+                    .and_modify(|grant_operation_id| {
+                        if *grant_operation_id != Some(operation_id) {
+                            *grant_operation_id = None;
+                        }
+                    })
+                    .or_insert(Some(operation_id));
             }
         }
         output.states.insert(operation_id, state);
@@ -756,8 +766,11 @@ fn finish_reduction(
                 .is_some_and(|event| event.granted && event.operation_id == operation_id)
             {
                 AcceptedRoomInviteState::Active
-            } else if pass.consumed_invites.contains(&operation_id) {
-                AcceptedRoomInviteState::Consumed
+            } else if let Some(member_grant_operation_id) = pass.consumed_invites.get(&operation_id)
+            {
+                AcceptedRoomInviteState::Consumed {
+                    member_grant_operation_id: *member_grant_operation_id,
+                }
             } else {
                 AcceptedRoomInviteState::Revoked
             };
