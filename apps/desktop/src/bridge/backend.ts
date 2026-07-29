@@ -431,6 +431,7 @@ export interface IncomingSpaceInvite {
 export interface IncomingSpaceInvitesPageResponse {
   revision: string;
   accountId: string;
+  direction: "incoming";
   records: IncomingSpaceInvite[];
   nextCursor: string | null;
 }
@@ -453,6 +454,7 @@ export interface OutgoingSpaceInvite {
 export interface OutgoingSpaceInvitesPageResponse {
   revision: string;
   accountId: string;
+  direction: "outgoing";
   records: OutgoingSpaceInvite[];
   nextCursor: string | null;
 }

@@ -265,6 +265,7 @@ describe("spaces query bridge contract", () => {
   const incomingPage = {
     revision: aboveSafeInteger,
     accountId: "account-id",
+    direction: "incoming",
     records: [
       {
         direction: "incoming",
@@ -286,6 +287,7 @@ describe("spaces query bridge contract", () => {
   const outgoingPage = {
     revision: aboveSafeInteger,
     accountId: "account-id",
+    direction: "outgoing",
     records: [
       {
         direction: "outgoing",
