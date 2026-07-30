@@ -657,9 +657,8 @@ pub(crate) fn remove_claim(
     Ok(())
 }
 
-pub(crate) fn enforce_new_content_quota(
+pub(crate) fn enforce_new_content_count(
     write: &redb::WriteTransaction,
-    requested: u64,
 ) -> Result<(), ContentPinStoreError> {
     let table = write.open_table(schema::CONTENT_PINS)?;
     let quarantines = read_quarantines_in_write(write)?;
@@ -667,28 +666,12 @@ pub(crate) fn enforce_new_content_quota(
     if count.saturating_sub(quarantines.len()) >= MAX_CONTENT_PIN_RECORDS {
         return Err(ContentPinStoreError::RecordQuota);
     }
-    let mut total = requested;
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let content_id = decode_content_key(key.value())?;
-        if quarantines.contains_key(&content_id) {
-            continue;
-        }
-        let record = decode_pin(content_id, value.value())?;
-        total = total
-            .checked_add(record.ciphertext_bytes)
-            .ok_or(ContentPinStoreError::ByteQuota)?;
-        if total > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL {
-            return Err(ContentPinStoreError::ByteQuota);
-        }
-    }
     Ok(())
 }
 
-pub(crate) fn enforce_existing_content_quota(
+pub(crate) fn enforce_existing_content_count(
     write: &redb::WriteTransaction,
     excluded_content_id: ContentId,
-    requested: u64,
 ) -> Result<(), ContentPinStoreError> {
     let table = write.open_table(schema::CONTENT_PINS)?;
     let quarantines = read_quarantines_in_write(write)?;
@@ -703,24 +686,6 @@ pub(crate) fn enforce_existing_content_quota(
     };
     if projected_count > MAX_CONTENT_PIN_RECORDS {
         return Err(ContentPinStoreError::RecordQuota);
-    }
-    let mut total = requested;
-    for row in table.iter()? {
-        let (key, value) = row?;
-        let content_id = decode_content_key(key.value())?;
-        if content_id == excluded_content_id {
-            continue;
-        }
-        if quarantines.contains_key(&content_id) {
-            continue;
-        }
-        let record = decode_pin(content_id, value.value())?;
-        total = total
-            .checked_add(record.ciphertext_bytes)
-            .ok_or(ContentPinStoreError::ByteQuota)?;
-        if total > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL {
-            return Err(ContentPinStoreError::ByteQuota);
-        }
     }
     Ok(())
 }
@@ -873,22 +838,16 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
     if !physical_owners.is_empty() {
         return Err(ContentPinStoreError::InvalidRecord);
     }
-    let mut normal_bytes = 0_u64;
     let mut quarantine_bytes = 0_u64;
     for record in records.values() {
-        let total = if quarantines.contains(&record.content_id) {
-            &mut quarantine_bytes
-        } else {
-            &mut normal_bytes
-        };
-        *total = total
-            .checked_add(record.ciphertext_bytes)
-            .ok_or(ContentPinStoreError::ByteQuota)?;
-    }
-    if normal_bytes > MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL
-        || quarantine_bytes > MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL
-    {
-        return Err(ContentPinStoreError::ByteQuota);
+        if quarantines.contains(&record.content_id) {
+            quarantine_bytes = quarantine_bytes
+                .checked_add(record.ciphertext_bytes)
+                .ok_or(ContentPinStoreError::ByteQuota)?;
+            if quarantine_bytes > MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL {
+                return Err(ContentPinStoreError::ByteQuota);
+            }
+        }
     }
 
     let leases = read.open_table(schema::CONTENT_LEASES)?;

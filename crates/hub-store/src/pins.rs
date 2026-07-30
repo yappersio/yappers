@@ -36,7 +36,7 @@ pub const MAX_CONTENT_PIN_RECORDS_TOTAL: usize =
 pub const MAX_CONTENT_PIN_REFERENCES: usize = 32;
 pub const MAX_CONTENT_LEASES_PER_CONTENT: usize = 64;
 pub const MAX_CONTENT_LEASE_RECORDS: usize = 100_000;
-pub const MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL: u64 = crate::MAX_PHYSICAL_BLOB_BYTES_TOTAL;
 pub const MAX_CONTENT_QUARANTINE_CIPHERTEXT_BYTES_TOTAL: u64 =
     CONTENT_MAX_CIPHERTEXT_BYTES * CONTENT_QUARANTINE_RECORD_RESERVE as u64;
 pub const CONTENT_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
@@ -372,7 +372,7 @@ impl<'store> ContentPinRepository<'store> {
             require_monotonic_time(record, now_ms)?;
             require_binding(record, hash, ciphertext_bytes)?;
         } else {
-            enforce_new_content_quota(&write, ciphertext_bytes)?;
+            enforce_new_content_count(&write)?;
         }
         let active = active_leases_in_write(&write, content_id, lease_now_ms)?;
         if active.len() >= MAX_CONTENT_LEASES_PER_CONTENT
@@ -587,10 +587,10 @@ pub(crate) fn add_reference_in_write(
             return Err(ContentPinStoreError::ReferenceQuota);
         }
         if record.references.is_empty() {
-            enforce_existing_content_quota(write, content_id, ciphertext_bytes)?;
+            enforce_existing_content_count(write, content_id)?;
         }
     } else {
-        enforce_new_content_quota(write, ciphertext_bytes)?;
+        enforce_new_content_count(write)?;
     }
     let physical_now = crate::physical_blobs::transaction::effective_now_in_write(
         write,

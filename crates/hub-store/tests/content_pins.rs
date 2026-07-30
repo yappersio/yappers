@@ -2,7 +2,7 @@ use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     CONTENT_GC_GRACE_MS, ContentGcClaimToken, ContentLeaseKind, ContentLeaseToken,
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
-    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_TTL_MS, PHYSICAL_BLOB_GC_GRACE_MS,
+    MAX_CONTENT_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_BYTES_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
     PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
     PhysicalBlobStoreError, Store, StoreError,
 };
@@ -1069,10 +1069,10 @@ fn orphan_quarantine_is_idempotent_and_gc_eligible_after_grace() {
 }
 
 #[test]
-fn orphan_quarantine_has_bounded_reserve_above_owned_byte_quota() {
+fn physical_quota_deduplicates_owned_aliases_and_preserves_quarantine_reserve() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
-    let quarter = MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL / 4;
+    let quarter = MAX_PHYSICAL_BLOB_BYTES_TOTAL / 4;
     for marker in 1_u8..=4 {
         store
             .content_pins()
@@ -1085,16 +1085,29 @@ fn orphan_quarantine_has_bounded_reserve_above_owned_byte_quota() {
             )
             .unwrap();
     }
-    assert!(matches!(
-        store.content_pins().add_reference(
+    store
+        .content_pins()
+        .add_reference(
             content(10),
-            hash(10),
-            1,
+            hash(1),
+            quarter,
             reference(10, ContentPinReason::User, None, NOW_MS),
             NOW_MS,
+        )
+        .unwrap();
+    assert!(matches!(
+        store.content_pins().add_reference(
+            content(12),
+            hash(12),
+            1,
+            reference(12, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
         ),
-        Err(ContentPinStoreError::ByteQuota)
+        Err(ContentPinStoreError::PhysicalBlob(
+            PhysicalBlobStoreError::ByteQuota
+        ))
     ));
+    assert!(store.content_pins().get(content(12)).unwrap().is_none());
 
     store
         .content_pins()
@@ -1108,7 +1121,9 @@ fn orphan_quarantine_has_bounded_reserve_above_owned_byte_quota() {
             reference(11, ContentPinReason::User, None, NOW_MS),
             NOW_MS,
         ),
-        Err(ContentPinStoreError::ByteQuota)
+        Err(ContentPinStoreError::PhysicalBlob(
+            PhysicalBlobStoreError::ByteQuota
+        ))
     ));
     drop(store);
     Store::open(Some(directory.path())).unwrap();
