@@ -57,6 +57,7 @@ pub mod room_durability;
 pub mod room_governance;
 pub mod room_join;
 pub mod room_live;
+pub mod room_member_profile_card;
 pub mod room_message;
 pub mod room_operation;
 pub mod room_retention;

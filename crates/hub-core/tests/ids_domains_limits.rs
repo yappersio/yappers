@@ -216,6 +216,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::HubCard,
         ),
         (
+            SignatureDomain::RoomMemberProfileCard,
+            b"hub.room-member-profile-card.v1".as_slice(),
+            MessageType::DeviceOperation,
+        ),
+        (
             SignatureDomain::Packet,
             b"hub.packet.v1".as_slice(),
             MessageType::Packet,

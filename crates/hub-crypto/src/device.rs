@@ -24,6 +24,7 @@ use hub_core::{
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
+    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     sender_authority::{SenderAuthorityBinding, SenderAuthorityBindingUnsigned},
@@ -45,9 +46,10 @@ use crate::{
         sign_packet, sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
         sign_profile_card, sign_receipt, sign_relationship_event, sign_room_durability_claim,
-        sign_room_operation, sign_room_provider_hint, sign_room_session_proof,
-        sign_sender_authority_binding, sign_stream_resume_capability, sign_stream_session_proof,
-        sign_transport_binding, verify_device_operation, verify_transport_binding,
+        sign_room_member_profile_card, sign_room_operation, sign_room_provider_hint,
+        sign_room_session_proof, sign_sender_authority_binding, sign_stream_resume_capability,
+        sign_stream_session_proof, sign_transport_binding, verify_device_operation,
+        verify_transport_binding,
     },
 };
 
@@ -588,6 +590,19 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_profile_card(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_member_profile_card(
+        &self,
+        unsigned: RoomMemberProfileCardUnsigned,
+    ) -> Result<RoomMemberProfileCard, CryptoError> {
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
+            || unsigned.signer_public_key != self.signing_key.public_key()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_room_member_profile_card(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_packet(

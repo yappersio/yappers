@@ -52,6 +52,7 @@ use hub_core::{
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
+    room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     sender_authority::{
@@ -1133,6 +1134,38 @@ pub(crate) fn verify_profile_card_signature(card: &ProfileCard) -> Result<(), Cr
     verify_canonical(
         card.unsigned.signer_public_key,
         SignatureDomain::ProfileCard,
+        &card.unsigned,
+        card.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_member_profile_card(
+    signing_key: &SigningSecret,
+    unsigned: RoomMemberProfileCardUnsigned,
+) -> Result<RoomMemberProfileCard, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomMemberProfileCard,
+        &unsigned,
+    )?;
+    Ok(RoomMemberProfileCard {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub(crate) fn verify_room_member_profile_card_signature(
+    card: &RoomMemberProfileCard,
+) -> Result<(), CryptoError> {
+    card.validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        card.unsigned.signer_public_key,
+        SignatureDomain::RoomMemberProfileCard,
         &card.unsigned,
         card.device_signature,
     )
