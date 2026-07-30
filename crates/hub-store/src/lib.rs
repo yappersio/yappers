@@ -38,6 +38,7 @@ mod relationship;
 mod repository_usage;
 mod room_account_authority;
 mod room_authority_guard;
+mod room_branding;
 mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
@@ -226,6 +227,15 @@ pub use room_account_authority::{
     RoomAccountAuthorityStoreError,
 };
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
+pub use room_branding::{
+    MAX_ROOM_BRANDING_ENCODED_BYTES_TOTAL, MAX_ROOM_BRANDING_METADATA_BYTES_TOTAL,
+    MAX_ROOM_BRANDING_PIN_OWNERS, MAX_ROOM_BRANDING_PREPARATIONS, MAX_ROOM_BRANDING_PREPARED_PAGE,
+    MAX_ROOM_BRANDING_RECORD_BYTES, MAX_ROOM_BRANDING_RECORDS, MAX_ROOM_BRANDING_RELEASE_INTENTS,
+    RoomBrandingApply, RoomBrandingBinding, RoomBrandingPinOwner, RoomBrandingPreparation,
+    RoomBrandingPreparationId, RoomBrandingPreparationState, RoomBrandingPreparedEntry,
+    RoomBrandingRecord, RoomBrandingReleaseIntent, RoomBrandingReleaseIntentId,
+    RoomBrandingReleaseTarget, RoomBrandingRepository, RoomBrandingStoreError,
+};
 pub use room_channel_catch_up::{
     RoomChannelCatchUpCommit, RoomChannelCatchUpRepository, RoomChannelCatchUpStableState,
     RoomChannelCatchUpStoreError,

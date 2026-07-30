@@ -69,6 +69,11 @@ impl Store {
         crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
         crate::hub_card::local_route::audit(&store.database)?;
         crate::room_core::audit(&store.database)?;
+        match crate::room_branding::transaction::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::RoomBrandingStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("room branding audit failed")),
+        }
         crate::room_member_profile_cache::audit(&store.database)?;
         crate::room_genesis_freeze::audit(&store.database)?;
         crate::room_freeze::audit(&store.database)?;
@@ -291,6 +296,11 @@ impl Store {
     #[must_use]
     pub fn room_core(&self) -> crate::RoomCoreRepository<'_> {
         crate::RoomCoreRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_branding(&self) -> crate::RoomBrandingRepository<'_> {
+        crate::RoomBrandingRepository::new(&self.database)
     }
 
     #[must_use]
