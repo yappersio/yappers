@@ -1539,7 +1539,13 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .unwrap();
     let invite = app
         .rooms()
-        .create_invite(&receiver_device, room.room_id, sender_account, 2_700)
+        .create_invite(
+            &receiver_device,
+            room.room_id,
+            sender_account,
+            room.room_revision,
+            2_700,
+        )
         .unwrap();
     app.rebuild_account_view(receiver_account).unwrap();
     let request = RoomJoinRequest {
