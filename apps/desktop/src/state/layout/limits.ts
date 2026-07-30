@@ -1,5 +1,5 @@
-export const UI_LAYOUT_SCHEMA_VERSION = 2;
-export const UI_LAYOUT_PREVIOUS_SCHEMA_VERSION = 1;
+export const UI_LAYOUT_SCHEMA_VERSION = 3;
+export const UI_LAYOUT_PREVIOUS_SCHEMA_VERSION = 2;
 
 // Maximum Messages fixture is ~196 KiB; cap leaves ~188 KiB for bounded Dock
 // data and rejects every larger serialized document before hydration.
@@ -19,6 +19,7 @@ export const UI_LAYOUT_MAX_AXIS_CHILDREN = 8;
 export const UI_LAYOUT_MAX_TREE_NODES = 31;
 export const UI_LAYOUT_MAX_LOCAL_ID_BYTES = 96;
 export const UI_LAYOUT_MAX_MANAGED_ASSETS = 64;
+export const UI_LAYOUT_MAX_SPACE_CHANNEL_PREFERENCES = 128;
 
 export const MANAGED_IMAGE_MAX_SOURCE_BYTES = 12 * 1024 * 1024;
 export const MANAGED_IMAGE_MAX_SOURCE_DIMENSION = 8_192;

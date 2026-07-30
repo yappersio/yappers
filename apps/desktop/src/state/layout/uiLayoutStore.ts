@@ -34,6 +34,7 @@ import type { MessagesDestination } from "./messagesSchema";
 import type { CanvasRecord } from "./messagesSchema";
 import { collectManagedBackgroundAssetIds } from "./managedAssetRefs";
 import { reconcileLayoutEligibility } from "./reconcileLayout";
+import { rememberSpaceChannel } from "./spacesMutations";
 import {
   createDefaultUiLayout,
   type UiLayoutDocument,
@@ -70,6 +71,7 @@ export interface UiLayoutState {
   hydrate(accountId: string): Promise<void>;
   reconcile(
     eligibleRefs: readonly PersistedEntityRef[],
+    authoritativeSpaceIds?: readonly string[],
   ): Promise<UiLayoutCommitResult>;
   pin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
   unpin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
@@ -118,6 +120,10 @@ export interface UiLayoutState {
   ): Promise<UiLayoutCommitResult>;
   rememberClassicAccount(
     accountId: string | null,
+  ): Promise<UiLayoutCommitResult>;
+  rememberSpaceChannel(
+    spaceId: string,
+    channelId: string,
   ): Promise<UiLayoutCommitResult>;
   commitAppearance(
     target: MessagesAppearanceTarget,
@@ -288,9 +294,13 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           }
         }
       },
-      async reconcile(eligibleRefs) {
+      async reconcile(eligibleRefs, authoritativeSpaceIds) {
         return commit((document) =>
-          reconcileLayoutEligibility(document, eligibleRefs),
+          reconcileLayoutEligibility(
+            document,
+            eligibleRefs,
+            authoritativeSpaceIds,
+          ),
         );
       },
       pin: (ref) => commit((document) => pinDockEntity(document, ref)),
@@ -323,6 +333,10 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         ),
       rememberClassicAccount: (accountId) =>
         commit((document) => rememberClassicAccount(document, accountId)),
+      rememberSpaceChannel: (spaceId, channelId) =>
+        commit((document) =>
+          rememberSpaceChannel(document, spaceId, channelId),
+        ),
       commitAppearance: (target, appearance) =>
         commit((document) =>
           commitMessagesAppearance(document, target, appearance),

@@ -13,12 +13,14 @@ import {
   createDefaultUiLayout,
   parseUiLayoutDocument,
   UI_LAYOUT_MAX_BYTES,
+  UI_LAYOUT_MAX_ENTITIES,
 } from "./schema";
 import type { UiLayoutStorage } from "./storageAdapter";
 import { createUiLayoutStore } from "./uiLayoutStore";
 
 const ayse: PersistedEntityRef = { kind: "contact", accountId: "ayse" };
 const deniz: PersistedEntityRef = { kind: "contact", accountId: "deniz" };
+const space: PersistedEntityRef = { kind: "space", spaceId: "space-a" };
 const device: PersistedEntityRef = {
   kind: "device",
   deviceId: "device-a",
@@ -40,7 +42,7 @@ describe("Dock committed reorder", () => {
 describe("UI layout schema", () => {
   it("accepts only account-bound stable entity refs", () => {
     const valid = createDefaultUiLayout("account-a");
-    valid.dock.order = [ayse, device];
+    valid.dock.order = [ayse, space, device];
     expect(parseUiLayoutDocument(valid, "account-a")).toEqual(valid);
     expect(parseUiLayoutDocument(valid, "account-b")).toBeNull();
     expect(
@@ -57,7 +59,37 @@ describe("UI layout schema", () => {
     ).toBeNull();
   });
 
-  it("migrates the bounded v0 dock shape into schema v2", () => {
+  it("rejects malformed or duplicate Space navigation state", () => {
+    const valid = createDefaultUiLayout("account-a");
+    valid.spaces.recentChannels = [
+      { spaceId: "space-a", channelId: "general" },
+    ];
+    expect(
+      parseUiLayoutDocument(
+        {
+          ...valid,
+          spaces: {
+            recentChannels: [
+              ...valid.spaces.recentChannels,
+              { spaceId: "space-a", channelId: "random" },
+            ],
+          },
+        },
+        "account-a",
+      ),
+    ).toBeNull();
+    expect(
+      parseUiLayoutDocument(
+        {
+          ...valid,
+          spaces: { ...valid.spaces, unsupported: true },
+        },
+        "account-a",
+      ),
+    ).toBeNull();
+  });
+
+  it("migrates the bounded v0 dock shape into schema v3", () => {
     const migrated = migrateUiLayout(
       {
         schemaVersion: 0,
@@ -74,7 +106,7 @@ describe("UI layout schema", () => {
     expect(migrated).toMatchObject({
       migrated: true,
       document: {
-        schemaVersion: 2,
+        schemaVersion: 3,
         accountId: "account-a",
         layoutRevision: 1,
         messages: {
@@ -82,11 +114,12 @@ describe("UI layout schema", () => {
           canvasOrder: [],
           canvases: {},
         },
+        spaces: { recentChannels: [] },
       },
     });
   });
 
-  it("preserves schema v1 Dock semantics and writes one v2 replacement", async () => {
+  it("preserves schema v1 Dock semantics and writes one v3 replacement", async () => {
     const v1 = {
       schemaVersion: 1,
       accountId: "account-a",
@@ -105,7 +138,7 @@ describe("UI layout schema", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     expect(store.getState().document).toMatchObject({
-      schemaVersion: 2,
+      schemaVersion: 3,
       layoutRevision: 19,
       dock: v1.dock,
       messages: {
@@ -114,6 +147,7 @@ describe("UI layout schema", () => {
         canvasOrder: [],
         canvases: {},
       },
+      spaces: { recentChannels: [] },
     });
     expect(storage.replacements).toBe(1);
     expect(JSON.parse(storage.values.get("account-a")!)).toEqual(
@@ -122,6 +156,37 @@ describe("UI layout schema", () => {
     expect(
       migrateUiLayout(store.getState().document, "account-a"),
     ).toMatchObject({ migrated: false });
+  });
+
+  it("preserves schema v2 Messages semantics and writes one v3 replacement", async () => {
+    const current = createDefaultUiLayout("account-a");
+    const v2 = {
+      schemaVersion: 2,
+      accountId: "account-a",
+      layoutRevision: 7,
+      dock: current.dock,
+      messages: {
+        ...current.messages,
+        classic: {
+          ...current.messages.classic,
+          lastAccountId: "ayse",
+        },
+      },
+    } as const;
+    const storage = createMemoryStorage();
+    storage.values.set("account-a", JSON.stringify(v2));
+    const store = createUiLayoutStore(storage);
+
+    await store.getState().hydrate("account-a");
+
+    expect(store.getState().document).toMatchObject({
+      schemaVersion: 3,
+      layoutRevision: 8,
+      dock: v2.dock,
+      messages: v2.messages,
+      spaces: { recentChannels: [] },
+    });
+    expect(storage.replacements).toBe(1);
   });
 
   it("rejects invalid and oversized persisted data", async () => {
@@ -164,6 +229,57 @@ describe("layout eligibility reconciliation", () => {
     const document = createDefaultUiLayout("account-a");
     document.dock.order = [deniz, ayse];
     expect(reconcileLayoutEligibility(document, [ayse, deniz])).toBe(document);
+  });
+
+  it("preserves Space state while Space eligibility is not loaded", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.dock.order = [space, { kind: "space", spaceId: "space-b" }];
+    document.spaces.recentChannels = [
+      { spaceId: "space-a", channelId: "general" },
+      { spaceId: "space-b", channelId: "random" },
+    ];
+
+    const result = reconcileLayoutEligibility(document, []);
+
+    expect(result).toBe(document);
+  });
+
+  it("removes Space state only from an authoritative eligibility result", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.dock.order = [space, { kind: "space", spaceId: "space-b" }];
+    document.spaces.recentChannels = [
+      { spaceId: "space-a", channelId: "general" },
+      { spaceId: "space-b", channelId: "random" },
+    ];
+
+    const result = reconcileLayoutEligibility(document, [], ["space-a"]);
+
+    expect(result.dock.order).toEqual([space]);
+    expect(result.spaces.recentChannels).toEqual([
+      { spaceId: "space-a", channelId: "general" },
+    ]);
+    expect(result.layoutRevision).toBe(document.layoutRevision + 1);
+  });
+
+  it("keeps reconciliation output bounded and reparseable", () => {
+    const document = createDefaultUiLayout("account-a");
+    const contacts: PersistedEntityRef[] = Array.from(
+      { length: UI_LAYOUT_MAX_ENTITIES + 1 },
+      (_, index) => ({ kind: "contact", accountId: `account-${index}` }),
+    );
+
+    const result = reconcileLayoutEligibility(document, contacts);
+
+    expect(result.dock.order).toHaveLength(UI_LAYOUT_MAX_ENTITIES);
+    expect(parseUiLayoutDocument(result, "account-a")).toEqual(result);
+  });
+
+  it("does not make reconciliation state unsafe at max revision", () => {
+    const document = createDefaultUiLayout("account-a");
+    document.layoutRevision = Number.MAX_SAFE_INTEGER;
+
+    expect(reconcileLayoutEligibility(document, [ayse])).toBe(document);
+    expect(parseUiLayoutDocument(document, "account-a")).toEqual(document);
   });
 
   it("removes ineligible panels from every Canvas and normalizes geometry", () => {

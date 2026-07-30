@@ -16,6 +16,11 @@ import {
   parseMessagesLayout,
   type MessagesLayout,
 } from "./messagesSchema";
+import {
+  createDefaultSpacesLayout,
+  parseSpacesLayout,
+  type SpacesLayout,
+} from "./spacesSchema";
 
 export {
   UI_LAYOUT_MAX_BYTES,
@@ -33,6 +38,10 @@ export type {
   MessagesDestination,
   MessagesLayout,
 } from "./messagesSchema";
+export type {
+  SpaceChannelPreference,
+  SpacesLayout,
+} from "./spacesSchema";
 
 export interface DockFolderRef {
   kind: "folder";
@@ -57,10 +66,18 @@ export interface DockLayout {
 }
 
 export interface UiLayoutDocumentV1 {
-  schemaVersion: typeof UI_LAYOUT_PREVIOUS_SCHEMA_VERSION;
+  schemaVersion: 1;
   accountId: string;
   layoutRevision: number;
   dock: DockLayout;
+}
+
+export interface UiLayoutDocumentV2 {
+  schemaVersion: 2;
+  accountId: string;
+  layoutRevision: number;
+  dock: DockLayout;
+  messages: MessagesLayout;
 }
 
 export interface UiLayoutDocument {
@@ -69,6 +86,7 @@ export interface UiLayoutDocument {
   layoutRevision: number;
   dock: DockLayout;
   messages: MessagesLayout;
+  spaces: SpacesLayout;
 }
 
 export function createDefaultUiLayout(accountId: string): UiLayoutDocument {
@@ -78,6 +96,7 @@ export function createDefaultUiLayout(accountId: string): UiLayoutDocument {
     layoutRevision: 0,
     dock: createDefaultDockLayout(),
     messages: createDefaultMessagesLayout(),
+    spaces: createDefaultSpacesLayout(),
   };
 }
 
@@ -92,6 +111,7 @@ export function parseUiLayoutDocument(
       "layoutRevision",
       "dock",
       "messages",
+      "spaces",
     ]) ||
     input.schemaVersion !== UI_LAYOUT_SCHEMA_VERSION ||
     encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
@@ -103,9 +123,43 @@ export function parseUiLayoutDocument(
   }
   const dock = parseDockLayout(input.dock);
   const messages = parseMessagesLayout(input.messages, isBoundedStableId);
-  if (dock === null || messages === null) return null;
+  const spaces = parseSpacesLayout(input.spaces, isBoundedStableId);
+  if (dock === null || messages === null || spaces === null) return null;
   return {
     schemaVersion: UI_LAYOUT_SCHEMA_VERSION,
+    accountId: input.accountId,
+    layoutRevision: input.layoutRevision,
+    dock,
+    messages,
+    spaces,
+  };
+}
+
+export function parseUiLayoutDocumentV2(
+  input: unknown,
+  expectedAccountId: string,
+): UiLayoutDocumentV2 | null {
+  if (
+    !hasOnlyKeys(input, [
+      "schemaVersion",
+      "accountId",
+      "layoutRevision",
+      "dock",
+      "messages",
+    ]) ||
+    input.schemaVersion !== 2 ||
+    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
+    input.accountId !== expectedAccountId ||
+    !isBoundedStableId(input.accountId) ||
+    !isLayoutRevision(input.layoutRevision)
+  ) {
+    return null;
+  }
+  const dock = parseDockLayout(input.dock);
+  const messages = parseMessagesLayout(input.messages, isBoundedStableId);
+  if (dock === null || messages === null) return null;
+  return {
+    schemaVersion: 2,
     accountId: input.accountId,
     layoutRevision: input.layoutRevision,
     dock,
@@ -124,7 +178,7 @@ export function parseUiLayoutDocumentV1(
       "layoutRevision",
       "dock",
     ]) ||
-    input.schemaVersion !== UI_LAYOUT_PREVIOUS_SCHEMA_VERSION ||
+    input.schemaVersion !== 1 ||
     encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
     input.accountId !== expectedAccountId ||
     !isBoundedStableId(input.accountId) ||
@@ -136,7 +190,7 @@ export function parseUiLayoutDocumentV1(
   return dock === null
     ? null
     : {
-        schemaVersion: UI_LAYOUT_PREVIOUS_SCHEMA_VERSION,
+        schemaVersion: 1,
         accountId: input.accountId,
         layoutRevision: input.layoutRevision,
         dock,
@@ -248,6 +302,13 @@ function parseEntityRef(input: unknown): PersistedEntityRef | null {
     isBoundedStableId(input.accountId)
   ) {
     return { kind: "contact", accountId: input.accountId };
+  }
+  if (
+    hasOnlyKeys(input, ["kind", "spaceId"]) &&
+    input.kind === "space" &&
+    isBoundedStableId(input.spaceId)
+  ) {
+    return { kind: "space", spaceId: input.spaceId };
   }
   if (
     hasOnlyKeys(input, ["kind", "deviceId", "deviceGeneration"]) &&

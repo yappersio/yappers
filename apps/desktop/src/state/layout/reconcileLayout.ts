@@ -9,13 +9,28 @@ import type {
   DockOrderRef,
   UiLayoutDocument,
 } from "./schema";
+import {
+  isBoundedStableId,
+  UI_LAYOUT_MAX_ENTITIES,
+} from "./schema";
 
 export function reconcileLayoutEligibility(
   document: UiLayoutDocument,
   eligibleRefs: readonly PersistedEntityRef[],
+  authoritativeSpaceIds?: readonly string[],
 ): UiLayoutDocument {
+  const effectiveRefs: PersistedEntityRef[] = eligibleRefs.filter(
+    (ref) => ref.kind !== "space",
+  );
+  const spaceIds =
+    authoritativeSpaceIds === undefined
+      ? persistedDockSpaceIds(document)
+      : authoritativeSpaceIds.filter(isBoundedStableId);
+  effectiveRefs.push(
+    ...spaceIds.map((spaceId) => ({ kind: "space" as const, spaceId })),
+  );
   const eligible = new Map(
-    eligibleRefs.map((ref) => [entityRefKey(ref), ref] as const),
+    effectiveRefs.map((ref) => [entityRefKey(ref), ref] as const),
   );
   const claimed = new Set<string>();
 
@@ -49,9 +64,14 @@ export function reconcileLayoutEligibility(
     }
   }
 
+  const missingCapacity = Math.max(
+    0,
+    UI_LAYOUT_MAX_ENTITIES - order.length,
+  );
   const missing = [...eligible.entries()]
     .filter(([key]) => !claimed.has(key))
     .sort(([left], [right]) => left.localeCompare(right))
+    .slice(0, missingCapacity)
     .map(([, ref]) => ref);
   const nextDock = {
     ...document.dock,
@@ -75,11 +95,28 @@ export function reconcileLayoutEligibility(
   const nextMessages = messagesChanged
     ? { ...document.messages, canvases }
     : document.messages;
+  const eligibleSpaceIds =
+    authoritativeSpaceIds === undefined ? null : new Set(spaceIds);
+  const recentChannels =
+    eligibleSpaceIds === null
+      ? document.spaces.recentChannels
+      : document.spaces.recentChannels.filter((entry) =>
+          eligibleSpaceIds.has(entry.spaceId),
+        );
+  const spacesChanged =
+    recentChannels.length !== document.spaces.recentChannels.length;
+  const nextSpaces = spacesChanged
+    ? { recentChannels }
+    : document.spaces;
 
   if (
     JSON.stringify(nextDock) === JSON.stringify(document.dock) &&
-    !messagesChanged
+    !messagesChanged &&
+    !spacesChanged
   ) {
+    return document;
+  }
+  if (document.layoutRevision >= Number.MAX_SAFE_INTEGER) {
     return document;
   }
   return {
@@ -87,7 +124,27 @@ export function reconcileLayoutEligibility(
     layoutRevision: document.layoutRevision + 1,
     dock: nextDock,
     messages: nextMessages,
+    spaces: nextSpaces,
   };
+}
+
+function persistedDockSpaceIds(
+  document: UiLayoutDocument,
+): string[] {
+  const ids = new Set<string>();
+  const collect = (refs: readonly PersistedEntityRef[]) => {
+    for (const ref of refs) {
+      if (ref.kind === "space") ids.add(ref.spaceId);
+    }
+  };
+  collect(document.dock.pinned);
+  for (const ref of document.dock.order) {
+    if (ref.kind === "space") ids.add(ref.spaceId);
+  }
+  for (const folder of Object.values(document.dock.folders)) {
+    collect(folder.children);
+  }
+  return [...ids];
 }
 
 function reconcileCanvas(
