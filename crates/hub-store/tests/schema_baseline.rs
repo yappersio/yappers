@@ -74,7 +74,7 @@ const EXPECTED_TABLES: [&str; 107] = [
     "peer_transport_usage",
     "peer_transport_directory_usage",
     "room_core",
-    "room_member_profile_cache",
+    "room_member_profile_cards",
     "room_freeze_openings",
     "room_genesis_freeze_openings",
     "room_channel_index",
@@ -180,6 +180,36 @@ fn stale_baseline_without_document_recovery_is_rejected() {
             .delete_table(TableDefinition::<&[u8], u64>::new("document_recovery"))
             .unwrap()
     );
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+}
+
+#[test]
+fn stale_room_member_profile_cache_baseline_is_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_member_profile_cards",
+            ))
+            .unwrap()
+    );
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "room_member_profile_cache",
+        ))
+        .unwrap();
     write.commit().unwrap();
     drop(database);
 

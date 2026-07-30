@@ -129,8 +129,8 @@ pub(crate) const PEER_TRANSPORT_USAGE: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PEER_TRANSPORT_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_transport_directory_usage");
 pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
-pub(crate) const ROOM_MEMBER_PROFILE_CACHE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_member_profile_cache");
+pub(crate) const ROOM_MEMBER_PROFILE_CARDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_member_profile_cards");
 pub(crate) const ROOM_FREEZE_OPENINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_freeze_openings");
 pub(crate) const ROOM_GENESIS_FREEZE_OPENINGS: TableDefinition<&[u8], &[u8]> =
@@ -308,7 +308,7 @@ pub(crate) const TABLE_NAMES: [&str; 107] = [
     "peer_transport_usage",
     "peer_transport_directory_usage",
     "room_core",
-    "room_member_profile_cache",
+    "room_member_profile_cards",
     "room_freeze_openings",
     "room_genesis_freeze_openings",
     "room_channel_index",
