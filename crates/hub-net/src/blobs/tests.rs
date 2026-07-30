@@ -149,7 +149,9 @@ async fn exact_collection_preserves_every_other_blob_and_active_lease() {
 async fn physical_collection_requires_and_removes_every_alias_pin() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("shared.bin");
+    let unrelated_source = directory.path().join("unrelated.bin");
     std::fs::write(&source, [31; 32]).unwrap();
+    std::fs::write(&unrelated_source, [34; 32]).unwrap();
     let store = FilesystemBlobStore::load(directory.path().join("physical-blobs"))
         .await
         .unwrap();
@@ -163,8 +165,20 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
         .import_pinned_ciphertext(&source, second_id)
         .await
         .unwrap();
+    let unrelated_id = ContentId::from_bytes([35; 32]);
+    let unrelated = store
+        .import_pinned_ciphertext(&unrelated_source, unrelated_id)
+        .await
+        .unwrap();
     assert_eq!(first.hash, second.hash);
     let target = PhysicalBlobHash::from_bytes(first.hash.into_bytes());
+    assert_eq!(
+        store.physical_pins_for_hash(target).await.unwrap(),
+        vec![
+            PhysicalBlobPin::Content(first_id),
+            PhysicalBlobPin::Content(second_id),
+        ]
+    );
 
     assert!(matches!(
         store
@@ -172,7 +186,7 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
             .await,
         Err(BlobStoreError::PhysicalPinSetIncomplete)
     ));
-    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 3);
     assert!(matches!(
         store
             .collect_exact_physical_blob(
@@ -185,7 +199,7 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
             .await,
         Err(BlobStoreError::DuplicatePhysicalPin)
     ));
-    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 3);
 
     assert!(
         store
@@ -206,10 +220,20 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
         )
         .await
         .unwrap();
-    assert!(store.list_content_pins().await.unwrap().is_empty());
+    assert_eq!(
+        store.list_content_pins().await.unwrap(),
+        vec![ContentPin {
+            content_id: unrelated_id,
+            hash: unrelated.hash,
+        }]
+    );
     assert_eq!(
         store.ciphertext_status(first.hash).await.unwrap(),
         CiphertextBlobStatus::Missing
+    );
+    assert_eq!(
+        store.ciphertext_status(unrelated.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 32 }
     );
     store.shutdown().await.unwrap();
 }
@@ -325,6 +349,13 @@ async fn physical_collection_requires_content_and_branding_namespaces() {
             .unwrap();
     }
     let target = PhysicalBlobHash::from_bytes(stored.hash.into_bytes());
+    assert_eq!(
+        store.physical_pins_for_hash(target).await.unwrap(),
+        vec![
+            PhysicalBlobPin::Content(content_id),
+            PhysicalBlobPin::RoomBranding(branding_id),
+        ]
+    );
 
     assert!(matches!(
         store

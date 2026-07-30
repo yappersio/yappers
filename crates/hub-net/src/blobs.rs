@@ -480,6 +480,32 @@ impl FilesystemBlobStore {
         .await
     }
 
+    pub async fn physical_pins_for_hash(
+        &self,
+        target: PhysicalBlobHash,
+    ) -> Result<Vec<PhysicalBlobPin>, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        let mut pins = Vec::new();
+        for pin in self.list_content_pins_owned().await? {
+            if pin.hash.as_bytes() == target.as_bytes() {
+                pins.push(PhysicalBlobPin::Content(pin.content_id));
+            }
+        }
+        for pin in self.list_room_branding_pins_owned().await? {
+            if pin.hash.as_bytes() == target.as_bytes() {
+                pins.push(PhysicalBlobPin::RoomBranding(pin.branding_id));
+            }
+        }
+        if pins.len() > MAX_CONTENT_PIN_SCAN + MAX_ROOM_BRANDING_PINS {
+            return Err(BlobStoreError::PhysicalPinQuotaExceeded);
+        }
+        pins.sort_unstable();
+        if pins.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err(BlobStoreError::DuplicatePhysicalPin);
+        }
+        Ok(pins)
+    }
+
     #[cfg(test)]
     pub(crate) async fn collect_exact_unpinned_ciphertext(
         &self,
@@ -895,7 +921,7 @@ impl PhysicalBlobHash {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PhysicalBlobPin {
     Content(ContentId),
     RoomBranding(RoomBrandingId),
@@ -970,6 +996,16 @@ impl BlobStoreError {
             operation,
             detail: error.to_string(),
         }
+    }
+
+    #[must_use]
+    pub const fn is_physical_gc_preflight_conflict(&self) -> bool {
+        matches!(
+            self,
+            Self::ContentPinChanged(_)
+                | Self::RoomBrandingPinChanged(_)
+                | Self::PhysicalPinSetIncomplete
+        )
     }
 }
 
