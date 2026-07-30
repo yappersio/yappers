@@ -113,6 +113,10 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::CONTENT_QUARANTINES)?;
     write.open_table(schema::CONTENT_PROVIDER_BOOKS)?;
     write.open_table(schema::CONTENT_RESOURCE_POLICY)?;
+    write.open_table(schema::PHYSICAL_BLOB_RECORDS)?;
+    write.open_table(schema::PHYSICAL_BLOB_OWNERS)?;
+    write.open_table(schema::PHYSICAL_BLOB_LEASES)?;
+    write.open_table(schema::PHYSICAL_BLOB_GC_CLAIMS)?;
     write.open_table(schema::STREAM_SESSIONS)?;
     write.open_table(schema::STREAM_RESUME_STATE)?;
     write.open_table(schema::STREAM_RESUME_TICKETS)?;

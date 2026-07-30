@@ -110,6 +110,10 @@ impl Store {
             .map_err(|_| StoreError::Corrupt("content lease recovery failed"))?;
         crate::pins::persistence::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content pin audit failed"))?;
+        crate::physical_blobs::gc::recover_process_leases(&store.database, unix_now_ms())
+            .map_err(|_| StoreError::Corrupt("physical blob lease recovery failed"))?;
+        crate::physical_blobs::gc::audit(&store.database)
+            .map_err(|_| StoreError::Corrupt("physical blob audit failed"))?;
         crate::content_resource_policy::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content resource policy audit failed"))?;
         match crate::content_provider_store::audit(&store.database) {
@@ -401,6 +405,11 @@ impl Store {
     #[must_use]
     pub fn content_gc(&self) -> crate::ContentGcRepository<'_> {
         crate::ContentGcRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn physical_blobs(&self) -> crate::PhysicalBlobRepository<'_> {
+        crate::PhysicalBlobRepository::new(self)
     }
 
     #[must_use]

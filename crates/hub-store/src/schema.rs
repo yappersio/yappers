@@ -181,6 +181,14 @@ pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_provider_books");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
+pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::RECORDS;
+pub(crate) const PHYSICAL_BLOB_OWNERS: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::OWNERS;
+pub(crate) const PHYSICAL_BLOB_LEASES: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::LEASES;
+pub(crate) const PHYSICAL_BLOB_GC_CLAIMS: TableDefinition<&[u8], &[u8]> =
+    crate::physical_blobs::GC_CLAIMS;
 pub(crate) const STREAM_SESSIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("stream_sessions");
 pub(crate) const STREAM_RESUME_STATE: TableDefinition<&[u8], &[u8]> =
@@ -238,7 +246,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 108] = [
+pub(crate) const TABLE_NAMES: [&str; 112] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -337,6 +345,10 @@ pub(crate) const TABLE_NAMES: [&str; 108] = [
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
+    "physical_blob_records",
+    "physical_blob_owners",
+    "physical_blob_leases",
+    "physical_blob_gc_claims",
     "stream_sessions",
     "stream_resume_state",
     "stream_resume_tickets",
