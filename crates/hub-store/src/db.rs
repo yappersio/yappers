@@ -304,7 +304,7 @@ impl Store {
 
     #[must_use]
     pub fn room_branding(&self) -> crate::RoomBrandingRepository<'_> {
-        crate::RoomBrandingRepository::new(&self.database)
+        crate::RoomBrandingRepository::new(self)
     }
 
     #[must_use]

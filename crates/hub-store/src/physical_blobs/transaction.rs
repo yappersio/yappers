@@ -73,6 +73,57 @@ pub(crate) fn content_owner_bindings_in_read(
     bindings.sort_by_key(|(content_id, _, _)| *content_id);
     Ok(bindings)
 }
+pub(crate) fn branding_owner_bindings_in_read(
+    read: &redb::ReadTransaction,
+    limit: usize,
+) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError> {
+    validate_owner_list_limit(limit)?;
+    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
+    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
+    branding_owner_bindings(&owners, &records, limit)
+}
+pub(crate) fn branding_owner_bindings_in_write(
+    write: &redb::WriteTransaction,
+    limit: usize,
+) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError> {
+    validate_owner_list_limit(limit)?;
+    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    branding_owner_bindings(&owners, &records, limit)
+}
+
+fn branding_owner_bindings<T, U>(
+    owners: &T,
+    records: &U,
+    limit: usize,
+) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+    U: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let mut bindings = Vec::new();
+    for row in owners.iter().map_err(StoreError::from)? {
+        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let (key, _) = decode_owner_key(stored_key.value())?;
+        let owner = decode_owner(key, value.value())?;
+        if owner_key(key, &owner)? != stored_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        if matches!(
+            owner.kind,
+            PhysicalBlobOwnerKind::BrandingPreparation { .. }
+                | PhysicalBlobOwnerKind::BrandingPin { .. }
+        ) {
+            if bindings.len() >= limit {
+                return Err(PhysicalBlobStoreError::OwnerQuota);
+            }
+            let record = read_record(records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+            bindings.push((key, record.exact_bytes, owner));
+        }
+    }
+    Ok(bindings)
+}
+
 pub(crate) fn effective_now_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
