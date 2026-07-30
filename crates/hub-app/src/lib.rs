@@ -961,12 +961,20 @@ impl HubApp {
 
     pub fn open_room_document_sync_session(
         &self,
+        device: std::sync::Arc<hub_crypto::DeviceKeyBundle>,
         peer: &sync::AuthorizedRoomSyncPeer,
         authenticated_endpoint_id: hub_core::ids::IrohEndpointId,
         selector: hub_core::room_document::RoomDocumentIdBody,
         budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::RoomDocumentSyncSession<'_>, sync::RoomDocumentSyncSessionError> {
-        sync::RoomDocumentSyncSession::open(self, peer, authenticated_endpoint_id, selector, budget)
+        sync::RoomDocumentSyncSession::open(
+            self,
+            device,
+            peer,
+            authenticated_endpoint_id,
+            selector,
+            budget,
+        )
     }
 
     #[cfg(test)]
@@ -991,6 +999,21 @@ impl HubApp {
                 .map(|(_, _, guard)| guard)
         })
         .collect::<Result<Vec<_>, _>>()?;
+        let metadata_authority_guard = match &candidate {
+            sync::AcceptedRoomDocument::Core(candidate)
+                if candidate.metadata_acceptance_receipt().is_some() =>
+            {
+                Some(
+                    self.load_room_account_governance_guard(
+                        local_account_id,
+                        room_id,
+                        local_account_id,
+                    )?
+                    .2,
+                )
+            }
+            _ => None,
+        };
         let owner = self
             .room_owners
             .owner(room_id)
@@ -1006,6 +1029,7 @@ impl HubApp {
                 expected_revision,
                 candidate,
                 &authority_guards,
+                metadata_authority_guard.as_ref(),
             )
             .map_err(Into::into)
     }
@@ -1037,6 +1061,7 @@ impl HubApp {
             closure,
             prepared_authorities,
             authority_guards,
+            metadata_authority_guard,
             provider_account_id,
             provider_authority_guard,
             freezes,
@@ -1057,6 +1082,7 @@ impl HubApp {
             local_account_id,
             &prepared_authorities,
             &authority_guards,
+            metadata_authority_guard.as_ref(),
             provider_account_id,
             &provider_authority_guard,
             &freezes,
