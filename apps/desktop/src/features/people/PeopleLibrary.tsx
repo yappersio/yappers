@@ -3,6 +3,7 @@ import {
   Clock3,
   Copy,
   EyeOff,
+  Layers3,
   Plus,
   QrCode,
   RefreshCw,
@@ -13,7 +14,10 @@ import { LayoutGroup } from "motion/react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { productLocationState } from "../../app/router/routeDescriptors";
+import {
+  productLocationState,
+  productRoutePaths,
+} from "../../app/router/routeDescriptors";
 import { setFriendRequestPrefill } from "../../app/open-intents/friendRequestPrefill";
 import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
@@ -257,6 +261,19 @@ export function PeopleLibrary({
           >
             {messages.people.title}
           </h1>
+          <button
+            className="icon-button compact-icon-button"
+            type="button"
+            onClick={() =>
+              void navigate(productRoutePaths.spaces, {
+                state: productLocationState(accountId),
+              })
+            }
+            aria-label={messages.people.openSpaces}
+            title={messages.people.openSpaces}
+          >
+            <Layers3 aria-hidden="true" size={18} />
+          </button>
           <button
             className="icon-button compact-icon-button"
             type="button"

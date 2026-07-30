@@ -2,6 +2,7 @@ import type { ContactSnapshot } from "../../../bridge/backend";
 
 export const peopleMessages = {
   title: "People",
+  openSpaces: "Open Spaces and invitations",
   addFriend: "Add person",
   friendInvite: "Friend invite",
   prepareFriendInvite: "Retry friend invite",
