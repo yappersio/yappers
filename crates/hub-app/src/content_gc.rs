@@ -1,17 +1,16 @@
-use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{ContentPin, FilesystemBlobStore};
-use hub_store::{ContentGcClaim, ContentGcClaimToken};
+use hub_net::{FilesystemBlobStore, PhysicalBlobHash, PhysicalBlobPin};
+use hub_store::{PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobTag};
 
 use crate::HubApp;
 
 const MAX_CONTENT_GC_RECOVERY_BATCH: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentGcReport {
-    pub content_id: ContentId,
-    pub hash: CiphertextBlobHash,
-    pub ciphertext_bytes: u64,
+    pub key: PhysicalBlobKey,
+    pub exact_bytes: u64,
+    pub expected_tags: Vec<PhysicalBlobTag>,
     pub recovered_claim: bool,
 }
 
@@ -23,7 +22,7 @@ pub struct ContentGcRecoveryReport {
 
 #[derive(Debug)]
 pub struct ContentGcRecoveryFailure {
-    pub content_id: ContentId,
+    pub key: PhysicalBlobKey,
     pub error: ContentGcError,
 }
 
@@ -41,10 +40,13 @@ pub async fn recover_content_gc_claims(
     blobs: &FilesystemBlobStore,
     now_ms: u64,
 ) -> Result<ContentGcRecoveryReport, ContentGcError> {
-    let _operation = app.content_blob_operations.lock().await;
-    let claims = app.store().content_gc().list_claims()?;
+    let _operation = app.physical_blob_operations.lock().await;
+    let claims = app
+        .store()
+        .physical_blobs()
+        .claims(hub_store::MAX_PHYSICAL_BLOB_RECORDS)?;
     let cursor = *app
-        .content_gc_recovery_cursor
+        .physical_gc_recovery_cursor
         .lock()
         .map_err(|_| ContentGcError::StateUnavailable)?;
     let claims = recovery_claim_batch(claims, cursor);
@@ -54,35 +56,35 @@ pub async fn recover_content_gc_claims(
     };
     let mut last_attempted = None;
     for claim in claims {
-        let content_id = claim.content_id;
-        last_attempted = Some(content_id);
+        let key = claim.key;
+        last_attempted = Some(key);
         match execute_claim(app, blobs, claim, now_ms, true).await {
             Ok(completed) => report.completed.push(completed),
             Err(error) => {
                 let terminal = error.is_terminal();
                 report
                     .failures
-                    .push(ContentGcRecoveryFailure { content_id, error });
+                    .push(ContentGcRecoveryFailure { key, error });
                 if terminal {
                     break;
                 }
             }
         }
     }
-    if let Some(content_id) = last_attempted {
-        *app.content_gc_recovery_cursor
+    if let Some(key) = last_attempted {
+        *app.physical_gc_recovery_cursor
             .lock()
-            .map_err(|_| ContentGcError::StateUnavailable)? = Some(content_id);
+            .map_err(|_| ContentGcError::StateUnavailable)? = Some(key);
     }
     Ok(report)
 }
 
 fn recovery_claim_batch(
-    mut claims: Vec<ContentGcClaim>,
-    cursor: Option<ContentId>,
-) -> Vec<ContentGcClaim> {
+    mut claims: Vec<PhysicalBlobGcClaim>,
+    cursor: Option<PhysicalBlobKey>,
+) -> Vec<PhysicalBlobGcClaim> {
     if let Some(cursor) = cursor
-        && let Some(index) = claims.iter().position(|claim| claim.content_id == cursor)
+        && let Some(index) = claims.iter().position(|claim| claim.key == cursor)
     {
         let start = (index + 1) % claims.len();
         claims.rotate_left(start);
@@ -95,23 +97,32 @@ async fn collect_next_content_gc_with_token(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
     now_ms: u64,
-    token: ContentGcClaimToken,
+    token: PhysicalBlobGcClaimToken,
 ) -> Result<Option<ContentGcReport>, ContentGcError> {
-    let _operation = app.content_blob_operations.lock().await;
+    let _operation = app.physical_blob_operations.lock().await;
     app.store().content_gc().refresh_eligibility(now_ms)?;
     let Some(candidate) = app
         .store()
-        .content_gc()
+        .physical_blobs()
         .candidates(now_ms, 1)?
         .into_iter()
         .next()
     else {
         return Ok(None);
     };
-    let claim = app.store().content_gc().claim(
-        candidate.content_id,
-        candidate.record_revision,
+    let target = PhysicalBlobHash::from_bytes(*candidate.key.as_bytes());
+    let expected_tags = blobs
+        .physical_pins_for_hash(target)
+        .await?
+        .into_iter()
+        .map(store_tag)
+        .collect();
+    let (claim, _) = app.store().content_gc().claim_physical_blob(
+        candidate.key,
+        candidate.exact_bytes,
+        candidate.revision,
         token,
+        expected_tags,
         now_ms,
     )?;
     execute_claim(app, blobs, claim, now_ms, false)
@@ -122,37 +133,62 @@ async fn collect_next_content_gc_with_token(
 async fn execute_claim(
     app: &HubApp,
     blobs: &FilesystemBlobStore,
-    claim: ContentGcClaim,
+    claim: PhysicalBlobGcClaim,
     now_ms: u64,
     recovered_claim: bool,
 ) -> Result<ContentGcReport, ContentGcError> {
-    let collection = blobs
-        .collect_exact_content_pin(ContentPin {
-            content_id: claim.content_id,
-            hash: claim.hash,
-        })
-        .await?;
-    app.store().content_gc().complete_claim(
-        claim.content_id,
+    let expected_pins = claim.expected_tags.iter().copied().map(net_pin).collect();
+    let collection = match blobs
+        .collect_exact_physical_blob(
+            PhysicalBlobHash::from_bytes(*claim.key.as_bytes()),
+            expected_pins,
+        )
+        .await
+    {
+        Ok(collection) => collection,
+        Err(error) if error.is_physical_gc_preflight_conflict() => {
+            app.store()
+                .physical_blobs()
+                .release_claim(claim.key, claim.token)?;
+            return Err(error.into());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    app.store().content_gc().complete_physical_claim(
+        claim.key,
         claim.token,
         now_ms.max(claim.claimed_at_ms),
     )?;
     drop(collection);
     Ok(ContentGcReport {
-        content_id: claim.content_id,
-        hash: claim.hash,
-        ciphertext_bytes: claim.ciphertext_bytes,
+        key: claim.key,
+        exact_bytes: claim.exact_bytes,
+        expected_tags: claim.expected_tags,
         recovered_claim,
     })
 }
 
-fn random_claim_token() -> Result<ContentGcClaimToken, hub_crypto::EntropyError> {
+fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
+    match pin {
+        PhysicalBlobPin::Content(content_id) => PhysicalBlobTag::Content(content_id),
+        PhysicalBlobPin::RoomBranding(branding_id) => PhysicalBlobTag::Branding(branding_id),
+    }
+}
+
+fn net_pin(tag: PhysicalBlobTag) -> PhysicalBlobPin {
+    match tag {
+        PhysicalBlobTag::Content(content_id) => PhysicalBlobPin::Content(content_id),
+        PhysicalBlobTag::Branding(branding_id) => PhysicalBlobPin::RoomBranding(branding_id),
+    }
+}
+
+fn random_claim_token() -> Result<PhysicalBlobGcClaimToken, hub_crypto::EntropyError> {
     let mut bytes = [0_u8; 16];
     OsEntropy.fill(&mut bytes)?;
     if bytes == [0; 16] {
         bytes[15] = 1;
     }
-    Ok(ContentGcClaimToken::from_bytes(bytes))
+    Ok(PhysicalBlobGcClaimToken::from_bytes(bytes))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -161,6 +197,8 @@ pub enum ContentGcError {
     BlobStore(#[from] hub_net::BlobStoreError),
     #[error(transparent)]
     ContentPin(#[from] hub_store::ContentPinStoreError),
+    #[error(transparent)]
+    PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
     #[error("content GC state unavailable")]
@@ -174,6 +212,9 @@ impl ContentGcError {
             self,
             Self::BlobStore(
                 hub_net::BlobStoreError::ContentPinChanged(_)
+                    | hub_net::BlobStoreError::RoomBrandingPinChanged(_)
+                    | hub_net::BlobStoreError::PhysicalPinSetIncomplete
+                    | hub_net::BlobStoreError::GcBusy
                     | hub_net::BlobStoreError::GcTargetStillPresent
             )
         )

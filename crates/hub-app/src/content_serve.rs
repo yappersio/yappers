@@ -198,7 +198,7 @@ async fn run(
                                                     }
                                                 }
                                                 let _operation =
-                                                    holder_app.content_blob_operations.lock().await;
+                                                    holder_app.physical_blob_operations.lock().await;
                                                 if holder_app.store().content_pins().renew_lease(
                                                     admission.record.content_id,
                                                     admission.token,
@@ -277,7 +277,7 @@ struct ServeAdmission {
 
 impl ServeAdmission {
     async fn release(self, app: &HubApp) {
-        let _operation = app.content_blob_operations.lock().await;
+        let _operation = app.physical_blob_operations.lock().await;
         let _ = app.store().content_pins().release_lease(
             self.record.content_id,
             self.token,
@@ -316,7 +316,7 @@ async fn admit_get(
         .fill(&mut bytes)
         .map_err(|_| AbortReason::Permission)?;
     let token = ContentLeaseToken::from_bytes(bytes);
-    let _operation = app.content_blob_operations.lock().await;
+    let _operation = app.physical_blob_operations.lock().await;
     app.store()
         .content_pins()
         .acquire_lease(

@@ -273,21 +273,31 @@ async fn content_storage_recovers_gc_claim_before_admission() {
             created_at_ms,
         )
         .unwrap();
-    let removed = state
+    let _removed = state
         .app
         .store()
         .content_pins()
         .remove_reference(content_id, &reference, created_at_ms + 1)
         .unwrap()
         .unwrap();
+    let key = hub_store::PhysicalBlobKey::from_bytes(*stored.hash.as_bytes());
+    let candidate = state
+        .app
+        .store()
+        .physical_blobs()
+        .candidates(current_ms, 1)
+        .unwrap()
+        .remove(0);
     state
         .app
         .store()
         .content_gc()
-        .claim(
-            content_id,
-            removed.revision,
-            hub_store::ContentGcClaimToken::from_bytes([20; 16]),
+        .claim_physical_blob(
+            key,
+            stored.ciphertext_size,
+            candidate.revision,
+            hub_store::PhysicalBlobGcClaimToken::from_bytes([20; 16]),
+            vec![hub_store::PhysicalBlobTag::Content(content_id)],
             current_ms,
         )
         .unwrap();
@@ -300,8 +310,8 @@ async fn content_storage_recovers_gc_claim_before_admission() {
         state
             .app
             .store()
-            .content_gc()
-            .list_claims()
+            .physical_blobs()
+            .claims(1)
             .unwrap()
             .is_empty()
     );

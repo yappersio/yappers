@@ -1,8 +1,9 @@
 use super::{
-    GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS,
-    PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
-    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
-    PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc, transaction,
+    GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_RECORDS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS,
+    PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey,
+    PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
+    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc,
+    transaction,
 };
 use crate::RoomBrandingPreparationId;
 use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
@@ -51,6 +52,21 @@ fn pin(branding: u8, room: u8) -> PhysicalBlobOwner {
             promoted_at_ms: 1,
         },
     }
+}
+
+#[test]
+fn claim_listing_accepts_the_full_physical_record_bound() {
+    let (_directory, database) = setup();
+    let read = database.begin_read().unwrap();
+    assert!(
+        transaction::claims_in_read(&read, MAX_PHYSICAL_BLOB_RECORDS)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        transaction::claims_in_read(&read, MAX_PHYSICAL_BLOB_RECORDS + 1),
+        Err(super::PhysicalBlobStoreError::InvalidLimit)
+    ));
 }
 
 #[test]

@@ -28,7 +28,7 @@ pub(crate) fn claims_in_read(
     read: &redb::ReadTransaction,
     limit: usize,
 ) -> Result<Vec<PhysicalBlobGcClaim>, PhysicalBlobStoreError> {
-    if limit == 0 || limit > MAX_PHYSICAL_BLOB_GC_CANDIDATES {
+    if limit == 0 || limit > MAX_PHYSICAL_BLOB_RECORDS {
         return Err(PhysicalBlobStoreError::InvalidLimit);
     };
     let table = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;

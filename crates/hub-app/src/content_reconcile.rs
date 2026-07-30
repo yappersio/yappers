@@ -22,7 +22,7 @@ pub async fn reconcile_content_pins(
     blobs: &FilesystemBlobStore,
     now_ms: u64,
 ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
-    let _operation = app.content_blob_operations.lock().await;
+    let _operation = app.physical_blob_operations.lock().await;
     app.store().content_gc().refresh_eligibility(now_ms)?;
     let pins = blobs.list_content_pins().await?;
     let records = app.store().content_pins().list()?;
