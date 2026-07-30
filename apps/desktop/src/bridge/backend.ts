@@ -551,6 +551,40 @@ export interface SpaceJoinRequestsPageResponse {
   nextCursor: string | null;
 }
 
+export type SpaceGovernanceChange =
+  | { kind: "grant_admin"; targetAccountId: string }
+  | { kind: "revoke_admin"; targetAccountId: string }
+  | { kind: "transfer_ownership"; targetAccountId: string }
+  | { kind: "remove"; targetAccountId: string }
+  | { kind: "ban"; targetAccountId: string };
+
+export interface SpaceGovernanceMutationResponse {
+  spaceId: string;
+  targetAccountId: string;
+  operationId: string | null;
+  roomRevision: string;
+  write: "inserted" | "no_change";
+}
+
+export interface AcceptSpaceInviteResponse {
+  spaceId: string;
+  inviteOperationId: string;
+  requestNonce: string;
+  deliveryId: string;
+  deliveryRevision: number;
+  packetId: string;
+  state: "pending" | "received" | "retired";
+  write: "inserted" | "already_accepted";
+}
+
+export interface ApproveSpaceJoinRequestResponse {
+  spaceId: string;
+  requesterAccountId: string;
+  grantOperationId: string;
+  roomRevision: string;
+  write: "inserted" | "already_approved";
+}
+
 export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
 }
@@ -797,6 +831,69 @@ export function getSpaceJoinRequests(
     spaceId,
     cursor,
     limit,
+  });
+}
+
+export function inviteSpaceMember(
+  spaceId: string,
+  targetAccountId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceGovernanceMutationResponse> {
+  return invoke<SpaceGovernanceMutationResponse>("invite_space_member", {
+    spaceId,
+    targetAccountId,
+    expectedRoomRevision,
+  });
+}
+
+export function revokeSpaceInvite(
+  spaceId: string,
+  targetAccountId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceGovernanceMutationResponse> {
+  return invoke<SpaceGovernanceMutationResponse>("revoke_space_invite", {
+    spaceId,
+    targetAccountId,
+    expectedRoomRevision,
+  });
+}
+
+export function acceptSpaceInvite(
+  spaceId: string,
+  inviteOperationId: string,
+): Promise<AcceptSpaceInviteResponse> {
+  return invoke<AcceptSpaceInviteResponse>("accept_space_invite", {
+    spaceId,
+    inviteOperationId,
+  });
+}
+
+export function approveSpaceJoinRequest(
+  spaceId: string,
+  requesterAccountId: string,
+  requestNonce: string,
+  expectedRoomRevision: string,
+): Promise<ApproveSpaceJoinRequestResponse> {
+  return invoke<ApproveSpaceJoinRequestResponse>(
+    "approve_space_join_request",
+    {
+      spaceId,
+      requesterAccountId,
+      requestNonce,
+      expectedRoomRevision,
+    },
+  );
+}
+
+export function changeSpaceGovernance(
+  spaceId: string,
+  expectedRoomRevision: string,
+  change: SpaceGovernanceChange,
+): Promise<SpaceGovernanceMutationResponse> {
+  return invoke<SpaceGovernanceMutationResponse>("change_space_governance", {
+    spaceId,
+    expectedRoomRevision,
+    change,
   });
 }
 

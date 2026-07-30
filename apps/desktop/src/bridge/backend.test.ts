@@ -3,8 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   acceptContact,
+  acceptSpaceInvite,
+  approveSpaceJoinRequest,
   applySpaceMessageAction,
   blockContact,
+  changeSpaceGovernance,
   clearConversationHistory,
   commandErrorCode,
   createAccount,
@@ -18,17 +21,23 @@ import {
   getSpaceMessages,
   getSpacesPage,
   ignoreContact,
+  inviteSpaceMember,
   markConversationRead,
+  revokeSpaceInvite,
   resumeAccountBackup,
   sendSpaceMessage,
   updateSpaceChannel,
   type AccountBackupResponse,
+  type AcceptSpaceInviteResponse,
+  type ApproveSpaceJoinRequestResponse,
   type ContactSnapshot,
   type ConversationPageResponse,
   type CreateSpaceResponse,
   type IncomingSpaceInvitesPageResponse,
   type OutgoingSpaceInvitesPageResponse,
   type SpaceDetailResponse,
+  type SpaceGovernanceChange,
+  type SpaceGovernanceMutationResponse,
   type SpaceChannelMutationResponse,
   type SpaceJoinRequestsPageResponse,
   type SpaceMessagesPageResponse,
@@ -362,6 +371,30 @@ describe("spaces query bridge contract", () => {
       archived: false,
     },
   } satisfies SpaceChannelMutationResponse;
+  const governanceMutation = {
+    spaceId: "space-id",
+    targetAccountId: "target-id",
+    operationId: "operation-id",
+    roomRevision: aboveSafeInteger,
+    write: "inserted",
+  } satisfies SpaceGovernanceMutationResponse;
+  const acceptedInvite = {
+    spaceId: "space-id",
+    inviteOperationId: "invite-id",
+    requestNonce: "request-nonce",
+    deliveryId: "delivery-id",
+    deliveryRevision: 4_294_967_295,
+    packetId: "packet-id",
+    state: "pending",
+    write: "inserted",
+  } satisfies AcceptSpaceInviteResponse;
+  const approvedJoinRequest = {
+    spaceId: "space-id",
+    requesterAccountId: "requester-id",
+    grantOperationId: "grant-operation-id",
+    roomRevision: aboveSafeInteger,
+    write: "inserted",
+  } satisfies ApproveSpaceJoinRequestResponse;
 
   beforeEach(() => {
     vi.mocked(invoke).mockReset();
@@ -420,6 +453,8 @@ describe("spaces query bridge contract", () => {
     expect(joinRequestsPage.records[0]?.requestedAtMs).toBe("9007199254740999");
     expect(createdSpace.roomRevision).toBe(aboveSafeInteger);
     expect(mutatedChannel.roomRevision).toBe(aboveSafeInteger);
+    expect(governanceMutation.roomRevision).toBe(aboveSafeInteger);
+    expect(approvedJoinRequest.roomRevision).toBe(aboveSafeInteger);
   });
 
   it("uses exact mutation names, camelCase arguments, and durable outcomes", async () => {
@@ -488,6 +523,93 @@ describe("spaces query bridge contract", () => {
       topic,
       position: null,
     });
+  });
+
+  it("uses lifecycle mutation names, exact targets, and nested governance discriminants", async () => {
+    const governanceChange = {
+      kind: "ban",
+      targetAccountId: "target-id",
+    } satisfies SpaceGovernanceChange;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(governanceMutation)
+      .mockResolvedValueOnce(governanceMutation)
+      .mockResolvedValueOnce(acceptedInvite)
+      .mockResolvedValueOnce(approvedJoinRequest)
+      .mockResolvedValueOnce(governanceMutation);
+
+    await expect(
+      inviteSpaceMember("space-id", "target-id", aboveSafeInteger),
+    ).resolves.toEqual(governanceMutation);
+    expect(invoke).toHaveBeenLastCalledWith("invite_space_member", {
+      spaceId: "space-id",
+      targetAccountId: "target-id",
+      expectedRoomRevision: aboveSafeInteger,
+    });
+
+    await expect(
+      revokeSpaceInvite("space-id", "target-id", aboveSafeInteger),
+    ).resolves.toEqual(governanceMutation);
+    expect(invoke).toHaveBeenLastCalledWith("revoke_space_invite", {
+      spaceId: "space-id",
+      targetAccountId: "target-id",
+      expectedRoomRevision: aboveSafeInteger,
+    });
+
+    await expect(acceptSpaceInvite("space-id", "invite-id")).resolves.toEqual(
+      acceptedInvite,
+    );
+    expect(invoke).toHaveBeenLastCalledWith("accept_space_invite", {
+      spaceId: "space-id",
+      inviteOperationId: "invite-id",
+    });
+
+    await expect(
+      approveSpaceJoinRequest(
+        "space-id",
+        "requester-id",
+        "request-nonce",
+        aboveSafeInteger,
+      ),
+    ).resolves.toEqual(approvedJoinRequest);
+    expect(invoke).toHaveBeenLastCalledWith("approve_space_join_request", {
+      spaceId: "space-id",
+      requesterAccountId: "requester-id",
+      requestNonce: "request-nonce",
+      expectedRoomRevision: aboveSafeInteger,
+    });
+
+    await expect(
+      changeSpaceGovernance("space-id", aboveSafeInteger, governanceChange),
+    ).resolves.toEqual(governanceMutation);
+    expect(invoke).toHaveBeenLastCalledWith("change_space_governance", {
+      spaceId: "space-id",
+      expectedRoomRevision: aboveSafeInteger,
+      change: governanceChange,
+    });
+  });
+
+  it("preserves nullable lifecycle no-change and exact accept/approval outcomes", () => {
+    const unchanged = {
+      ...governanceMutation,
+      operationId: null,
+      write: "no_change",
+    } satisfies SpaceGovernanceMutationResponse;
+    const alreadyAccepted = {
+      ...acceptedInvite,
+      state: "retired",
+      write: "already_accepted",
+    } satisfies AcceptSpaceInviteResponse;
+    const alreadyApproved = {
+      ...approvedJoinRequest,
+      write: "already_approved",
+    } satisfies ApproveSpaceJoinRequestResponse;
+
+    expect(unchanged.operationId).toBeNull();
+    expect(unchanged.roomRevision).toBe(aboveSafeInteger);
+    expect(alreadyAccepted.deliveryRevision).toBe(4_294_967_295);
+    expect(alreadyAccepted.write).toBe("already_accepted");
+    expect(alreadyApproved.roomRevision).toBe(aboveSafeInteger);
+    expect(alreadyApproved.write).toBe("already_approved");
   });
 
   it("sends base64 content and preserves only truthful durable outcome state", async () => {
