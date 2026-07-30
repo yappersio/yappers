@@ -1640,6 +1640,20 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         ),
         Err(RoomJoinApprovalError::StaleCursor)
     ));
+    assert!(matches!(
+        app.rooms().approve_join_request(
+            &receiver_device,
+            room.room_id,
+            sender_account,
+            request.request_nonce,
+            pending.room_revision + 1,
+            3_000,
+        ),
+        Err(RoomJoinApprovalError::StaleRevision {
+            expected,
+            actual,
+        }) if expected == pending.room_revision + 1 && actual == pending.room_revision
+    ));
     let approved = app
         .rooms()
         .approve_join_request(
@@ -1647,6 +1661,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             room.room_id,
             sender_account,
             request.request_nonce,
+            pending.room_revision,
             3_100,
         )
         .unwrap();
@@ -1689,6 +1704,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             room.room_id,
             sender_account,
             request.request_nonce,
+            pending.room_revision,
             3_200,
         )
         .unwrap();
