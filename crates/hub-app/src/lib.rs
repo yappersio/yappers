@@ -373,13 +373,13 @@ pub use rooms::{
     RoomJoinRequestAction, RoomJoinRequestQueryCursor, RoomJoinRequestQueryPage,
     RoomJoinRequestQueryRecord, RoomJoinRequestQueryState, RoomLifecycleQueryError, RoomList,
     RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole, RoomMemberAction, RoomMemberCursor,
-    RoomMemberPage, RoomMemberRecord, RoomMemberRole, RoomMembershipState,
-    RoomMessageActionOutcome, RoomMessageActionRequest, RoomMessageActionUpdate,
-    RoomMessageActionWrite, RoomMessageAllowedAction, RoomMessageAuthoringError, RoomMessageCreate,
-    RoomMessageQueryRecord, RoomMessageWrite, RoomMessageWriteOutcome, RoomQueryError,
-    RoomRetentionOutcome, RoomRetentionWrite, RoomRetryPolicy, RoomSegmentOpenOutcome,
-    RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary,
-    RoomUseCases,
+    RoomMemberPage, RoomMemberProfile, RoomMemberProfileError, RoomMemberRecord, RoomMemberRole,
+    RoomMembershipState, RoomMessageActionOutcome, RoomMessageActionRequest,
+    RoomMessageActionUpdate, RoomMessageActionWrite, RoomMessageAllowedAction,
+    RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord, RoomMessageWrite,
+    RoomMessageWriteOutcome, RoomQueryError, RoomRetentionOutcome, RoomRetentionWrite,
+    RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome,
+    RoomSegmentRotateWrite, RoomSummary, RoomUseCases,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use state_invalidation::{
