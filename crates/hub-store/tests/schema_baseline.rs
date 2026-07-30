@@ -1,6 +1,11 @@
 use std::collections::BTreeSet;
 
-use hub_store::{CURRENT_SCHEMA_VERSION, PhysicalBlobLeaseToken, Store, StoreError};
+use hub_core::ids::{CiphertextBlobHash, ContentId};
+use hub_store::{
+    CURRENT_SCHEMA_VERSION, ContentPinOwnerId, ContentPinReason, ContentPinReference,
+    PhysicalBlobKey, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, Store,
+    StoreError,
+};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
 const EXPECTED_TABLES: [&str; 112] = [
@@ -120,7 +125,7 @@ const EXPECTED_TABLES: [&str; 112] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 2);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 3);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -200,7 +205,68 @@ fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 1,
-            supported: 2
+            supported: 3
+        })
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(archive.unwrap().join("hub.redb").exists());
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audit() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let content_id = ContentId::from_bytes([61; 32]);
+    let hash = CiphertextBlobHash::from_bytes([62; 32]);
+    let owner = PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::Content(content_id),
+    };
+    let now_ms = 1_784_067_201_000;
+
+    store
+        .content_pins()
+        .add_reference(
+            content_id,
+            hash,
+            100,
+            ContentPinReference {
+                owner_id: ContentPinOwnerId::from_bytes([63; 16]),
+                reason: ContentPinReason::User,
+                created_at_ms: now_ms,
+                expires_at_ms: None,
+                retain_until_ms: now_ms,
+            },
+            now_ms,
+        )
+        .unwrap();
+    store
+        .physical_blobs()
+        .remove_owner(
+            PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+            100,
+            &owner,
+            now_ms + 1,
+        )
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 2)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 2,
+            supported: 3
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();

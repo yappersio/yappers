@@ -9,7 +9,10 @@ use hub_core::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 
-use crate::{Store, StoreError, schema};
+use crate::{
+    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError, Store,
+    StoreError, schema,
+};
 
 const PIN_VALUE_VERSION: u16 = 1;
 const LEASE_VALUE_VERSION: u16 = 1;
@@ -348,6 +351,11 @@ impl<'store> ContentPinRepository<'store> {
                 && existing.kind == requested.kind
                 && existing.expires_at_ms > lease_now_ms
             {
+                let record = read_pin_in_write(&write, content_id)?
+                    .ok_or(ContentPinStoreError::InvalidRecord)?;
+                require_monotonic_time(&record, now_ms)?;
+                require_binding(&record, hash, ciphertext_bytes)?;
+                ensure_physical_content_owner(&write, content_id, hash, ciphertext_bytes, now_ms)?;
                 write.commit()?;
                 return Ok(existing);
             }
@@ -377,6 +385,7 @@ impl<'store> ContentPinRepository<'store> {
         {
             return Err(ContentPinStoreError::LeaseUnavailable);
         }
+        ensure_physical_content_owner(&write, content_id, hash, ciphertext_bytes, now_ms)?;
 
         let lease = ContentLease {
             content_id,
@@ -424,13 +433,20 @@ impl<'store> ContentPinRepository<'store> {
         if lease.content_id != content_id || lease.expires_at_ms <= lease_now_ms {
             return Err(ContentPinStoreError::LeaseMismatch);
         }
+        let mut record =
+            read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
+        require_monotonic_time(&record, now_ms)?;
+        ensure_physical_content_owner(
+            &write,
+            content_id,
+            record.hash,
+            record.ciphertext_bytes,
+            now_ms,
+        )?;
         if expires_at_ms <= lease.expires_at_ms {
             write.commit()?;
             return Ok(lease);
         }
-        let mut record =
-            read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
-        require_monotonic_time(&record, now_ms)?;
         lease.acquired_at_ms = lease_now_ms;
         lease.expires_at_ms = expires_at_ms;
         record.revision = next_revision(record.revision)?;
@@ -467,6 +483,7 @@ impl<'store> ContentPinRepository<'store> {
             if !has_live_reference(&record, now_ms)
                 && active_lease_count_in_write(&write, content_id, lease_now_ms)? == 0
             {
+                remove_physical_content_owner(&write, &record, now_ms, lease_now_ms, false)?;
                 arm_eligibility(&mut record, now_ms)?;
             }
             write_pin(&write, &record)?;
@@ -550,6 +567,18 @@ pub(crate) fn add_reference_in_write(
             .find(|existing| existing.owner_id == reference.owner_id)
         {
             if existing == &reference {
+                let physical_now = crate::physical_blobs::transaction::effective_now_in_write(
+                    write,
+                    physical_key(hash),
+                    now_ms,
+                )?;
+                crate::physical_blobs::transaction::add_owner_in_write(
+                    write,
+                    physical_key(hash),
+                    ciphertext_bytes,
+                    physical_content_owner(content_id),
+                    physical_now,
+                )?;
                 return Ok(record.clone());
             }
             return Err(ContentPinStoreError::ReferenceConflict);
@@ -563,6 +592,18 @@ pub(crate) fn add_reference_in_write(
     } else {
         enforce_new_content_quota(write, ciphertext_bytes)?;
     }
+    let physical_now = crate::physical_blobs::transaction::effective_now_in_write(
+        write,
+        physical_key(hash),
+        now_ms,
+    )?;
+    crate::physical_blobs::transaction::add_owner_in_write(
+        write,
+        physical_key(hash),
+        ciphertext_bytes,
+        physical_content_owner(content_id),
+        physical_now,
+    )?;
 
     let mut record = current.unwrap_or(ContentPinRecord {
         revision: 0,
@@ -623,19 +664,90 @@ pub(crate) fn remove_reference_in_write(
         return Err(ContentPinStoreError::ReferenceConflict);
     }
     let removed = record.references.remove(position);
-    record.retained_until_ms = record.retained_until_ms.max(removed.retain_until_ms);
+    let mut retain_floor = record.retained_until_ms.max(removed.retain_until_ms);
+    record.references.retain(|reference| {
+        let live = reference
+            .expires_at_ms
+            .is_none_or(|expires_at_ms| expires_at_ms > now_ms);
+        if !live {
+            retain_floor = retain_floor.max(reference.retain_until_ms);
+        }
+        live
+    });
+    record.retained_until_ms = retain_floor;
     record.revision = next_revision(record.revision)?;
     record.last_used_at_ms = now_ms;
-    if !has_live_reference(&record, now_ms)
-        && active_lease_count_in_write(write, content_id, lease_now_ms)? == 0
-    {
-        arm_eligibility_with_floor(&mut record, now_ms, removed.retain_until_ms)?;
+    if !has_live_reference(&record, now_ms) {
+        if active_lease_count_in_write(write, content_id, lease_now_ms)? == 0 {
+            remove_physical_content_owner(write, &record, now_ms, lease_now_ms, true)?;
+            let retained_until_ms = record.retained_until_ms;
+            arm_eligibility_with_floor(&mut record, now_ms, retained_until_ms)?;
+        }
     }
     write_pin(write, &record)?;
     Ok(ContentPinReferenceRemoval {
         record: Some(record),
         removed: true,
     })
+}
+
+pub(crate) fn physical_key(hash: CiphertextBlobHash) -> PhysicalBlobKey {
+    PhysicalBlobKey::from_bytes(*hash.as_bytes())
+}
+
+pub(crate) fn physical_content_owner(content_id: ContentId) -> PhysicalBlobOwner {
+    PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::Content(content_id),
+    }
+}
+
+pub(crate) fn ensure_physical_content_owner(
+    write: &redb::WriteTransaction,
+    content_id: ContentId,
+    hash: CiphertextBlobHash,
+    ciphertext_bytes: u64,
+    now_ms: u64,
+) -> Result<(), ContentPinStoreError> {
+    let key = physical_key(hash);
+    let physical_now =
+        crate::physical_blobs::transaction::effective_now_in_write(write, key, now_ms)?;
+    crate::physical_blobs::transaction::add_owner_in_write(
+        write,
+        key,
+        ciphertext_bytes,
+        physical_content_owner(content_id),
+        physical_now,
+    )?;
+    Ok(())
+}
+
+pub(crate) fn remove_physical_content_owner(
+    write: &redb::WriteTransaction,
+    record: &ContentPinRecord,
+    now_ms: u64,
+    lease_now_ms: u64,
+    required: bool,
+) -> Result<bool, ContentPinStoreError> {
+    let key = physical_key(record.hash);
+    let owner = physical_content_owner(record.content_id);
+    if !crate::physical_blobs::transaction::has_exact_owner_in_write(write, key, &owner)? {
+        if required {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+        return Ok(false);
+    }
+    let physical_now =
+        crate::physical_blobs::transaction::effective_now_in_write(write, key, now_ms)?;
+    crate::physical_blobs::transaction::remove_owner_with_floor_in_write(
+        write,
+        key,
+        record.ciphertext_bytes,
+        &owner,
+        physical_now,
+        lease_now_ms,
+        record.retained_until_ms,
+    )?;
+    Ok(true)
 }
 
 pub(crate) mod persistence;
@@ -684,6 +796,8 @@ pub enum ContentPinStoreError {
     TimeRegression,
     #[error("content GC candidate limit exceeds its bound")]
     CandidateLimit,
+    #[error(transparent)]
+    PhysicalBlob(#[from] PhysicalBlobStoreError),
     #[error(transparent)]
     Store(#[from] StoreError),
 }

@@ -15,6 +15,7 @@ use crate::pins::persistence::{
     read_claim_in_write, read_pin_in_write, remove_claim, remove_lease, remove_pin,
     require_monotonic_time, write_claim, write_pin,
 };
+use crate::pins::remove_physical_content_owner;
 
 pub const MAX_CONTENT_GC_CANDIDATES: usize = 256;
 
@@ -69,6 +70,15 @@ impl<'store> ContentGcRepository<'store> {
                 && no_live_reference
                 && !active.contains(&record.content_id);
             if pruned || should_arm {
+                if no_live_reference && !active.contains(&record.content_id) {
+                    remove_physical_content_owner(
+                        &write,
+                        &record,
+                        now_ms,
+                        self.store.content_lease_now_ms(),
+                        pruned,
+                    )?;
+                }
                 record.revision = next_revision(record.revision)?;
                 record.last_used_at_ms = now_ms;
                 if should_arm {

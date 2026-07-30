@@ -2,7 +2,9 @@ use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
     CONTENT_GC_GRACE_MS, ContentGcClaimToken, ContentLeaseKind, ContentLeaseToken,
     ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
-    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_TTL_MS, Store, StoreError,
+    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_TTL_MS, PHYSICAL_BLOB_GC_GRACE_MS,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobStoreError, Store, StoreError,
 };
 use redb::{ReadableTable, TableDefinition};
 
@@ -65,6 +67,10 @@ fn corrupt_row(
     write.commit().unwrap();
 }
 
+fn physical_key(blob_hash: CiphertextBlobHash) -> PhysicalBlobKey {
+    PhysicalBlobKey::from_bytes(*blob_hash.as_bytes())
+}
+
 #[test]
 fn startup_rejects_corrupt_content_pin_row() {
     let directory = tempfile::tempdir().unwrap();
@@ -87,6 +93,452 @@ fn startup_rejects_corrupt_content_pin_row() {
         Store::open(Some(directory.path())),
         Err(StoreError::Corrupt("content pin audit failed"))
     ));
+}
+
+#[test]
+fn content_aliases_share_one_physical_record_and_release_exact_owners() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let shared_hash = hash(30);
+    let first_id = content(31);
+    let second_id = content(32);
+    let first_reference = reference(31, ContentPinReason::User, None, NOW_MS);
+    let second_reference = reference(32, ContentPinReason::Reseed, None, NOW_MS);
+
+    store
+        .content_pins()
+        .add_reference(
+            first_id,
+            shared_hash,
+            1_024,
+            first_reference.clone(),
+            NOW_MS,
+        )
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            second_id,
+            shared_hash,
+            1_024,
+            second_reference.clone(),
+            NOW_MS,
+        )
+        .unwrap();
+
+    let key = physical_key(shared_hash);
+    assert_eq!(
+        store
+            .physical_blobs()
+            .get(key)
+            .unwrap()
+            .unwrap()
+            .exact_bytes,
+        1_024
+    );
+    let owners = store.physical_blobs().owners(key, 4).unwrap();
+    assert_eq!(owners.len(), 2);
+    assert!(
+        owners
+            .iter()
+            .any(|owner| owner.kind == PhysicalBlobOwnerKind::Content(first_id))
+    );
+    assert!(
+        owners
+            .iter()
+            .any(|owner| owner.kind == PhysicalBlobOwnerKind::Content(second_id))
+    );
+
+    store
+        .content_pins()
+        .remove_reference(first_id, &first_reference, NOW_MS + 1)
+        .unwrap();
+    let owners = store.physical_blobs().owners(key, 4).unwrap();
+    assert_eq!(
+        owners,
+        vec![PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::Content(second_id)
+        }]
+    );
+    assert!(
+        store
+            .physical_blobs()
+            .get(key)
+            .unwrap()
+            .unwrap()
+            .eligible_after_ms
+            .is_none()
+    );
+
+    store
+        .content_pins()
+        .remove_reference(second_id, &second_reference, NOW_MS + 2)
+        .unwrap();
+    assert!(store.physical_blobs().owners(key, 4).unwrap().is_empty());
+    assert_eq!(
+        store
+            .physical_blobs()
+            .get(key)
+            .unwrap()
+            .unwrap()
+            .eligible_after_ms,
+        Some(NOW_MS + 2 + PHYSICAL_BLOB_GC_GRACE_MS)
+    );
+}
+
+#[test]
+fn physical_binding_conflict_rolls_back_logical_reference() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let shared_hash = hash(33);
+    let key = physical_key(shared_hash);
+    store
+        .physical_blobs()
+        .add_owner(
+            key,
+            100,
+            PhysicalBlobOwner {
+                kind: PhysicalBlobOwnerKind::Content(content(34)),
+            },
+            NOW_MS,
+        )
+        .unwrap();
+
+    assert!(matches!(
+        store.content_pins().add_reference(
+            content(35),
+            shared_hash,
+            101,
+            reference(35, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        ),
+        Err(ContentPinStoreError::PhysicalBlob(
+            PhysicalBlobStoreError::HashSizeConflict
+        ))
+    ));
+    assert!(store.content_pins().get(content(35)).unwrap().is_none());
+    assert_eq!(store.physical_blobs().owners(key, 4).unwrap().len(), 1);
+}
+
+#[test]
+fn startup_cross_audit_rejects_missing_or_extra_content_owner() {
+    for missing in [true, false] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let content_id = content(if missing { 38 } else { 39 });
+        let blob_hash = hash(if missing { 40 } else { 41 });
+        let key = physical_key(blob_hash);
+        if missing {
+            store
+                .content_pins()
+                .add_reference(
+                    content_id,
+                    blob_hash,
+                    100,
+                    reference(38, ContentPinReason::User, None, NOW_MS),
+                    NOW_MS,
+                )
+                .unwrap();
+            store
+                .physical_blobs()
+                .remove_owner(
+                    key,
+                    100,
+                    &PhysicalBlobOwner {
+                        kind: PhysicalBlobOwnerKind::Content(content_id),
+                    },
+                    NOW_MS + 1,
+                )
+                .unwrap();
+        } else {
+            store
+                .physical_blobs()
+                .add_owner(
+                    key,
+                    100,
+                    PhysicalBlobOwner {
+                        kind: PhysicalBlobOwnerKind::Content(content_id),
+                    },
+                    NOW_MS,
+                )
+                .unwrap();
+        }
+        drop(store);
+
+        assert!(matches!(
+            Store::open(Some(directory.path())),
+            Err(StoreError::Corrupt("content pin audit failed"))
+        ));
+    }
+}
+
+#[test]
+fn timed_reference_expiry_releases_physical_owner_with_retention_floor() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let content_id = content(36);
+    let blob_hash = hash(37);
+    let key = physical_key(blob_hash);
+    let expires_at = NOW_MS + 1;
+    let retain_until = NOW_MS + PHYSICAL_BLOB_GC_GRACE_MS + 50;
+    store
+        .content_pins()
+        .add_reference(
+            content_id,
+            blob_hash,
+            100,
+            reference(
+                36,
+                ContentPinReason::RoomHistory,
+                Some(expires_at),
+                retain_until,
+            ),
+            NOW_MS,
+        )
+        .unwrap();
+
+    assert_eq!(store.physical_blobs().owners(key, 4).unwrap().len(), 1);
+    store.content_gc().refresh_eligibility(expires_at).unwrap();
+    assert!(store.physical_blobs().owners(key, 4).unwrap().is_empty());
+    let physical = store.physical_blobs().get(key).unwrap().unwrap();
+    assert_eq!(physical.retain_until_ms, retain_until);
+    assert_eq!(physical.eligible_after_ms, Some(retain_until));
+}
+
+#[test]
+fn removing_final_live_reference_prunes_expired_floor_and_reopens() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let content_id = content(42);
+    let blob_hash = hash(43);
+    let key = physical_key(blob_hash);
+    let expired_floor = NOW_MS + PHYSICAL_BLOB_GC_GRACE_MS + 500;
+    let expired = reference(
+        42,
+        ContentPinReason::RoomHistory,
+        Some(NOW_MS + 1),
+        expired_floor,
+    );
+    let live = reference(43, ContentPinReason::User, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content_id, blob_hash, 100, expired, NOW_MS)
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(content_id, blob_hash, 100, live.clone(), NOW_MS)
+        .unwrap();
+
+    let record = store
+        .content_pins()
+        .remove_reference(content_id, &live, NOW_MS + 2)
+        .unwrap()
+        .unwrap();
+    assert!(record.references.is_empty());
+    assert_eq!(record.retained_until_ms, expired_floor);
+    let physical = store.physical_blobs().get(key).unwrap().unwrap();
+    assert_eq!(physical.retain_until_ms, expired_floor);
+    assert_eq!(physical.eligible_after_ms, Some(expired_floor));
+    drop(store);
+    Store::open(Some(directory.path())).unwrap();
+}
+
+#[test]
+fn legacy_lease_holds_physical_owner_until_final_release_and_restart() {
+    for restart in [false, true] {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let marker = if restart { 44 } else { 45 };
+        let content_id = content(marker);
+        let blob_hash = hash(marker + 2);
+        let key = physical_key(blob_hash);
+        let owner = reference(marker, ContentPinReason::User, None, NOW_MS);
+        let token = ContentLeaseToken::from_bytes([marker; 16]);
+        store
+            .content_pins()
+            .add_reference(content_id, blob_hash, 100, owner.clone(), NOW_MS)
+            .unwrap();
+        store
+            .content_pins()
+            .acquire_lease(
+                content_id,
+                blob_hash,
+                100,
+                token,
+                ContentLeaseKind::Serve,
+                NOW_MS,
+                MAX_CONTENT_LEASE_TTL_MS,
+            )
+            .unwrap();
+        store
+            .content_pins()
+            .remove_reference(content_id, &owner, NOW_MS + 1)
+            .unwrap();
+        assert_eq!(store.physical_blobs().owners(key, 4).unwrap().len(), 1);
+        assert!(
+            store
+                .physical_blobs()
+                .get(key)
+                .unwrap()
+                .unwrap()
+                .eligible_after_ms
+                .is_none()
+        );
+
+        if restart {
+            drop(store);
+            let reopened = Store::open(Some(directory.path())).unwrap();
+            assert!(reopened.physical_blobs().owners(key, 4).unwrap().is_empty());
+        } else {
+            store
+                .content_pins()
+                .release_lease(content_id, token, NOW_MS + 2)
+                .unwrap();
+            assert!(store.physical_blobs().owners(key, 4).unwrap().is_empty());
+            assert!(
+                store
+                    .physical_blobs()
+                    .get(key)
+                    .unwrap()
+                    .unwrap()
+                    .eligible_after_ms
+                    .is_some()
+            );
+        }
+    }
+}
+
+#[test]
+fn lease_reacquires_physical_custody_and_rejects_a_physical_claim() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let content_id = content(52);
+    let blob_hash = hash(53);
+    let key = physical_key(blob_hash);
+    let owner = reference(52, ContentPinReason::User, None, NOW_MS);
+    store
+        .content_pins()
+        .add_reference(content_id, blob_hash, 100, owner.clone(), NOW_MS)
+        .unwrap();
+    store
+        .content_pins()
+        .remove_reference(content_id, &owner, NOW_MS + 1)
+        .unwrap();
+    assert!(store.physical_blobs().owners(key, 4).unwrap().is_empty());
+
+    let lease_token = ContentLeaseToken::from_bytes([52; 16]);
+    store
+        .content_pins()
+        .acquire_lease(
+            content_id,
+            blob_hash,
+            100,
+            lease_token,
+            ContentLeaseKind::Serve,
+            NOW_MS + 2,
+            MAX_CONTENT_LEASE_TTL_MS,
+        )
+        .unwrap();
+    assert_eq!(store.physical_blobs().owners(key, 4).unwrap().len(), 1);
+    let physical = store.physical_blobs().get(key).unwrap().unwrap();
+    assert!(physical.eligible_after_ms.is_none());
+    assert!(matches!(
+        store.physical_blobs().claim(
+            key,
+            100,
+            physical.revision,
+            PhysicalBlobGcClaimToken::from_bytes([53; 16]),
+            NOW_MS + 2 + PHYSICAL_BLOB_GC_GRACE_MS,
+        ),
+        Err(PhysicalBlobStoreError::GcNotEligible)
+    ));
+    store
+        .content_pins()
+        .release_lease(content_id, lease_token, NOW_MS + 3)
+        .unwrap();
+
+    let claimable = store.physical_blobs().get(key).unwrap().unwrap();
+    let eligible = claimable.eligible_after_ms.unwrap();
+    store
+        .physical_blobs()
+        .claim(
+            key,
+            100,
+            claimable.revision,
+            PhysicalBlobGcClaimToken::from_bytes([54; 16]),
+            eligible,
+        )
+        .unwrap();
+    assert!(matches!(
+        store.content_pins().acquire_lease(
+            content_id,
+            blob_hash,
+            100,
+            ContentLeaseToken::from_bytes([55; 16]),
+            ContentLeaseKind::Serve,
+            eligible,
+            MAX_CONTENT_LEASE_TTL_MS,
+        ),
+        Err(ContentPinStoreError::PhysicalBlob(
+            PhysicalBlobStoreError::ClaimConflict
+        ))
+    ));
+    assert_eq!(
+        store
+            .content_pins()
+            .list_active_leases(content_id)
+            .unwrap()
+            .len(),
+        0
+    );
+}
+
+#[test]
+fn alias_operations_clamp_to_shared_physical_clock() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let blob_hash = hash(48);
+    let first_id = content(49);
+    store
+        .content_pins()
+        .add_reference(
+            first_id,
+            blob_hash,
+            100,
+            reference(49, ContentPinReason::User, None, NOW_MS),
+            NOW_MS,
+        )
+        .unwrap();
+    store
+        .content_pins()
+        .add_reference(
+            content(50),
+            blob_hash,
+            100,
+            reference(50, ContentPinReason::User, None, NOW_MS),
+            NOW_MS + 2,
+        )
+        .unwrap();
+
+    store
+        .content_pins()
+        .add_reference(
+            first_id,
+            blob_hash,
+            100,
+            reference(51, ContentPinReason::Reseed, None, NOW_MS),
+            NOW_MS + 1,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .physical_blobs()
+            .get(physical_key(blob_hash))
+            .unwrap()
+            .unwrap()
+            .last_used_at_ms,
+        NOW_MS + 2
+    );
 }
 
 #[test]

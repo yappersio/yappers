@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use hub_core::ids::ContentId;
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use super::{
@@ -44,6 +45,60 @@ pub(crate) fn owners_in_read(
     validate_owner_list_limit(limit)?;
     let table = read.open_table(OWNERS).map_err(StoreError::from)?;
     list_owners(&table, key, limit)
+}
+pub(crate) fn content_owner_bindings_in_read(
+    read: &redb::ReadTransaction,
+    limit: usize,
+) -> Result<Vec<(ContentId, PhysicalBlobKey, u64)>, PhysicalBlobStoreError> {
+    validate_owner_list_limit(limit)?;
+    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
+    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
+    let mut bindings = Vec::new();
+    for row in owners.iter().map_err(StoreError::from)? {
+        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let (key, _) = decode_owner_key(stored_key.value())?;
+        let owner = decode_owner(key, value.value())?;
+        if owner_key(key, &owner)? != stored_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        if let PhysicalBlobOwnerKind::Content(content_id) = owner.kind {
+            if bindings.len() >= limit {
+                return Err(PhysicalBlobStoreError::OwnerQuota);
+            }
+            let record =
+                read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+            bindings.push((content_id, key, record.exact_bytes));
+        }
+    }
+    bindings.sort_by_key(|(content_id, _, _)| *content_id);
+    Ok(bindings)
+}
+pub(crate) fn effective_now_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    requested_now_ms: u64,
+) -> Result<u64, PhysicalBlobStoreError> {
+    validate_time(requested_now_ms)?;
+    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    Ok(read_record(&records, key)?
+        .map(|record| record.last_used_at_ms.max(requested_now_ms))
+        .unwrap_or(requested_now_ms))
+}
+pub(crate) fn has_exact_owner_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    owner: &PhysicalBlobOwner,
+) -> Result<bool, PhysicalBlobStoreError> {
+    validate_owner(owner)?;
+    let exact_owner_key = owner_key(key, owner)?;
+    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let Some(value) = owners
+        .get(exact_owner_key.as_slice())
+        .map_err(StoreError::from)?
+    else {
+        return Ok(false);
+    };
+    Ok(decode_owner(key, value.value())? == *owner)
 }
 
 pub(crate) fn leases_in_read(

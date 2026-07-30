@@ -587,6 +587,13 @@ pub(crate) fn rearm_pruned_content_in_write(
         if !has_live_reference(&record, effective_now_ms)
             && active_lease_count_in_write(write, *content_id, lease_now_ms)? == 0
         {
+            super::remove_physical_content_owner(
+                write,
+                &record,
+                effective_now_ms,
+                lease_now_ms,
+                false,
+            )?;
             record.revision = next_revision(record.revision)?;
             record.last_used_at_ms = effective_now_ms;
             arm_eligibility(&mut record, effective_now_ms)?;
@@ -833,6 +840,38 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
     }
     if records.len().saturating_sub(quarantines.len()) > MAX_CONTENT_PIN_RECORDS {
         return Err(ContentPinStoreError::RecordQuota);
+    }
+    let mut physical_owners = BTreeMap::new();
+    for (content_id, key, exact_bytes) in
+        crate::physical_blobs::transaction::content_owner_bindings_in_read(
+            &read,
+            crate::MAX_PHYSICAL_BLOB_OWNERS,
+        )?
+    {
+        if physical_owners
+            .insert(content_id, (key, exact_bytes))
+            .is_some()
+        {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+    }
+    for record in records.values() {
+        let owner = physical_owners.remove(&record.content_id);
+        if record.references.is_empty() {
+            if owner.is_some() {
+                return Err(ContentPinStoreError::InvalidRecord);
+            }
+        } else if owner
+            != Some((
+                crate::PhysicalBlobKey::from_bytes(*record.hash.as_bytes()),
+                record.ciphertext_bytes,
+            ))
+        {
+            return Err(ContentPinStoreError::InvalidRecord);
+        }
+    }
+    if !physical_owners.is_empty() {
+        return Err(ContentPinStoreError::InvalidRecord);
     }
     let mut normal_bytes = 0_u64;
     let mut quarantine_bytes = 0_u64;
