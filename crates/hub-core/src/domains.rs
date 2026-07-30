@@ -39,6 +39,7 @@ pub enum SignatureDomain {
     RoomOperation,
     RoomProviderHint,
     RoomDurabilityClaim,
+    RoomMetadataAcceptanceReceipt,
     RoomSessionInitiatorProof,
     RoomSessionResponderProof,
     DeviceCatalogRequest,
@@ -87,6 +88,7 @@ impl SignatureDomain {
             Self::RoomOperation => b"hub.room-operation-signature.v1",
             Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
             Self::RoomDurabilityClaim => b"hub.room-durability-claim-signature.v1",
+            Self::RoomMetadataAcceptanceReceipt => b"hub.room-metadata-acceptance-receipt.v1",
             Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
             Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
@@ -131,6 +133,7 @@ impl SignatureDomain {
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::RoomOperation => MessageType::Room,
             Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,
+            Self::RoomMetadataAcceptanceReceipt => MessageType::Receipt,
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
             }

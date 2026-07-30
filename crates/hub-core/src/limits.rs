@@ -64,6 +64,16 @@ pub const ROOM_CHANNEL_NAME_BYTES: usize = 100;
 pub const ROOM_CHANNEL_TOPIC_BYTES: usize = 1_024;
 pub const ROOM_CHANNEL_ACTION_BYTES: usize = 4_096;
 pub const ROOM_METADATA_ACTION_BYTES: usize = 2_048;
+/// Maximum metadata operations represented by one room-core acceptance baseline.
+pub const ROOM_METADATA_ACCEPTANCE_OPERATION_IDS: usize = 16_384;
+/// Maximum canonical bytes for the exact metadata operation-id digest input.
+pub const ROOM_METADATA_OPERATION_SET_BODY_BYTES: usize =
+    ROOM_METADATA_ACCEPTANCE_OPERATION_IDS * 32 + 1_024;
+/// Maximum canonical bytes for one signed room metadata acceptance receipt.
+///
+/// The receipt carries the exact bounded room-core frontier, so this must cover
+/// all `DOCUMENT_SYNC_HEADS` fixed 32-byte values plus fixed receipt fields.
+pub const ROOM_METADATA_ACCEPTANCE_RECEIPT_BYTES: usize = DOCUMENT_SYNC_HEADS * 40 + 2_048;
 pub const ROOM_AVATAR_ENCODED_BYTES: usize = 512 * 1_024;
 pub const ROOM_AVATAR_DECODED_ALLOC_BYTES: usize = 8 * 1_024 * 1_024;
 pub const ROOM_AVATAR_MAX_DIMENSION: u16 = 1_024;
