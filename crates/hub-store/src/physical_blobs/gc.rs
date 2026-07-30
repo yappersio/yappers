@@ -13,11 +13,12 @@ use super::{
         MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASES,
         MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
         PhysicalBlobApply, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey,
-        PhysicalBlobLeaseKind, PhysicalBlobStoreError,
+        PhysicalBlobLease, PhysicalBlobStoreError,
     },
     transaction::{
-        active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count, read_record,
-        validate_binding, validate_lease, validate_owner, validate_record, validate_time,
+        active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count,
+        physical_lease_set_is_compatible, read_record, validate_binding, validate_lease,
+        validate_owner, validate_record, validate_time,
     },
 };
 use crate::StoreError;
@@ -479,7 +480,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         return Err(PhysicalBlobStoreError::LeaseQuota);
     }
     let mut lease_counts = BTreeMap::<PhysicalBlobKey, usize>::new();
-    let mut lease_kinds = BTreeMap::<PhysicalBlobKey, Vec<PhysicalBlobLeaseKind>>::new();
+    let mut lease_sets = BTreeMap::<PhysicalBlobKey, Vec<PhysicalBlobLease>>::new();
     for row in leases.iter().map_err(StoreError::from)? {
         let (k, v) = row.map_err(StoreError::from)?;
         let lease = decode_lease(decode_lease_key(k.value())?, v.value())?;
@@ -497,15 +498,12 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         if *count > MAX_PHYSICAL_BLOB_LEASES_PER_BLOB {
             return Err(PhysicalBlobStoreError::LeaseQuota);
         }
-        lease_kinds.entry(lease.key).or_default().push(lease.kind);
+        lease_sets.entry(lease.key).or_default().push(lease);
     }
-    if lease_kinds.values().any(|kinds| {
-        let writers = kinds
-            .iter()
-            .filter(|kind| **kind != PhysicalBlobLeaseKind::Serve)
-            .count();
-        writers != 0 && (writers != 1 || kinds.len() != 1)
-    }) {
+    if lease_sets
+        .values()
+        .any(|leases| !physical_lease_set_is_compatible(leases))
+    {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
     let claims = read.open_table(GC_CLAIMS).map_err(StoreError::from)?;

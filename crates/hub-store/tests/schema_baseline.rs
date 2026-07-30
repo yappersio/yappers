@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use hub_store::{CURRENT_SCHEMA_VERSION, Store, StoreError};
+use hub_store::{CURRENT_SCHEMA_VERSION, PhysicalBlobLeaseToken, Store, StoreError};
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
 const EXPECTED_TABLES: [&str; 112] = [
@@ -120,7 +120,7 @@ const EXPECTED_TABLES: [&str; 112] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 1);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 2);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -142,6 +142,69 @@ fn fresh_baseline_reopens_with_plain_table_names() {
     drop(database);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[derive(serde::Serialize)]
+struct BaselineOnePhysicalLease {
+    version: u16,
+    token: PhysicalBlobLeaseToken,
+    hash: [u8; 32],
+    exact_bytes: u64,
+    class: u8,
+    kind: u8,
+    acquired_at_ms: u64,
+    expires_at_ms: u64,
+}
+
+#[test]
+fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let token = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let old = BaselineOnePhysicalLease {
+        version: 1,
+        token,
+        hash: [1; 32],
+        exact_bytes: 100,
+        class: 1,
+        kind: 2,
+        acquired_at_ms: 1,
+        expires_at_ms: 2,
+    };
+    let mut old_bytes = postcard::to_allocvec(&old).unwrap();
+    old_bytes.extend_from_slice(&blake3::derive_key(
+        "hub.physical-blob-lease.v1",
+        &old_bytes,
+    ));
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 1)
+        .unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("physical_blob_leases"))
+        .unwrap()
+        .insert(token.as_bytes().as_slice(), old_bytes.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 1,
+            supported: 2
+        })
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(archive.unwrap().join("hub.redb").exists());
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
 }
 

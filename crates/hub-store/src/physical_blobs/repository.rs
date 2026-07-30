@@ -3,8 +3,8 @@ use redb::ReadableDatabase;
 use super::{
     model::{
         MAX_PHYSICAL_BLOB_GC_CANDIDATES, PhysicalBlobApply, PhysicalBlobGcClaim,
-        PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseClass,
-        PhysicalBlobLeaseKind, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobRecord,
+        PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
+        PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobRecord,
         PhysicalBlobStoreError,
     },
     transaction,
@@ -132,7 +132,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         key: PhysicalBlobKey,
         bytes: u64,
         token: PhysicalBlobLeaseToken,
-        class: PhysicalBlobLeaseClass,
+        scope: PhysicalBlobLeaseScope,
         kind: PhysicalBlobLeaseKind,
         now: u64,
         ttl: u64,
@@ -147,7 +147,7 @@ impl<'store> PhysicalBlobRepository<'store> {
             key,
             bytes,
             token,
-            class,
+            scope,
             kind,
             now,
             self.store.content_lease_now_ms(),

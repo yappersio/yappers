@@ -1,7 +1,7 @@
 use super::{
     GC_CLAIMS, LEASES, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseClass,
-    PhysicalBlobLeaseKind, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
+    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
     PhysicalBlobRecord, RECORDS, gc, transaction,
 };
 use crate::RoomBrandingPreparationId;
@@ -22,6 +22,12 @@ fn setup() -> (tempfile::TempDir, redb::Database) {
 
 fn key(byte: u8) -> PhysicalBlobKey {
     PhysicalBlobKey::from_bytes([byte; 32])
+}
+fn content_scope(byte: u8) -> PhysicalBlobLeaseScope {
+    PhysicalBlobLeaseScope::Content(ContentId::from_bytes([byte; 32]))
+}
+fn branding_scope(byte: u8) -> PhysicalBlobLeaseScope {
+    PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([byte; 32]))
 }
 fn content(byte: u8) -> PhysicalBlobOwner {
     PhysicalBlobOwner {
@@ -148,7 +154,7 @@ fn active_lease_blocks_collection_until_released() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Branding,
+        branding_scope(43),
         PhysicalBlobLeaseKind::Download,
         3,
         3,
@@ -171,7 +177,7 @@ fn active_lease_blocks_collection_until_released() {
 }
 
 #[test]
-fn physical_lease_exclusivity_spans_content_and_branding() {
+fn physical_lease_exclusivity_is_exactly_scoped() {
     let (_directory, database) = setup();
     let content_serve = PhysicalBlobLeaseToken::from_bytes([5; 16]);
     let branding_serve = PhysicalBlobLeaseToken::from_bytes([6; 16]);
@@ -179,12 +185,33 @@ fn physical_lease_exclusivity_spans_content_and_branding() {
     let download = PhysicalBlobLeaseToken::from_bytes([8; 16]);
     let write = database.begin_write().unwrap();
 
+    for scope in [
+        PhysicalBlobLeaseScope::Content(ContentId::from_bytes([0; 32])),
+        PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([0; 32])),
+    ] {
+        assert!(matches!(
+            transaction::acquire_lease_in_write(
+                &write,
+                key(1),
+                100,
+                content_serve,
+                scope,
+                PhysicalBlobLeaseKind::Serve,
+                1,
+                1,
+                10,
+            ),
+            Err(super::PhysicalBlobStoreError::InvalidRecord)
+        ));
+    }
+    assert_eq!(write.open_table(RECORDS).unwrap().len().unwrap(), 0);
+    assert_eq!(write.open_table(LEASES).unwrap().len().unwrap(), 0);
     transaction::acquire_lease_in_write(
         &write,
         key(1),
         100,
         content_serve,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Serve,
         1,
         1,
@@ -196,7 +223,7 @@ fn physical_lease_exclusivity_spans_content_and_branding() {
         key(1),
         100,
         branding_serve,
-        PhysicalBlobLeaseClass::Branding,
+        branding_scope(43),
         PhysicalBlobLeaseKind::Serve,
         1,
         1,
@@ -213,7 +240,7 @@ fn physical_lease_exclusivity_spans_content_and_branding() {
                 key(1),
                 100,
                 token,
-                PhysicalBlobLeaseClass::Content,
+                content_scope(42),
                 kind,
                 1,
                 1,
@@ -230,7 +257,7 @@ fn physical_lease_exclusivity_spans_content_and_branding() {
         key(1),
         100,
         import,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Import,
         2,
         2,
@@ -240,20 +267,28 @@ fn physical_lease_exclusivity_spans_content_and_branding() {
     for (token, class, kind) in [
         (
             content_serve,
-            PhysicalBlobLeaseClass::Branding,
+            content_scope(42),
             PhysicalBlobLeaseKind::Serve,
         ),
-        (
-            download,
-            PhysicalBlobLeaseClass::Branding,
-            PhysicalBlobLeaseKind::Download,
-        ),
+        (download, content_scope(42), PhysicalBlobLeaseKind::Download),
     ] {
         assert!(matches!(
             transaction::acquire_lease_in_write(&write, key(1), 100, token, class, kind, 2, 2, 10,),
             Err(super::PhysicalBlobStoreError::LeaseConflict)
         ));
     }
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        branding_serve,
+        branding_scope(43),
+        PhysicalBlobLeaseKind::Download,
+        2,
+        2,
+        10,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -267,7 +302,7 @@ fn expired_writer_does_not_block_a_new_physical_lease() {
         key(1),
         100,
         expired,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         1,
         1,
@@ -279,7 +314,7 @@ fn expired_writer_does_not_block_a_new_physical_lease() {
         key(1),
         100,
         replacement,
-        PhysicalBlobLeaseClass::Branding,
+        branding_scope(43),
         PhysicalBlobLeaseKind::Serve,
         2,
         2,
@@ -304,7 +339,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
         key(1),
         100,
         token,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         1,
         1,
@@ -318,7 +353,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
         key(1),
         100,
         token,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         2,
         2,
@@ -333,7 +368,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
             key(1),
             100,
             token,
-            PhysicalBlobLeaseClass::Branding,
+            branding_scope(43),
             PhysicalBlobLeaseKind::Download,
             2,
             2,
@@ -347,7 +382,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
         key(1),
         100,
         token,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         3,
         3,
@@ -365,7 +400,7 @@ fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
 }
 
 #[test]
-fn mixed_writer_and_serve_rows_fail_retry_and_audit() {
+fn mixed_writer_and_serve_rows_in_one_scope_fail_retry_and_audit() {
     let (_directory, database) = setup();
     let writer_token = PhysicalBlobLeaseToken::from_bytes([5; 16]);
     let serve_token = PhysicalBlobLeaseToken::from_bytes([6; 16]);
@@ -375,7 +410,7 @@ fn mixed_writer_and_serve_rows_fail_retry_and_audit() {
         key(1),
         100,
         writer_token,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         1,
         1,
@@ -386,7 +421,7 @@ fn mixed_writer_and_serve_rows_fail_retry_and_audit() {
         token: serve_token,
         key: key(1),
         exact_bytes: 100,
-        class: PhysicalBlobLeaseClass::Branding,
+        scope: content_scope(42),
         kind: PhysicalBlobLeaseKind::Serve,
         acquired_at_ms: 1,
         expires_at_ms: 11,
@@ -404,7 +439,7 @@ fn mixed_writer_and_serve_rows_fail_retry_and_audit() {
             key(1),
             100,
             writer_token,
-            PhysicalBlobLeaseClass::Content,
+            content_scope(42),
             PhysicalBlobLeaseKind::Download,
             2,
             2,
@@ -429,7 +464,7 @@ fn lease_reserves_an_unowned_physical_blob_before_transfer() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         1,
         1,
@@ -487,7 +522,7 @@ fn retention_floor_survives_active_lease_release_and_restart() {
         key(1),
         100,
         first_lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Serve,
         2,
         2,
@@ -514,7 +549,7 @@ fn retention_floor_survives_active_lease_release_and_restart() {
         key(2),
         100,
         second_lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         2,
         2,
@@ -555,7 +590,7 @@ fn retention_floor_survives_expired_lease_pruning() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Download,
         2,
         1,
@@ -582,7 +617,7 @@ fn active_lease_renewal_extends_exact_token_only() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Serve,
         1,
         1,
@@ -623,7 +658,7 @@ fn startup_recovery_preserves_wall_clock_monotonicity() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Serve,
         100,
         1,
@@ -656,7 +691,7 @@ fn expired_lease_sweep_starts_grace_and_reclaims_the_row() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Branding,
+        branding_scope(43),
         PhysicalBlobLeaseKind::Download,
         2,
         2,
@@ -689,7 +724,7 @@ fn claim_freezes_expired_lease_release_and_completion_cleans_it() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Branding,
+        branding_scope(43),
         PhysicalBlobLeaseKind::Download,
         2,
         2,
@@ -748,7 +783,7 @@ fn failed_acquire_leaves_unrelated_expired_rows_untouched() {
         key(1),
         100,
         lease,
-        PhysicalBlobLeaseClass::Content,
+        content_scope(42),
         PhysicalBlobLeaseKind::Serve,
         2,
         2,
@@ -765,7 +800,7 @@ fn failed_acquire_leaves_unrelated_expired_rows_untouched() {
             key(2),
             100,
             PhysicalBlobLeaseToken::from_bytes([6; 16]),
-            PhysicalBlobLeaseClass::Content,
+            content_scope(42),
             PhysicalBlobLeaseKind::Serve,
             3,
             3,

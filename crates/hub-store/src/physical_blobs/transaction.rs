@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use super::{
@@ -11,7 +13,7 @@ use super::{
         MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
         MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
         PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobKey, PhysicalBlobLease,
-        PhysicalBlobLeaseClass, PhysicalBlobLeaseKind, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+        PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
         PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobStoreError,
     },
 };
@@ -217,7 +219,7 @@ pub(crate) fn acquire_lease_in_write(
     key: PhysicalBlobKey,
     exact_bytes: u64,
     token: PhysicalBlobLeaseToken,
-    class: PhysicalBlobLeaseClass,
+    scope: PhysicalBlobLeaseScope,
     kind: PhysicalBlobLeaseKind,
     now_ms: u64,
     lease_now_ms: u64,
@@ -253,11 +255,12 @@ pub(crate) fn acquire_lease_in_write(
         token,
         key,
         exact_bytes,
-        class,
+        scope,
         kind,
         acquired_at_ms: lease_now_ms,
         expires_at_ms,
     };
+    validate_lease(&lease)?;
     let leases = write.open_table(LEASES).map_err(StoreError::from)?;
     let existing = leases
         .get(lease_key(token).as_slice())
@@ -270,7 +273,7 @@ pub(crate) fn acquire_lease_in_write(
         }
         if existing.key != key
             || existing.exact_bytes != exact_bytes
-            || existing.class != class
+            || existing.scope != scope
             || existing.kind != kind
         {
             return Err(PhysicalBlobStoreError::LeaseConflict);
@@ -289,9 +292,15 @@ pub(crate) fn acquire_lease_in_write(
         }
         return Ok((existing, PhysicalBlobApply::Duplicate));
     }
+    let active_for_scope = active
+        .iter()
+        .filter(|lease| lease.scope == scope)
+        .collect::<Vec<_>>();
     if match kind {
-        PhysicalBlobLeaseKind::Import | PhysicalBlobLeaseKind::Download => !active.is_empty(),
-        PhysicalBlobLeaseKind::Serve => active
+        PhysicalBlobLeaseKind::Import | PhysicalBlobLeaseKind::Download => {
+            !active_for_scope.is_empty()
+        }
+        PhysicalBlobLeaseKind::Serve => active_for_scope
             .iter()
             .any(|lease| lease.kind != PhysicalBlobLeaseKind::Serve),
     } {
@@ -533,11 +542,15 @@ pub(super) fn active_lease_count(
     Ok(list_leases(table, key, now_ms, MAX_PHYSICAL_BLOB_LEASES_PER_BLOB)?.len())
 }
 pub(super) fn physical_lease_set_is_compatible(leases: &[PhysicalBlobLease]) -> bool {
-    let writers = leases
-        .iter()
-        .filter(|lease| lease.kind != PhysicalBlobLeaseKind::Serve)
-        .count();
-    writers == 0 || (writers == 1 && leases.len() == 1)
+    let mut by_scope = BTreeMap::<PhysicalBlobLeaseScope, (usize, usize)>::new();
+    for lease in leases {
+        let entry = by_scope.entry(lease.scope).or_default();
+        entry.0 += 1;
+        entry.1 += usize::from(lease.kind != PhysicalBlobLeaseKind::Serve);
+    }
+    by_scope
+        .values()
+        .all(|(total, writers)| *writers == 0 || (*writers == 1 && *total == 1))
 }
 pub(super) fn all_lease_tokens(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
@@ -621,6 +634,11 @@ pub(super) fn validate_record(record: &PhysicalBlobRecord) -> Result<(), Physica
 pub(super) fn validate_lease(lease: &PhysicalBlobLease) -> Result<(), PhysicalBlobStoreError> {
     validate_binding(lease.key, lease.exact_bytes)?;
     validate_token(lease.token.as_bytes())?;
+    match lease.scope {
+        PhysicalBlobLeaseScope::Content(content_id) if content_id.as_bytes() != &[0; 32] => {}
+        PhysicalBlobLeaseScope::Branding(branding_id) if branding_id.as_bytes() != &[0; 32] => {}
+        _ => return Err(PhysicalBlobStoreError::InvalidRecord),
+    }
     if lease.expires_at_ms <= lease.acquired_at_ms
         || lease.expires_at_ms - lease.acquired_at_ms > MAX_PHYSICAL_BLOB_LEASE_TTL_MS
     {

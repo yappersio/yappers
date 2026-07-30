@@ -82,10 +82,10 @@ pub struct PhysicalBlobOwner {
     pub kind: PhysicalBlobOwnerKind,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PhysicalBlobLeaseClass {
-    Content,
-    Branding,
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PhysicalBlobLeaseScope {
+    Content(ContentId),
+    Branding(RoomBrandingId),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhysicalBlobLeaseKind {
@@ -99,7 +99,7 @@ pub struct PhysicalBlobLease {
     pub token: PhysicalBlobLeaseToken,
     pub key: PhysicalBlobKey,
     pub exact_bytes: u64,
-    pub class: PhysicalBlobLeaseClass,
+    pub scope: PhysicalBlobLeaseScope,
     pub kind: PhysicalBlobLeaseKind,
     pub acquired_at_ms: u64,
     pub expires_at_ms: u64,

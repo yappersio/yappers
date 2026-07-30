@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use super::model::{
     PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
-    PhysicalBlobLeaseClass, PhysicalBlobLeaseKind, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
     PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobStoreError,
 };
 use crate::RoomBrandingPreparationId;
@@ -43,7 +43,9 @@ struct StoredLease {
     token: PhysicalBlobLeaseToken,
     hash: [u8; 32],
     exact_bytes: u64,
-    class: u8,
+    scope_kind: u8,
+    content_id: Option<ContentId>,
+    branding_id: Option<RoomBrandingId>,
     kind: u8,
     acquired_at_ms: u64,
     expires_at_ms: u64,
@@ -308,9 +310,17 @@ pub(super) fn encode_lease(value: &PhysicalBlobLease) -> Result<Vec<u8>, Physica
             token: value.token,
             hash: *value.key.as_bytes(),
             exact_bytes: value.exact_bytes,
-            class: match value.class {
-                PhysicalBlobLeaseClass::Content => 1,
-                PhysicalBlobLeaseClass::Branding => 2,
+            scope_kind: match value.scope {
+                PhysicalBlobLeaseScope::Content(_) => 1,
+                PhysicalBlobLeaseScope::Branding(_) => 2,
+            },
+            content_id: match value.scope {
+                PhysicalBlobLeaseScope::Content(content_id) => Some(content_id),
+                PhysicalBlobLeaseScope::Branding(_) => None,
+            },
+            branding_id: match value.scope {
+                PhysicalBlobLeaseScope::Content(_) => None,
+                PhysicalBlobLeaseScope::Branding(branding_id) => Some(branding_id),
             },
             kind: match value.kind {
                 PhysicalBlobLeaseKind::Import => 1,
@@ -329,9 +339,13 @@ pub(super) fn decode_lease(
     bytes: &[u8],
 ) -> Result<PhysicalBlobLease, PhysicalBlobStoreError> {
     let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v1", MAX_LEASE_BYTES)?;
-    let class = match value.class {
-        1 => PhysicalBlobLeaseClass::Content,
-        2 => PhysicalBlobLeaseClass::Branding,
+    let scope = match (value.scope_kind, value.content_id, value.branding_id) {
+        (1, Some(content_id), None) if content_id.as_bytes() != &[0; 32] => {
+            PhysicalBlobLeaseScope::Content(content_id)
+        }
+        (2, None, Some(branding_id)) if branding_id.as_bytes() != &[0; 32] => {
+            PhysicalBlobLeaseScope::Branding(branding_id)
+        }
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
     let kind = match value.kind {
@@ -347,7 +361,7 @@ pub(super) fn decode_lease(
         token,
         key: PhysicalBlobKey::from_bytes(value.hash),
         exact_bytes: value.exact_bytes,
-        class,
+        scope,
         kind,
         acquired_at_ms: value.acquired_at_ms,
         expires_at_ms: value.expires_at_ms,
@@ -429,7 +443,7 @@ mod tests {
             token: PhysicalBlobLeaseToken::from_bytes([5; 16]),
             key: first,
             exact_bytes: 10,
-            class: PhysicalBlobLeaseClass::Content,
+            scope: PhysicalBlobLeaseScope::Content(ContentId::from_bytes([7; 32])),
             kind: PhysicalBlobLeaseKind::Serve,
             acquired_at_ms: 1,
             expires_at_ms: 2,
@@ -441,5 +455,74 @@ mod tests {
             ),
             Err(PhysicalBlobStoreError::InvalidRecord)
         ));
+    }
+
+    #[test]
+    fn lease_scope_codec_is_exact_and_rejects_ambiguous_ids() {
+        let token = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+        let key = PhysicalBlobKey::from_bytes([1; 32]);
+        for scope in [
+            PhysicalBlobLeaseScope::Content(ContentId::from_bytes([2; 32])),
+            PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([3; 32])),
+        ] {
+            let lease = PhysicalBlobLease {
+                token,
+                key,
+                exact_bytes: 10,
+                scope,
+                kind: PhysicalBlobLeaseKind::Serve,
+                acquired_at_ms: 1,
+                expires_at_ms: 2,
+            };
+            assert_eq!(
+                decode_lease(token, &encode_lease(&lease).unwrap()).unwrap(),
+                lease
+            );
+        }
+
+        for stored in [
+            StoredLease {
+                version: VERSION,
+                token,
+                hash: *key.as_bytes(),
+                exact_bytes: 10,
+                scope_kind: 1,
+                content_id: Some(ContentId::from_bytes([2; 32])),
+                branding_id: Some(RoomBrandingId::from_bytes([3; 32])),
+                kind: 3,
+                acquired_at_ms: 1,
+                expires_at_ms: 2,
+            },
+            StoredLease {
+                version: VERSION,
+                token,
+                hash: *key.as_bytes(),
+                exact_bytes: 10,
+                scope_kind: 2,
+                content_id: None,
+                branding_id: None,
+                kind: 3,
+                acquired_at_ms: 1,
+                expires_at_ms: 2,
+            },
+            StoredLease {
+                version: VERSION,
+                token,
+                hash: *key.as_bytes(),
+                exact_bytes: 10,
+                scope_kind: 1,
+                content_id: Some(ContentId::from_bytes([0; 32])),
+                branding_id: None,
+                kind: 3,
+                acquired_at_ms: 1,
+                expires_at_ms: 2,
+            },
+        ] {
+            let bytes = encode(&stored, "hub.physical-blob-lease.v1", MAX_LEASE_BYTES).unwrap();
+            assert!(matches!(
+                decode_lease(token, &bytes),
+                Err(PhysicalBlobStoreError::InvalidRecord)
+            ));
+        }
     }
 }
