@@ -319,6 +319,7 @@ export type SpaceSyncState =
   | "degraded";
 export type SpaceCapability =
   | "send_messages"
+  | "manage_metadata"
   | "manage_channels"
   | "invite_members"
   | "review_join_requests"
