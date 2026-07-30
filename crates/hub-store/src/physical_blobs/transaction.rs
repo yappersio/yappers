@@ -21,8 +21,8 @@ use super::{
 use crate::StoreError;
 
 pub(crate) use super::gc::{
-    candidates_in_read, claim_in_write, claims_in_read, complete_claim_in_write,
-    release_claim_in_write,
+    candidates_in_read, claim_in_write, claimed_keys_in_write, claims_in_read,
+    complete_claim_in_write, read_claim_in_write, release_claim_in_write,
 };
 
 pub(crate) fn get_in_read(

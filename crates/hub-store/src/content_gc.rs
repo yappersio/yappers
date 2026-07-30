@@ -6,7 +6,8 @@ use hub_core::ids::{CiphertextBlobHash, ContentId};
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
-    ContentGcClaim, ContentGcClaimToken, ContentPinRecord, ContentPinStoreError, Store, schema,
+    ContentGcClaim, ContentGcClaimToken, ContentPinRecord, ContentPinStoreError, PhysicalBlobApply,
+    PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobTag, Store, schema,
 };
 
 use crate::pins::persistence::{
@@ -29,6 +30,12 @@ pub struct ContentGcCandidate {
     pub last_used_at_ms: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalBlobGcCompletion {
+    pub claim: PhysicalBlobGcClaim,
+    pub removed_content_ids: Vec<ContentId>,
+}
+
 pub struct ContentGcRepository<'store> {
     store: &'store Store,
 }
@@ -46,9 +53,12 @@ impl<'store> ContentGcRepository<'store> {
         let records = read_all_pins_in_write(&write)?;
         let active = active_content_in_write(&write, self.store.content_lease_now_ms())?;
         let claimed = claimed_content_in_write(&write)?;
+        let physical_claimed = crate::physical_blobs::transaction::claimed_keys_in_write(&write)?;
         let mut changed = 0_usize;
         for mut record in records {
-            if claimed.contains(&record.content_id) {
+            if claimed.contains(&record.content_id)
+                || physical_claimed.contains(&PhysicalBlobKey::from_bytes(*record.hash.as_bytes()))
+            {
                 continue;
             }
             require_monotonic_time(&record, now_ms)?;
@@ -153,6 +163,14 @@ impl<'store> ContentGcRepository<'store> {
         }
         let record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::GcNotEligible)?;
+        if crate::physical_blobs::transaction::read_claim_in_write(
+            &write,
+            PhysicalBlobKey::from_bytes(*record.hash.as_bytes()),
+        )?
+        .is_some()
+        {
+            return Err(ContentPinStoreError::GcClaimConflict);
+        }
         require_eligible(&record, expected_revision, now_ms)?;
         remove_stale_leases_or_reject_active(
             &write,
@@ -256,6 +274,114 @@ impl<'store> ContentGcRepository<'store> {
         write.commit()?;
         Ok(claim)
     }
+
+    /// Creates the physical claim while legacy content claims still coexist.
+    ///
+    /// This bridge is removed with the legacy claim table after app cutover.
+    pub fn claim_physical_blob(
+        &self,
+        key: PhysicalBlobKey,
+        exact_bytes: u64,
+        record_revision: u64,
+        token: PhysicalBlobGcClaimToken,
+        expected_tags: Vec<PhysicalBlobTag>,
+        now_ms: u64,
+    ) -> Result<(PhysicalBlobGcClaim, PhysicalBlobApply), ContentPinStoreError> {
+        let write = self.store.database().begin_write()?;
+        if legacy_claim_conflicts_with_physical_key_in_write(&write, key)? {
+            return Err(ContentPinStoreError::GcClaimConflict);
+        }
+        let result = crate::physical_blobs::transaction::claim_in_write(
+            &write,
+            key,
+            exact_bytes,
+            record_revision,
+            token,
+            expected_tags,
+            now_ms,
+            self.store.content_lease_now_ms(),
+        )?;
+        write.commit()?;
+        Ok(result)
+    }
+
+    /// Atomically retires every empty content alias for a collected raw hash
+    /// and completes the exact physical claim.
+    ///
+    /// Caller must keep the external blob-store GC guard until this returns.
+    pub fn complete_physical_claim(
+        &self,
+        key: PhysicalBlobKey,
+        token: PhysicalBlobGcClaimToken,
+        now_ms: u64,
+    ) -> Result<PhysicalBlobGcCompletion, ContentPinStoreError> {
+        let write = self.store.database().begin_write()?;
+        let claim = crate::physical_blobs::transaction::read_claim_in_write(&write, key)?
+            .ok_or(ContentPinStoreError::GcClaimMismatch)?;
+        if claim.token != token {
+            return Err(ContentPinStoreError::GcClaimMismatch);
+        }
+        if now_ms < claim.claimed_at_ms {
+            return Err(ContentPinStoreError::TimeRegression);
+        }
+
+        let records = read_all_pins_in_write(&write)?;
+        let mut removed_content_ids = Vec::new();
+        for record in records {
+            if record.hash.as_bytes() != key.as_bytes() {
+                continue;
+            }
+            if record.ciphertext_bytes != claim.exact_bytes {
+                return Err(ContentPinStoreError::BindingConflict);
+            }
+            require_monotonic_time(&record, now_ms)?;
+            if !record.references.is_empty()
+                || has_live_reference(&record, now_ms)
+                || record
+                    .eligible_after_ms
+                    .is_none_or(|eligible_after_ms| eligible_after_ms > now_ms)
+                || read_claim_in_write(&write, record.content_id)?.is_some()
+            {
+                return Err(ContentPinStoreError::GcNotEligible);
+            }
+            remove_stale_leases_or_reject_active(
+                &write,
+                record.content_id,
+                self.store.content_lease_now_ms(),
+            )?;
+            remove_pin(&write, record.content_id)?;
+            removed_content_ids.push(record.content_id);
+        }
+        removed_content_ids.sort_unstable();
+
+        let completed = crate::physical_blobs::transaction::complete_claim_in_write(
+            &write,
+            key,
+            token,
+            now_ms,
+            self.store.content_lease_now_ms(),
+        )?;
+        debug_assert_eq!(completed, claim);
+        write.commit()?;
+        Ok(PhysicalBlobGcCompletion {
+            claim,
+            removed_content_ids,
+        })
+    }
+}
+
+pub(crate) fn legacy_claim_conflicts_with_physical_key_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+) -> Result<bool, ContentPinStoreError> {
+    for record in read_all_pins_in_write(write)? {
+        if record.hash.as_bytes() == key.as_bytes()
+            && read_claim_in_write(write, record.content_id)?.is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn candidate(record: &ContentPinRecord, eligible_after_ms: u64) -> ContentGcCandidate {
@@ -387,7 +513,17 @@ fn remove_stale_leases_or_reject_active(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ContentPinOwnerId, ContentPinReason, ContentPinReference};
+    use crate::{
+        ContentPinOwnerId, ContentPinReason, ContentPinReference, PhysicalBlobGcClaimToken,
+        PhysicalBlobTag, RoomBrandingPreparationId, RoomBrandingReleaseIntentId,
+    };
+    use hub_core::{
+        room_metadata::{
+            RoomAvatarContentRef, RoomAvatarMediaType, derive_room_branding_blob_hash,
+            derive_room_branding_id,
+        },
+        wire::WireVersion,
+    };
 
     fn content(byte: u8) -> ContentId {
         ContentId::from_bytes([byte; 32])
@@ -465,5 +601,260 @@ mod tests {
             record.eligible_after_ms,
             Some((20 + crate::CONTENT_GC_GRACE_MS).max(30))
         );
+    }
+
+    #[test]
+    fn physical_completion_retires_all_empty_content_aliases_atomically() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let shared_hash = hash(3);
+        let mut eligible = 0;
+        for (content_id, owner_byte) in [(content(1), 4), (content(2), 5)] {
+            let reference = ContentPinReference {
+                owner_id: ContentPinOwnerId::from_bytes([owner_byte; 16]),
+                reason: ContentPinReason::User,
+                created_at_ms: 10,
+                expires_at_ms: None,
+                retain_until_ms: 10,
+            };
+            store
+                .content_pins()
+                .add_reference(content_id, shared_hash, 100, reference.clone(), 10)
+                .unwrap();
+            eligible = eligible.max(
+                store
+                    .content_pins()
+                    .remove_reference(content_id, &reference, 20)
+                    .unwrap()
+                    .unwrap()
+                    .eligible_after_ms
+                    .unwrap(),
+            );
+        }
+
+        let key = PhysicalBlobKey::from_bytes(*shared_hash.as_bytes());
+        let candidate = store
+            .physical_blobs()
+            .candidates(eligible, 1)
+            .unwrap()
+            .remove(0);
+        let legacy_token = ContentGcClaimToken::from_bytes([13; 16]);
+        let first_revision = store
+            .content_pins()
+            .get(content(1))
+            .unwrap()
+            .unwrap()
+            .revision;
+        store
+            .content_gc()
+            .claim(content(1), first_revision, legacy_token, eligible)
+            .unwrap();
+        let token = PhysicalBlobGcClaimToken::from_bytes([6; 16]);
+        assert!(matches!(
+            store.physical_blobs().claim(
+                key,
+                100,
+                candidate.revision,
+                token,
+                vec![PhysicalBlobTag::Content(content(1))],
+                eligible,
+            ),
+            Err(crate::PhysicalBlobStoreError::ClaimConflict)
+        ));
+        store
+            .content_gc()
+            .release_claim(content(1), legacy_token)
+            .unwrap();
+        let (claim, _) = store
+            .content_gc()
+            .claim_physical_blob(
+                key,
+                100,
+                candidate.revision,
+                token,
+                vec![PhysicalBlobTag::Content(content(1))],
+                eligible,
+            )
+            .unwrap();
+        let revisions = [
+            store
+                .content_pins()
+                .get(content(1))
+                .unwrap()
+                .unwrap()
+                .revision,
+            store
+                .content_pins()
+                .get(content(2))
+                .unwrap()
+                .unwrap()
+                .revision,
+        ];
+        assert_eq!(
+            store
+                .content_gc()
+                .refresh_eligibility(eligible + 1)
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            revisions,
+            [
+                store
+                    .content_pins()
+                    .get(content(1))
+                    .unwrap()
+                    .unwrap()
+                    .revision,
+                store
+                    .content_pins()
+                    .get(content(2))
+                    .unwrap()
+                    .unwrap()
+                    .revision,
+            ]
+        );
+        let second_revision = store
+            .content_pins()
+            .get(content(2))
+            .unwrap()
+            .unwrap()
+            .revision;
+        assert!(matches!(
+            store.content_gc().claim(
+                content(2),
+                second_revision,
+                ContentGcClaimToken::from_bytes([8; 16]),
+                eligible + 1,
+            ),
+            Err(ContentPinStoreError::GcClaimConflict)
+        ));
+
+        assert!(matches!(
+            store.content_gc().complete_physical_claim(
+                key,
+                PhysicalBlobGcClaimToken::from_bytes([7; 16]),
+                eligible,
+            ),
+            Err(ContentPinStoreError::GcClaimMismatch)
+        ));
+        assert!(store.content_pins().get(content(1)).unwrap().is_some());
+        assert!(store.content_pins().get(content(2)).unwrap().is_some());
+
+        let completion = store
+            .content_gc()
+            .complete_physical_claim(key, token, eligible)
+            .unwrap();
+        assert_eq!(completion.claim, claim);
+        assert_eq!(completion.removed_content_ids, vec![content(1), content(2)]);
+        assert!(store.content_pins().get(content(1)).unwrap().is_none());
+        assert!(store.content_pins().get(content(2)).unwrap().is_none());
+        assert!(store.physical_blobs().get(key).unwrap().is_none());
+        assert!(store.physical_blobs().claims(1).unwrap().is_empty());
+    }
+
+    #[test]
+    fn physical_completion_preserves_release_pending_branding_evidence() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let encoded = b"shared physical avatar bytes";
+        let binding: crate::RoomBrandingBinding = RoomAvatarContentRef {
+            version: WireVersion::new(),
+            branding_id: derive_room_branding_id(encoded),
+            blob_hash: derive_room_branding_blob_hash(encoded),
+            encoded_bytes: encoded.len() as u32,
+            media_type: RoomAvatarMediaType::PNG,
+            pixel_width: 2,
+            pixel_height: 3,
+        }
+        .into();
+        let content_id = content(8);
+        let ciphertext_hash = CiphertextBlobHash::from_bytes(*binding.blob_hash.as_bytes());
+        let reference = ContentPinReference {
+            owner_id: ContentPinOwnerId::from_bytes([9; 16]),
+            reason: ContentPinReason::User,
+            created_at_ms: 10,
+            expires_at_ms: None,
+            retain_until_ms: 10,
+        };
+        store
+            .content_pins()
+            .add_reference(
+                content_id,
+                ciphertext_hash,
+                u64::from(binding.encoded_bytes),
+                reference.clone(),
+                10,
+            )
+            .unwrap();
+        let preparation_id = RoomBrandingPreparationId::from_bytes([10; 16]);
+        let (prepared, _) = store
+            .room_branding()
+            .prepare(None, preparation_id, binding.clone(), 10)
+            .unwrap();
+        store
+            .content_pins()
+            .remove_reference(content_id, &reference, 20)
+            .unwrap();
+        let intent_id = RoomBrandingReleaseIntentId::from_bytes([11; 16]);
+        store
+            .room_branding()
+            .schedule_preparation_release(
+                binding.branding_id,
+                prepared.revision,
+                preparation_id,
+                intent_id,
+                20,
+            )
+            .unwrap();
+
+        let key = PhysicalBlobKey::from_bytes(*binding.blob_hash.as_bytes());
+        let eligible = store
+            .physical_blobs()
+            .get(key)
+            .unwrap()
+            .unwrap()
+            .eligible_after_ms
+            .unwrap();
+        let candidate = store
+            .physical_blobs()
+            .candidates(eligible, 1)
+            .unwrap()
+            .remove(0);
+        let token = PhysicalBlobGcClaimToken::from_bytes([12; 16]);
+        store
+            .physical_blobs()
+            .claim(
+                key,
+                u64::from(binding.encoded_bytes),
+                candidate.revision,
+                token,
+                vec![
+                    PhysicalBlobTag::Branding(binding.branding_id),
+                    PhysicalBlobTag::Content(content_id),
+                ],
+                eligible,
+            )
+            .unwrap();
+
+        let completion = store
+            .content_gc()
+            .complete_physical_claim(key, token, eligible)
+            .unwrap();
+        assert_eq!(completion.removed_content_ids, vec![content_id]);
+        assert!(
+            store
+                .room_branding()
+                .get(binding.branding_id)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            store.room_branding().pending_releases(1).unwrap()[0]
+                .1
+                .intent_id,
+            intent_id
+        );
+        assert!(store.physical_blobs().get(key).unwrap().is_none());
     }
 }

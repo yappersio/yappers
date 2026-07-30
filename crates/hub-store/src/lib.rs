@@ -77,7 +77,9 @@ pub use authority_commit::{
     GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
     RoomFreezePublication, RoomGenesisFreezePublication,
 };
-pub use content_gc::{ContentGcCandidate, ContentGcRepository, MAX_CONTENT_GC_CANDIDATES};
+pub use content_gc::{
+    ContentGcCandidate, ContentGcRepository, MAX_CONTENT_GC_CANDIDATES, PhysicalBlobGcCompletion,
+};
 pub use content_meta::{
     ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
     ContentTransferRecord, ContentTransferRepository, ContentTransferState,

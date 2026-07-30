@@ -210,6 +210,11 @@ impl<'store> PhysicalBlobRepository<'store> {
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
+        if crate::content_gc::legacy_claim_conflicts_with_physical_key_in_write(&write, key)
+            .map_err(map_content_claim_check)?
+        {
+            return Err(PhysicalBlobStoreError::ClaimConflict);
+        }
         let result = transaction::claim_in_write(
             &write,
             key,
@@ -257,5 +262,12 @@ impl<'store> PhysicalBlobRepository<'store> {
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok(result)
+    }
+}
+
+fn map_content_claim_check(error: crate::ContentPinStoreError) -> PhysicalBlobStoreError {
+    match error {
+        crate::ContentPinStoreError::Store(error) => PhysicalBlobStoreError::Store(error),
+        _ => PhysicalBlobStoreError::InvalidRecord,
     }
 }

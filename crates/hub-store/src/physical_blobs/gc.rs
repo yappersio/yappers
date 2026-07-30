@@ -42,6 +42,33 @@ pub(crate) fn claims_in_read(
     }
     Ok(rows)
 }
+
+pub(crate) fn read_claim_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+) -> Result<Option<PhysicalBlobGcClaim>, PhysicalBlobStoreError> {
+    write
+        .open_table(GC_CLAIMS)
+        .map_err(StoreError::from)?
+        .get(claim_key(key).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_claim(key, value.value()))
+        .transpose()
+}
+
+pub(crate) fn claimed_keys_in_write(
+    write: &redb::WriteTransaction,
+) -> Result<BTreeSet<PhysicalBlobKey>, PhysicalBlobStoreError> {
+    let table = write.open_table(GC_CLAIMS).map_err(StoreError::from)?;
+    let mut keys = BTreeSet::new();
+    for row in table.iter().map_err(StoreError::from)? {
+        let (key, value) = row.map_err(StoreError::from)?;
+        let key = decode_record_key(key.value())?;
+        decode_claim(key, value.value())?;
+        keys.insert(key);
+    }
+    Ok(keys)
+}
 pub(crate) fn candidates_in_read(
     read: &redb::ReadTransaction,
     now: u64,
