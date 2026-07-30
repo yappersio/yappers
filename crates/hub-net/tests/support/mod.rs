@@ -145,6 +145,7 @@ pub fn room_authority_transfer_plan(
             &operations,
         )
         .unwrap(),
+        forward_operation_id: None,
     };
     plan_room_authority_transfer(&[author], &[operations]).unwrap()
 }
