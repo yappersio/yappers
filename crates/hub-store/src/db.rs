@@ -69,6 +69,7 @@ impl Store {
         crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
         crate::hub_card::local_route::audit(&store.database)?;
         crate::room_core::audit(&store.database)?;
+        crate::room_member_profile_cache::audit(&store.database)?;
         crate::room_genesis_freeze::audit(&store.database)?;
         crate::room_freeze::audit(&store.database)?;
         crate::room_segment::audit(&store.database)?;
@@ -290,6 +291,11 @@ impl Store {
     #[must_use]
     pub fn room_core(&self) -> crate::RoomCoreRepository<'_> {
         crate::RoomCoreRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_member_profile_cache(&self) -> crate::RoomMemberProfileCacheRepository<'_> {
+        crate::RoomMemberProfileCacheRepository::new(self)
     }
 
     #[must_use]
