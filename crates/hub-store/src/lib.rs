@@ -43,6 +43,7 @@ mod room_branding;
 mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
+mod room_core_branding;
 mod room_durability_store;
 mod room_existing_recovery;
 mod room_freeze;
@@ -258,6 +259,9 @@ pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
     RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority,
     RoomAuthorityRebindStableState, RoomCoreRepository, RoomCoreStoreError,
+};
+pub use room_core_branding::{
+    RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
 };
 pub use room_durability_store::{
     MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
