@@ -13,6 +13,7 @@ describe("backed target registry", () => {
       "home",
       "people",
       "messages",
+      "spaces",
       "devices",
       "activity",
       "settings",
@@ -20,7 +21,7 @@ describe("backed target registry", () => {
     expect(backedUtilityTargets.map((target) => target.kind)).toEqual([
       "network-activity",
     ]);
-    expect(JSON.stringify(backedRouteTargets)).not.toMatch(/spaces|files|apps/i);
+    expect(JSON.stringify(backedRouteTargets)).not.toMatch(/files|apps/i);
     expect(JSON.stringify(backedUtilityTargets)).not.toMatch(
       /spaces|files|apps|messages/i,
     );
@@ -31,10 +32,12 @@ describe("backed target registry", () => {
     expect(backedRouteKind(backedRoutePath("people"))).toBe("people");
     expect(backedRouteKind(backedRoutePath("messages"))).toBe("messages");
     expect(backedRouteKind("/messages/peer")).toBe("messages");
+    expect(backedRouteKind(backedRoutePath("spaces"))).toBe("spaces");
+    expect(backedRouteKind("/spaces/space/channels/general")).toBe("spaces");
     expect(backedRouteKind(backedRoutePath("devices"))).toBe("devices");
     expect(backedRouteKind(backedRoutePath("activity"))).toBe("activity");
     expect(backedRouteKind(backedRoutePath("settings"))).toBe("settings");
     expect(backedRouteKind("/settings/profile")).toBe("settings");
-    expect(backedRouteKind("/spaces")).toBeNull();
+    expect(backedRouteKind("/files")).toBeNull();
   });
 });

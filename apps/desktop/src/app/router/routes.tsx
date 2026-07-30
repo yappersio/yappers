@@ -6,6 +6,7 @@ import { ActivityRoute } from "../../features/activity/ActivityRoute";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import { HomeRoute } from "../../features/home/HomeRoute";
 import { SettingsRoute } from "../../features/settings/SettingsRoute";
+import { SpacesRoute } from "../../features/spaces/SpacesRoute";
 import { MessagesRoute } from "../../features/messages/MessagesRoute";
 import { PeopleLibrary } from "../../features/people/PeopleLibrary";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -104,6 +105,23 @@ export function DevicesRoute() {
   }
   const projection = projectReadyDevices(state.snapshot.account);
   return projection === null ? null : <DevicesSurface projection={projection} />;
+}
+
+export function SpacesProductRoute() {
+  const state = useCanonicalStore((canonical) => canonical.loadState);
+  if (
+    state.kind !== "ready" ||
+    state.snapshot.account.state !== "ready" ||
+    state.snapshot.account.backupPending
+  ) {
+    return null;
+  }
+  return (
+    <SpacesRoute
+      accountId={state.snapshot.account.accountId}
+      canonicalRevision={state.snapshot.revision}
+    />
+  );
 }
 
 export function ActivityProductRoute() {

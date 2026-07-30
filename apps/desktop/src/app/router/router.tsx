@@ -14,6 +14,7 @@ import {
   PeopleRoute,
   ProductNotFoundRoute,
   SettingsProductRoute,
+  SpacesProductRoute,
 } from "./routes";
 
 export const productRouter = createMemoryRouter(
@@ -46,6 +47,18 @@ export const productRouter = createMemoryRouter(
         {
           path: `${productRoutePaths.messages.slice(1)}/canvases/:canvasId`,
           element: <MessagesProductRoute view="canvas" />,
+        },
+        {
+          path: productRoutePaths.spaces.slice(1),
+          element: <SpacesProductRoute />,
+        },
+        {
+          path: `${productRoutePaths.spaces.slice(1)}/:spaceId`,
+          element: <SpacesProductRoute />,
+        },
+        {
+          path: `${productRoutePaths.spaces.slice(1)}/:spaceId/channels/:channelId`,
+          element: <SpacesProductRoute />,
         },
         {
           path: productRoutePaths.devices.slice(1),

@@ -1,6 +1,7 @@
 import type {
   ContactSnapshot,
   DeviceSnapshot,
+  SpaceSummary,
 } from "../../bridge/backend";
 import {
   entityRefKey,
@@ -36,14 +37,29 @@ export interface ContactDockTarget {
   target: { kind: "intent"; intent: "open-message" };
 }
 
-export type DockEntityTarget = ContactDockTarget | DeviceDockTarget;
+export interface SpaceDockTarget {
+  kind: "space";
+  ref: Extract<PersistedEntityRef, { kind: "space" }>;
+  space: Pick<
+    SpaceSummary,
+    "spaceId" | "name" | "role" | "syncState"
+  >;
+  target: { kind: "route"; route: "spaces" };
+}
+
+export type DockEntityTarget =
+  | ContactDockTarget
+  | DeviceDockTarget
+  | SpaceDockTarget;
 
 export function deriveDockEntityTargets({
   contacts,
   devices,
+  spaces,
 }: {
   contacts: readonly ContactSnapshot[];
   devices: readonly DeviceSnapshot[];
+  spaces: readonly SpaceSummary[];
 }): Map<string, DockEntityTarget> {
   const targets = new Map<string, DockEntityTarget>();
   for (const contact of contacts) {
@@ -63,22 +79,39 @@ export function deriveDockEntityTargets({
     });
   }
   for (const device of devices) {
-      const ref: DeviceDockTarget["ref"] = {
-        kind: "device",
+    const ref: DeviceDockTarget["ref"] = {
+      kind: "device",
+      deviceId: device.deviceId,
+      deviceGeneration: device.deviceGeneration,
+    };
+    targets.set(entityRefKey(ref), {
+      kind: "device",
+      ref,
+      device: {
         deviceId: device.deviceId,
         deviceGeneration: device.deviceGeneration,
-      };
-      targets.set(entityRefKey(ref), {
-          kind: "device",
-          ref,
-          device: {
-            deviceId: device.deviceId,
-            deviceGeneration: device.deviceGeneration,
-            status: device.status,
-            isLocal: device.isLocal,
-          },
-          target: { kind: "route", route: "devices" },
-      });
+        status: device.status,
+        isLocal: device.isLocal,
+      },
+      target: { kind: "route", route: "devices" },
+    });
+  }
+  for (const space of spaces) {
+    const ref: SpaceDockTarget["ref"] = {
+      kind: "space",
+      spaceId: space.spaceId,
+    };
+    targets.set(entityRefKey(ref), {
+      kind: "space",
+      ref,
+      space: {
+        spaceId: space.spaceId,
+        name: space.name,
+        role: space.role,
+        syncState: space.syncState,
+      },
+      target: { kind: "route", route: "spaces" },
+    });
   }
   return targets;
 }

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import type { ContactSnapshot, DeviceSnapshot } from "../../bridge/backend";
+import type {
+  ContactSnapshot,
+  DeviceSnapshot,
+  SpaceSummary,
+} from "../../bridge/backend";
 import { deriveDockEntityTargets, dockSystemTargets } from "./dockRegistry";
 
 describe("Dock target registry", () => {
@@ -46,11 +50,32 @@ describe("Dock target registry", () => {
         irohEndpointId: "endpoint-is-not-a-target",
       },
     ];
-    const targets = deriveDockEntityTargets({ contacts, devices });
+    const spaces: SpaceSummary[] = [
+      {
+        spaceId: "space",
+        revision: "8",
+        name: "Project room",
+        visibility: "unlisted",
+        role: "member",
+        syncState: "ready",
+      },
+    ];
+    const targets = deriveDockEntityTargets({ contacts, devices, spaces });
     expect([...targets.keys()]).toEqual([
       "contact:accepted",
       "device:device:2",
+      "space:space",
     ]);
+    expect(targets.get("space:space")).toMatchObject({
+      kind: "space",
+      ref: { kind: "space", spaceId: "space" },
+      space: {
+        name: "Project room",
+        role: "member",
+        syncState: "ready",
+      },
+      target: { kind: "route", route: "spaces" },
+    });
     expect(JSON.stringify([...targets.values()])).not.toContain("endpoint-is-not-a-target");
     expect(JSON.stringify([...targets.values()])).not.toContain("pending");
   });

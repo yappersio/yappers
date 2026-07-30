@@ -175,6 +175,7 @@
 }
 
 .dock-system a.active,
+.dock-target.active,
 .dock-activity.active,
 .dock-settings.active {
   border-color: var(--hub-border-interactive);

@@ -5,6 +5,7 @@ import { Navigate, Outlet, useLocation } from "react-router";
 
 import type { AccountSnapshot, AppSnapshot } from "../../bridge/backend";
 import { HubDock } from "../../features/dock/HubDock";
+import { useSpaceListOwner } from "../../features/spaces/useSpaceListOwner";
 import { ManagedBackgroundLifecycleOwner } from "../../features/messages/appearance/ManagedBackgroundLifecycleOwner";
 import { conversationStore } from "../../features/messages/conversationStore";
 import { useI18n } from "../../i18n/I18nProvider";
@@ -79,6 +80,7 @@ function ReadyDesktopShell({
   const reducedMotion = useReducedMotion() ?? false;
   const handoffAnimation = hubShellHandoffAnimation(reducedMotion);
   const locationAccountId = readProductLocationAccount(location.state);
+  const spaceList = useSpaceListOwner(account.accountId, revision);
 
   useEffect(() => {
     conversationStore.getState().activateAccount(account.accountId);
@@ -108,12 +110,22 @@ function ReadyDesktopShell({
       ) {
         return;
       }
-      void (await uiLayoutStore.getState().reconcile(eligibleRefs));
+      void (await uiLayoutStore
+        .getState()
+        .reconcile(
+          eligibleRefs,
+          spaceList.authoritativeIds ?? undefined,
+        ));
     })();
     return () => {
       cancelled = true;
     };
-  }, [account.accountId, account.contacts, account.devices.items]);
+  }, [
+    account.accountId,
+    account.contacts,
+    account.devices.items,
+    spaceList.authoritativeIds,
+  ]);
 
   useEffect(() => {
     if (locationAccountId === account.accountId) {
@@ -209,6 +221,7 @@ function ReadyDesktopShell({
             accountId={account.accountId}
             contacts={account.contacts}
             devices={account.devices}
+            spaces={spaceList.spaces}
             activityOpen={activityOpen}
             collapsed={mobileDockCollapsed}
             onToggleCollapsed={() =>

@@ -8,6 +8,7 @@ export const productRoutePaths = {
   home: backedRoutePath("home"),
   people: backedRoutePath("people"),
   messages: backedRoutePath("messages"),
+  spaces: backedRoutePath("spaces"),
   devices: backedRoutePath("devices"),
   activity: backedRoutePath("activity"),
   settings: backedRoutePath("settings"),
@@ -40,6 +41,8 @@ export function buildProductRoute(route: BackedProductRoute): string {
       return productRoutePaths.people;
     case "messages":
       return productRoutePaths.messages;
+    case "spaces":
+      return productRoutePaths.spaces;
     case "devices":
       return productRoutePaths.devices;
     case "activity":
@@ -63,6 +66,17 @@ export function buildMessagesClassicRoute(
 
 export function buildMessagesCanvasRoute(canvasId: string): string {
   return `${productRoutePaths.messages}/canvases/${encodeURIComponent(canvasId)}`;
+}
+
+export function buildSpaceRoute(spaceId: string): string {
+  return `${productRoutePaths.spaces}/${encodeURIComponent(spaceId)}`;
+}
+
+export function buildSpaceChannelRoute(
+  spaceId: string,
+  channelId: string,
+): string {
+  return `${buildSpaceRoute(spaceId)}/channels/${encodeURIComponent(channelId)}`;
 }
 
 export function buildSettingsRoute(

@@ -5,6 +5,8 @@ import {
   buildMessagesCanvasRoute,
   buildMessagesClassicRoute,
   buildProductRoute,
+  buildSpaceChannelRoute,
+  buildSpaceRoute,
   buildSettingsRoute,
   parseBackedProductRoute,
   productLocationState,
@@ -17,6 +19,7 @@ describe("product route descriptors", () => {
     { kind: "home" },
     { kind: "people" },
     { kind: "messages" },
+    { kind: "spaces" },
     { kind: "devices" },
     { kind: "activity" },
     { kind: "settings" },
@@ -48,9 +51,18 @@ describe("product route descriptors", () => {
     expect(buildSettingsRoute("appearance")).toBe("/settings/appearance");
   });
 
+  it("builds encoded Space and channel candidates without granting authority", () => {
+    expect(buildSpaceRoute("space/id")).toBe("/spaces/space%2Fid");
+    expect(buildSpaceChannelRoute("space/id", "channel/id")).toBe(
+      "/spaces/space%2Fid/channels/channel%2Fid",
+    );
+    expect(
+      parseBackedProductRoute("/spaces/space/channels/channel"),
+    ).toEqual({ kind: "spaces" });
+  });
+
   it.each([
     "/",
-    "/spaces/private",
     "/people/private-account",
     "/unknown",
   ])("keeps unsupported destination %s absent", (pathname) => {
