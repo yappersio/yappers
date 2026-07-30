@@ -7,13 +7,14 @@ use super::{
     codec::{
         claim_key, decode_claim, decode_lease, decode_lease_key, decode_owner, decode_owner_key,
         decode_record, decode_record_key, encode_claim, encode_record, lease_key, owner_key,
-        record_key,
+        record_key, validate_expected_tags,
     },
     model::{
         MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASES,
         MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS, MAX_PHYSICAL_BLOB_RECORDS,
-        PhysicalBlobApply, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey,
-        PhysicalBlobLease, PhysicalBlobStoreError,
+        MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL, PhysicalBlobApply,
+        PhysicalBlobGcClaim, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
+        PhysicalBlobStoreError, PhysicalBlobTag,
     },
     transaction::{
         active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count,
@@ -213,6 +214,7 @@ pub(crate) fn claim_in_write(
     bytes: u64,
     revision: u64,
     token: PhysicalBlobGcClaimToken,
+    expected_tags: Vec<PhysicalBlobTag>,
     now: u64,
     lease_now: u64,
 ) -> Result<(PhysicalBlobGcClaim, PhysicalBlobApply), PhysicalBlobStoreError> {
@@ -221,6 +223,7 @@ pub(crate) fn claim_in_write(
     if token.as_bytes() == &[0; 16] {
         return Err(PhysicalBlobStoreError::InvalidToken);
     };
+    let expected_tags = canonicalize_expected_tags(expected_tags)?;
     let records = write.open_table(RECORDS).map_err(StoreError::from)?;
     let record = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
     if record.exact_bytes != bytes
@@ -238,12 +241,36 @@ pub(crate) fn claim_in_write(
         if now < old.claimed_at_ms {
             return Err(PhysicalBlobStoreError::InvalidTime);
         };
-        return if old.token == token && old.exact_bytes == bytes && old.record_revision == revision
+        return if old.token == token
+            && old.exact_bytes == bytes
+            && old.record_revision == revision
+            && old.expected_tags == expected_tags
         {
             Ok((old, PhysicalBlobApply::Duplicate))
         } else {
             Err(PhysicalBlobStoreError::ClaimConflict)
         };
+    }
+    let mut claimed_tags = BTreeSet::new();
+    let mut total_tags = expected_tags.len();
+    for row in claims.iter().map_err(StoreError::from)? {
+        let (claim_key_bytes, claim_value) = row.map_err(StoreError::from)?;
+        let claimed_key = decode_record_key(claim_key_bytes.value())?;
+        let claim = decode_claim(claimed_key, claim_value.value())?;
+        total_tags = total_tags
+            .checked_add(claim.expected_tags.len())
+            .ok_or(PhysicalBlobStoreError::TagQuota)?;
+        for tag in claim.expected_tags {
+            if !claimed_tags.insert(tag) {
+                return Err(PhysicalBlobStoreError::InvalidRecord);
+            }
+        }
+    }
+    if total_tags > MAX_PHYSICAL_BLOB_TAGS_TOTAL {
+        return Err(PhysicalBlobStoreError::TagQuota);
+    }
+    if expected_tags.iter().any(|tag| claimed_tags.contains(tag)) {
+        return Err(PhysicalBlobStoreError::TagConflict);
     }
     let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
     let leases = write.open_table(LEASES).map_err(StoreError::from)?;
@@ -259,6 +286,7 @@ pub(crate) fn claim_in_write(
         token,
         record_revision: revision,
         claimed_at_ms: now,
+        expected_tags,
     };
     let value = encode_claim(&claim)?;
     write
@@ -267,6 +295,26 @@ pub(crate) fn claim_in_write(
         .insert(claim_key(key).as_slice(), value.as_slice())
         .map_err(StoreError::from)?;
     Ok((claim, PhysicalBlobApply::Inserted))
+}
+
+fn canonicalize_expected_tags(
+    mut tags: Vec<PhysicalBlobTag>,
+) -> Result<Vec<PhysicalBlobTag>, PhysicalBlobStoreError> {
+    if tags.len() > MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM {
+        return Err(PhysicalBlobStoreError::TagQuota);
+    }
+    if tags.iter().any(|tag| match tag {
+        PhysicalBlobTag::Content(content_id) => content_id.as_bytes() == &[0; 32],
+        PhysicalBlobTag::Branding(branding_id) => branding_id.as_bytes() == &[0; 32],
+    }) {
+        return Err(PhysicalBlobStoreError::InvalidTag);
+    }
+    tags.sort_unstable();
+    if tags.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(PhysicalBlobStoreError::InvalidTag);
+    }
+    validate_expected_tags(&tags)?;
+    Ok(tags)
 }
 pub(crate) fn release_claim_in_write(
     write: &redb::WriteTransaction,
@@ -513,10 +561,23 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         return Err(PhysicalBlobStoreError::RecordQuota);
     }
     let mut claimed = BTreeSet::new();
+    let mut claimed_tags = BTreeSet::new();
+    let mut total_tags = 0_usize;
     for row in claims.iter().map_err(StoreError::from)? {
         let (k, v) = row.map_err(StoreError::from)?;
         let key = decode_record_key(k.value())?;
         let claim = decode_claim(key, v.value())?;
+        total_tags = total_tags
+            .checked_add(claim.expected_tags.len())
+            .ok_or(PhysicalBlobStoreError::TagQuota)?;
+        if total_tags > MAX_PHYSICAL_BLOB_TAGS_TOTAL
+            || claim
+                .expected_tags
+                .iter()
+                .any(|tag| !claimed_tags.insert(*tag))
+        {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
         let record = known
             .get(&key)
             .ok_or(PhysicalBlobStoreError::InvalidRecord)?;

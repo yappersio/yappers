@@ -194,10 +194,11 @@ pub use peer_transport::{
 pub use physical_blobs::{
     MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
     MAX_PHYSICAL_BLOB_LEASES, MAX_PHYSICAL_BLOB_LEASES_PER_BLOB, MAX_PHYSICAL_BLOB_OWNERS,
-    MAX_PHYSICAL_BLOB_RECORDS, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaim,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
-    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    PhysicalBlobRecord, PhysicalBlobRepository, PhysicalBlobStoreError,
+    MAX_PHYSICAL_BLOB_RECORDS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, MAX_PHYSICAL_BLOB_TAGS_TOTAL,
+    PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
+    PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
+    PhysicalBlobRepository, PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentGcClaim, ContentGcClaimToken,

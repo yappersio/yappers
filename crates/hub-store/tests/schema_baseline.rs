@@ -10,8 +10,8 @@ use hub_core::{
 };
 use hub_store::{
     CURRENT_SCHEMA_VERSION, ContentPinOwnerId, ContentPinReason, ContentPinReference,
-    PhysicalBlobKey, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    RoomBrandingBinding, RoomBrandingPreparationId, Store, StoreError,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+    PhysicalBlobOwnerKind, RoomBrandingBinding, RoomBrandingPreparationId, Store, StoreError,
 };
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
@@ -132,7 +132,7 @@ const EXPECTED_TABLES: [&str; 112] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 4);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 5);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -212,7 +212,7 @@ fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 1,
-            supported: 4
+            supported: 5
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -273,7 +273,7 @@ fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audi
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 2,
-            supported: 4
+            supported: 5
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -335,7 +335,81 @@ fn baseline_three_branding_preparation_without_physical_owner_is_archived_before
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 3,
-            supported: 4
+            supported: 5
+        })
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(archive.unwrap().join("hub.redb").exists());
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[derive(serde::Serialize)]
+struct BaselineFourPhysicalGcClaim {
+    version: u16,
+    hash: [u8; 32],
+    exact_bytes: u64,
+    record_revision: u64,
+    token: PhysicalBlobGcClaimToken,
+    claimed_at_ms: u64,
+}
+
+#[test]
+fn baseline_four_physical_claim_without_tag_snapshot_is_archived_before_decode() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let key = PhysicalBlobKey::from_bytes([71; 32]);
+    let owner = PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::Content(ContentId::from_bytes([72; 32])),
+    };
+    let now_ms = 1_784_067_203_000;
+    store
+        .physical_blobs()
+        .add_owner(key, 100, owner.clone(), now_ms)
+        .unwrap();
+    let (record, _) = store
+        .physical_blobs()
+        .remove_owner(key, 100, &owner, now_ms + 1)
+        .unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let token = PhysicalBlobGcClaimToken::from_bytes([73; 16]);
+    let old = BaselineFourPhysicalGcClaim {
+        version: 1,
+        hash: *key.as_bytes(),
+        exact_bytes: record.exact_bytes,
+        record_revision: record.revision,
+        token,
+        claimed_at_ms: record.eligible_after_ms.unwrap(),
+    };
+    let mut old_bytes = postcard::to_allocvec(&old).unwrap();
+    old_bytes.extend_from_slice(&blake3::derive_key(
+        "hub.physical-blob-gc-claim.v1",
+        &old_bytes,
+    ));
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 4)
+        .unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "physical_blob_gc_claims",
+        ))
+        .unwrap()
+        .insert(key.as_bytes().as_slice(), old_bytes.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 4,
+            supported: 5
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();

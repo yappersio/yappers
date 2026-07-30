@@ -13,6 +13,8 @@ pub const MAX_PHYSICAL_BLOB_BYTES_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_PHYSICAL_BLOB_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 pub const PHYSICAL_BLOB_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MAX_PHYSICAL_BLOB_GC_CANDIDATES: usize = 256;
+pub const MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM: usize = 20_256;
+pub const MAX_PHYSICAL_BLOB_TAGS_TOTAL: usize = MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -122,6 +124,13 @@ pub struct PhysicalBlobGcClaim {
     pub token: PhysicalBlobGcClaimToken,
     pub record_revision: u64,
     pub claimed_at_ms: u64,
+    pub expected_tags: Vec<PhysicalBlobTag>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PhysicalBlobTag {
+    Content(ContentId),
+    Branding(RoomBrandingId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +161,12 @@ pub enum PhysicalBlobStoreError {
     LeaseConflict,
     #[error("physical blob collection claim conflicts with durable state")]
     ClaimConflict,
+    #[error("physical blob collection tag is invalid")]
+    InvalidTag,
+    #[error("physical blob collection tag quota exceeded")]
+    TagQuota,
+    #[error("physical blob collection tag conflicts with another claim")]
+    TagConflict,
     #[error("physical blob collection is not eligible")]
     GcNotEligible,
     #[error("physical blob collection claim does not match durable state")]

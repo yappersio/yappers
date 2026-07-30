@@ -1,8 +1,8 @@
 use super::{
-    GC_CLAIMS, LEASES, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
-    PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    PhysicalBlobRecord, RECORDS, gc, transaction,
+    GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS,
+    PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease,
+    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner,
+    PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc, transaction,
 };
 use crate::RoomBrandingPreparationId;
 use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
@@ -127,10 +127,28 @@ fn duplicate_owner_and_global_claim_freeze_are_exact() {
         transaction::remove_owner_in_write(&write, key(1), 100, &owner, 2, 2).unwrap();
     let eligible = record.eligible_after_ms.unwrap();
     let token = PhysicalBlobGcClaimToken::from_bytes([4; 16]);
-    transaction::claim_in_write(&write, key(1), 100, record.revision, token, eligible, 2).unwrap();
-    let (_, retry) =
-        transaction::claim_in_write(&write, key(1), 100, record.revision, token, eligible + 1, 2)
-            .unwrap();
+    transaction::claim_in_write(
+        &write,
+        key(1),
+        100,
+        record.revision,
+        token,
+        Vec::new(),
+        eligible,
+        2,
+    )
+    .unwrap();
+    let (_, retry) = transaction::claim_in_write(
+        &write,
+        key(1),
+        100,
+        record.revision,
+        token,
+        Vec::new(),
+        eligible + 1,
+        2,
+    )
+    .unwrap();
     assert_eq!(retry, PhysicalBlobApply::Duplicate);
     assert!(matches!(
         transaction::add_owner_in_write(&write, key(1), 100, preparation(3), eligible),
@@ -138,6 +156,175 @@ fn duplicate_owner_and_global_claim_freeze_are_exact() {
     ));
     write.commit().unwrap();
     assert_eq!(eligible, 2 + PHYSICAL_BLOB_GC_GRACE_MS);
+}
+
+#[test]
+fn claim_tag_snapshot_is_canonical_immutable_and_restart_safe() {
+    let (_directory, database) = setup();
+    let owner = content(2);
+    let token = PhysicalBlobGcClaimToken::from_bytes([4; 16]);
+    let content_tag = PhysicalBlobTag::Content(ContentId::from_bytes([7; 32]));
+    let branding_tag = PhysicalBlobTag::Branding(RoomBrandingId::from_bytes([8; 32]));
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, owner.clone(), 1).unwrap();
+    let (record, _) =
+        transaction::remove_owner_in_write(&write, key(1), 100, &owner, 2, 2).unwrap();
+    let eligible = record.eligible_after_ms.unwrap();
+    let (claim, apply) = transaction::claim_in_write(
+        &write,
+        key(1),
+        100,
+        record.revision,
+        token,
+        vec![branding_tag, content_tag],
+        eligible,
+        2,
+    )
+    .unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Inserted);
+    assert_eq!(claim.expected_tags, vec![content_tag, branding_tag]);
+    let (retry, apply) = transaction::claim_in_write(
+        &write,
+        key(1),
+        100,
+        record.revision,
+        token,
+        vec![branding_tag, content_tag],
+        eligible + 1,
+        2,
+    )
+    .unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Duplicate);
+    assert_eq!(retry.expected_tags, claim.expected_tags);
+    assert!(matches!(
+        transaction::claim_in_write(
+            &write,
+            key(1),
+            100,
+            record.revision,
+            token,
+            vec![content_tag],
+            eligible + 1,
+            2,
+        ),
+        Err(super::PhysicalBlobStoreError::ClaimConflict)
+    ));
+    assert!(matches!(
+        transaction::claim_in_write(
+            &write,
+            key(1),
+            100,
+            record.revision,
+            token,
+            vec![content_tag, content_tag],
+            eligible + 1,
+            2,
+        ),
+        Err(super::PhysicalBlobStoreError::InvalidTag)
+    ));
+    assert!(matches!(
+        transaction::claim_in_write(
+            &write,
+            key(1),
+            100,
+            record.revision,
+            token,
+            vec![PhysicalBlobTag::Content(ContentId::from_bytes([0; 32]))],
+            eligible + 1,
+            2,
+        ),
+        Err(super::PhysicalBlobStoreError::InvalidTag)
+    ));
+    write.commit().unwrap();
+
+    gc::audit(&database).unwrap();
+    let claims = transaction::claims_in_read(&database.begin_read().unwrap(), 1).unwrap();
+    assert_eq!(claims, vec![claim.clone()]);
+
+    let write = database.begin_write().unwrap();
+    let completed =
+        transaction::complete_claim_in_write(&write, key(1), token, eligible + 1, 2).unwrap();
+    write.commit().unwrap();
+    assert_eq!(completed.expected_tags, claim.expected_tags);
+}
+
+#[test]
+fn claim_tags_are_unique_across_claims_and_bounded() {
+    let (_directory, database) = setup();
+    let shared = PhysicalBlobTag::Content(ContentId::from_bytes([9; 32]));
+    let write = database.begin_write().unwrap();
+    let mut records = Vec::new();
+    for (blob, owner_byte) in [(1, 2), (3, 4)] {
+        let owner = content(owner_byte);
+        transaction::add_owner_in_write(&write, key(blob), 100, owner.clone(), 1).unwrap();
+        let (record, _) =
+            transaction::remove_owner_in_write(&write, key(blob), 100, &owner, 2, 2).unwrap();
+        records.push(record);
+    }
+    transaction::claim_in_write(
+        &write,
+        key(1),
+        100,
+        records[0].revision,
+        PhysicalBlobGcClaimToken::from_bytes([5; 16]),
+        vec![shared],
+        records[0].eligible_after_ms.unwrap(),
+        2,
+    )
+    .unwrap();
+    assert!(matches!(
+        transaction::claim_in_write(
+            &write,
+            key(3),
+            100,
+            records[1].revision,
+            PhysicalBlobGcClaimToken::from_bytes([6; 16]),
+            vec![shared],
+            records[1].eligible_after_ms.unwrap(),
+            2,
+        ),
+        Err(super::PhysicalBlobStoreError::TagConflict)
+    ));
+    let maximum = (0..MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM)
+        .map(|index| {
+            let mut id = [0_u8; 32];
+            id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+            PhysicalBlobTag::Branding(RoomBrandingId::from_bytes(id))
+        })
+        .collect();
+    assert!(matches!(
+        transaction::claim_in_write(
+            &write,
+            key(3),
+            100,
+            records[1].revision,
+            PhysicalBlobGcClaimToken::from_bytes([6; 16]),
+            maximum,
+            records[1].eligible_after_ms.unwrap(),
+            2,
+        ),
+        Err(super::PhysicalBlobStoreError::TagQuota)
+    ));
+    let oversized = (0..=MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM)
+        .map(|index| {
+            let mut id = [0_u8; 32];
+            id[..8].copy_from_slice(&(index as u64 + 1).to_be_bytes());
+            PhysicalBlobTag::Branding(RoomBrandingId::from_bytes(id))
+        })
+        .collect();
+    assert!(matches!(
+        transaction::claim_in_write(
+            &write,
+            key(3),
+            100,
+            records[1].revision,
+            PhysicalBlobGcClaimToken::from_bytes([6; 16]),
+            oversized,
+            records[1].eligible_after_ms.unwrap(),
+            2,
+        ),
+        Err(super::PhysicalBlobStoreError::TagQuota)
+    ));
 }
 
 #[test]
@@ -168,6 +355,7 @@ fn active_lease_blocks_collection_until_released() {
             100,
             record.revision,
             PhysicalBlobGcClaimToken::from_bytes([6; 16]),
+            Vec::new(),
             record.eligible_after_ms.unwrap(),
             3
         ),
@@ -740,6 +928,7 @@ fn claim_freezes_expired_lease_release_and_completion_cleans_it() {
         100,
         record.revision,
         claim_token,
+        Vec::new(),
         eligible,
         3,
     )

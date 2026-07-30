@@ -5,7 +5,7 @@ use super::{
         MAX_PHYSICAL_BLOB_GC_CANDIDATES, PhysicalBlobApply, PhysicalBlobGcClaim,
         PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind,
         PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobRecord,
-        PhysicalBlobStoreError,
+        PhysicalBlobStoreError, PhysicalBlobTag,
     },
     transaction,
 };
@@ -202,6 +202,7 @@ impl<'store> PhysicalBlobRepository<'store> {
         bytes: u64,
         revision: u64,
         token: PhysicalBlobGcClaimToken,
+        expected_tags: Vec<PhysicalBlobTag>,
         now: u64,
     ) -> Result<(PhysicalBlobGcClaim, PhysicalBlobApply), PhysicalBlobStoreError> {
         let write = self
@@ -215,6 +216,7 @@ impl<'store> PhysicalBlobRepository<'store> {
             bytes,
             revision,
             token,
+            expected_tags,
             now,
             self.store.content_lease_now_ms(),
         )?;

@@ -448,6 +448,7 @@ fn lease_reacquires_physical_custody_and_rejects_a_physical_claim() {
             100,
             physical.revision,
             PhysicalBlobGcClaimToken::from_bytes([53; 16]),
+            Vec::new(),
             NOW_MS + 2 + PHYSICAL_BLOB_GC_GRACE_MS,
         ),
         Err(PhysicalBlobStoreError::GcNotEligible)
@@ -466,6 +467,7 @@ fn lease_reacquires_physical_custody_and_rejects_a_physical_claim() {
             100,
             claimable.revision,
             PhysicalBlobGcClaimToken::from_bytes([54; 16]),
+            Vec::new(),
             eligible,
         )
         .unwrap();
