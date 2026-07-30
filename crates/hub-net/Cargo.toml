@@ -9,12 +9,15 @@ rust-version.workspace = true
 [dependencies]
 hub-core.workspace = true
 hub-crypto.workspace = true
+image.workspace = true
 iroh.workspace = true
 iroh-blobs.workspace = true
 n0-future.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 zeroize.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
 
 [dev-dependencies]
 tempfile = "=3.20.0"

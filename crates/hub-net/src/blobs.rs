@@ -4,7 +4,12 @@ pub mod providers;
 
 use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc};
 
-use hub_core::ids::{CiphertextBlobHash, ContentId};
+use hub_core::{
+    ids::{CiphertextBlobHash, ContentId, RoomBrandingBlobHash, RoomBrandingId},
+    room_metadata::{
+        RoomAvatarContentRef, derive_room_branding_blob_hash, derive_room_branding_id,
+    },
+};
 use iroh::{Endpoint, EndpointAddr};
 use iroh_blobs::{
     BlobFormat, Hash, HashAndFormat,
@@ -19,12 +24,15 @@ use n0_future::StreamExt;
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{
+    ValidatedRoomAvatar,
     blob_gc::{BlobGcController, BlobGcControllerError},
     blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_CONNECTIONS, MAX_CONCURRENT_BLOB_STREAMS},
 };
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
+const ROOM_BRANDING_PIN_PREFIX: &[u8] = b"hub/room-branding/";
 pub const MAX_CONTENT_PINS: usize = 10_000;
+pub const MAX_ROOM_BRANDING_PINS: usize = 10_000;
 const CONTENT_PIN_SCAN_RESERVE: usize = 256;
 const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
 pub const MAX_GC_PROTECTED_BLOBS: usize = 20_000;
@@ -221,6 +229,165 @@ impl FilesystemBlobStore {
         ))
     }
 
+    pub async fn import_pinned_room_branding(
+        &self,
+        avatar: &ValidatedRoomAvatar,
+    ) -> Result<StoredRoomBrandingBlob, BlobStoreError> {
+        let reference = avatar.reference();
+        validate_room_branding_reference(reference)?;
+        let encoded = avatar.encoded();
+        let actual_size =
+            u64::try_from(encoded.len()).map_err(|_| BlobStoreError::RoomBrandingSizeOverflow)?;
+        ensure_room_branding_size(reference, actual_size)?;
+        if derive_room_branding_id(&encoded) != reference.branding_id {
+            return Err(BlobStoreError::RoomBrandingIdMismatch(
+                reference.branding_id,
+            ));
+        }
+        if derive_room_branding_blob_hash(&encoded) != reference.blob_hash {
+            return Err(BlobStoreError::RoomBrandingHashMismatch(
+                reference.blob_hash,
+            ));
+        }
+
+        let _operation = self.operations.write().await;
+        let imported = self
+            .inner
+            .blobs()
+            .add_bytes(encoded.to_vec())
+            .temp_tag()
+            .await
+            .map_err(|error| BlobStoreError::upstream("import room branding", error))?;
+        if imported.format() != BlobFormat::Raw {
+            return Err(BlobStoreError::UnexpectedRoomBrandingBlobFormat);
+        }
+        let expected_hash = Hash::from_bytes(reference.blob_hash.into_bytes());
+        if imported.hash() != expected_hash {
+            return Err(BlobStoreError::RoomBrandingHashMismatch(
+                reference.blob_hash,
+            ));
+        }
+        self.pin_room_branding_hash_owned(reference.branding_id, expected_hash)
+            .await?;
+        Ok(StoredRoomBrandingBlob::from_reference(reference))
+    }
+
+    pub async fn room_branding_status(
+        &self,
+        reference: &RoomAvatarContentRef,
+    ) -> Result<RoomBrandingBlobStatus, BlobStoreError> {
+        validate_room_branding_reference(reference)?;
+        let _operation = self.operations.read().await;
+        let status = self
+            .inner
+            .blobs()
+            .status(Hash::from_bytes(reference.blob_hash.into_bytes()))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding status", error))?;
+        match status {
+            BlobStatus::NotFound => Ok(RoomBrandingBlobStatus::Missing),
+            BlobStatus::Partial { size } => Ok(RoomBrandingBlobStatus::Partial { size }),
+            BlobStatus::Complete { size } => {
+                ensure_room_branding_size(reference, size)?;
+                Ok(RoomBrandingBlobStatus::Complete {
+                    size: reference.encoded_bytes,
+                })
+            }
+        }
+    }
+
+    pub async fn acquire_room_branding_lease(
+        &self,
+        reference: &RoomAvatarContentRef,
+    ) -> Result<RoomBrandingBlobLease, BlobStoreError> {
+        validate_room_branding_reference(reference)?;
+        let operation = Arc::clone(&self.operations).read_owned().await;
+        let hash = Hash::from_bytes(reference.blob_hash.into_bytes());
+        let status = self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding status", error))?;
+        match status {
+            BlobStatus::Complete { size } => ensure_room_branding_size(reference, size)?,
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteRoomBranding);
+            }
+        }
+        let pin = self
+            .inner
+            .tags()
+            .get(room_branding_pin_name(reference.branding_id))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding pin", error))?
+            .ok_or(BlobStoreError::UnpinnedRoomBranding)?;
+        if pin.format != BlobFormat::Raw || pin.hash != hash {
+            return Err(BlobStoreError::RoomBrandingPinConflict(
+                reference.branding_id,
+            ));
+        }
+        let inner = self
+            .inner
+            .tags()
+            .temp_tag(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("acquire room branding temp tag", error))?;
+        Ok(RoomBrandingBlobLease {
+            inner,
+            _operation: operation,
+        })
+    }
+
+    pub async fn open_verified_room_branding(
+        &self,
+        reference: &RoomAvatarContentRef,
+    ) -> Result<(StoredRoomBrandingBlob, RoomBrandingBlobReader), BlobStoreError> {
+        let lease = self.acquire_room_branding_lease(reference).await?;
+        let hash = Hash::from_bytes(reference.blob_hash.into_bytes());
+        Ok((
+            StoredRoomBrandingBlob::from_reference(reference),
+            RoomBrandingBlobReader {
+                inner: self.inner.blobs().reader(hash),
+                _lease: lease,
+            },
+        ))
+    }
+
+    pub async fn list_room_branding_pins(&self) -> Result<Vec<RoomBrandingPin>, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        self.list_room_branding_pins_owned().await
+    }
+
+    pub async fn remove_room_branding_pin_if_hash(
+        &self,
+        pin: RoomBrandingPin,
+    ) -> Result<bool, BlobStoreError> {
+        let _operation = self.operations.write().await;
+        let name = room_branding_pin_name(pin.branding_id);
+        let Some(current) = self
+            .inner
+            .tags()
+            .get(&name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding pin", error))?
+        else {
+            return Ok(false);
+        };
+        if current.format != BlobFormat::Raw
+            || RoomBrandingBlobHash::from_bytes(*current.hash.as_bytes()) != pin.hash
+        {
+            return Err(BlobStoreError::RoomBrandingPinChanged(pin.branding_id));
+        }
+        let removed = self
+            .inner
+            .tags()
+            .delete(name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("remove room branding pin", error))?;
+        Ok(removed != 0)
+    }
+
     pub async fn unpin(&self, content_id: ContentId) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.read().await;
         let removed = self
@@ -357,6 +524,16 @@ impl FilesystemBlobStore {
         if let Some(pin) = expected_pin {
             self.remove_content_pin_if_hash_owned(pin).await?;
         }
+        if self
+            .list_room_branding_pins_owned()
+            .await?
+            .iter()
+            .any(|pin| pin.hash.as_bytes() == target.as_bytes())
+        {
+            return Ok(CiphertextGcGuard {
+                _exclusive: exclusive,
+            });
+        }
         let target = Hash::from_bytes(target.into_bytes());
         let stream = self
             .inner
@@ -427,12 +604,89 @@ impl FilesystemBlobStore {
             .await
             .map_err(|error| BlobStoreError::upstream("write content pin", error))
     }
+
+    async fn pin_room_branding_hash_owned(
+        &self,
+        branding_id: RoomBrandingId,
+        hash: Hash,
+    ) -> Result<(), BlobStoreError> {
+        let pin_name = room_branding_pin_name(branding_id);
+        if let Some(existing) = self
+            .inner
+            .tags()
+            .get(&pin_name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding pin", error))?
+        {
+            if existing.format != BlobFormat::Raw || existing.hash != hash {
+                return Err(BlobStoreError::RoomBrandingPinConflict(branding_id));
+            }
+            return Ok(());
+        }
+        if self.list_room_branding_pins_owned().await?.len() >= MAX_ROOM_BRANDING_PINS {
+            return Err(BlobStoreError::RoomBrandingPinQuotaExceeded);
+        }
+        self.inner
+            .tags()
+            .set(pin_name, hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("write room branding pin", error))
+    }
+
+    async fn list_room_branding_pins_owned(&self) -> Result<Vec<RoomBrandingPin>, BlobStoreError> {
+        let stream = self
+            .inner
+            .tags()
+            .list_prefix(ROOM_BRANDING_PIN_PREFIX)
+            .await
+            .map_err(|error| BlobStoreError::upstream("list room branding pins", error))?;
+        tokio::pin!(stream);
+        let mut pins = Vec::new();
+        while let Some(item) = stream.next().await {
+            if pins.len() >= MAX_ROOM_BRANDING_PINS {
+                return Err(BlobStoreError::RoomBrandingPinQuotaExceeded);
+            }
+            let item =
+                item.map_err(|error| BlobStoreError::upstream("read room branding pin", error))?;
+            if item.format != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedRoomBrandingBlobFormat);
+            }
+            let name = item.name.as_ref();
+            let branding_id: [u8; 32] = name
+                .strip_prefix(ROOM_BRANDING_PIN_PREFIX)
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or(BlobStoreError::InvalidRoomBrandingPin)?;
+            pins.push(RoomBrandingPin {
+                branding_id: RoomBrandingId::from_bytes(branding_id),
+                hash: RoomBrandingBlobHash::from_bytes(*item.hash.as_bytes()),
+            });
+        }
+        pins.sort_unstable_by_key(|pin| pin.branding_id);
+        Ok(pins)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredCiphertextBlob {
     pub hash: CiphertextBlobHash,
     pub ciphertext_size: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StoredRoomBrandingBlob {
+    pub branding_id: RoomBrandingId,
+    pub hash: RoomBrandingBlobHash,
+    pub encoded_bytes: u32,
+}
+
+impl StoredRoomBrandingBlob {
+    fn from_reference(reference: &RoomAvatarContentRef) -> Self {
+        Self {
+            branding_id: reference.branding_id,
+            hash: reference.blob_hash,
+            encoded_bytes: reference.encoded_bytes,
+        }
+    }
 }
 
 pub struct CiphertextBlobLease {
@@ -443,6 +697,16 @@ pub struct CiphertextBlobLease {
 pub struct CiphertextBlobReader {
     inner: BlobReader,
     _lease: CiphertextBlobLease,
+}
+
+pub struct RoomBrandingBlobLease {
+    inner: TempTag,
+    _operation: tokio::sync::OwnedRwLockReadGuard<()>,
+}
+
+pub struct RoomBrandingBlobReader {
+    inner: BlobReader,
+    _lease: RoomBrandingBlobLease,
 }
 
 pub struct CiphertextGcGuard {
@@ -461,7 +725,23 @@ impl std::fmt::Debug for CiphertextBlobReader {
     }
 }
 
+impl std::fmt::Debug for RoomBrandingBlobReader {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RoomBrandingBlobReader([PUBLIC IMAGE BYTES])")
+    }
+}
+
 impl AsyncRead for CiphertextBlobReader {
+    fn poll_read(
+        self: std::pin::Pin<&mut Self>,
+        context: &mut std::task::Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.get_mut().inner).poll_read(context, buffer)
+    }
+}
+
+impl AsyncRead for RoomBrandingBlobReader {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
         context: &mut std::task::Context<'_>,
@@ -478,6 +758,13 @@ impl std::fmt::Debug for CiphertextBlobLease {
     }
 }
 
+impl std::fmt::Debug for RoomBrandingBlobLease {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let _ = &self.inner;
+        formatter.write_str("RoomBrandingBlobLease([PUBLIC IMAGE BYTES])")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CiphertextBlobStatus {
     Missing,
@@ -486,9 +773,22 @@ pub enum CiphertextBlobStatus {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomBrandingBlobStatus {
+    Missing,
+    Partial { size: Option<u64> },
+    Complete { size: u32 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentPin {
     pub content_id: ContentId,
     pub hash: CiphertextBlobHash,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomBrandingPin {
+    pub branding_id: RoomBrandingId,
+    pub hash: RoomBrandingBlobHash,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -501,6 +801,30 @@ pub enum BlobStoreError {
     InvalidContentPin,
     #[error("content pin count exceeds local quota")]
     ContentPinQuotaExceeded,
+    #[error("room branding id already pins a different blob: {0:?}")]
+    RoomBrandingPinConflict(RoomBrandingId),
+    #[error("room branding pin changed during reconciliation: {0:?}")]
+    RoomBrandingPinChanged(RoomBrandingId),
+    #[error("room branding pin name is malformed")]
+    InvalidRoomBrandingPin,
+    #[error("room branding pin count exceeds local quota")]
+    RoomBrandingPinQuotaExceeded,
+    #[error("room branding reference is invalid")]
+    InvalidRoomBrandingReference,
+    #[error("room branding encoded size overflowed the physical store")]
+    RoomBrandingSizeOverflow,
+    #[error("room branding encoded size differs: expected {expected}, actual {actual}")]
+    RoomBrandingSizeMismatch { expected: u64, actual: u64 },
+    #[error("room branding id does not match imported bytes: {0:?}")]
+    RoomBrandingIdMismatch(RoomBrandingId),
+    #[error("room branding hash does not match imported bytes: {0:?}")]
+    RoomBrandingHashMismatch(RoomBrandingBlobHash),
+    #[error("Iroh Blobs returned a non-raw format for room branding")]
+    UnexpectedRoomBrandingBlobFormat,
+    #[error("room branding blob is not locally complete")]
+    IncompleteRoomBranding,
+    #[error("room branding blob has no exact local branding pin")]
+    UnpinnedRoomBranding,
     #[error("Iroh Blobs returned a non-raw format for ciphertext")]
     UnexpectedBlobFormat,
     #[error("Iroh Blobs download did not reach complete verified state")]
@@ -538,6 +862,32 @@ fn content_pin_name(content_id: ContentId) -> Vec<u8> {
     name.extend_from_slice(CONTENT_PIN_PREFIX);
     name.extend_from_slice(content_id.as_bytes());
     name
+}
+
+fn room_branding_pin_name(branding_id: RoomBrandingId) -> Vec<u8> {
+    let mut name = Vec::with_capacity(ROOM_BRANDING_PIN_PREFIX.len() + RoomBrandingId::BYTE_LEN);
+    name.extend_from_slice(ROOM_BRANDING_PIN_PREFIX);
+    name.extend_from_slice(branding_id.as_bytes());
+    name
+}
+
+fn validate_room_branding_reference(
+    reference: &RoomAvatarContentRef,
+) -> Result<(), BlobStoreError> {
+    reference
+        .validate_shape()
+        .map_err(|_| BlobStoreError::InvalidRoomBrandingReference)
+}
+
+fn ensure_room_branding_size(
+    reference: &RoomAvatarContentRef,
+    actual: u64,
+) -> Result<(), BlobStoreError> {
+    let expected = u64::from(reference.encoded_bytes);
+    if actual != expected {
+        return Err(BlobStoreError::RoomBrandingSizeMismatch { expected, actual });
+    }
+    Ok(())
 }
 
 #[cfg(test)]

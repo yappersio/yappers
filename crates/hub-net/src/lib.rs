@@ -13,6 +13,7 @@ pub mod frame_io;
 pub mod live_audio;
 pub mod protocols;
 pub mod resources;
+mod room_branding;
 pub mod router;
 pub mod sender_authority_stream;
 pub mod streams;
@@ -40,7 +41,9 @@ pub use blobs::providers::{
 };
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
-    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, StoredCiphertextBlob,
+    CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, MAX_ROOM_BRANDING_PINS,
+    RoomBrandingBlobLease, RoomBrandingBlobReader, RoomBrandingBlobStatus, RoomBrandingPin,
+    StoredCiphertextBlob, StoredRoomBrandingBlob,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
@@ -102,6 +105,7 @@ pub use resources::{
     HubDialer, HubRecvStream, HubSendStream, HubStreamError, HubTransportObservation,
     HubTransportPath, wait_for_endpoint_addr_change,
 };
+pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
 pub use sender_authority_stream::{
     ReceivedSenderAuthority, SenderAuthorityStreamError, SenderAuthorityStreamSubject,
