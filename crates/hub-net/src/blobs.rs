@@ -296,6 +296,29 @@ impl FilesystemBlobStore {
         }
     }
 
+    pub async fn ensure_room_branding_pin(
+        &self,
+        reference: &RoomAvatarContentRef,
+    ) -> Result<(), BlobStoreError> {
+        validate_room_branding_reference(reference)?;
+        let _operation = self.operations.write().await;
+        let hash = Hash::from_bytes(reference.blob_hash.into_bytes());
+        let status = self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding status", error))?;
+        match status {
+            BlobStatus::Complete { size } => ensure_room_branding_size(reference, size)?,
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteRoomBranding);
+            }
+        }
+        self.pin_room_branding_hash_owned(reference.branding_id, hash)
+            .await
+    }
+
     pub async fn acquire_room_branding_lease(
         &self,
         reference: &RoomAvatarContentRef,

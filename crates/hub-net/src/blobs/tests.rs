@@ -1,4 +1,5 @@
 use super::*;
+use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
 #[test]
 fn pin_names_are_fixed_and_do_not_contain_user_metadata() {
@@ -236,6 +237,141 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
         CiphertextBlobStatus::Complete { size: 32 }
     );
     store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ensure_room_branding_pin_repins_complete_blob_without_named_tag() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let reference = avatar.reference().clone();
+    let _temp = store
+        .inner
+        .blobs()
+        .add_bytes(avatar.encoded().to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+
+    store.ensure_room_branding_pin(&reference).await.unwrap();
+
+    assert_eq!(
+        store.list_room_branding_pins().await.unwrap(),
+        [RoomBrandingPin {
+            branding_id: reference.branding_id,
+            hash: reference.blob_hash,
+        }]
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ensure_room_branding_pin_is_idempotent_for_exact_named_tag() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let reference = avatar.reference().clone();
+    store.import_pinned_room_branding(&avatar).await.unwrap();
+
+    store.ensure_room_branding_pin(&reference).await.unwrap();
+    store.ensure_room_branding_pin(&reference).await.unwrap();
+
+    assert_eq!(
+        store.list_room_branding_pins().await.unwrap(),
+        [RoomBrandingPin {
+            branding_id: reference.branding_id,
+            hash: reference.blob_hash,
+        }]
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ensure_room_branding_pin_rejects_conflicting_named_tag_without_overwrite() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let reference = avatar.reference().clone();
+    store.import_pinned_room_branding(&avatar).await.unwrap();
+    let wrong_hash = Hash::from_bytes([0x77; 32]);
+    {
+        let _operation = store.operations.write().await;
+        store
+            .inner
+            .tags()
+            .set(
+                room_branding_pin_name(reference.branding_id),
+                HashAndFormat::raw(wrong_hash),
+            )
+            .await
+            .unwrap();
+    }
+
+    assert!(matches!(
+        store.ensure_room_branding_pin(&reference).await,
+        Err(BlobStoreError::RoomBrandingPinConflict(id)) if id == reference.branding_id
+    ));
+    let wrong_tag = store
+        .inner
+        .tags()
+        .get(room_branding_pin_name(reference.branding_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(wrong_tag.format, BlobFormat::Raw);
+    assert_eq!(wrong_tag.hash, wrong_hash);
+
+    let expected_hash = Hash::from_bytes(reference.blob_hash.into_bytes());
+    {
+        let _operation = store.operations.write().await;
+        store
+            .inner
+            .tags()
+            .set(
+                room_branding_pin_name(reference.branding_id),
+                HashAndFormat::hash_seq(expected_hash),
+            )
+            .await
+            .unwrap();
+    }
+    assert!(matches!(
+        store.ensure_room_branding_pin(&reference).await,
+        Err(BlobStoreError::RoomBrandingPinConflict(id)) if id == reference.branding_id
+    ));
+    let non_raw_tag = store
+        .inner
+        .tags()
+        .get(room_branding_pin_name(reference.branding_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(non_raw_tag.format, BlobFormat::HashSeq);
+    assert_eq!(non_raw_tag.hash, expected_hash);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn ensure_room_branding_pin_rejects_incomplete_blob_without_creating_tag() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path()).await.unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let reference = avatar.reference().clone();
+
+    assert!(matches!(
+        store.ensure_room_branding_pin(&reference).await,
+        Err(BlobStoreError::IncompleteRoomBranding)
+    ));
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+    store.shutdown().await.unwrap();
+}
+
+fn test_png() -> Vec<u8> {
+    let mut encoded = Vec::new();
+    PngEncoder::new(&mut encoded)
+        .write_image(&[0; 24], 2, 3, ExtendedColorType::Rgba8)
+        .unwrap();
+    encoded
 }
 
 #[tokio::test]
