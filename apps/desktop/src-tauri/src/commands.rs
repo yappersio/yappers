@@ -3,14 +3,15 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
-    ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
-    ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
-    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError,
-    MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
-    RecentActivityResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
-    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceJoinRequestsPageResponse,
-    SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
+    ApplySpaceMessageActionResponse, ApprovedPairingResponse, ClearConversationHistoryResponse,
+    ContentResourcePolicyInput, ContentResourceSettingsResponse, ConversationPageResponse,
+    CreateSpaceResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
+    DeviceRevokeResponse, FriendControlResponse, IncomingSpaceInvitesPageResponse,
+    JoinerPairingAttemptError, MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse,
+    PacketDeliveryResponse, RecentActivityResponse, SendSpaceMessageResponse,
+    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
+    SpaceJoinRequestsPageResponse, SpaceMessageActionInput, SpaceMessagesPageResponse,
+    SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -104,7 +105,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::SpaceProjection => "backend_unavailable",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
+            DesktopStateError::InvalidSpaceMessageId => "invalid_space_message_id",
             DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
+            DesktopStateError::SpaceMessageDeleted => "space_message_deleted",
             DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
         };
         Self { code }
@@ -524,6 +527,27 @@ pub async fn send_space_message(
 }
 
 #[tauri::command]
+pub async fn apply_space_message_action(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    expected_room_revision: String,
+    action: SpaceMessageActionInput,
+    state: State<'_, DesktopState>,
+) -> Result<ApplySpaceMessageActionResponse, CommandError> {
+    state
+        .apply_space_message_action(
+            space_id,
+            channel_id,
+            message_id,
+            expected_room_revision,
+            action,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_conversation_page(
     peer_account_id: String,
     before_seq: Option<String>,
@@ -767,8 +791,16 @@ mod tests {
                 "space_join_request_not_found",
             ),
             (
+                DesktopStateError::InvalidSpaceMessageId,
+                "invalid_space_message_id",
+            ),
+            (
                 DesktopStateError::InvalidSpaceMessage,
                 "space_message_invalid",
+            ),
+            (
+                DesktopStateError::SpaceMessageDeleted,
+                "space_message_deleted",
             ),
             (
                 DesktopStateError::SpaceMessageDeliveryFailed,

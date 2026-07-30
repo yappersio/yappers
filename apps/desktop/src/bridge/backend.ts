@@ -419,6 +419,14 @@ export interface SpaceMessageReaction {
   reaction: string;
 }
 
+export type SpaceMessageAllowedAction =
+  | "edit"
+  | "delete"
+  | "add_reaction"
+  | "remove_reaction"
+  | "pin"
+  | "unpin";
+
 export interface SpaceMessage {
   messageId: string;
   authorAccountId: string;
@@ -431,6 +439,7 @@ export interface SpaceMessage {
   pinned: boolean;
   reactions: SpaceMessageReaction[];
   threadParentMessageId: string | null;
+  allowedActions: SpaceMessageAllowedAction[];
 }
 
 export interface SpaceMessagesPageResponse {
@@ -451,6 +460,30 @@ export interface SendSpaceMessageResponse {
   write: "inserted" | "already_applied";
   outboxWrite: "enqueued" | "duplicate";
   durabilityState: "pending" | "replicated" | "expired" | "dead_letter";
+}
+
+export type SpaceMessageAction =
+  | { kind: "edit"; contentBase64: string }
+  | { kind: "delete" }
+  | { kind: "add_reaction"; reaction: string }
+  | { kind: "remove_reaction"; reaction: string }
+  | { kind: "pin" }
+  | { kind: "unpin" };
+
+export interface SpaceMessageActionResponse {
+  spaceId: string;
+  channelId: string;
+  messageId: string;
+  operationId: string | null;
+  roomRevision: string;
+  write: "inserted" | "no_change";
+  outboxWrite: "enqueued" | "duplicate" | null;
+  durabilityState:
+    | "pending"
+    | "replicated"
+    | "expired"
+    | "dead_letter"
+    | null;
 }
 
 export interface IncomingSpaceInvite {
@@ -776,6 +809,22 @@ export function sendSpaceMessage(
     spaceId,
     channelId,
     contentBase64,
+  });
+}
+
+export function applySpaceMessageAction(
+  spaceId: string,
+  channelId: string,
+  messageId: string,
+  expectedRoomRevision: string,
+  action: SpaceMessageAction,
+): Promise<SpaceMessageActionResponse> {
+  return invoke<SpaceMessageActionResponse>("apply_space_message_action", {
+    spaceId,
+    channelId,
+    messageId,
+    expectedRoomRevision,
+    action,
   });
 }
 

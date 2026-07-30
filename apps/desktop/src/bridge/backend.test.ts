@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   acceptContact,
+  applySpaceMessageAction,
   blockContact,
   clearConversationHistory,
   commandErrorCode,
@@ -33,6 +34,8 @@ import {
   type SpaceMessagesPageResponse,
   type SpacesPageResponse,
   type SendSpaceMessageResponse,
+  type SpaceMessageAction,
+  type SpaceMessageActionResponse,
 } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -265,6 +268,14 @@ describe("spaces query bridge contract", () => {
         pinned: false,
         reactions: [{ accountId: "peer-id", reaction: "stone" }],
         threadParentMessageId: null,
+        allowedActions: [
+          "edit",
+          "delete",
+          "add_reaction",
+          "remove_reaction",
+          "pin",
+          "unpin",
+        ],
       },
     ],
     nextCursor: "020304",
@@ -500,5 +511,67 @@ describe("spaces query bridge contract", () => {
       channelId: "channel-id",
       contentBase64: "aGVsbG8=",
     });
+  });
+
+  it.each<SpaceMessageAction>([
+    { kind: "edit", contentBase64: "ZWRpdGVk" },
+    { kind: "delete" },
+    { kind: "add_reaction", reaction: "stone" },
+    { kind: "remove_reaction", reaction: "stone" },
+    { kind: "pin" },
+    { kind: "unpin" },
+  ])("applies Space message action $kind with exact revision", async (action) => {
+    const applied = {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      operationId: "operation-id",
+      roomRevision: "18446744073709551615",
+      write: "inserted",
+      outboxWrite: "enqueued",
+      durabilityState: "pending",
+    } satisfies SpaceMessageActionResponse;
+    vi.mocked(invoke).mockResolvedValue(applied);
+
+    await expect(
+      applySpaceMessageAction(
+        "space-id",
+        "channel-id",
+        "message-id",
+        aboveSafeInteger,
+        action,
+      ),
+    ).resolves.toEqual(applied);
+    expect(invoke).toHaveBeenLastCalledWith("apply_space_message_action", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      expectedRoomRevision: aboveSafeInteger,
+      action,
+    });
+  });
+
+  it("preserves nullable no-change Space message action outcome", async () => {
+    const unchanged = {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      operationId: null,
+      roomRevision: aboveSafeInteger,
+      write: "no_change",
+      outboxWrite: null,
+      durabilityState: null,
+    } satisfies SpaceMessageActionResponse;
+    vi.mocked(invoke).mockResolvedValue(unchanged);
+
+    await expect(
+      applySpaceMessageAction(
+        "space-id",
+        "channel-id",
+        "message-id",
+        aboveSafeInteger,
+        { kind: "pin" },
+      ),
+    ).resolves.toEqual(unchanged);
   });
 });

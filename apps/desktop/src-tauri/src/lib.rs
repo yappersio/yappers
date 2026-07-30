@@ -67,6 +67,7 @@ pub fn run() {
             commands::get_outgoing_space_invites_page,
             commands::get_space_join_requests,
             commands::send_space_message,
+            commands::apply_space_message_action,
             commands::get_conversation_page,
             commands::mark_conversation_read,
             commands::clear_conversation_history,
@@ -152,6 +153,7 @@ mod tests {
             "commands::get_outgoing_space_invites_page",
             "commands::get_space_join_requests",
             "commands::send_space_message",
+            "commands::apply_space_message_action",
         ] {
             assert!(
                 handler.contains(command),

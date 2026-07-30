@@ -66,10 +66,10 @@ pub use device::DeviceRevokeResponse;
 mod profile;
 mod rooms;
 pub use rooms::{
-    CreateSpaceResponse, IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse,
-    SendSpaceMessageResponse, SpaceChannelMutationResponse, SpaceChannelTopicChangeInput,
-    SpaceDetailResponse, SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse, SpaceVisibility,
-    SpacesPageResponse,
+    ApplySpaceMessageActionResponse, CreateSpaceResponse, IncomingSpaceInvitesPageResponse,
+    OutgoingSpaceInvitesPageResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
+    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceJoinRequestsPageResponse,
+    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -317,7 +317,9 @@ pub enum DesktopStateError {
     SpaceAuthorityUnavailable,
     SpaceProjection,
     SpaceJoinRequestNotFound,
+    InvalidSpaceMessageId,
     InvalidSpaceMessage,
+    SpaceMessageDeleted,
     SpaceMessageDeliveryFailed,
 }
 
