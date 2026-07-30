@@ -53,6 +53,9 @@ use hub_core::{
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
+    room_metadata_acceptance::{
+        RoomMetadataAcceptanceReceipt, RoomMetadataAcceptanceReceiptUnsigned,
+    },
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     sender_authority::{
@@ -1252,6 +1255,68 @@ pub(crate) fn sign_receipt(
         unsigned,
         device_signature,
     })
+}
+
+pub(crate) fn sign_room_metadata_acceptance_receipt(
+    signing_key: &SigningSecret,
+    unsigned: RoomMetadataAcceptanceReceiptUnsigned,
+) -> Result<RoomMetadataAcceptanceReceipt, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomMetadataAcceptanceReceipt,
+        &unsigned,
+    )?;
+    Ok(RoomMetadataAcceptanceReceipt {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub fn verify_room_metadata_acceptance_receipt_signature(
+    signing_public_key: Ed25519PublicKey,
+    receipt: &RoomMetadataAcceptanceReceipt,
+) -> Result<(), CryptoError> {
+    receipt
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomMetadataAcceptanceReceipt,
+        &receipt.unsigned,
+        receipt.device_signature,
+    )
+}
+
+pub fn verify_room_metadata_acceptance_receipt_for_manifest(
+    receipt: &RoomMetadataAcceptanceReceipt,
+    accepter_manifest: &DeviceManifest,
+) -> Result<(), CryptoError> {
+    receipt
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    accepter_manifest
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if receipt.unsigned.accepter_account_id != accepter_manifest.id_body.account_id
+        || receipt.unsigned.accepter_manifest_id != accepter_manifest.manifest_id
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let accepter_device = accepter_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|device| {
+            device.device_id == receipt.unsigned.accepter_device_id
+                && device.device_generation == receipt.unsigned.accepter_device_generation
+        })
+        .ok_or(CryptoError::SelectorMismatch)?;
+    verify_room_metadata_acceptance_receipt_signature(accepter_device.signing_public_key, receipt)
 }
 
 #[derive(Clone)]

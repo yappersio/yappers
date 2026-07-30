@@ -25,6 +25,9 @@ use hub_core::{
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
+    room_metadata_acceptance::{
+        RoomMetadataAcceptanceReceipt, RoomMetadataAcceptanceReceiptUnsigned,
+    },
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     sender_authority::{SenderAuthorityBinding, SenderAuthorityBindingUnsigned},
@@ -46,10 +49,10 @@ use crate::{
         sign_packet, sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
         sign_profile_card, sign_receipt, sign_relationship_event, sign_room_durability_claim,
-        sign_room_member_profile_card, sign_room_operation, sign_room_provider_hint,
-        sign_room_session_proof, sign_sender_authority_binding, sign_stream_resume_capability,
-        sign_stream_session_proof, sign_transport_binding, verify_device_operation,
-        verify_transport_binding,
+        sign_room_member_profile_card, sign_room_metadata_acceptance_receipt, sign_room_operation,
+        sign_room_provider_hint, sign_room_session_proof, sign_sender_authority_binding,
+        sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
+        verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -628,6 +631,18 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_receipt(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_metadata_acceptance_receipt(
+        &self,
+        unsigned: RoomMetadataAcceptanceReceiptUnsigned,
+    ) -> Result<RoomMetadataAcceptanceReceipt, CryptoError> {
+        if unsigned.accepter_device_id != self.device_id
+            || unsigned.accepter_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_room_metadata_acceptance_receipt(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_mailbox_device_command(
