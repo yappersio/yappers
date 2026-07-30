@@ -219,9 +219,13 @@ pub(crate) fn acquire_lease_in_write(
         .checked_add(ttl_ms)
         .ok_or(PhysicalBlobStoreError::InvalidTime)?;
     let records = write.open_table(RECORDS).map_err(StoreError::from)?;
-    let current = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
-    require_record_binding(&current, exact_bytes)?;
-    require_monotonic(&current, now_ms)?;
+    let current = read_record(&records, key)?;
+    if let Some(record) = current.as_ref() {
+        require_record_binding(record, exact_bytes)?;
+        require_monotonic(record, now_ms)?;
+    } else {
+        preflight_new_record(&records, exact_bytes)?;
+    }
     if write
         .open_table(GC_CLAIMS)
         .map_err(StoreError::from)?
@@ -264,7 +268,13 @@ pub(crate) fn acquire_lease_in_write(
     {
         return Err(PhysicalBlobStoreError::LeaseQuota);
     }
-    let mut record = current;
+    let mut record = current.unwrap_or(PhysicalBlobRecord {
+        key,
+        exact_bytes,
+        revision: 0,
+        eligible_after_ms: None,
+        last_used_at_ms: now_ms,
+    });
     record.revision = next_revision(record.revision)?;
     record.eligible_after_ms = None;
     record.last_used_at_ms = now_ms;

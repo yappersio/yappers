@@ -170,6 +170,45 @@ fn active_lease_blocks_collection_until_released() {
 }
 
 #[test]
+fn lease_reserves_an_unowned_physical_blob_before_transfer() {
+    let (_directory, database) = setup();
+    let lease = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let write = database.begin_write().unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        lease,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        1,
+        1,
+        10,
+    )
+    .unwrap();
+    write.commit().unwrap();
+
+    let read = database.begin_read().unwrap();
+    let reserved = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    assert_eq!(reserved.exact_bytes, 100);
+    assert_eq!(reserved.revision, 1);
+    assert!(reserved.eligible_after_ms.is_none());
+    drop(read);
+
+    let write = database.begin_write().unwrap();
+    let (released, apply) = transaction::release_lease_in_write(&write, lease, 2, 2).unwrap();
+    assert_eq!(released.key, key(1));
+    assert_eq!(apply, PhysicalBlobApply::Deleted);
+    write.commit().unwrap();
+    let read = database.begin_read().unwrap();
+    let released = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    assert_eq!(
+        released.eligible_after_ms,
+        Some(2 + PHYSICAL_BLOB_GC_GRACE_MS)
+    );
+}
+
+#[test]
 fn startup_recovery_preserves_wall_clock_monotonicity() {
     let (_directory, database) = setup();
     let owner = content(2);
@@ -313,13 +352,14 @@ fn failed_acquire_leaves_unrelated_expired_rows_untouched() {
         1,
     )
     .unwrap();
+    transaction::add_owner_in_write(&write, key(2), 200, content(3), 2).unwrap();
     write.commit().unwrap();
 
     let write = database.begin_write().unwrap();
     assert!(matches!(
         transaction::acquire_lease_in_write(
             &write,
-            key(9),
+            key(2),
             100,
             PhysicalBlobLeaseToken::from_bytes([6; 16]),
             PhysicalBlobLeaseClass::Content,
@@ -328,7 +368,7 @@ fn failed_acquire_leaves_unrelated_expired_rows_untouched() {
             3,
             1,
         ),
-        Err(super::PhysicalBlobStoreError::RecordMissing)
+        Err(super::PhysicalBlobStoreError::HashSizeConflict)
     ));
     write.commit().unwrap();
     assert_eq!(
