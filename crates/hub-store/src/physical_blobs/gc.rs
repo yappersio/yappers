@@ -176,7 +176,7 @@ pub(crate) fn plan_expired_leases_in_write(
         let effective_now = now.max(record.last_used_at_ms);
         record.revision = next_revision(record.revision)?;
         record.last_used_at_ms = effective_now;
-        record.eligible_after_ms = Some(grace_after(effective_now)?);
+        record.eligible_after_ms = Some(grace_after(effective_now)?.max(record.retain_until_ms));
         validate_record(&record)?;
         updates.push((record.key, encode_record(&record)?));
     }
@@ -392,7 +392,7 @@ pub(crate) fn recover_process_leases_in_write(
         let effective_now = now.max(record.last_used_at_ms);
         record.revision = next_revision(record.revision)?;
         record.last_used_at_ms = effective_now;
-        record.eligible_after_ms = Some(grace_after(effective_now)?);
+        record.eligible_after_ms = Some(grace_after(effective_now)?.max(record.retain_until_ms));
         validate_record(&record)?;
         encode_record(&record)?;
         updates.push(record);

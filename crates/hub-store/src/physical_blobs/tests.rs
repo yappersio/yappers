@@ -1,7 +1,8 @@
 use super::{
     GC_CLAIMS, LEASES, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
     PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLeaseClass, PhysicalBlobLeaseKind,
-    PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, RECORDS, gc, transaction,
+    PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, RECORDS,
+    gc, transaction,
 };
 use crate::RoomBrandingPreparationId;
 use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
@@ -209,6 +210,159 @@ fn lease_reserves_an_unowned_physical_blob_before_transfer() {
 }
 
 #[test]
+fn final_owner_release_preserves_a_longer_retention_floor() {
+    let (_directory, database) = setup();
+    let owner = content(2);
+    let floor = 2 + PHYSICAL_BLOB_GC_GRACE_MS + 10;
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, owner.clone(), 1).unwrap();
+    let (released, _) =
+        transaction::remove_owner_with_floor_in_write(&write, key(1), 100, &owner, 2, 2, floor)
+            .unwrap();
+    assert_eq!(released.eligible_after_ms, Some(floor));
+}
+
+#[test]
+fn retention_floor_survives_active_lease_release_and_restart() {
+    let (_directory, database) = setup();
+    let first_owner = content(2);
+    let first_lease = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let first_floor = 3 + PHYSICAL_BLOB_GC_GRACE_MS + 10;
+    let second_owner = content(3);
+    let second_lease = PhysicalBlobLeaseToken::from_bytes([6; 16]);
+    let second_floor = first_floor + 10;
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, first_owner.clone(), 1).unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        first_lease,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Serve,
+        2,
+        2,
+        10,
+    )
+    .unwrap();
+    let (held, _) = transaction::remove_owner_with_floor_in_write(
+        &write,
+        key(1),
+        100,
+        &first_owner,
+        3,
+        3,
+        first_floor,
+    )
+    .unwrap();
+    assert_eq!(held.retain_until_ms, first_floor);
+    assert!(held.eligible_after_ms.is_none());
+    transaction::release_lease_in_write(&write, first_lease, 4, 4).unwrap();
+
+    transaction::add_owner_in_write(&write, key(2), 100, second_owner.clone(), 1).unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(2),
+        100,
+        second_lease,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        2,
+        2,
+        10,
+    )
+    .unwrap();
+    transaction::remove_owner_with_floor_in_write(
+        &write,
+        key(2),
+        100,
+        &second_owner,
+        3,
+        3,
+        second_floor,
+    )
+    .unwrap();
+    write.commit().unwrap();
+
+    gc::recover_process_leases(&database, 4).unwrap();
+    let read = database.begin_read().unwrap();
+    let released = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    assert_eq!(released.eligible_after_ms, Some(first_floor));
+    let recovered = transaction::get_in_read(&read, key(2)).unwrap().unwrap();
+    assert_eq!(recovered.retain_until_ms, second_floor);
+    assert_eq!(recovered.eligible_after_ms, Some(second_floor));
+}
+
+#[test]
+fn retention_floor_survives_expired_lease_pruning() {
+    let (_directory, database) = setup();
+    let owner = content(2);
+    let lease = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let floor = 3 + PHYSICAL_BLOB_GC_GRACE_MS + 10;
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, owner.clone(), 1).unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        lease,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        2,
+        1,
+        1,
+    )
+    .unwrap();
+    transaction::remove_owner_with_floor_in_write(&write, key(1), 100, &owner, 3, 1, floor)
+        .unwrap();
+    gc::prune_expired_leases_in_write(&write, 4, 2).unwrap();
+    write.commit().unwrap();
+    let read = database.begin_read().unwrap();
+    let record = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    assert_eq!(record.retain_until_ms, floor);
+    assert_eq!(record.eligible_after_ms, Some(floor));
+}
+
+#[test]
+fn active_lease_renewal_extends_exact_token_only() {
+    let (_directory, database) = setup();
+    let lease = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let write = database.begin_write().unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        lease,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Serve,
+        1,
+        1,
+        10,
+    )
+    .unwrap();
+    assert!(matches!(
+        transaction::renew_lease_in_write(&write, lease, 2, 0, 20),
+        Err(super::PhysicalBlobStoreError::InvalidTime)
+    ));
+    let (renewed, apply) = transaction::renew_lease_in_write(&write, lease, 2, 2, 20).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Updated);
+    assert_eq!(renewed.expires_at_ms, 22);
+    let (duplicate, apply) = transaction::renew_lease_in_write(&write, lease, 2, 2, 10).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Duplicate);
+    assert_eq!(duplicate, renewed);
+    assert!(matches!(
+        transaction::renew_lease_in_write(
+            &write,
+            PhysicalBlobLeaseToken::from_bytes([6; 16]),
+            2,
+            2,
+            10,
+        ),
+        Err(super::PhysicalBlobStoreError::RecordMissing)
+    ));
+}
+
+#[test]
 fn startup_recovery_preserves_wall_clock_monotonicity() {
     let (_directory, database) = setup();
     let owner = content(2);
@@ -391,6 +545,31 @@ fn audit_rejects_corrupt_persisted_rows() {
         .open_table(LEASES)
         .unwrap()
         .insert([9_u8; 16].as_slice(), b"corrupt".as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        gc::audit(&database),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
+}
+
+#[test]
+fn audit_rejects_eligibility_before_retention_floor() {
+    let (_directory, database) = setup();
+    let invalid = PhysicalBlobRecord {
+        key: key(1),
+        exact_bytes: 100,
+        revision: 1,
+        retain_until_ms: 100,
+        eligible_after_ms: Some(99),
+        last_used_at_ms: 1,
+    };
+    let encoded = super::codec::encode_record(&invalid).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(RECORDS)
+        .unwrap()
+        .insert(key(1).as_bytes().as_slice(), encoded.as_slice())
         .unwrap();
     write.commit().unwrap();
     assert!(matches!(

@@ -124,6 +124,7 @@ pub(crate) fn add_owner_in_write(
         key,
         exact_bytes,
         revision: 0,
+        retain_until_ms: 0,
         eligible_after_ms: None,
         last_used_at_ms: now_ms,
     });
@@ -154,6 +155,18 @@ pub(crate) fn remove_owner_in_write(
     owner: &PhysicalBlobOwner,
     now_ms: u64,
     lease_now_ms: u64,
+) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
+    remove_owner_with_floor_in_write(write, key, exact_bytes, owner, now_ms, lease_now_ms, now_ms)
+}
+
+pub(crate) fn remove_owner_with_floor_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+    owner: &PhysicalBlobOwner,
+    now_ms: u64,
+    lease_now_ms: u64,
+    eligible_not_before_ms: u64,
 ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
     validate_binding(key, exact_bytes)?;
     validate_owner(owner)?;
@@ -186,8 +199,9 @@ pub(crate) fn remove_owner_in_write(
     let mut record = current;
     record.revision = next_revision(record.revision)?;
     record.last_used_at_ms = now_ms;
+    record.retain_until_ms = record.retain_until_ms.max(eligible_not_before_ms);
     if remaining == 0 && active_leases == 0 {
-        record.eligible_after_ms = Some(grace_after(now_ms)?);
+        record.eligible_after_ms = Some(grace_after(now_ms)?.max(record.retain_until_ms));
     }
     write_record(write, &record)?;
     write
@@ -272,6 +286,7 @@ pub(crate) fn acquire_lease_in_write(
         key,
         exact_bytes,
         revision: 0,
+        retain_until_ms: 0,
         eligible_after_ms: None,
         last_used_at_ms: now_ms,
     });
@@ -337,7 +352,7 @@ pub(crate) fn release_lease_in_write(
     record.revision = next_revision(record.revision)?;
     record.last_used_at_ms = now_ms;
     if owner_count == 0 && active_after == 0 {
-        record.eligible_after_ms = Some(grace_after(now_ms)?);
+        record.eligible_after_ms = Some(grace_after(now_ms)?.max(record.retain_until_ms));
     }
     write_record(write, &record)?;
     write
@@ -347,6 +362,76 @@ pub(crate) fn release_lease_in_write(
         .map_err(StoreError::from)?;
     Ok((lease, PhysicalBlobApply::Deleted))
 }
+
+pub(crate) fn renew_lease_in_write(
+    write: &redb::WriteTransaction,
+    token: PhysicalBlobLeaseToken,
+    now_ms: u64,
+    lease_now_ms: u64,
+    ttl_ms: u64,
+) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
+    validate_token(token.as_bytes())?;
+    validate_time(now_ms)?;
+    if ttl_ms == 0 || ttl_ms > MAX_PHYSICAL_BLOB_LEASE_TTL_MS {
+        return Err(PhysicalBlobStoreError::LeaseTtl);
+    }
+    let expires_at_ms = lease_now_ms
+        .checked_add(ttl_ms)
+        .ok_or(PhysicalBlobStoreError::InvalidTime)?;
+    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let mut lease = leases
+        .get(lease_key(token).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_lease(token, value.value()))
+        .transpose()?
+        .ok_or(PhysicalBlobStoreError::RecordMissing)?;
+    if lease.expires_at_ms <= lease_now_ms {
+        return Err(PhysicalBlobStoreError::LeaseConflict);
+    }
+    if lease_now_ms < lease.acquired_at_ms {
+        return Err(PhysicalBlobStoreError::InvalidTime);
+    }
+    if write
+        .open_table(GC_CLAIMS)
+        .map_err(StoreError::from)?
+        .get(claim_key(lease.key).as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Err(PhysicalBlobStoreError::ClaimConflict);
+    }
+    if expires_at_ms <= lease.expires_at_ms {
+        return Ok((lease, PhysicalBlobApply::Duplicate));
+    }
+    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let mut record =
+        read_record(&records, lease.key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+    require_record_binding(&record, lease.exact_bytes)?;
+    require_monotonic(&record, now_ms)?;
+    lease.acquired_at_ms = lease_now_ms;
+    lease.expires_at_ms = expires_at_ms;
+    record.revision = next_revision(record.revision)?;
+    record.eligible_after_ms = None;
+    record.last_used_at_ms = now_ms;
+    validate_record(&record)?;
+    validate_lease(&lease)?;
+    let record_value = encode_record(&record)?;
+    let lease_value = encode_lease(&lease)?;
+    drop(records);
+    drop(leases);
+    write
+        .open_table(RECORDS)
+        .map_err(StoreError::from)?
+        .insert(record_key(record.key).as_slice(), record_value.as_slice())
+        .map_err(StoreError::from)?;
+    write
+        .open_table(LEASES)
+        .map_err(StoreError::from)?
+        .insert(lease_key(token).as_slice(), lease_value.as_slice())
+        .map_err(StoreError::from)?;
+    Ok((lease, PhysicalBlobApply::Updated))
+}
+
 pub(super) fn read_record(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
     key: PhysicalBlobKey,
@@ -493,7 +578,7 @@ pub(super) fn validate_record(record: &PhysicalBlobRecord) -> Result<(), Physica
         || record.last_used_at_ms == 0
         || record
             .eligible_after_ms
-            .is_some_and(|at| at < record.last_used_at_ms)
+            .is_some_and(|at| at < record.last_used_at_ms || at < record.retain_until_ms)
     {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }

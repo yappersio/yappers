@@ -21,6 +21,7 @@ struct StoredRecord {
     hash: [u8; 32],
     exact_bytes: u64,
     revision: u64,
+    retain_until_ms: u64,
     eligible_after_ms: Option<u64>,
     last_used_at_ms: u64,
 }
@@ -174,6 +175,7 @@ pub(super) fn encode_record(value: &PhysicalBlobRecord) -> Result<Vec<u8>, Physi
             hash: *value.key.as_bytes(),
             exact_bytes: value.exact_bytes,
             revision: value.revision,
+            retain_until_ms: value.retain_until_ms,
             eligible_after_ms: value.eligible_after_ms,
             last_used_at_ms: value.last_used_at_ms,
         },
@@ -193,6 +195,7 @@ pub(super) fn decode_record(
         key,
         exact_bytes: value.exact_bytes,
         revision: value.revision,
+        retain_until_ms: value.retain_until_ms,
         eligible_after_ms: value.eligible_after_ms,
         last_used_at_ms: value.last_used_at_ms,
     })
@@ -393,6 +396,7 @@ mod tests {
             key: first,
             exact_bytes: 10,
             revision: 1,
+            retain_until_ms: 0,
             eligible_after_ms: None,
             last_used_at_ms: 1,
         };

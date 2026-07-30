@@ -110,6 +110,7 @@ pub struct PhysicalBlobRecord {
     pub key: PhysicalBlobKey,
     pub exact_bytes: u64,
     pub revision: u64,
+    pub retain_until_ms: u64,
     pub eligible_after_ms: Option<u64>,
     pub last_used_at_ms: u64,
 }

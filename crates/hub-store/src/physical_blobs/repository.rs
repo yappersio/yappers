@@ -175,6 +175,27 @@ impl<'store> PhysicalBlobRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
+    pub fn renew_lease(
+        &self,
+        token: PhysicalBlobLeaseToken,
+        now: u64,
+        ttl: u64,
+    ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
+        let write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        let result = transaction::renew_lease_in_write(
+            &write,
+            token,
+            now,
+            self.store.content_lease_now_ms(),
+            ttl,
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(result)
+    }
     pub fn claim(
         &self,
         key: PhysicalBlobKey,
