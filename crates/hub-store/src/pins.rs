@@ -16,16 +16,13 @@ use crate::{
 
 const PIN_VALUE_VERSION: u16 = 1;
 const LEASE_VALUE_VERSION: u16 = 1;
-const CLAIM_VALUE_VERSION: u16 = 1;
 const QUARANTINE_VALUE_VERSION: u16 = 1;
 const CHECKSUM_BYTES: usize = 32;
 const PIN_CHECKSUM_CONTEXT: &str = "hub.content-pin-store.v1";
 const LEASE_CHECKSUM_CONTEXT: &str = "hub.content-lease-store.v1";
-const CLAIM_CHECKSUM_CONTEXT: &str = "hub.content-gc-claim-store.v1";
 const QUARANTINE_CHECKSUM_CONTEXT: &str = "hub.content-quarantine-store.v1";
 const MAX_PIN_RECORD_BYTES: usize = 16 * 1024;
 const MAX_LEASE_RECORD_BYTES: usize = 512;
-const MAX_CLAIM_RECORD_BYTES: usize = 512;
 const MAX_QUARANTINE_RECORD_BYTES: usize = 256;
 const MAX_CONTENT_PIN_METADATA_BYTES_TOTAL: usize = 64 * 1024 * 1024;
 
@@ -70,7 +67,6 @@ macro_rules! local_id {
 
 local_id!(ContentPinOwnerId);
 local_id!(ContentLeaseToken);
-local_id!(ContentGcClaimToken);
 
 fn lease_expiry(lease_now_ms: u64, lease_ttl_ms: u64) -> Result<u64, ContentPinStoreError> {
     if lease_ttl_ms == 0 || lease_ttl_ms > MAX_CONTENT_LEASE_TTL_MS {
@@ -176,16 +172,6 @@ pub struct ContentLease {
     pub expires_at_ms: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ContentGcClaim {
-    pub content_id: ContentId,
-    pub token: ContentGcClaimToken,
-    pub record_revision: u64,
-    pub hash: CiphertextBlobHash,
-    pub ciphertext_bytes: u64,
-    pub claimed_at_ms: u64,
-}
-
 pub struct ContentPinRepository<'store> {
     store: &'store Store,
 }
@@ -231,7 +217,7 @@ impl<'store> ContentPinRepository<'store> {
     ) -> Result<ContentPinRecord, ContentPinStoreError> {
         validate_binding(content_id, hash, ciphertext_bytes)?;
         let write = self.store.database().begin_write()?;
-        if read_claim_in_write(&write, content_id)?.is_some() {
+        if physical_claim_exists_in_write(&write, hash)? {
             return Err(ContentPinStoreError::GcClaimConflict);
         }
         let current = read_pin_in_write(&write, content_id)?;
@@ -336,7 +322,7 @@ impl<'store> ContentPinRepository<'store> {
         let write = self.store.database().begin_write()?;
         let pruned = prune_expired_leases_in_write(&write, lease_now_ms)?;
         rearm_pruned_content_in_write(&write, &pruned, Some(content_id), now_ms, lease_now_ms)?;
-        if read_claim_in_write(&write, content_id)?.is_some() {
+        if physical_claim_exists_in_write(&write, hash)? {
             return Err(ContentPinStoreError::GcClaimConflict);
         }
         if let Some(existing) = read_lease_in_write(&write, token)? {
@@ -425,9 +411,6 @@ impl<'store> ContentPinRepository<'store> {
         let expires_at_ms = lease_expiry(lease_now_ms, lease_ttl_ms)?;
         validate_new_lease(token, lease_now_ms, expires_at_ms)?;
         let write = self.store.database().begin_write()?;
-        if read_claim_in_write(&write, content_id)?.is_some() {
-            return Err(ContentPinStoreError::GcClaimConflict);
-        }
         let mut lease =
             read_lease_in_write(&write, token)?.ok_or(ContentPinStoreError::LeaseMismatch)?;
         if lease.content_id != content_id || lease.expires_at_ms <= lease_now_ms {
@@ -436,6 +419,9 @@ impl<'store> ContentPinRepository<'store> {
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
         require_monotonic_time(&record, now_ms)?;
+        if physical_claim_exists_in_write(&write, record.hash)? {
+            return Err(ContentPinStoreError::GcClaimConflict);
+        }
         ensure_physical_content_owner(
             &write,
             content_id,
@@ -476,8 +462,8 @@ impl<'store> ContentPinRepository<'store> {
         let mut record =
             read_pin_in_write(&write, content_id)?.ok_or(ContentPinStoreError::InvalidRecord)?;
         require_monotonic_time(&record, now_ms)?;
-        let claim = read_claim_in_write(&write, content_id)?;
-        if claim.is_none() {
+        let claimed = physical_claim_exists_in_write(&write, record.hash)?;
+        if !claimed {
             record.revision = next_revision(record.revision)?;
             record.last_used_at_ms = now_ms;
             if !has_live_reference(&record, now_ms)
@@ -557,7 +543,7 @@ pub(crate) fn add_reference_in_write(
     let current = read_pin_in_write(write, content_id)?;
     if let Some(record) = current.as_ref() {
         require_monotonic_time(record, now_ms)?;
-        if read_claim_in_write(write, content_id)?.is_some() {
+        if physical_claim_exists_in_write(write, record.hash)? {
             return Err(ContentPinStoreError::GcClaimConflict);
         }
         require_binding(record, hash, ciphertext_bytes)?;
@@ -647,7 +633,7 @@ pub(crate) fn remove_reference_in_write(
         });
     };
     require_monotonic_time(&record, now_ms)?;
-    if read_claim_in_write(write, content_id)?.is_some() {
+    if physical_claim_exists_in_write(write, record.hash)? {
         return Err(ContentPinStoreError::GcClaimConflict);
     }
     let Some(position) = record
@@ -693,6 +679,16 @@ pub(crate) fn remove_reference_in_write(
 
 pub(crate) fn physical_key(hash: CiphertextBlobHash) -> PhysicalBlobKey {
     PhysicalBlobKey::from_bytes(*hash.as_bytes())
+}
+
+fn physical_claim_exists_in_write(
+    write: &redb::WriteTransaction,
+    hash: CiphertextBlobHash,
+) -> Result<bool, ContentPinStoreError> {
+    Ok(
+        crate::physical_blobs::transaction::read_claim_in_write(write, physical_key(hash))?
+            .is_some(),
+    )
 }
 
 pub(crate) fn physical_content_owner(content_id: ContentId) -> PhysicalBlobOwner {
@@ -794,8 +790,6 @@ pub enum ContentPinStoreError {
     TimeOverflow,
     #[error("content operation time regressed behind durable state")]
     TimeRegression,
-    #[error("content GC candidate limit exceeds its bound")]
-    CandidateLimit,
     #[error(transparent)]
     PhysicalBlob(#[from] PhysicalBlobStoreError),
     #[error(transparent)]

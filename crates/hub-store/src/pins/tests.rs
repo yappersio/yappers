@@ -28,11 +28,9 @@ fn store() -> (tempfile::TempDir, Store) {
 fn local_ids_have_redacted_debug_and_exact_bytes() {
     let owner = ContentPinOwnerId::from_bytes([7; 16]);
     let lease = ContentLeaseToken::from_bytes([8; 16]);
-    let claim = ContentGcClaimToken::from_bytes([9; 16]);
     assert_eq!(owner.as_bytes(), &[7; 16]);
     assert_eq!(format!("{owner:?}"), "ContentPinOwnerId([REDACTED])");
     assert_eq!(format!("{lease:?}"), "ContentLeaseToken([REDACTED])");
-    assert_eq!(format!("{claim:?}"), "ContentGcClaimToken([REDACTED])");
 }
 
 #[test]
@@ -167,17 +165,8 @@ fn persisted_record_golden_vectors() {
         acquired_at_ms: 20,
         expires_at_ms: 30,
     };
-    let claim = ContentGcClaim {
-        content_id: content(1),
-        token: ContentGcClaimToken::from_bytes([5; 16]),
-        record_revision: 7,
-        hash: hash(2),
-        ciphertext_bytes: 1_024,
-        claimed_at_ms: 50,
-    };
     let pin_bytes = encode_pin(&pin).unwrap();
     let lease_bytes = encode_lease(&lease).unwrap();
-    let claim_bytes = encode_claim(&claim).unwrap();
     let quarantine_bytes = encode_quarantine(content(1), hash(2)).unwrap();
     assert_eq!(
         hex(&pin_bytes),
@@ -187,13 +176,8 @@ fn persisted_record_golden_vectors() {
         hex(&lease_bytes),
         "0101010101010101010101010101010101010101010101010101010101010101010404040404040404040404040404040403141eca596017ff136e77fd52b3cf6515110a67e8af8b160b1f581fe41a65f33bfe20"
     );
-    assert_eq!(
-        hex(&claim_bytes),
-        "01010101010101010101010101010101010101010101010101010101010101010105050505050505050505050505050505070202020202020202020202020202020202020202020202020202020202020202800832e9e1eb338269c568b9b7f39442988247fbaec4c6f3401e0a9fa6e1d8d7de7433"
-    );
     assert_eq!(decode_pin(pin.content_id, &pin_bytes).unwrap(), pin);
     assert_eq!(decode_lease(lease.token, &lease_bytes).unwrap(), lease);
-    assert_eq!(decode_claim(claim.content_id, &claim_bytes).unwrap(), claim);
     assert_eq!(
         hex(&quarantine_bytes),
         "01010101010101010101010101010101010101010101010101010101010101010102020202020202020202020202020202020202020202020202020202020202025286bcdca8172105a08e785d9998bc0b64cc7728c8575318408d47b73ec07d9b"

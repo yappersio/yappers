@@ -1,16 +1,15 @@
 use hub_core::ids::{CiphertextBlobHash, ContentId};
 use hub_store::{
-    CONTENT_GC_GRACE_MS, ContentGcClaimToken, ContentLeaseKind, ContentLeaseToken,
-    ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentPinStoreError,
-    MAX_CONTENT_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_BYTES_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind,
-    PhysicalBlobStoreError, Store, StoreError,
+    CONTENT_GC_GRACE_MS, ContentLeaseKind, ContentLeaseToken, ContentPinOwnerId, ContentPinReason,
+    ContentPinReference, ContentPinStoreError, MAX_CONTENT_LEASE_TTL_MS,
+    MAX_PHYSICAL_BLOB_BYTES_TOTAL, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobGcClaimToken,
+    PhysicalBlobKey, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobStoreError, Store,
+    StoreError,
 };
 use redb::{ReadableTable, TableDefinition};
 
 const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
 const CONTENT_LEASES: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_leases");
-const CONTENT_GC_CLAIMS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_gc_claims");
 const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_quarantines");
 
@@ -481,9 +480,21 @@ fn lease_reacquires_physical_custody_and_rejects_a_physical_claim() {
             eligible,
             MAX_CONTENT_LEASE_TTL_MS,
         ),
-        Err(ContentPinStoreError::PhysicalBlob(
-            PhysicalBlobStoreError::ClaimConflict
-        ))
+        Err(ContentPinStoreError::GcClaimConflict)
+    ));
+    assert!(matches!(
+        store.content_pins().add_reference(
+            content_id,
+            blob_hash,
+            100,
+            ContentPinReference {
+                created_at_ms: eligible,
+                retain_until_ms: eligible,
+                ..reference(56, ContentPinReason::User, None, NOW_MS)
+            },
+            eligible,
+        ),
+        Err(ContentPinStoreError::GcClaimConflict)
     ));
     assert_eq!(
         store
@@ -571,39 +582,6 @@ fn startup_rejects_corrupt_content_lease_row() {
 }
 
 #[test]
-fn startup_rejects_corrupt_content_gc_claim_row() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let owner = reference(26, ContentPinReason::User, None, NOW_MS);
-    store
-        .content_pins()
-        .add_reference(content(27), hash(28), 1_024, owner.clone(), NOW_MS)
-        .unwrap();
-    let unpinned = store
-        .content_pins()
-        .remove_reference(content(27), &owner, NOW_MS + 1)
-        .unwrap()
-        .unwrap();
-    store
-        .content_gc()
-        .claim(
-            content(27),
-            unpinned.revision,
-            ContentGcClaimToken::from_bytes([29; 16]),
-            unpinned.eligible_after_ms.unwrap(),
-        )
-        .unwrap();
-    let path = store.database_path();
-    drop(store);
-    corrupt_row(&path, CONTENT_GC_CLAIMS, content(27).as_bytes());
-
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt("content pin audit failed"))
-    ));
-}
-
-#[test]
 fn startup_rejects_corrupt_content_quarantine_row() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -619,84 +597,6 @@ fn startup_rejects_corrupt_content_quarantine_row() {
         Store::open(Some(directory.path())),
         Err(StoreError::Corrupt("content pin audit failed"))
     ));
-}
-
-#[test]
-fn restart_preserves_exact_gc_claim_and_release() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let first_reference = reference(1, ContentPinReason::User, None, NOW_MS);
-    store
-        .content_pins()
-        .add_reference(content(1), hash(2), 1_024, first_reference.clone(), NOW_MS)
-        .unwrap();
-    let removed = store
-        .content_pins()
-        .remove_reference(content(1), &first_reference, NOW_MS + 1)
-        .unwrap()
-        .unwrap();
-    let eligible = removed.eligible_after_ms.unwrap();
-    let token = ContentGcClaimToken::from_bytes([3; 16]);
-    let claim = store
-        .content_gc()
-        .claim(content(1), removed.revision, token, eligible)
-        .unwrap();
-    assert_eq!(
-        store
-            .content_gc()
-            .claim(content(1), removed.revision, token, eligible + 1)
-            .unwrap(),
-        claim
-    );
-    let second_reference = reference(5, ContentPinReason::Reseed, None, NOW_MS);
-    store
-        .content_pins()
-        .add_reference(content(5), hash(6), 2_048, second_reference.clone(), NOW_MS)
-        .unwrap();
-    let second_removed = store
-        .content_pins()
-        .remove_reference(content(5), &second_reference, NOW_MS + 1)
-        .unwrap()
-        .unwrap();
-    let second_claim = store
-        .content_gc()
-        .claim(
-            content(5),
-            second_removed.revision,
-            ContentGcClaimToken::from_bytes([6; 16]),
-            second_removed.eligible_after_ms.unwrap(),
-        )
-        .unwrap();
-    drop(store);
-
-    let reopened = Store::open(Some(directory.path())).unwrap();
-    assert_eq!(
-        reopened.content_gc().list_claims().unwrap(),
-        vec![claim.clone(), second_claim]
-    );
-    assert_eq!(
-        reopened.content_gc().get_claim(content(1)).unwrap(),
-        Some(claim)
-    );
-    assert!(matches!(
-        reopened
-            .content_gc()
-            .release_claim(content(1), ContentGcClaimToken::from_bytes([4; 16])),
-        Err(ContentPinStoreError::GcClaimMismatch)
-    ));
-    assert!(
-        reopened
-            .content_gc()
-            .release_claim(content(1), token)
-            .unwrap()
-    );
-    assert!(
-        reopened
-            .content_gc()
-            .get_claim(content(1))
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]
@@ -737,7 +637,7 @@ fn active_serve_lease_blocks_gc_and_restarts_grace_after_release() {
     );
     assert!(
         store
-            .content_gc()
+            .physical_blobs()
             .candidates(original_eligible, 1)
             .unwrap()
             .is_empty()
@@ -829,65 +729,6 @@ fn same_window_lease_renewal_is_idempotent() {
         .renew_lease(content(1), token, NOW_MS, 1)
         .unwrap();
     assert_eq!(renewed, acquired);
-}
-
-#[test]
-fn unresolved_claim_blocks_repin_until_released() {
-    let directory = tempfile::tempdir().unwrap();
-    let store = Store::open(Some(directory.path())).unwrap();
-    let first = reference(1, ContentPinReason::User, None, NOW_MS);
-    store
-        .content_pins()
-        .add_reference(content(1), hash(2), 1_024, first.clone(), NOW_MS)
-        .unwrap();
-    let removed = store
-        .content_pins()
-        .remove_reference(content(1), &first, NOW_MS + 1)
-        .unwrap()
-        .unwrap();
-    let eligible = removed.eligible_after_ms.unwrap();
-    store
-        .content_gc()
-        .claim(
-            content(1),
-            removed.revision,
-            ContentGcClaimToken::from_bytes([3; 16]),
-            eligible,
-        )
-        .unwrap();
-
-    assert!(matches!(
-        store.content_pins().add_reference(
-            content(1),
-            hash(2),
-            1_024,
-            ContentPinReference {
-                created_at_ms: eligible,
-                retain_until_ms: eligible,
-                ..reference(2, ContentPinReason::User, None, NOW_MS)
-            },
-            eligible,
-        ),
-        Err(ContentPinStoreError::GcClaimConflict)
-    ));
-    store
-        .content_gc()
-        .release_claim(content(1), ContentGcClaimToken::from_bytes([3; 16]))
-        .unwrap();
-    store
-        .content_pins()
-        .add_reference(
-            content(1),
-            hash(2),
-            1_024,
-            ContentPinReference {
-                created_at_ms: eligible,
-                retain_until_ms: eligible,
-                ..reference(2, ContentPinReason::User, None, NOW_MS)
-            },
-            eligible,
-        )
-        .unwrap();
 }
 
 #[test]
@@ -1038,7 +879,7 @@ fn regressing_operation_time_fails_closed() {
 }
 
 #[test]
-fn orphan_quarantine_is_idempotent_and_gc_eligible_after_grace() {
+fn orphan_quarantine_is_idempotent_and_records_grace_deadline() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
 
@@ -1053,21 +894,6 @@ fn orphan_quarantine_is_idempotent_and_gc_eligible_after_grace() {
 
     assert_eq!(repeated, first);
     assert_eq!(first.eligible_after_ms, Some(NOW_MS + CONTENT_GC_GRACE_MS));
-    assert!(
-        store
-            .content_gc()
-            .candidates(NOW_MS + CONTENT_GC_GRACE_MS - 1, 1)
-            .unwrap()
-            .is_empty()
-    );
-    assert_eq!(
-        store
-            .content_gc()
-            .candidates(NOW_MS + CONTENT_GC_GRACE_MS, 1)
-            .unwrap()[0]
-            .content_id,
-        content(7)
-    );
 }
 
 #[test]

@@ -38,17 +38,6 @@ struct StoredLease {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
-struct StoredClaim {
-    version: u16,
-    content_id: ContentId,
-    token: ContentGcClaimToken,
-    record_revision: u64,
-    hash: CiphertextBlobHash,
-    ciphertext_bytes: u64,
-    claimed_at_ms: u64,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
 struct StoredQuarantine {
     version: u16,
     content_id: ContentId,
@@ -150,44 +139,6 @@ pub(crate) fn decode_lease(
     };
     validate_persisted_lease(&lease)?;
     Ok(lease)
-}
-
-pub(crate) fn encode_claim(claim: &ContentGcClaim) -> Result<Vec<u8>, ContentPinStoreError> {
-    validate_claim(claim)?;
-    encode_checked(
-        &StoredClaim {
-            version: CLAIM_VALUE_VERSION,
-            content_id: claim.content_id,
-            token: claim.token,
-            record_revision: claim.record_revision,
-            hash: claim.hash,
-            ciphertext_bytes: claim.ciphertext_bytes,
-            claimed_at_ms: claim.claimed_at_ms,
-        },
-        CLAIM_CHECKSUM_CONTEXT,
-        MAX_CLAIM_RECORD_BYTES,
-    )
-}
-
-pub(crate) fn decode_claim(
-    key: ContentId,
-    bytes: &[u8],
-) -> Result<ContentGcClaim, ContentPinStoreError> {
-    let stored: StoredClaim =
-        decode_checked(bytes, CLAIM_CHECKSUM_CONTEXT, MAX_CLAIM_RECORD_BYTES)?;
-    if stored.version != CLAIM_VALUE_VERSION || stored.content_id != key {
-        return Err(ContentPinStoreError::InvalidRecord);
-    }
-    let claim = ContentGcClaim {
-        content_id: stored.content_id,
-        token: stored.token,
-        record_revision: stored.record_revision,
-        hash: stored.hash,
-        ciphertext_bytes: stored.ciphertext_bytes,
-        claimed_at_ms: stored.claimed_at_ms,
-    };
-    validate_claim(&claim)?;
-    Ok(claim)
 }
 
 pub(crate) fn encode_quarantine(
@@ -338,14 +289,6 @@ pub(crate) fn validate_persisted_lease(lease: &ContentLease) -> Result<(), Conte
         || lease.expires_at_ms <= lease.acquired_at_ms
         || lease.expires_at_ms - lease.acquired_at_ms > MAX_CONTENT_LEASE_TTL_MS
     {
-        return Err(ContentPinStoreError::InvalidRecord);
-    }
-    Ok(())
-}
-
-pub(crate) fn validate_claim(claim: &ContentGcClaim) -> Result<(), ContentPinStoreError> {
-    validate_binding(claim.content_id, claim.hash, claim.ciphertext_bytes)?;
-    if claim.token.as_bytes() == &[0; 16] || claim.record_revision == 0 {
         return Err(ContentPinStoreError::InvalidRecord);
     }
     Ok(())
@@ -577,12 +520,20 @@ pub(crate) fn rearm_pruned_content_in_write(
     lease_now_ms: u64,
 ) -> Result<(), ContentPinStoreError> {
     for content_id in affected {
-        if Some(*content_id) == excluded || read_claim_in_write(write, *content_id)?.is_some() {
+        if Some(*content_id) == excluded {
             continue;
         }
         let Some(mut record) = read_pin_in_write(write, *content_id)? else {
             return Err(ContentPinStoreError::InvalidRecord);
         };
+        if crate::physical_blobs::transaction::read_claim_in_write(
+            write,
+            super::physical_key(record.hash),
+        )?
+        .is_some()
+        {
+            continue;
+        }
         let effective_now_ms = now_ms.max(record.last_used_at_ms);
         if !has_live_reference(&record, effective_now_ms)
             && active_lease_count_in_write(write, *content_id, lease_now_ms)? == 0
@@ -624,36 +575,6 @@ pub(crate) fn recover_process_leases(
     }
     rearm_pruned_content_in_write(&write, &affected, None, now_ms, 0)?;
     write.commit()?;
-    Ok(())
-}
-
-pub(crate) fn read_claim_in_write(
-    write: &redb::WriteTransaction,
-    content_id: ContentId,
-) -> Result<Option<ContentGcClaim>, ContentPinStoreError> {
-    let table = write.open_table(schema::CONTENT_GC_CLAIMS)?;
-    table
-        .get(content_id.as_bytes().as_slice())?
-        .map(|value| decode_claim(content_id, value.value()))
-        .transpose()
-}
-
-pub(crate) fn write_claim(
-    write: &redb::WriteTransaction,
-    claim: &ContentGcClaim,
-) -> Result<(), ContentPinStoreError> {
-    let value = encode_claim(claim)?;
-    let mut table = write.open_table(schema::CONTENT_GC_CLAIMS)?;
-    table.insert(claim.content_id.as_bytes().as_slice(), value.as_slice())?;
-    Ok(())
-}
-
-pub(crate) fn remove_claim(
-    write: &redb::WriteTransaction,
-    content_id: ContentId,
-) -> Result<(), ContentPinStoreError> {
-    let mut table = write.open_table(schema::CONTENT_GC_CLAIMS)?;
-    table.remove(content_id.as_bytes().as_slice())?;
     Ok(())
 }
 
@@ -870,26 +791,5 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), ContentPinStoreErro
         }
     }
 
-    let claims = read.open_table(schema::CONTENT_GC_CLAIMS)?;
-    if claims.len()? > u64::try_from(MAX_CONTENT_PIN_RECORDS_TOTAL).unwrap_or(u64::MAX) {
-        return Err(ContentPinStoreError::RecordQuota);
-    }
-    for row in claims.iter()? {
-        let (key, value) = row?;
-        let content_id = decode_content_key(key.value())?;
-        let claim = decode_claim(content_id, value.value())?;
-        let record = records
-            .get(&content_id)
-            .ok_or(ContentPinStoreError::InvalidRecord)?;
-        if claim.record_revision != record.revision
-            || claim.hash != record.hash
-            || claim.ciphertext_bytes != record.ciphertext_bytes
-            || record.eligible_after_ms.is_none()
-            || has_live_reference(record, claim.claimed_at_ms)
-            || lease_counts.get(&content_id).copied().unwrap_or(0) != 0
-        {
-            return Err(ContentPinStoreError::InvalidRecord);
-        }
-    }
     Ok(())
 }

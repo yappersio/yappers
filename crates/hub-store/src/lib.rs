@@ -77,9 +77,7 @@ pub use authority_commit::{
     GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
     RoomFreezePublication, RoomGenesisFreezePublication,
 };
-pub use content_gc::{
-    ContentGcCandidate, ContentGcRepository, MAX_CONTENT_GC_CANDIDATES, PhysicalBlobGcCompletion,
-};
+pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_meta::{
     ContentStagingToken, ContentTransferDirection, ContentTransferLease, ContentTransferLeaseToken,
     ContentTransferRecord, ContentTransferRepository, ContentTransferState,
@@ -203,12 +201,11 @@ pub use physical_blobs::{
     PhysicalBlobRepository, PhysicalBlobStoreError, PhysicalBlobTag,
 };
 pub use pins::{
-    CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentGcClaim, ContentGcClaimToken,
-    ContentLease, ContentLeaseKind, ContentLeaseToken, ContentPinOwnerId, ContentPinReason,
-    ContentPinRecord, ContentPinReference, ContentPinRepository, ContentPinStoreError,
-    MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL, MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS,
-    MAX_CONTENT_LEASES_PER_CONTENT, MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_RECORDS_TOTAL,
-    MAX_CONTENT_PIN_REFERENCES,
+    CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,
+    ContentLeaseToken, ContentPinOwnerId, ContentPinReason, ContentPinRecord, ContentPinReference,
+    ContentPinRepository, ContentPinStoreError, MAX_CONTENT_CIPHERTEXT_BYTES_TOTAL,
+    MAX_CONTENT_LEASE_RECORDS, MAX_CONTENT_LEASE_TTL_MS, MAX_CONTENT_LEASES_PER_CONTENT,
+    MAX_CONTENT_PIN_RECORDS, MAX_CONTENT_PIN_RECORDS_TOTAL, MAX_CONTENT_PIN_REFERENCES,
 };
 pub use profile_cache::{
     MAX_PROFILE_CACHE_ENTRIES_PER_ACCOUNT, MAX_PROFILE_CACHE_ENTRIES_TOTAL,

@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 112] = [
+const EXPECTED_TABLES: [&str; 111] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -110,7 +110,6 @@ const EXPECTED_TABLES: [&str; 112] = [
     "content_transfers",
     "content_pins",
     "content_leases",
-    "content_gc_claims",
     "content_quarantines",
     "content_provider_books",
     "content_resource_policy",
@@ -132,7 +131,7 @@ const EXPECTED_TABLES: [&str; 112] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 5);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -212,7 +211,7 @@ fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 1,
-            supported: 5
+            supported: 6
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -273,7 +272,7 @@ fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audi
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 2,
-            supported: 5
+            supported: 6
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -335,7 +334,7 @@ fn baseline_three_branding_preparation_without_physical_owner_is_archived_before
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 3,
-            supported: 5
+            supported: 6
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -409,12 +408,81 @@ fn baseline_four_physical_claim_without_tag_snapshot_is_archived_before_decode()
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 4,
-            supported: 5
+            supported: 6
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
     assert!(archive.unwrap().join("hub.redb").exists());
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[derive(serde::Serialize)]
+struct BaselineFiveContentGcClaim {
+    version: u16,
+    content_id: [u8; 32],
+    token: [u8; 16],
+    record_revision: u64,
+    hash: [u8; 32],
+    ciphertext_bytes: u64,
+    claimed_at_ms: u64,
+}
+
+#[test]
+fn baseline_five_content_gc_claim_is_archived_before_table_removal() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let content_id = ContentId::from_bytes([74; 32]);
+    let old = BaselineFiveContentGcClaim {
+        version: 1,
+        content_id: *content_id.as_bytes(),
+        token: [75; 16],
+        record_revision: 2,
+        hash: [76; 32],
+        ciphertext_bytes: 100,
+        claimed_at_ms: 1_784_067_204_000,
+    };
+    let mut old_bytes = postcard::to_allocvec(&old).unwrap();
+    old_bytes.extend_from_slice(&blake3::derive_key(
+        "hub.content-gc-claim-store.v1",
+        &old_bytes,
+    ));
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 5)
+        .unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("content_gc_claims"))
+        .unwrap()
+        .insert(content_id.as_bytes().as_slice(), old_bytes.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(archive.unwrap().join("hub.redb").exists());
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let reopened_path = reopened.database_path();
+    drop(reopened);
+
+    let database = redb::Database::open(reopened_path).unwrap();
+    let read = database.begin_read().unwrap();
+    assert!(
+        !read
+            .list_tables()
+            .unwrap()
+            .any(|table| table.name() == "content_gc_claims")
+    );
 }
 
 #[test]
