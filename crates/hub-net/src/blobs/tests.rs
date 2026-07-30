@@ -146,6 +146,153 @@ async fn exact_collection_preserves_every_other_blob_and_active_lease() {
 }
 
 #[tokio::test]
+async fn physical_collection_requires_and_removes_every_alias_pin() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("shared.bin");
+    std::fs::write(&source, [31; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("physical-blobs"))
+        .await
+        .unwrap();
+    let first_id = ContentId::from_bytes([32; 32]);
+    let second_id = ContentId::from_bytes([33; 32]);
+    let first = store
+        .import_pinned_ciphertext(&source, first_id)
+        .await
+        .unwrap();
+    let second = store
+        .import_pinned_ciphertext(&source, second_id)
+        .await
+        .unwrap();
+    assert_eq!(first.hash, second.hash);
+    let target = PhysicalBlobHash::from_bytes(first.hash.into_bytes());
+
+    assert!(matches!(
+        store
+            .collect_exact_physical_blob(target, vec![PhysicalBlobPin::Content(first_id)])
+            .await,
+        Err(BlobStoreError::PhysicalPinSetIncomplete)
+    ));
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
+    assert!(matches!(
+        store
+            .collect_exact_physical_blob(
+                target,
+                vec![
+                    PhysicalBlobPin::Content(second_id),
+                    PhysicalBlobPin::Content(second_id),
+                ],
+            )
+            .await,
+        Err(BlobStoreError::DuplicatePhysicalPin)
+    ));
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
+
+    store
+        .collect_exact_physical_blob(
+            target,
+            vec![
+                PhysicalBlobPin::Content(first_id),
+                PhysicalBlobPin::Content(second_id),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(store.list_content_pins().await.unwrap().is_empty());
+    assert_eq!(
+        store.ciphertext_status(first.hash).await.unwrap(),
+        CiphertextBlobStatus::Missing
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn legacy_content_collection_fails_closed_on_an_alias() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("legacy-shared.bin");
+    std::fs::write(&source, [34; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("legacy-physical-blobs"))
+        .await
+        .unwrap();
+    let first_id = ContentId::from_bytes([35; 32]);
+    let second_id = ContentId::from_bytes([36; 32]);
+    let first = store
+        .import_pinned_ciphertext(&source, first_id)
+        .await
+        .unwrap();
+    store
+        .import_pinned_ciphertext(&source, second_id)
+        .await
+        .unwrap();
+
+    assert!(matches!(
+        store
+            .collect_exact_content_pin(ContentPin {
+                content_id: first_id,
+                hash: first.hash,
+            })
+            .await,
+        Err(BlobStoreError::PhysicalPinSetIncomplete)
+    ));
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
+    assert_eq!(
+        store.ciphertext_status(first.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 32 }
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn physical_collection_requires_content_and_branding_namespaces() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("cross-class.bin");
+    std::fs::write(&source, [37; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("cross-class-blobs"))
+        .await
+        .unwrap();
+    let content_id = ContentId::from_bytes([38; 32]);
+    let branding_id = RoomBrandingId::from_bytes([39; 32]);
+    let stored = store
+        .import_pinned_ciphertext(&source, content_id)
+        .await
+        .unwrap();
+    {
+        let _operation = store.operations.write().await;
+        store
+            .pin_room_branding_hash_owned(branding_id, Hash::from_bytes(stored.hash.into_bytes()))
+            .await
+            .unwrap();
+    }
+    let target = PhysicalBlobHash::from_bytes(stored.hash.into_bytes());
+
+    assert!(matches!(
+        store
+            .collect_exact_physical_blob(target, vec![PhysicalBlobPin::Content(content_id)])
+            .await,
+        Err(BlobStoreError::PhysicalPinSetIncomplete)
+    ));
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 1);
+    assert_eq!(store.list_room_branding_pins().await.unwrap().len(), 1);
+
+    store
+        .collect_exact_physical_blob(
+            target,
+            vec![
+                PhysicalBlobPin::Content(content_id),
+                PhysicalBlobPin::RoomBranding(branding_id),
+            ],
+        )
+        .await
+        .unwrap();
+    assert!(store.list_content_pins().await.unwrap().is_empty());
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+    assert_eq!(
+        store.ciphertext_status(stored.hash).await.unwrap(),
+        CiphertextBlobStatus::Missing
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn verified_reader_blocks_collection_until_drop() {
     let directory = tempfile::tempdir().unwrap();
     let source = directory.path().join("reader.bin");

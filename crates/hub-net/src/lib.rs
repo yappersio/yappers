@@ -42,8 +42,8 @@ pub use blobs::providers::{
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
     CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, MAX_ROOM_BRANDING_PINS,
-    RoomBrandingBlobLease, RoomBrandingBlobReader, RoomBrandingBlobStatus, RoomBrandingPin,
-    StoredCiphertextBlob, StoredRoomBrandingBlob,
+    PhysicalBlobHash, PhysicalBlobPin, RoomBrandingBlobLease, RoomBrandingBlobReader,
+    RoomBrandingBlobStatus, RoomBrandingPin, StoredCiphertextBlob, StoredRoomBrandingBlob,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,

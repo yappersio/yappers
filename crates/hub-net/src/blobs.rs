@@ -364,6 +364,13 @@ impl FilesystemBlobStore {
         pin: RoomBrandingPin,
     ) -> Result<bool, BlobStoreError> {
         let _operation = self.operations.write().await;
+        self.remove_room_branding_pin_if_hash_owned(pin).await
+    }
+
+    async fn remove_room_branding_pin_if_hash_owned(
+        &self,
+        pin: RoomBrandingPin,
+    ) -> Result<bool, BlobStoreError> {
         let name = room_branding_pin_name(pin.branding_id);
         let Some(current) = self
             .inner
@@ -401,33 +408,7 @@ impl FilesystemBlobStore {
 
     pub async fn list_content_pins(&self) -> Result<Vec<ContentPin>, BlobStoreError> {
         let _operation = self.operations.read().await;
-        let stream = self
-            .inner
-            .tags()
-            .list_prefix(CONTENT_PIN_PREFIX)
-            .await
-            .map_err(|error| BlobStoreError::upstream("list content pins", error))?;
-        tokio::pin!(stream);
-        let mut pins = Vec::new();
-        while let Some(item) = stream.next().await {
-            if pins.len() >= MAX_CONTENT_PIN_SCAN {
-                return Err(BlobStoreError::ContentPinQuotaExceeded);
-            }
-            let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
-            if item.format != BlobFormat::Raw {
-                return Err(BlobStoreError::UnexpectedBlobFormat);
-            }
-            let name = item.name.as_ref();
-            let content_id: [u8; 32] = name
-                .strip_prefix(CONTENT_PIN_PREFIX)
-                .and_then(|suffix| suffix.try_into().ok())
-                .ok_or(BlobStoreError::InvalidContentPin)?;
-            pins.push(ContentPin {
-                content_id: ContentId::from_bytes(content_id),
-                hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
-            });
-        }
-        Ok(pins)
+        self.list_content_pins_owned().await
     }
 
     pub async fn list_ciphertext_hashes(&self) -> Result<Vec<CiphertextBlobHash>, BlobStoreError> {
@@ -492,15 +473,11 @@ impl FilesystemBlobStore {
         &self,
         pin: ContentPin,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
-        let exclusive = Arc::clone(&self.operations).write_owned().await;
-        let store = self.clone();
-        tokio::spawn(async move {
-            store
-                .collect_exact_owned(pin.hash, Some(pin), exclusive)
-                .await
-        })
+        self.collect_exact_physical_blob(
+            PhysicalBlobHash::from_bytes(pin.hash.into_bytes()),
+            vec![PhysicalBlobPin::Content(pin.content_id)],
+        )
         .await
-        .map_err(BlobStoreError::GcTaskJoin)?
     }
 
     #[cfg(test)]
@@ -513,6 +490,79 @@ impl FilesystemBlobStore {
         tokio::spawn(async move { store.collect_exact_owned(target, None, exclusive).await })
             .await
             .map_err(BlobStoreError::GcTaskJoin)?
+    }
+
+    pub async fn collect_exact_physical_blob(
+        &self,
+        target: PhysicalBlobHash,
+        expected_pins: Vec<PhysicalBlobPin>,
+    ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        if expected_pins.len() > MAX_CONTENT_PIN_SCAN + MAX_ROOM_BRANDING_PINS {
+            return Err(BlobStoreError::PhysicalPinQuotaExceeded);
+        }
+        let mut unique = HashSet::with_capacity(expected_pins.len());
+        if expected_pins.iter().any(|pin| !unique.insert(*pin)) {
+            return Err(BlobStoreError::DuplicatePhysicalPin);
+        }
+        let exclusive = Arc::clone(&self.operations).write_owned().await;
+        let store = self.clone();
+        tokio::spawn(async move {
+            store
+                .collect_exact_physical_owned(target, expected_pins, exclusive)
+                .await
+        })
+        .await
+        .map_err(BlobStoreError::GcTaskJoin)?
+    }
+
+    async fn collect_exact_physical_owned(
+        &self,
+        target: PhysicalBlobHash,
+        expected_pins: Vec<PhysicalBlobPin>,
+        exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
+    ) -> Result<CiphertextGcGuard, BlobStoreError> {
+        let expected = expected_pins.iter().copied().collect::<HashSet<_>>();
+        let actual = self
+            .list_content_pins_owned()
+            .await?
+            .into_iter()
+            .filter(|pin| pin.hash.as_bytes() == target.as_bytes())
+            .map(|pin| PhysicalBlobPin::Content(pin.content_id))
+            .chain(
+                self.list_room_branding_pins_owned()
+                    .await?
+                    .into_iter()
+                    .filter(|pin| pin.hash.as_bytes() == target.as_bytes())
+                    .map(|pin| PhysicalBlobPin::RoomBranding(pin.branding_id)),
+            )
+            .collect::<HashSet<_>>();
+        if actual != expected {
+            return Err(BlobStoreError::PhysicalPinSetIncomplete);
+        }
+        for pin in expected_pins {
+            match pin {
+                PhysicalBlobPin::Content(content_id) => {
+                    self.remove_content_pin_if_hash_owned(ContentPin {
+                        content_id,
+                        hash: CiphertextBlobHash::from_bytes(target.into_bytes()),
+                    })
+                    .await?;
+                }
+                PhysicalBlobPin::RoomBranding(branding_id) => {
+                    self.remove_room_branding_pin_if_hash_owned(RoomBrandingPin {
+                        branding_id,
+                        hash: RoomBrandingBlobHash::from_bytes(target.into_bytes()),
+                    })
+                    .await?;
+                }
+            }
+        }
+        self.collect_exact_owned(
+            CiphertextBlobHash::from_bytes(target.into_bytes()),
+            None,
+            exclusive,
+        )
+        .await
     }
 
     async fn collect_exact_owned(
@@ -664,6 +714,37 @@ impl FilesystemBlobStore {
         pins.sort_unstable_by_key(|pin| pin.branding_id);
         Ok(pins)
     }
+
+    async fn list_content_pins_owned(&self) -> Result<Vec<ContentPin>, BlobStoreError> {
+        let stream = self
+            .inner
+            .tags()
+            .list_prefix(CONTENT_PIN_PREFIX)
+            .await
+            .map_err(|error| BlobStoreError::upstream("list content pins", error))?;
+        tokio::pin!(stream);
+        let mut pins = Vec::new();
+        while let Some(item) = stream.next().await {
+            if pins.len() >= MAX_CONTENT_PIN_SCAN {
+                return Err(BlobStoreError::ContentPinQuotaExceeded);
+            }
+            let item = item.map_err(|error| BlobStoreError::upstream("read content pin", error))?;
+            if item.format != BlobFormat::Raw {
+                return Err(BlobStoreError::UnexpectedBlobFormat);
+            }
+            let content_id: [u8; 32] = item
+                .name
+                .as_ref()
+                .strip_prefix(CONTENT_PIN_PREFIX)
+                .and_then(|suffix| suffix.try_into().ok())
+                .ok_or(BlobStoreError::InvalidContentPin)?;
+            pins.push(ContentPin {
+                content_id: ContentId::from_bytes(content_id),
+                hash: CiphertextBlobHash::from_bytes(*item.hash.as_bytes()),
+            });
+        }
+        Ok(pins)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -791,6 +872,32 @@ pub struct RoomBrandingPin {
     pub hash: RoomBrandingBlobHash,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PhysicalBlobHash([u8; 32]);
+
+impl PhysicalBlobHash {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    #[must_use]
+    pub const fn into_bytes(self) -> [u8; 32] {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PhysicalBlobPin {
+    Content(ContentId),
+    RoomBranding(RoomBrandingId),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum BlobStoreError {
     #[error("content id already pins different ciphertext: {0:?}")]
@@ -801,6 +908,12 @@ pub enum BlobStoreError {
     InvalidContentPin,
     #[error("content pin count exceeds local quota")]
     ContentPinQuotaExceeded,
+    #[error("physical blob expected pin set exceeds local quota")]
+    PhysicalPinQuotaExceeded,
+    #[error("physical blob expected pin set contains duplicates")]
+    DuplicatePhysicalPin,
+    #[error("physical blob still has a known persistent pin outside the expected set")]
+    PhysicalPinSetIncomplete,
     #[error("room branding id already pins a different blob: {0:?}")]
     RoomBrandingPinConflict(RoomBrandingId),
     #[error("room branding pin changed during reconciliation: {0:?}")]
