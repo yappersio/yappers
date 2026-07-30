@@ -79,7 +79,7 @@ pub use room_live_network::{
     RoomLiveResponderSessionHandler,
 };
 #[cfg(test)]
-pub(crate) use room_network::test_support::RoomNetworkFixture;
+pub(crate) use room_network::test_support::{RoomBootstrapFixture, RoomNetworkFixture};
 pub use room_network::{
     AuthorizedRoomBootstrapIoError, AuthorizedRoomBootstrapJoinerIoError,
     AuthorizedRoomBootstrapJoinerSession, AuthorizedRoomBootstrapMember,

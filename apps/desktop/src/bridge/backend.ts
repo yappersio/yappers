@@ -561,7 +561,7 @@ export type SpaceMemberAllowedAction =
 
 export interface SpaceMemberProfile {
   displayName: string;
-  status: string | null;
+  status: null;
   avatarAsset: string | null;
 }
 

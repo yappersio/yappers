@@ -353,8 +353,8 @@ pub use room_runtime::{
     RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection, RoomRuntimeState,
 };
 pub use rooms::{
-    IncomingRoomInviteAction, IncomingRoomInviteQueryCursor, IncomingRoomInviteQueryPage,
-    IncomingRoomInviteQueryRecord, MAX_ROOM_HISTORY_PAGE_MESSAGES,
+    AuthoredRoomMemberProfileCard, IncomingRoomInviteAction, IncomingRoomInviteQueryCursor,
+    IncomingRoomInviteQueryPage, IncomingRoomInviteQueryRecord, MAX_ROOM_HISTORY_PAGE_MESSAGES,
     MAX_ROOM_INVITE_QUERY_PAGE_RECORDS, MAX_ROOM_LIST_PAGE_RECORDS, MAX_ROOM_MEMBER_PAGE_RECORDS,
     OutgoingRoomInviteAction, OutgoingRoomInvitePlan, OutgoingRoomInvitePlanPage,
     OutgoingRoomInvitePlanStatus, OutgoingRoomInviteQueryCursor, OutgoingRoomInviteQueryPage,
