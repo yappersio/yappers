@@ -66,8 +66,9 @@ pub use device::DeviceRevokeResponse;
 mod profile;
 mod rooms;
 pub use rooms::{
-    IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse, SendSpaceMessageResponse,
-    SpaceDetailResponse, SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse,
+    CreateSpaceResponse, IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse,
+    SendSpaceMessageResponse, SpaceChannelMutationResponse, SpaceChannelTopicChangeInput,
+    SpaceDetailResponse, SpaceJoinRequestsPageResponse, SpaceMessagesPageResponse, SpaceVisibility,
     SpacesPageResponse,
 };
 
@@ -303,12 +304,16 @@ pub enum DesktopStateError {
     InvalidSpaceId,
     InvalidSpaceChannelId,
     InvalidSpaceCursor,
+    InvalidSpaceMutation,
+    InvalidSpaceChannelMutation,
     SpacePageLimitInvalid,
     SpaceNotFound,
     SpaceChannelNotFound,
+    SpaceChannelArchived,
     SpaceHistoryUnavailable,
     SpaceAccessDenied,
     SpaceAdminRequired,
+    SpaceStaleRevision,
     SpaceAuthorityUnavailable,
     SpaceProjection,
     SpaceJoinRequestNotFound,

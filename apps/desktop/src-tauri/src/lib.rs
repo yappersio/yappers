@@ -57,6 +57,9 @@ pub fn run() {
             commands::request_friend,
             commands::accept_contact,
             commands::send_packet,
+            commands::create_space,
+            commands::create_space_channel,
+            commands::update_space_channel,
             commands::get_spaces_page,
             commands::get_space_detail,
             commands::get_space_messages,
@@ -139,6 +142,9 @@ mod tests {
             .map(|(handler, _)| handler)
             .expect("Tauri handler list is present");
         for command in [
+            "commands::create_space",
+            "commands::create_space_channel",
+            "commands::update_space_channel",
             "commands::get_spaces_page",
             "commands::get_space_detail",
             "commands::get_space_messages",

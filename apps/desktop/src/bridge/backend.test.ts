@@ -7,6 +7,8 @@ import {
   clearConversationHistory,
   commandErrorCode,
   createAccount,
+  createSpace,
+  createSpaceChannel,
   getConversationPage,
   getIncomingSpaceInvitesPage,
   getOutgoingSpaceInvitesPage,
@@ -18,12 +20,15 @@ import {
   markConversationRead,
   resumeAccountBackup,
   sendSpaceMessage,
+  updateSpaceChannel,
   type AccountBackupResponse,
   type ContactSnapshot,
   type ConversationPageResponse,
+  type CreateSpaceResponse,
   type IncomingSpaceInvitesPageResponse,
   type OutgoingSpaceInvitesPageResponse,
   type SpaceDetailResponse,
+  type SpaceChannelMutationResponse,
   type SpaceJoinRequestsPageResponse,
   type SpaceMessagesPageResponse,
   type SpacesPageResponse,
@@ -326,6 +331,26 @@ describe("spaces query bridge contract", () => {
     ],
     nextCursor: "050607",
   } satisfies SpaceJoinRequestsPageResponse;
+  const createdSpace = {
+    spaceId: "space-id",
+    roomRevision: aboveSafeInteger,
+    write: "inserted",
+  } satisfies CreateSpaceResponse;
+  const mutatedChannel = {
+    spaceId: "space-id",
+    operationId: "operation-id",
+    roomRevision: aboveSafeInteger,
+    write: "inserted",
+    archived: false,
+    channel: {
+      channelId: "channel-id",
+      kind: "text",
+      name: "general",
+      topic: null,
+      position: 0,
+      archived: false,
+    },
+  } satisfies SpaceChannelMutationResponse;
 
   beforeEach(() => {
     vi.mocked(invoke).mockReset();
@@ -382,6 +407,76 @@ describe("spaces query bridge contract", () => {
     expect(incomingPage.records[0]?.receivedAtMs).toBe("9007199254740997");
     expect(outgoingPage.records[0]?.authoredAtMs).toBe("9007199254740998");
     expect(joinRequestsPage.records[0]?.requestedAtMs).toBe("9007199254740999");
+    expect(createdSpace.roomRevision).toBe(aboveSafeInteger);
+    expect(mutatedChannel.roomRevision).toBe(aboveSafeInteger);
+  });
+
+  it("uses exact mutation names, camelCase arguments, and durable outcomes", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(createdSpace)
+      .mockResolvedValueOnce(mutatedChannel)
+      .mockResolvedValueOnce(mutatedChannel);
+
+    await expect(createSpace("Cave", "unlisted")).resolves.toEqual(createdSpace);
+    expect(invoke).toHaveBeenLastCalledWith("create_space", {
+      name: "Cave",
+      visibility: "unlisted",
+    });
+
+    await expect(
+      createSpaceChannel("space-id", "general", null, 0),
+    ).resolves.toEqual(mutatedChannel);
+    expect(invoke).toHaveBeenLastCalledWith("create_space_channel", {
+      spaceId: "space-id",
+      name: "general",
+      topic: null,
+      position: 0,
+    });
+
+    await expect(
+      updateSpaceChannel(
+        "space-id",
+        "channel-id",
+        aboveSafeInteger,
+        null,
+        { kind: "clear" },
+        null,
+      ),
+    ).resolves.toEqual(mutatedChannel);
+    expect(invoke).toHaveBeenLastCalledWith("update_space_channel", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      expectedRoomRevision: aboveSafeInteger,
+      name: null,
+      topic: { kind: "clear" },
+      position: null,
+    });
+  });
+
+  it.each([
+    { kind: "unchanged" } as const,
+    { kind: "set", value: "Roadmap" } as const,
+    { kind: "clear" } as const,
+  ])("preserves Space channel topic change $kind", async (topic) => {
+    vi.mocked(invoke).mockResolvedValue(mutatedChannel);
+
+    await updateSpaceChannel(
+      "space-id",
+      "channel-id",
+      aboveSafeInteger,
+      null,
+      topic,
+      null,
+    );
+
+    expect(invoke).toHaveBeenLastCalledWith("update_space_channel", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      expectedRoomRevision: aboveSafeInteger,
+      name: null,
+      topic,
+      position: null,
+    });
   });
 
   it("sends base64 content and preserves only truthful durable outcome state", async () => {

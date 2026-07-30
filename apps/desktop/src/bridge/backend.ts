@@ -366,6 +366,35 @@ export interface SpaceChannelSummary {
   allowedActions: Array<"update" | "archive">;
 }
 
+export interface CreateSpaceResponse {
+  spaceId: string;
+  roomRevision: string;
+  write: "inserted" | "already_applied";
+}
+
+export type SpaceChannelTopicChange =
+  | { kind: "unchanged" }
+  | { kind: "set"; value: string }
+  | { kind: "clear" };
+
+export interface AuthoredSpaceChannel {
+  channelId: string;
+  kind: "text";
+  name: string;
+  topic: string | null;
+  position: number;
+  archived: boolean;
+}
+
+export interface SpaceChannelMutationResponse {
+  spaceId: string;
+  operationId: string;
+  roomRevision: string;
+  write: "inserted" | "already_applied";
+  archived: boolean;
+  channel: AuthoredSpaceChannel;
+}
+
 export interface SpaceDetail {
   spaceId: string;
   revision: string;
@@ -647,6 +676,45 @@ export function getSpacesPage(
   limit: number,
 ): Promise<SpacesPageResponse> {
   return invoke<SpacesPageResponse>("get_spaces_page", { cursor, limit });
+}
+
+export function createSpace(
+  name: string,
+  visibility: SpaceVisibility,
+): Promise<CreateSpaceResponse> {
+  return invoke<CreateSpaceResponse>("create_space", { name, visibility });
+}
+
+export function createSpaceChannel(
+  spaceId: string,
+  name: string,
+  topic: string | null,
+  position: number,
+): Promise<SpaceChannelMutationResponse> {
+  return invoke<SpaceChannelMutationResponse>("create_space_channel", {
+    spaceId,
+    name,
+    topic,
+    position,
+  });
+}
+
+export function updateSpaceChannel(
+  spaceId: string,
+  channelId: string,
+  expectedRoomRevision: string,
+  name: string | null,
+  topic: SpaceChannelTopicChange,
+  position: number | null,
+): Promise<SpaceChannelMutationResponse> {
+  return invoke<SpaceChannelMutationResponse>("update_space_channel", {
+    spaceId,
+    channelId,
+    expectedRoomRevision,
+    name,
+    topic,
+    position,
+  });
 }
 
 export function getSpaceDetail(spaceId: string): Promise<SpaceDetailResponse> {

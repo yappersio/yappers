@@ -4,12 +4,13 @@ use tauri::{AppHandle, Manager, State};
 use crate::state::{
     AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
-    ContentResourceSettingsResponse, ConversationPageResponse, DeliveryActionResponse,
-    DesktopState, DesktopStateError, DeviceRevokeResponse, FriendControlResponse,
-    IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError, MarkConversationReadResponse,
-    OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse, RecentActivityResponse,
-    SendSpaceMessageResponse, SpaceDetailResponse, SpaceJoinRequestsPageResponse,
-    SpaceMessagesPageResponse, SpacesPageResponse, StartedJoinerPairing,
+    ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
+    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
+    FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError,
+    MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
+    RecentActivityResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
+    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceJoinRequestsPageResponse,
+    SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -90,12 +91,16 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
             DesktopStateError::InvalidSpaceCursor => "invalid_space_cursor",
+            DesktopStateError::InvalidSpaceMutation => "space_invalid",
+            DesktopStateError::InvalidSpaceChannelMutation => "space_channel_invalid",
             DesktopStateError::SpacePageLimitInvalid => "space_page_limit_invalid",
             DesktopStateError::SpaceNotFound => "space_not_found",
             DesktopStateError::SpaceChannelNotFound => "space_channel_not_found",
+            DesktopStateError::SpaceChannelArchived => "space_channel_archived",
             DesktopStateError::SpaceHistoryUnavailable => "space_history_unavailable",
             DesktopStateError::SpaceAccessDenied => "space_access_denied",
             DesktopStateError::SpaceAdminRequired => "space_admin_required",
+            DesktopStateError::SpaceStaleRevision => "space_stale_revision",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::SpaceProjection => "backend_unavailable",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
@@ -389,6 +394,55 @@ pub async fn get_recent_activity(
 }
 
 #[tauri::command]
+pub async fn create_space(
+    name: String,
+    visibility: SpaceVisibility,
+    state: State<'_, DesktopState>,
+) -> Result<CreateSpaceResponse, CommandError> {
+    state
+        .create_space(name, visibility)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn create_space_channel(
+    space_id: String,
+    name: String,
+    topic: Option<String>,
+    position: u32,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceChannelMutationResponse, CommandError> {
+    state
+        .create_space_channel(space_id, name, topic, position)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn update_space_channel(
+    space_id: String,
+    channel_id: String,
+    expected_room_revision: String,
+    name: Option<String>,
+    topic: SpaceChannelTopicChangeInput,
+    position: Option<u32>,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceChannelMutationResponse, CommandError> {
+    state
+        .update_space_channel(
+            space_id,
+            channel_id,
+            expected_room_revision,
+            name,
+            topic,
+            position,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_spaces_page(
     cursor: Option<String>,
     limit: usize,
@@ -673,6 +727,11 @@ mod tests {
                 DesktopStateError::InvalidSpaceCursor,
                 "invalid_space_cursor",
             ),
+            (DesktopStateError::InvalidSpaceMutation, "space_invalid"),
+            (
+                DesktopStateError::InvalidSpaceChannelMutation,
+                "space_channel_invalid",
+            ),
             (
                 DesktopStateError::SpacePageLimitInvalid,
                 "space_page_limit_invalid",
@@ -683,6 +742,10 @@ mod tests {
                 "space_channel_not_found",
             ),
             (
+                DesktopStateError::SpaceChannelArchived,
+                "space_channel_archived",
+            ),
+            (
                 DesktopStateError::SpaceHistoryUnavailable,
                 "space_history_unavailable",
             ),
@@ -690,6 +753,10 @@ mod tests {
             (
                 DesktopStateError::SpaceAdminRequired,
                 "space_admin_required",
+            ),
+            (
+                DesktopStateError::SpaceStaleRevision,
+                "space_stale_revision",
             ),
             (
                 DesktopStateError::SpaceAuthorityUnavailable,
