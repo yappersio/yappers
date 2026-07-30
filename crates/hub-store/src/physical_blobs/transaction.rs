@@ -267,6 +267,68 @@ pub(crate) fn remove_owner_in_write(
     remove_owner_with_floor_in_write(write, key, exact_bytes, owner, now_ms, lease_now_ms, now_ms)
 }
 
+pub(crate) fn admit_unowned_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+    now_ms: u64,
+) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
+    validate_binding(key, exact_bytes)?;
+    validate_time(now_ms)?;
+    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let current = read_record(&records, key)?;
+    if let Some(record) = current.as_ref() {
+        require_record_binding(record, exact_bytes)?;
+        require_monotonic(record, now_ms)?;
+    } else {
+        preflight_new_record(&records, exact_bytes)?;
+    }
+    if write
+        .open_table(GC_CLAIMS)
+        .map_err(StoreError::from)?
+        .get(claim_key(key).as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Err(PhysicalBlobStoreError::ClaimConflict);
+    }
+    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let owner_count = owner_count(&owners, key)?;
+    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    let has_lease_rows = !all_lease_tokens(&leases, key)?.is_empty();
+    drop(leases);
+    drop(owners);
+    drop(records);
+
+    if let Some(record) = current.as_ref()
+        && (owner_count != 0 || has_lease_rows || record.eligible_after_ms.is_some())
+    {
+        return Ok((record.clone(), PhysicalBlobApply::Duplicate));
+    }
+    let existed = current.is_some();
+    let mut record = current.unwrap_or(PhysicalBlobRecord {
+        key,
+        exact_bytes,
+        revision: 0,
+        retain_until_ms: now_ms,
+        eligible_after_ms: None,
+        last_used_at_ms: now_ms,
+    });
+    record.revision = next_revision(record.revision)?;
+    record.last_used_at_ms = now_ms;
+    record.retain_until_ms = record.retain_until_ms.max(now_ms);
+    record.eligible_after_ms = Some(grace_after(now_ms)?.max(record.retain_until_ms));
+    write_record(write, &record)?;
+    Ok((
+        record,
+        if existed {
+            PhysicalBlobApply::Updated
+        } else {
+            PhysicalBlobApply::Inserted
+        },
+    ))
+}
+
 pub(crate) fn remove_owner_with_floor_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,

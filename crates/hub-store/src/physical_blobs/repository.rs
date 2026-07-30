@@ -127,6 +127,21 @@ impl<'store> PhysicalBlobRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
+    pub fn admit_unowned(
+        &self,
+        key: PhysicalBlobKey,
+        exact_bytes: u64,
+        now: u64,
+    ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
+        let write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        let result = transaction::admit_unowned_in_write(&write, key, exact_bytes, now)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(result)
+    }
     pub fn acquire_lease(
         &self,
         key: PhysicalBlobKey,

@@ -114,6 +114,73 @@ fn exact_binding_and_logical_owner_conflicts_fail_closed() {
 }
 
 #[test]
+fn unowned_admission_arms_neutral_grace_without_fabricating_an_owner() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    let (record, apply) = transaction::admit_unowned_in_write(&write, key(11), 100, 10).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Inserted);
+    assert_eq!(
+        record.eligible_after_ms,
+        Some(10 + PHYSICAL_BLOB_GC_GRACE_MS)
+    );
+    assert_eq!(write.open_table(OWNERS).unwrap().len().unwrap(), 0);
+    let (duplicate, apply) = transaction::admit_unowned_in_write(&write, key(11), 100, 11).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Duplicate);
+    assert_eq!(duplicate, record);
+    assert!(matches!(
+        transaction::admit_unowned_in_write(&write, key(11), 99, 11),
+        Err(super::PhysicalBlobStoreError::HashSizeConflict)
+    ));
+    write.commit().unwrap();
+    gc::audit(&database).unwrap();
+}
+
+#[test]
+fn unowned_admission_never_disarms_live_custody() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    let (owned, _) =
+        transaction::add_owner_in_write(&write, key(12), 100, content(12), 10).unwrap();
+    let (unchanged, apply) = transaction::admit_unowned_in_write(&write, key(12), 100, 11).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Duplicate);
+    assert_eq!(unchanged, owned);
+    assert_eq!(write.open_table(OWNERS).unwrap().len().unwrap(), 1);
+    write.commit().unwrap();
+    gc::audit(&database).unwrap();
+}
+
+#[test]
+fn unowned_admission_leaves_expired_lease_rows_for_authoritative_sweep() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    let token = PhysicalBlobLeaseToken::from_bytes([13; 16]);
+    let (_, _) = transaction::acquire_lease_in_write(
+        &write,
+        key(13),
+        100,
+        token,
+        content_scope(13),
+        PhysicalBlobLeaseKind::Download,
+        10,
+        10,
+        1,
+    )
+    .unwrap();
+    let (unchanged, apply) = transaction::admit_unowned_in_write(&write, key(13), 100, 11).unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Duplicate);
+    assert_eq!(write.open_table(LEASES).unwrap().len().unwrap(), 1);
+    assert!(unchanged.eligible_after_ms.is_none());
+    write.commit().unwrap();
+    assert_eq!(
+        transaction::get_in_read(&database.begin_read().unwrap(), key(13))
+            .unwrap()
+            .unwrap(),
+        unchanged
+    );
+    gc::audit(&database).unwrap();
+}
+
+#[test]
 fn one_room_pin_identity_cannot_move_between_physical_hashes() {
     let (_directory, database) = setup();
     let write = database.begin_write().unwrap();
