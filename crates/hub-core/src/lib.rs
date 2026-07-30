@@ -59,6 +59,7 @@ pub mod room_join;
 pub mod room_live;
 pub mod room_member_profile_card;
 pub mod room_message;
+pub mod room_metadata;
 pub mod room_operation;
 pub mod room_retention;
 pub mod room_retention_evidence;

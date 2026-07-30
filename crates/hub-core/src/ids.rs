@@ -95,6 +95,16 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one validated public room-branding image.
+    RoomBrandingId,
+    32
+);
+fixed_id!(
+    /// Iroh Blobs BLAKE3 hash of one validated public room-branding image.
+    RoomBrandingBlobHash,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one device source-chain operation.
     OperationId,
     32
