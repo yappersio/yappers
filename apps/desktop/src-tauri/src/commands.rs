@@ -11,8 +11,9 @@ use crate::state::{
     MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
     RecentActivityResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
     SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
-    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMessageActionInput,
-    SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
+    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
+    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse,
+    StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -512,6 +513,19 @@ pub async fn get_space_join_requests(
 ) -> Result<SpaceJoinRequestsPageResponse, CommandError> {
     state
         .space_join_requests(space_id, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_space_members(
+    space_id: String,
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceMembersPageResponse, CommandError> {
+    state
+        .space_members(space_id, cursor, limit)
         .await
         .map_err(Into::into)
 }

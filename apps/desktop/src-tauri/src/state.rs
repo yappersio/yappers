@@ -70,8 +70,8 @@ pub use rooms::{
     CreateSpaceResponse, IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse,
     SendSpaceMessageResponse, SpaceChannelMutationResponse, SpaceChannelTopicChangeInput,
     SpaceDetailResponse, SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse,
-    SpaceJoinRequestsPageResponse, SpaceMessageActionInput, SpaceMessagesPageResponse,
-    SpaceVisibility, SpacesPageResponse,
+    SpaceJoinRequestsPageResponse, SpaceMembersPageResponse, SpaceMessageActionInput,
+    SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
