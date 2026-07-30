@@ -551,6 +551,42 @@ export interface SpaceJoinRequestsPageResponse {
   nextCursor: string | null;
 }
 
+export type SpaceMemberRole = "owner" | "admin" | "member";
+export type SpaceMemberAllowedAction =
+  | "grant_admin"
+  | "revoke_admin"
+  | "transfer_ownership"
+  | "remove"
+  | "ban";
+
+export interface SpaceMemberProfile {
+  displayName: string;
+  status: string | null;
+  avatarAsset: string | null;
+}
+
+export interface SpaceMember {
+  accountId: string;
+  role: SpaceMemberRole;
+  profile: SpaceMemberProfile | null;
+  allowedActions: SpaceMemberAllowedAction[];
+}
+
+export interface SpaceBan {
+  accountId: string;
+  bannedAtOperationId: string;
+}
+
+export interface SpaceMembersPageResponse {
+  revision: string;
+  accountId: string;
+  spaceId: string;
+  spaceRevision: string;
+  members: SpaceMember[];
+  bans: SpaceBan[];
+  nextCursor: string | null;
+}
+
 export type SpaceGovernanceChange =
   | { kind: "grant_admin"; targetAccountId: string }
   | { kind: "revoke_admin"; targetAccountId: string }
@@ -828,6 +864,18 @@ export function getSpaceJoinRequests(
   limit: number,
 ): Promise<SpaceJoinRequestsPageResponse> {
   return invoke<SpaceJoinRequestsPageResponse>("get_space_join_requests", {
+    spaceId,
+    cursor,
+    limit,
+  });
+}
+
+export function getSpaceMembers(
+  spaceId: string,
+  cursor: string | null,
+  limit: number,
+): Promise<SpaceMembersPageResponse> {
+  return invoke<SpaceMembersPageResponse>("get_space_members", {
     spaceId,
     cursor,
     limit,

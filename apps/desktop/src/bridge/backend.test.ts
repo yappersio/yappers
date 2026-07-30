@@ -18,6 +18,7 @@ import {
   getOutgoingSpaceInvitesPage,
   getSpaceDetail,
   getSpaceJoinRequests,
+  getSpaceMembers,
   getSpaceMessages,
   getSpacesPage,
   ignoreContact,
@@ -40,6 +41,7 @@ import {
   type SpaceGovernanceMutationResponse,
   type SpaceChannelMutationResponse,
   type SpaceJoinRequestsPageResponse,
+  type SpaceMembersPageResponse,
   type SpaceMessagesPageResponse,
   type SpacesPageResponse,
   type SendSpaceMessageResponse,
@@ -351,6 +353,43 @@ describe("spaces query bridge contract", () => {
     ],
     nextCursor: "050607",
   } satisfies SpaceJoinRequestsPageResponse;
+  const membersPage = {
+    revision: aboveSafeInteger,
+    accountId: "account-id",
+    spaceId: "space-id",
+    spaceRevision: "9007199254740993",
+    members: [
+      {
+        accountId: "member-id",
+        role: "admin",
+        profile: {
+          displayName: "Ada",
+          status: null,
+          avatarAsset: null,
+        },
+        allowedActions: [
+          "grant_admin",
+          "revoke_admin",
+          "transfer_ownership",
+          "remove",
+          "ban",
+        ],
+      },
+      {
+        accountId: "unprojected-member-id",
+        role: "member",
+        profile: null,
+        allowedActions: [],
+      },
+    ],
+    bans: [
+      {
+        accountId: "banned-id",
+        bannedAtOperationId: "ban-operation-id",
+      },
+    ],
+    nextCursor: "opaque-member-cursor",
+  } satisfies SpaceMembersPageResponse;
   const createdSpace = {
     spaceId: "space-id",
     roomRevision: aboveSafeInteger,
@@ -407,7 +446,8 @@ describe("spaces query bridge contract", () => {
       .mockResolvedValueOnce(messagesPage)
       .mockResolvedValueOnce(incomingPage)
       .mockResolvedValueOnce(outgoingPage)
-      .mockResolvedValueOnce(joinRequestsPage);
+      .mockResolvedValueOnce(joinRequestsPage)
+      .mockResolvedValueOnce(membersPage);
 
     await getSpacesPage(null, 25);
     expect(invoke).toHaveBeenLastCalledWith("get_spaces_page", {
@@ -441,6 +481,19 @@ describe("spaces query bridge contract", () => {
       cursor: "050607",
       limit: 20,
     });
+    const members = await getSpaceMembers(
+      "space-id",
+      "opaque-member-cursor",
+      20,
+    );
+    expect(invoke).toHaveBeenLastCalledWith("get_space_members", {
+      spaceId: "space-id",
+      cursor: "opaque-member-cursor",
+      limit: 20,
+    });
+    expect(members.members[0]?.profile?.displayName).toBe("Ada");
+    expect(members.members[1]?.profile).toBeNull();
+    expect(members.bans[0]?.bannedAtOperationId).toBe("ban-operation-id");
   });
 
   it("keeps every Space u64 field above the safe integer boundary as text", () => {
@@ -451,6 +504,8 @@ describe("spaces query bridge contract", () => {
     expect(incomingPage.records[0]?.receivedAtMs).toBe("9007199254740997");
     expect(outgoingPage.records[0]?.authoredAtMs).toBe("9007199254740998");
     expect(joinRequestsPage.records[0]?.requestedAtMs).toBe("9007199254740999");
+    expect(membersPage.revision).toBe(aboveSafeInteger);
+    expect(membersPage.spaceRevision).toBe("9007199254740993");
     expect(createdSpace.roomRevision).toBe(aboveSafeInteger);
     expect(mutatedChannel.roomRevision).toBe(aboveSafeInteger);
     expect(governanceMutation.roomRevision).toBe(aboveSafeInteger);
