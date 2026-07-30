@@ -1,8 +1,8 @@
 use super::{
     GC_CLAIMS, LEASES, OWNERS, PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply,
-    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLeaseClass, PhysicalBlobLeaseKind,
-    PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, RECORDS,
-    gc, transaction,
+    PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseClass,
+    PhysicalBlobLeaseKind, PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind,
+    PhysicalBlobRecord, RECORDS, gc, transaction,
 };
 use crate::RoomBrandingPreparationId;
 use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
@@ -168,6 +168,255 @@ fn active_lease_blocks_collection_until_released() {
         Err(super::PhysicalBlobStoreError::GcNotEligible)
     ));
     transaction::release_lease_in_write(&write, lease, 4, 4).unwrap();
+}
+
+#[test]
+fn physical_lease_exclusivity_spans_content_and_branding() {
+    let (_directory, database) = setup();
+    let content_serve = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let branding_serve = PhysicalBlobLeaseToken::from_bytes([6; 16]);
+    let import = PhysicalBlobLeaseToken::from_bytes([7; 16]);
+    let download = PhysicalBlobLeaseToken::from_bytes([8; 16]);
+    let write = database.begin_write().unwrap();
+
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        content_serve,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Serve,
+        1,
+        1,
+        10,
+    )
+    .unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        branding_serve,
+        PhysicalBlobLeaseClass::Branding,
+        PhysicalBlobLeaseKind::Serve,
+        1,
+        1,
+        10,
+    )
+    .unwrap();
+    for (token, kind) in [
+        (import, PhysicalBlobLeaseKind::Import),
+        (download, PhysicalBlobLeaseKind::Download),
+    ] {
+        assert!(matches!(
+            transaction::acquire_lease_in_write(
+                &write,
+                key(1),
+                100,
+                token,
+                PhysicalBlobLeaseClass::Content,
+                kind,
+                1,
+                1,
+                10,
+            ),
+            Err(super::PhysicalBlobStoreError::LeaseConflict)
+        ));
+    }
+
+    transaction::release_lease_in_write(&write, content_serve, 2, 2).unwrap();
+    transaction::release_lease_in_write(&write, branding_serve, 2, 2).unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        import,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Import,
+        2,
+        2,
+        10,
+    )
+    .unwrap();
+    for (token, class, kind) in [
+        (
+            content_serve,
+            PhysicalBlobLeaseClass::Branding,
+            PhysicalBlobLeaseKind::Serve,
+        ),
+        (
+            download,
+            PhysicalBlobLeaseClass::Branding,
+            PhysicalBlobLeaseKind::Download,
+        ),
+    ] {
+        assert!(matches!(
+            transaction::acquire_lease_in_write(&write, key(1), 100, token, class, kind, 2, 2, 10,),
+            Err(super::PhysicalBlobStoreError::LeaseConflict)
+        ));
+    }
+}
+
+#[test]
+fn expired_writer_does_not_block_a_new_physical_lease() {
+    let (_directory, database) = setup();
+    let expired = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let replacement = PhysicalBlobLeaseToken::from_bytes([6; 16]);
+    let write = database.begin_write().unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        expired,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        1,
+        1,
+        1,
+    )
+    .unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        replacement,
+        PhysicalBlobLeaseClass::Branding,
+        PhysicalBlobLeaseKind::Serve,
+        2,
+        2,
+        10,
+    )
+    .unwrap();
+    write.commit().unwrap();
+
+    let read = database.begin_read().unwrap();
+    let leases = transaction::leases_in_read(&read, key(1), 2, 2).unwrap();
+    assert_eq!(leases.len(), 1);
+    assert_eq!(leases[0].token, replacement);
+}
+
+#[test]
+fn physical_lease_retry_is_stable_and_expired_token_can_reacquire() {
+    let (_directory, database) = setup();
+    let token = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let write = database.begin_write().unwrap();
+    let (first, apply) = transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        token,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        1,
+        1,
+        2,
+    )
+    .unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Inserted);
+
+    let (retry, apply) = transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        token,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        2,
+        2,
+        10,
+    )
+    .unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Duplicate);
+    assert_eq!(retry, first);
+    assert!(matches!(
+        transaction::acquire_lease_in_write(
+            &write,
+            key(1),
+            100,
+            token,
+            PhysicalBlobLeaseClass::Branding,
+            PhysicalBlobLeaseKind::Download,
+            2,
+            2,
+            10,
+        ),
+        Err(super::PhysicalBlobStoreError::LeaseConflict)
+    ));
+
+    let (reacquired, apply) = transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        token,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        3,
+        3,
+        10,
+    )
+    .unwrap();
+    assert_eq!(apply, PhysicalBlobApply::Inserted);
+    assert_eq!(reacquired.acquired_at_ms, 3);
+    assert_eq!(reacquired.expires_at_ms, 13);
+    write.commit().unwrap();
+
+    let read = database.begin_read().unwrap();
+    let leases = transaction::leases_in_read(&read, key(1), 3, 2).unwrap();
+    assert_eq!(leases, vec![reacquired]);
+}
+
+#[test]
+fn mixed_writer_and_serve_rows_fail_retry_and_audit() {
+    let (_directory, database) = setup();
+    let writer_token = PhysicalBlobLeaseToken::from_bytes([5; 16]);
+    let serve_token = PhysicalBlobLeaseToken::from_bytes([6; 16]);
+    let write = database.begin_write().unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(1),
+        100,
+        writer_token,
+        PhysicalBlobLeaseClass::Content,
+        PhysicalBlobLeaseKind::Download,
+        1,
+        1,
+        10,
+    )
+    .unwrap();
+    let incompatible = PhysicalBlobLease {
+        token: serve_token,
+        key: key(1),
+        exact_bytes: 100,
+        class: PhysicalBlobLeaseClass::Branding,
+        kind: PhysicalBlobLeaseKind::Serve,
+        acquired_at_ms: 1,
+        expires_at_ms: 11,
+    };
+    let incompatible_key = super::codec::lease_key(serve_token);
+    let incompatible_value = super::codec::encode_lease(&incompatible).unwrap();
+    write
+        .open_table(LEASES)
+        .unwrap()
+        .insert(incompatible_key.as_slice(), incompatible_value.as_slice())
+        .unwrap();
+    assert!(matches!(
+        transaction::acquire_lease_in_write(
+            &write,
+            key(1),
+            100,
+            writer_token,
+            PhysicalBlobLeaseClass::Content,
+            PhysicalBlobLeaseKind::Download,
+            2,
+            2,
+            10,
+        ),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
+    write.commit().unwrap();
+    assert!(matches!(
+        gc::audit(&database),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
 }
 
 #[test]

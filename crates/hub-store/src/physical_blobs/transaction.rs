@@ -259,18 +259,45 @@ pub(crate) fn acquire_lease_in_write(
         expires_at_ms,
     };
     let leases = write.open_table(LEASES).map_err(StoreError::from)?;
-    if let Some(value) = leases
+    let existing = leases
         .get(lease_key(token).as_slice())
         .map_err(StoreError::from)?
-    {
-        return if decode_lease(token, value.value())? == lease {
-            Ok((lease, PhysicalBlobApply::Duplicate))
-        } else {
-            Err(PhysicalBlobStoreError::LeaseConflict)
-        };
+        .map(|value| decode_lease(token, value.value()))
+        .transpose()?;
+    if let Some(existing) = existing.as_ref() {
+        if lease_now_ms < existing.acquired_at_ms {
+            return Err(PhysicalBlobStoreError::InvalidTime);
+        }
+        if existing.key != key
+            || existing.exact_bytes != exact_bytes
+            || existing.class != class
+            || existing.kind != kind
+        {
+            return Err(PhysicalBlobStoreError::LeaseConflict);
+        }
     }
     let stored_lease_count = leases.len().map_err(StoreError::from)?;
-    let active_for_blob = active_lease_count(&leases, key, lease_now_ms)?;
+    let active = list_leases(
+        &leases,
+        key,
+        lease_now_ms,
+        MAX_PHYSICAL_BLOB_LEASES_PER_BLOB,
+    )?;
+    if let Some(existing) = existing.filter(|lease| lease.expires_at_ms > lease_now_ms) {
+        if !physical_lease_set_is_compatible(&active) {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        return Ok((existing, PhysicalBlobApply::Duplicate));
+    }
+    if match kind {
+        PhysicalBlobLeaseKind::Import | PhysicalBlobLeaseKind::Download => !active.is_empty(),
+        PhysicalBlobLeaseKind::Serve => active
+            .iter()
+            .any(|lease| lease.kind != PhysicalBlobLeaseKind::Serve),
+    } {
+        return Err(PhysicalBlobStoreError::LeaseConflict);
+    }
+    let active_for_blob = active.len();
     drop(leases);
     drop(records);
     let prune = super::gc::plan_expired_leases_in_write(write, now_ms, lease_now_ms, Some(key))?;
@@ -504,6 +531,13 @@ pub(super) fn active_lease_count(
     now_ms: u64,
 ) -> Result<usize, PhysicalBlobStoreError> {
     Ok(list_leases(table, key, now_ms, MAX_PHYSICAL_BLOB_LEASES_PER_BLOB)?.len())
+}
+pub(super) fn physical_lease_set_is_compatible(leases: &[PhysicalBlobLease]) -> bool {
+    let writers = leases
+        .iter()
+        .filter(|lease| lease.kind != PhysicalBlobLeaseKind::Serve)
+        .count();
+    writers == 0 || (writers == 1 && leases.len() == 1)
 }
 pub(super) fn all_lease_tokens(
     table: &impl ReadableTable<&'static [u8], &'static [u8]>,
