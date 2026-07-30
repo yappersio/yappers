@@ -2,16 +2,17 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
 use crate::state::{
-    AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse, AppSnapshot,
-    ApplySpaceMessageActionResponse, ApprovedPairingResponse, ClearConversationHistoryResponse,
-    ContentResourcePolicyInput, ContentResourceSettingsResponse, ConversationPageResponse,
-    CreateSpaceResponse, DeliveryActionResponse, DesktopState, DesktopStateError,
-    DeviceRevokeResponse, FriendControlResponse, IncomingSpaceInvitesPageResponse,
-    JoinerPairingAttemptError, MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse,
-    PacketDeliveryResponse, RecentActivityResponse, SendSpaceMessageResponse,
-    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
-    SpaceJoinRequestsPageResponse, SpaceMessageActionInput, SpaceMessagesPageResponse,
-    SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
+    AcceptSpaceInviteResponse, AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse,
+    AppSnapshot, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
+    ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
+    ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
+    DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
+    FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError,
+    MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
+    RecentActivityResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
+    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
+    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMessageActionInput,
+    SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -104,6 +105,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceStaleRevision => "space_stale_revision",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::SpaceProjection => "backend_unavailable",
+            DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
+            DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
             DesktopStateError::InvalidSpaceMessageId => "invalid_space_message_id",
             DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
@@ -514,6 +517,76 @@ pub async fn get_space_join_requests(
 }
 
 #[tauri::command]
+pub async fn invite_space_member(
+    space_id: String,
+    target_account_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceGovernanceMutationResponse, CommandError> {
+    state
+        .invite_space_member(space_id, target_account_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn revoke_space_invite(
+    space_id: String,
+    target_account_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceGovernanceMutationResponse, CommandError> {
+    state
+        .revoke_space_invite(space_id, target_account_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn accept_space_invite(
+    space_id: String,
+    invite_operation_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<AcceptSpaceInviteResponse, CommandError> {
+    state
+        .accept_space_invite(space_id, invite_operation_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn approve_space_join_request(
+    space_id: String,
+    requester_account_id: String,
+    request_nonce: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<ApproveSpaceJoinRequestResponse, CommandError> {
+    state
+        .approve_space_join_request(
+            space_id,
+            requester_account_id,
+            request_nonce,
+            expected_room_revision,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn change_space_governance(
+    space_id: String,
+    expected_room_revision: String,
+    change: SpaceGovernanceChangeInput,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceGovernanceMutationResponse, CommandError> {
+    state
+        .change_space_governance(space_id, expected_room_revision, change)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn send_space_message(
     space_id: String,
     channel_id: String,
@@ -785,6 +858,14 @@ mod tests {
             (
                 DesktopStateError::SpaceAuthorityUnavailable,
                 "space_authority_unavailable",
+            ),
+            (
+                DesktopStateError::SpaceInviteNotFound,
+                "space_invite_not_found",
+            ),
+            (
+                DesktopStateError::SpaceInviteInactive,
+                "space_invite_inactive",
             ),
             (
                 DesktopStateError::SpaceJoinRequestNotFound,
