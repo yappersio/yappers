@@ -187,6 +187,15 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
     ));
     assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
 
+    assert!(
+        store
+            .remove_content_pin_if_hash(ContentPin {
+                content_id: first_id,
+                hash: first.hash,
+            })
+            .await
+            .unwrap()
+    );
     store
         .collect_exact_physical_blob(
             target,
@@ -201,6 +210,59 @@ async fn physical_collection_requires_and_removes_every_alias_pin() {
     assert_eq!(
         store.ciphertext_status(first.hash).await.unwrap(),
         CiphertextBlobStatus::Missing
+    );
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn physical_collection_rejects_an_expected_alias_moved_to_another_hash() {
+    let directory = tempfile::tempdir().unwrap();
+    let first_source = directory.path().join("first-shared.bin");
+    let changed_source = directory.path().join("changed-alias.bin");
+    std::fs::write(&first_source, [40; 32]).unwrap();
+    std::fs::write(&changed_source, [41; 32]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("changed-physical-blobs"))
+        .await
+        .unwrap();
+    let first_id = ContentId::from_bytes([42; 32]);
+    let second_id = ContentId::from_bytes([43; 32]);
+    let first = store
+        .import_pinned_ciphertext(&first_source, first_id)
+        .await
+        .unwrap();
+    store
+        .import_pinned_ciphertext(&first_source, second_id)
+        .await
+        .unwrap();
+    store
+        .remove_content_pin_if_hash(ContentPin {
+            content_id: first_id,
+            hash: first.hash,
+        })
+        .await
+        .unwrap();
+    let changed = store
+        .import_pinned_ciphertext(&changed_source, first_id)
+        .await
+        .unwrap();
+    assert_ne!(changed.hash, first.hash);
+
+    assert!(matches!(
+        store
+            .collect_exact_physical_blob(
+                PhysicalBlobHash::from_bytes(first.hash.into_bytes()),
+                vec![
+                    PhysicalBlobPin::Content(first_id),
+                    PhysicalBlobPin::Content(second_id),
+                ],
+            )
+            .await,
+        Err(BlobStoreError::ContentPinChanged(id)) if id == first_id
+    ));
+    assert_eq!(store.list_content_pins().await.unwrap().len(), 2);
+    assert_eq!(
+        store.ciphertext_status(first.hash).await.unwrap(),
+        CiphertextBlobStatus::Complete { size: 32 }
     );
     store.shutdown().await.unwrap();
 }

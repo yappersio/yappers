@@ -522,22 +522,25 @@ impl FilesystemBlobStore {
         exclusive: tokio::sync::OwnedRwLockWriteGuard<()>,
     ) -> Result<CiphertextGcGuard, BlobStoreError> {
         let expected = expected_pins.iter().copied().collect::<HashSet<_>>();
-        let actual = self
-            .list_content_pins_owned()
-            .await?
-            .into_iter()
-            .filter(|pin| pin.hash.as_bytes() == target.as_bytes())
-            .map(|pin| PhysicalBlobPin::Content(pin.content_id))
-            .chain(
-                self.list_room_branding_pins_owned()
-                    .await?
-                    .into_iter()
-                    .filter(|pin| pin.hash.as_bytes() == target.as_bytes())
-                    .map(|pin| PhysicalBlobPin::RoomBranding(pin.branding_id)),
-            )
-            .collect::<HashSet<_>>();
-        if actual != expected {
-            return Err(BlobStoreError::PhysicalPinSetIncomplete);
+        for pin in self.list_content_pins_owned().await? {
+            let physical_pin = PhysicalBlobPin::Content(pin.content_id);
+            if expected.contains(&physical_pin) {
+                if pin.hash.as_bytes() != target.as_bytes() {
+                    return Err(BlobStoreError::ContentPinChanged(pin.content_id));
+                }
+            } else if pin.hash.as_bytes() == target.as_bytes() {
+                return Err(BlobStoreError::PhysicalPinSetIncomplete);
+            }
+        }
+        for pin in self.list_room_branding_pins_owned().await? {
+            let physical_pin = PhysicalBlobPin::RoomBranding(pin.branding_id);
+            if expected.contains(&physical_pin) {
+                if pin.hash.as_bytes() != target.as_bytes() {
+                    return Err(BlobStoreError::RoomBrandingPinChanged(pin.branding_id));
+                }
+            } else if pin.hash.as_bytes() == target.as_bytes() {
+                return Err(BlobStoreError::PhysicalPinSetIncomplete);
+            }
         }
         for pin in expected_pins {
             match pin {
