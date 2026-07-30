@@ -240,11 +240,13 @@ pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardErro
 pub use room_branding::{
     MAX_ROOM_BRANDING_ENCODED_BYTES_TOTAL, MAX_ROOM_BRANDING_METADATA_BYTES_TOTAL,
     MAX_ROOM_BRANDING_PIN_OWNERS, MAX_ROOM_BRANDING_PREPARATIONS, MAX_ROOM_BRANDING_PREPARED_PAGE,
-    MAX_ROOM_BRANDING_RECORD_BYTES, MAX_ROOM_BRANDING_RECORDS, MAX_ROOM_BRANDING_RELEASE_INTENTS,
-    RoomBrandingApply, RoomBrandingBinding, RoomBrandingPinOwner, RoomBrandingPreparation,
-    RoomBrandingPreparationId, RoomBrandingPreparationState, RoomBrandingPreparedEntry,
-    RoomBrandingRecord, RoomBrandingReleaseIntent, RoomBrandingReleaseIntentId,
-    RoomBrandingReleaseTarget, RoomBrandingRepository, RoomBrandingStoreError,
+    MAX_ROOM_BRANDING_RECONCILIATION_PAGE, MAX_ROOM_BRANDING_RECORD_BYTES,
+    MAX_ROOM_BRANDING_RECORDS, MAX_ROOM_BRANDING_RELEASE_INTENTS, RoomBrandingApply,
+    RoomBrandingBinding, RoomBrandingPinOwner, RoomBrandingPreparation, RoomBrandingPreparationId,
+    RoomBrandingPreparationState, RoomBrandingPreparedEntry, RoomBrandingReconciliationCursor,
+    RoomBrandingReconciliationEntry, RoomBrandingReconciliationPage, RoomBrandingRecord,
+    RoomBrandingReleaseIntent, RoomBrandingReleaseIntentId, RoomBrandingReleaseTarget,
+    RoomBrandingRepository, RoomBrandingStoreError,
 };
 pub use room_channel_catch_up::{
     RoomChannelCatchUpCommit, RoomChannelCatchUpRepository, RoomChannelCatchUpStableState,
