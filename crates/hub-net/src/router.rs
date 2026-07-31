@@ -8,7 +8,8 @@ use std::{
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC,
 };
 use iroh::{
     Endpoint,
@@ -40,6 +41,7 @@ pub enum HubProtocol {
     RoomLive,
     RoomSync,
     RoomBootstrap,
+    RoomSiblingBootstrap,
     ByteStream,
     LiveAudio,
     AccountRecovery,
@@ -60,6 +62,7 @@ impl HubProtocol {
             Self::RoomLive => ALPN_ROOM_LIVE,
             Self::RoomSync => ALPN_ROOM_SYNC,
             Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
+            Self::RoomSiblingBootstrap => ALPN_ROOM_SIBLING_BOOTSTRAP,
             Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
             Self::AccountRecovery => ALPN_ACCOUNT_RECOVERY,
@@ -80,6 +83,7 @@ impl HubProtocol {
             Self::RoomLive => "room-live",
             Self::RoomSync => "room-sync",
             Self::RoomBootstrap => "room-bootstrap",
+            Self::RoomSiblingBootstrap => "room-sibling-bootstrap",
             Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
             Self::AccountRecovery => "account-recovery",

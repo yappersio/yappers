@@ -21,8 +21,8 @@ pub mod streams;
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE, ALPN_ROOM_SYNC,
-    MVP_ALPNS,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -83,12 +83,15 @@ pub use protocols::{
     RoomBootstrapResponderService, RoomBootstrapServiceError, RoomBootstrapSession,
     RoomBootstrapSessionIo, RoomLiveClient, RoomLiveClientError, RoomLiveHandler,
     RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError, RoomLiveResponderService,
-    RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, RoomSyncClient, RoomSyncClientError,
-    RoomSyncHandler, RoomSyncInitiatorService, RoomSyncIoError, RoomSyncProtocolError,
-    RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession, RoomSyncSessionIo,
-    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
-    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
-    reserve_fetch_response_components,
+    RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, RoomSiblingBootstrapClient,
+    RoomSiblingBootstrapClientError, RoomSiblingBootstrapHandler,
+    RoomSiblingBootstrapInitiatorService, RoomSiblingBootstrapProtocolError,
+    RoomSiblingBootstrapResponderService, RoomSiblingBootstrapServiceError,
+    RoomSiblingBootstrapSession, RoomSyncClient, RoomSyncClientError, RoomSyncHandler,
+    RoomSyncInitiatorService, RoomSyncIoError, RoomSyncProtocolError, RoomSyncResponderService,
+    RoomSyncServiceError, RoomSyncSession, RoomSyncSessionIo, UnverifiedMailboxFetchResult,
+    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
+    reserve_fetch_response_bytes, reserve_fetch_response_components,
 };
 pub use resources::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,
@@ -133,6 +136,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_ROOM_LIVE => Some("room-live"),
         ALPN_ROOM_SYNC => Some("room-sync"),
         ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
+        ALPN_ROOM_SIBLING_BOOTSTRAP => Some("room-sibling-bootstrap"),
         ALPN_BYTE_STREAM => Some("byte-stream"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
         ALPN_ACCOUNT_RECOVERY => Some("account-recovery"),

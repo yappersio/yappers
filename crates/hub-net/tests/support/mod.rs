@@ -28,10 +28,18 @@ use hub_core::{
         RoomSessionAuthorityHeads, RoomSessionAuthoritySubject, RoomSessionHello,
         RoomSessionProtocol, derive_room_session_authority_subject_id,
     },
+    room_sibling_session::{
+        ROOM_SIBLING_PROTOCOL_DISCRIMINATOR, RoomSiblingAuthorityHeads,
+        RoomSiblingAuthorityReference, RoomSiblingAuthoritySubject, RoomSiblingHello,
+        RoomSiblingRole, derive_room_sibling_authority_subject_id,
+    },
     room_sync::{
         RoomAuthorityTransferAuthor, RoomAuthorityTransferPlan, plan_room_authority_transfer,
     },
-    wire::{DeviceOperationKind, DocumentKind, RoomSessionNonce, WireVersion},
+    wire::{
+        DeviceOperationKind, DocumentKind, RoomSessionNonce, RoomSiblingRecoveryNonce,
+        RoomSiblingSessionNonce, WireVersion,
+    },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 
@@ -270,6 +278,237 @@ pub fn bootstrap_session_fixture(
         provider_hello,
         genesis,
     )
+}
+
+pub fn sibling_session_fixture(
+    endpoint_receiver: IrohEndpointId,
+    endpoint_provider: IrohEndpointId,
+    recovery_nonce: u8,
+    receiver_session_nonce: u8,
+    provider_session_nonce: u8,
+) -> (
+    Arc<DeviceKeyBundle>,
+    Arc<DeviceKeyBundle>,
+    RoomSiblingHello,
+    RoomSiblingHello,
+) {
+    sibling_session_fixture_for_mnemonic(
+        MNEMONIC,
+        endpoint_receiver,
+        endpoint_provider,
+        recovery_nonce,
+        receiver_session_nonce,
+        provider_session_nonce,
+    )
+}
+
+pub fn foreign_sibling_session_fixture(
+    endpoint_receiver: IrohEndpointId,
+    endpoint_provider: IrohEndpointId,
+    recovery_nonce: u8,
+    receiver_session_nonce: u8,
+    provider_session_nonce: u8,
+) -> (
+    Arc<DeviceKeyBundle>,
+    Arc<DeviceKeyBundle>,
+    RoomSiblingHello,
+    RoomSiblingHello,
+) {
+    sibling_session_fixture_for_mnemonic(
+        SECOND_MNEMONIC,
+        endpoint_receiver,
+        endpoint_provider,
+        recovery_nonce,
+        receiver_session_nonce,
+        provider_session_nonce,
+    )
+}
+
+fn sibling_session_fixture_for_mnemonic(
+    mnemonic: &str,
+    endpoint_receiver: IrohEndpointId,
+    endpoint_provider: IrohEndpointId,
+    recovery_nonce: u8,
+    receiver_session_nonce: u8,
+    provider_session_nonce: u8,
+) -> (
+    Arc<DeviceKeyBundle>,
+    Arc<DeviceKeyBundle>,
+    RoomSiblingHello,
+    RoomSiblingHello,
+) {
+    let root = AccountMnemonic::import(mnemonic)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let receiver = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(10)).unwrap());
+    let provider = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(20)).unwrap());
+    let proof = manifest_proof(
+        &root,
+        &receiver,
+        &provider,
+        endpoint_receiver,
+        endpoint_provider,
+    );
+    let now = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
+    let authority_reference =
+        RoomSiblingAuthorityReference::created(hub_core::ids::OperationId::from_bytes([91; 32]));
+    let receiver_hello = sibling_hello(
+        RoomSiblingRole::RECEIVER,
+        &receiver,
+        &provider,
+        endpoint_receiver,
+        endpoint_provider,
+        &proof,
+        authority_reference.clone(),
+        recovery_nonce,
+        receiver_session_nonce,
+        now,
+        Vec::new(),
+    );
+    let provider_hello = sibling_hello(
+        RoomSiblingRole::PROVIDER,
+        &provider,
+        &receiver,
+        endpoint_provider,
+        endpoint_receiver,
+        &proof,
+        authority_reference,
+        recovery_nonce,
+        provider_session_nonce,
+        now,
+        vec![[93; 32]],
+    );
+    (receiver, provider, receiver_hello, provider_hello)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sibling_hello(
+    role: RoomSiblingRole,
+    device: &DeviceKeyBundle,
+    expected_peer: &DeviceKeyBundle,
+    endpoint_id: IrohEndpointId,
+    expected_peer_endpoint_id: IrohEndpointId,
+    proof: &ManifestGovernanceProof,
+    authority_reference: RoomSiblingAuthorityReference,
+    recovery_nonce: u8,
+    session_nonce: u8,
+    now: u64,
+    room_core_heads: Vec<[u8; 32]>,
+) -> RoomSiblingHello {
+    let entry = proof
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == device.device_id())
+        .unwrap();
+    let subject = RoomSiblingAuthoritySubject {
+        version: WireVersion::new(),
+        protocol_discriminator: ROOM_SIBLING_PROTOCOL_DISCRIMINATOR,
+        role,
+        room_id: RoomId::from_bytes([90; 32]),
+        authority_reference,
+        recovery_nonce: RoomSiblingRecoveryNonce::from_bytes([recovery_nonce; 32]),
+        account_id: proof.manifest.id_body.account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        manifest_id: proof.manifest.manifest_id,
+        device_signing_public_key: entry.signing_public_key,
+        endpoint_id,
+        transport_binding: entry.transport_binding.clone(),
+        expected_peer_device_id: expected_peer.device_id(),
+        expected_peer_device_generation: expected_peer.generation(),
+        expected_peer_endpoint_id,
+        session_nonce: RoomSiblingSessionNonce::from_bytes([session_nonce; 32]),
+        issued_at_ms: now,
+        expires_at_ms: now + 30_000,
+        room_core_heads: RoomSiblingAuthorityHeads::new(room_core_heads).unwrap(),
+    };
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &proof.manifest,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap();
+    let binding = device
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::RoomSiblingSession(
+                derive_room_sibling_authority_subject_id(&subject).unwrap(),
+            ),
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            commitment,
+        })
+        .unwrap();
+    RoomSiblingHello {
+        version: WireVersion::new(),
+        protocol_discriminator: subject.protocol_discriminator,
+        role: subject.role,
+        room_id: subject.room_id,
+        authority_reference: subject.authority_reference,
+        recovery_nonce: subject.recovery_nonce,
+        account_id: subject.account_id,
+        device_id: subject.device_id,
+        device_generation: subject.device_generation,
+        manifest_id: subject.manifest_id,
+        device_signing_public_key: subject.device_signing_public_key,
+        endpoint_id: subject.endpoint_id,
+        transport_binding: subject.transport_binding,
+        expected_peer_device_id: subject.expected_peer_device_id,
+        expected_peer_device_generation: subject.expected_peer_device_generation,
+        expected_peer_endpoint_id: subject.expected_peer_endpoint_id,
+        session_nonce: subject.session_nonce,
+        issued_at_ms: subject.issued_at_ms,
+        expires_at_ms: subject.expires_at_ms,
+        room_core_heads: subject.room_core_heads,
+        manifest_authority: ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+            ),
+        },
+    }
+}
+
+pub fn rebind_sibling_authority(hello: &mut RoomSiblingHello, device: &DeviceKeyBundle) {
+    let subject_id = derive_room_sibling_authority_subject_id(&hello.authority_subject()).unwrap();
+    let commitment = hello.manifest_authority.binding.unsigned.commitment.clone();
+    hello.manifest_authority.binding = device
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::RoomSiblingSession(subject_id),
+            signer_device_id: hello.device_id,
+            signer_device_generation: hello.device_generation,
+            commitment,
+        })
+        .unwrap();
+}
+
+pub fn page_sibling_authority(hello: &mut RoomSiblingHello) -> Vec<ManifestAuthorityPage> {
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(
+        hello
+            .manifest_authority
+            .inline_manifest_proof
+            .as_ref()
+            .unwrap()
+            .as_slice(),
+    )
+    .unwrap();
+    hello.manifest_authority.inline_manifest_proof = None;
+    paginate_manifest_authority_pages(
+        &hello.manifest_authority,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap()
 }
 
 fn session_hello(
