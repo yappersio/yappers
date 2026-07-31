@@ -4,8 +4,8 @@ use hub_core::{
     domain::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, ActivityRetentionCheckpoint, ContactAccepted, ContactRequested,
-        OperationCausalParents, PacketActivity, ProfileSet, RoomMembershipJoined,
-        RoomMembershipReplaced,
+        OperationCausalParents, PacketActivity, ProfileSet, RoomMembershipCreated,
+        RoomMembershipJoined, RoomMembershipReplaced,
     },
     governance::{
         DocumentIdBody, DomainOperationPayload, GovernanceRefs, OperationIdBody,
@@ -18,6 +18,7 @@ use hub_core::{
     },
     limits::ROOM_MEMBERSHIP_FRONTIER_TIPS,
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
     view::derive_account_view_id,
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
@@ -896,6 +897,101 @@ fn maximum_room_membership_frontier_reduces_without_predecessor_clones() {
     );
 }
 
+#[test]
+fn created_room_requires_exact_trusted_genesis_and_is_input_order_independent() {
+    let fixture = Fixture::new();
+    let genesis = fixture.room_genesis_operation(&fixture.device_a, 1, None, 94);
+    let genesis_id = operation_id(&genesis);
+    let room_id = derive_room_id(&RoomGenesis {
+        version: WireVersion::new(),
+        source_operation: genesis.clone(),
+    })
+    .unwrap();
+    let joined = fixture.room_membership_joined_operation(
+        &fixture.device_a,
+        2,
+        Some(genesis_id),
+        room_id,
+        RoomOperationId::from_bytes([95; 32]),
+        fixture.account_id,
+    );
+    let joined_id = operation_id(&joined);
+    let wrong_carrier = fixture.room_membership_created_operation(
+        &fixture.device_a,
+        3,
+        Some(joined_id),
+        RoomId::from_bytes([96; 32]),
+        joined_id,
+    );
+    let wrong_carrier_id = operation_id(&wrong_carrier);
+    let wrong_schema_genesis = fixture.room_genesis_operation_with_schema(
+        &fixture.device_a,
+        4,
+        Some(wrong_carrier_id),
+        100,
+        2,
+    );
+    let wrong_schema_genesis_id = operation_id(&wrong_schema_genesis);
+    let wrong_schema = fixture.room_membership_created_operation(
+        &fixture.device_a,
+        5,
+        Some(wrong_schema_genesis_id),
+        RoomId::from_bytes([101; 32]),
+        wrong_schema_genesis_id,
+    );
+    let valid =
+        fixture.room_membership_created_operation(&fixture.device_b, 1, None, room_id, genesis_id);
+    let valid_id = operation_id(&valid);
+    let wrong_room = fixture.room_membership_created_operation(
+        &fixture.device_b,
+        2,
+        Some(valid_id),
+        RoomId::from_bytes([97; 32]),
+        genesis_id,
+    );
+    let wrong_room_id = operation_id(&wrong_room);
+    let missing = fixture.room_membership_created_operation(
+        &fixture.device_b,
+        3,
+        Some(wrong_room_id),
+        RoomId::from_bytes([98; 32]),
+        OperationId::from_bytes([99; 32]),
+    );
+    let source_a = fixture.source(
+        &fixture.device_a,
+        &[
+            genesis,
+            joined,
+            wrong_carrier,
+            wrong_schema_genesis,
+            wrong_schema,
+        ],
+    );
+    let source_b = fixture.source(&fixture.device_b, &[valid.clone(), wrong_room, missing]);
+    let canonical = fixture
+        .reduce(&[source_a.clone(), source_b.clone()], &fixture.documents)
+        .unwrap();
+    let permuted = fixture
+        .reduce(&[source_b, source_a], &fixture.documents)
+        .unwrap();
+
+    assert_eq!(canonical.snapshot(), permuted.snapshot());
+    assert_eq!(canonical.created_rooms().created_rooms().len(), 1);
+    assert_eq!(
+        canonical.created_rooms().created_rooms()[0].room_id,
+        room_id
+    );
+    assert_eq!(
+        canonical.created_rooms().created_rooms()[0].created_operation_id,
+        valid_id
+    );
+    assert_eq!(canonical.room_memberships().memberships().len(), 1);
+    assert_eq!(
+        canonical.room_memberships().memberships()[0].room_id,
+        room_id
+    );
+}
+
 struct Fixture {
     root: RootSigningKey,
     account_id: AccountId,
@@ -1141,6 +1237,95 @@ impl Fixture {
             DocumentKind::ACCOUNT_CORE,
             0,
         )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn room_membership_created_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        room_id: RoomId,
+        creator_genesis_operation_id: OperationId,
+    ) -> SignedOp {
+        let body = RoomMembershipCreated {
+            version: WireVersion::new(),
+            room_id,
+            creator_genesis_operation_id,
+        };
+        self.domain_operation(
+            device,
+            source_seq,
+            previous_operation_id,
+            AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
+            &[],
+            encode_canonical_body(&body).unwrap(),
+            DocumentKind::ACCOUNT_CORE,
+            0,
+        )
+    }
+
+    fn room_genesis_operation(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        marker: u8,
+    ) -> SignedOp {
+        self.room_genesis_operation_with_schema(
+            device,
+            source_seq,
+            previous_operation_id,
+            marker,
+            1,
+        )
+    }
+
+    fn room_genesis_operation_with_schema(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        marker: u8,
+        schema_version: u16,
+    ) -> SignedOp {
+        let intent = RoomGenesisIntent {
+            version: WireVersion::new(),
+            nonce: [marker; 32],
+            visibility: RoomVisibility::UNLISTED,
+            name: BoundedString::new(format!("Space {marker}")).unwrap(),
+            limits: RoomLimitProfile {
+                max_channels: 64,
+                max_categories: 64,
+                segment_max_operations: 2_048,
+                segment_max_bytes: 4_194_304,
+            },
+        };
+        let scope_id = derive_scope_id(&ScopeIdBody::account(self.account_id)).unwrap();
+        let document_id =
+            derive_document_id(&self.document_descriptor(DocumentKind::ACCOUNT_CORE, 0)).unwrap();
+        let id_body = OperationIdBody {
+            version: WireVersion::new(),
+            account_id: self.account_id,
+            scope_id,
+            document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: self.manifest_id,
+            source_seq,
+            previous_operation_id,
+            created_at_ms: source_seq * 1_000,
+            carrier_kind: DeviceOperationKind::ROOM_GENESIS,
+            schema_version,
+            payload: DomainOperationPayload::new(encode_canonical_body(&intent).unwrap()).unwrap(),
+        };
+        device
+            .sign_operation(SignedOpUnsigned {
+                version: WireVersion::new(),
+                operation_id: derive_operation_id(&id_body).unwrap(),
+                id_body,
+            })
+            .unwrap()
     }
 
     #[allow(clippy::too_many_arguments)]

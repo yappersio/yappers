@@ -3,6 +3,7 @@
 pub mod account;
 pub mod activity;
 pub mod contacts;
+pub mod created_room;
 pub mod domain;
 pub mod error;
 pub mod external_evidence;
@@ -42,6 +43,7 @@ pub use contacts::{
     ContactProjection, ContactProjectionError, ContactRejectionReason, MAX_CONTACT_OPERATIONS,
     MAX_CONTACT_VIEWS, RejectedContactEvidence, project_contacts,
 };
+pub use created_room::{CreatedRoomReduceError, CreatedRoomReduction};
 pub use domain::{
     BufferedDomainOperation, CausalDomainNode, DecodedDomainBody, DecodedDomainOperation,
     DocumentCatalog, DocumentCatalogError, DomainDecodeResult, DomainOperationBufferReason,

@@ -14,6 +14,7 @@ use hub_core::{
 use crate::{
     activity::{ActivityProjection, project_activity},
     contacts::{ContactProjection, ContactProjectionError, project_contacts_with_causal},
+    created_room::{CreatedRoomReduceError, CreatedRoomReduction, reduce_created_rooms},
     domain::{DocumentCatalog, DomainDecodeResult, decode_domain_operation_iter},
     error::ManifestError,
     external_evidence::ExternalContactEvidenceCatalog,
@@ -57,6 +58,7 @@ pub struct AccountReduction {
     profile: ProfileReduction,
     contacts: ContactProjection,
     activity: ActivityProjection,
+    created_rooms: CreatedRoomReduction,
     room_memberships: RoomMembershipReduction,
 }
 
@@ -84,6 +86,11 @@ impl AccountReduction {
     #[must_use]
     pub fn activity(&self) -> &ActivityProjection {
         &self.activity
+    }
+
+    #[must_use]
+    pub fn created_rooms(&self) -> &CreatedRoomReduction {
+        &self.created_rooms
     }
 
     #[must_use]
@@ -122,6 +129,8 @@ pub enum AccountReduceError {
     Profile(#[from] ProfileReduceError),
     #[error(transparent)]
     Contacts(#[from] ContactProjectionError),
+    #[error(transparent)]
+    CreatedRooms(#[from] CreatedRoomReduceError),
     #[error(transparent)]
     RoomMemberships(#[from] RoomMembershipReduceError),
     #[error("account snapshot exceeds a bounded vector limit")]
@@ -201,6 +210,7 @@ fn reduce_account_with_limits(
         input.external_contacts.causal_nodes(),
     )?;
     let activity = project_activity(input.account_id, &domain.decoded);
+    let created_rooms = reduce_created_rooms(input.account_id, input.sources, &domain.decoded)?;
     let room_memberships = reduce_room_memberships(input.account_id, &domain.decoded)?;
     domain
         .decoded
@@ -214,7 +224,7 @@ fn reduce_account_with_limits(
         profile: profile.profile.clone(),
         contacts: ReducedContactViews::new(contacts.contacts.clone())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
-        created_rooms: CreatedRoomViews::new(Vec::new())
+        created_rooms: CreatedRoomViews::new(created_rooms.created_rooms().to_vec())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         room_memberships: RoomMembershipViews::new(room_memberships.memberships().to_vec())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
@@ -241,6 +251,7 @@ fn reduce_account_with_limits(
         profile,
         contacts,
         activity,
+        created_rooms,
         room_memberships,
     })
 }
