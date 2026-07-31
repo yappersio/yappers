@@ -2754,6 +2754,7 @@ dependencies = [
  "hub-room",
  "hub-store",
  "hub-viewbase",
+ "image",
  "iroh",
  "iroh-blobs",
  "redb",

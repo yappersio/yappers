@@ -381,7 +381,7 @@ pub use rooms::{
     RoomMessageWrite, RoomMessageWriteOutcome, RoomMetadataAuthoringError, RoomMetadataWrite,
     RoomMetadataWriteOutcome, RoomQueryError, RoomRetentionOutcome, RoomRetentionWrite,
     RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome,
-    RoomSegmentRotateWrite, RoomSummary, RoomUseCases,
+    RoomSegmentRotateWrite, RoomSummary, RoomUseCases, RoomWriteOperation,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use state_invalidation::{
@@ -483,11 +483,34 @@ pub struct HubApp {
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
-    physical_blob_operations: tokio::sync::Mutex<()>,
+    physical_blob_operations: Arc<tokio::sync::Mutex<()>>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     content_provider_health: Mutex<hub_net::ProviderHealth>,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
+}
+
+pub(crate) struct PhysicalBlobOperationPermit<'a> {
+    operation: Arc<tokio::sync::Mutex<()>>,
+    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    _lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+#[cfg(test)]
+impl PhysicalBlobOperationPermit<'static> {
+    fn unguarded_for_registry_test(operation: Arc<tokio::sync::Mutex<()>>) -> Self {
+        Self {
+            operation,
+            _guard: None,
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+}
+
+impl PhysicalBlobOperationPermit<'_> {
+    fn belongs_to(&self, operation: &Arc<tokio::sync::Mutex<()>>) -> bool {
+        Arc::ptr_eq(&self.operation, operation)
+    }
 }
 
 const ACCOUNT_STATE_CHANGE_CAPACITY: usize = 64;
@@ -616,13 +639,14 @@ impl HubApp {
 
     fn from_shared_store(store: Arc<Store>) -> Self {
         let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
+        let physical_blob_operations = Arc::new(tokio::sync::Mutex::new(()));
         Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             room_owners: sync::RoomOwners::default(),
-            room_authority: sync::RoomAuthorityRegistry::default(),
+            room_authority: sync::RoomAuthorityRegistry::new(Arc::clone(&physical_blob_operations)),
             room_runtime: room_runtime::RoomRuntimeRegistry::default(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
@@ -637,11 +661,36 @@ impl HubApp {
                 room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry::new(),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
-            physical_blob_operations: tokio::sync::Mutex::new(()),
+            physical_blob_operations,
             physical_gc_recovery_cursor: Mutex::new(None),
             content_provider_health: Mutex::new(hub_net::ProviderHealth::new()),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
+        }
+    }
+
+    pub(crate) async fn acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
+        PhysicalBlobOperationPermit {
+            operation: Arc::clone(&self.physical_blob_operations),
+            _guard: Some(
+                Arc::clone(&self.physical_blob_operations)
+                    .lock_owned()
+                    .await,
+            ),
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+
+    #[cfg(test)]
+    fn try_acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
+        PhysicalBlobOperationPermit {
+            operation: Arc::clone(&self.physical_blob_operations),
+            _guard: Some(
+                Arc::clone(&self.physical_blob_operations)
+                    .try_lock_owned()
+                    .expect("test physical blob operation must be uncontended"),
+            ),
+            _lifetime: std::marker::PhantomData,
         }
     }
 
@@ -990,6 +1039,8 @@ impl HubApp {
         if candidate.selector().room_id != room_id {
             return Err(sync::RoomDocumentAdmissionError::SnapshotScopeMismatch);
         }
+        let physical_blob_operation = matches!(&candidate, sync::AcceptedRoomDocument::Core(_))
+            .then(|| self.try_acquire_physical_blob_operation());
         let authority_guards = match &candidate {
             sync::AcceptedRoomDocument::Core(candidate) => candidate.authority_bindings(),
             sync::AcceptedRoomDocument::ChannelIndex(candidate) => candidate.authority_bindings(),
@@ -1030,6 +1081,7 @@ impl HubApp {
                 room_id,
                 expected_revision,
                 candidate,
+                physical_blob_operation.as_ref(),
                 &authority_guards,
                 metadata_authority_guard.as_ref(),
             )
