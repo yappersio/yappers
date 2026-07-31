@@ -64,6 +64,7 @@ mod room_segment;
 mod schema;
 mod schema_init;
 mod source_log;
+mod space_read_marker;
 mod stream_resume;
 mod stream_resume_ticket;
 mod stream_session;
@@ -362,6 +363,10 @@ pub use source_log::{
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
+};
+pub use space_read_marker::{
+    MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,
+    SpaceReadMarkerStoreError, SpaceReadMarkerWriteOutcome, SpaceReadScope,
 };
 pub use stream_resume::{
     MAX_STREAM_RESUME_BYTES_TOTAL, MAX_STREAM_RESUME_LEASE_MS, MAX_STREAM_RESUME_PAGE,

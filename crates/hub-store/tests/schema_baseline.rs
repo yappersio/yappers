@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 111] = [
+const EXPECTED_TABLES: [&str; 112] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -127,11 +127,12 @@ const EXPECTED_TABLES: [&str; 111] = [
     "message_archive_usage",
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
+    "space_read_markers",
 ];
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 6);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -211,7 +212,7 @@ fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 1,
-            supported: 6
+            supported: CURRENT_SCHEMA_VERSION
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -272,7 +273,7 @@ fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audi
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 2,
-            supported: 6
+            supported: CURRENT_SCHEMA_VERSION
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -334,7 +335,7 @@ fn baseline_three_branding_preparation_without_physical_owner_is_archived_before
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 3,
-            supported: 6
+            supported: CURRENT_SCHEMA_VERSION
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -408,7 +409,7 @@ fn baseline_four_physical_claim_without_tag_snapshot_is_archived_before_decode()
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 4,
-            supported: 6
+            supported: CURRENT_SCHEMA_VERSION
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();

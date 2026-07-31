@@ -142,6 +142,8 @@ impl Store {
             Err(_) => return Err(StoreError::Corrupt("stream resume ticket audit failed")),
         }
         crate::message_archive::audit(&store.database)?;
+        crate::space_read_marker::audit_structure(&store.database)
+            .map_err(|_| StoreError::Corrupt("Space read-marker structural audit failed"))?;
         Ok(store)
     }
 
@@ -285,6 +287,11 @@ impl Store {
     #[must_use]
     pub fn message_archive(&self) -> crate::MessageArchiveRepository<'_> {
         crate::MessageArchiveRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn space_read_markers(&self) -> crate::SpaceReadMarkerRepository<'_> {
+        crate::SpaceReadMarkerRepository::new(self)
     }
 
     #[must_use]
