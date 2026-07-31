@@ -31,6 +31,7 @@ import {
   removeSpaceAvatar,
   revokeSpaceInvite,
   resumeAccountBackup,
+  searchSpaceMessages,
   sendSpaceMessage,
   setSpaceAvatar,
   updateSpaceChannel,
@@ -52,6 +53,7 @@ import {
   type SpaceJoinRequestsPageResponse,
   type SpaceMembersPageResponse,
   type SpaceMessagesPageResponse,
+  type SpaceMessageSearchPageResponse,
   type SpacesPageResponse,
   type SendSpaceMessageResponse,
   type SpaceMessageAction,
@@ -325,6 +327,14 @@ describe("spaces query bridge contract", () => {
     ],
     nextCursor: "020304",
   } satisfies SpaceMessagesPageResponse;
+  const searchPage = {
+    revision: aboveSafeInteger,
+    spaceId: "space-id",
+    channelId: "channel-id",
+    spaceRevision: "9007199254740993",
+    results: messagesPage.messages,
+    nextCursor: "07".repeat(110),
+  } satisfies SpaceMessageSearchPageResponse;
   const incomingPage = {
     revision: aboveSafeInteger,
     accountId: "account-id",
@@ -499,6 +509,7 @@ describe("spaces query bridge contract", () => {
       .mockResolvedValueOnce(spacesPage)
       .mockResolvedValueOnce(detail)
       .mockResolvedValueOnce(messagesPage)
+      .mockResolvedValueOnce(searchPage)
       .mockResolvedValueOnce(incomingPage)
       .mockResolvedValueOnce(outgoingPage)
       .mockResolvedValueOnce(joinRequestsPage)
@@ -520,6 +531,22 @@ describe("spaces query bridge contract", () => {
       cursor: "020304",
       limit: 50,
     });
+    const search = await searchSpaceMessages(
+      "space-id",
+      "channel-id",
+      "  Cave  roadmap  ",
+      "07".repeat(110),
+      25,
+    );
+    expect(invoke).toHaveBeenLastCalledWith("search_space_messages", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      query: "  Cave  roadmap  ",
+      cursor: "07".repeat(110),
+      limit: 25,
+    });
+    expect(search.results[0]?.messageId).toBe("message-id");
+    expect(search.nextCursor).toHaveLength(220);
     await getIncomingSpaceInvitesPage("030405", 20);
     expect(invoke).toHaveBeenLastCalledWith(
       "get_incoming_space_invites_page",

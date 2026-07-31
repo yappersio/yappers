@@ -511,6 +511,15 @@ export interface SpaceMessagesPageResponse {
   nextCursor: string | null;
 }
 
+export interface SpaceMessageSearchPageResponse {
+  revision: string;
+  spaceId: string;
+  channelId: string;
+  spaceRevision: string;
+  results: SpaceMessage[];
+  nextCursor: string | null;
+}
+
 export interface SendSpaceMessageResponse {
   spaceId: string;
   channelId: string;
@@ -1149,6 +1158,22 @@ export function getSpaceMessages(
   return invoke<SpaceMessagesPageResponse>("get_space_messages", {
     spaceId,
     channelId,
+    cursor,
+    limit,
+  });
+}
+
+export function searchSpaceMessages(
+  spaceId: string,
+  channelId: string,
+  query: string,
+  cursor: string | null,
+  limit: number,
+): Promise<SpaceMessageSearchPageResponse> {
+  return invoke<SpaceMessageSearchPageResponse>("search_space_messages", {
+    spaceId,
+    channelId,
+    query,
     cursor,
     limit,
   });
