@@ -132,8 +132,8 @@ pub use recovery_document::{
 pub use retained_recovery::{
     AcceptedRetainedRoomClosure, RetainedRoomChannelIndexDocument,
     RetainedRoomClosureRecoveryError, RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument,
-    RetainedRoomSegmentDocument, recover_persisted_retained_room_closure,
-    recover_retained_room_closure,
+    RetainedRoomSegmentDocument, RoomSiblingAuthorityReferenceError,
+    recover_persisted_retained_room_closure, recover_retained_room_closure,
 };
 pub use retention_admission::{
     AcceptedRoomRetentionEvidence, RoomRetentionAdmissionError, RoomRetentionAdmissionInput,
