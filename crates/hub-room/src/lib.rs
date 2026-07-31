@@ -89,9 +89,9 @@ pub use channel_index_staging::{
     RoomChannelIndexStagingError, RoomChannelIndexStagingSnapshot,
 };
 pub use channel_metadata::{
-    AcceptedRoomChannelMetadataInput, RejectedRoomChannelOperation, RoomChannelMetadataError,
-    RoomChannelMetadataReduction, RoomChannelRejectionReason, RoomChannelView,
-    reduce_room_channel_metadata,
+    AcceptedRoomChannelMetadataInput, RejectedRoomChannelOperation, RoomCategoryView,
+    RoomChannelMetadataError, RoomChannelMetadataReduction, RoomChannelRejectionReason,
+    RoomChannelView, reduce_room_channel_metadata,
 };
 pub use durability::{
     MAX_ROOM_DURABILITY_CANDIDATES, MAX_ROOM_DURABILITY_REPLICAS, RoomDurabilityAccountAuthority,
