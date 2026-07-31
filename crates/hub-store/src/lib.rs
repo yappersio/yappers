@@ -317,8 +317,8 @@ pub use room_join_request::{
     RoomJoinRequestRepository, RoomJoinRequestStatus, RoomJoinRequestStoreError,
 };
 pub use room_joined_closure::{
-    InstalledJoinedRoomClosure, RoomJoinedClosureRepository, RoomJoinedClosureStoreError,
-    RoomRetentionTransitionState,
+    InstalledJoinedRoomClosure, InstalledSiblingRoomClosure, RoomJoinedClosureRepository,
+    RoomJoinedClosureStoreError, RoomRetentionTransitionState,
 };
 pub use room_member_profile_cache::{
     MAX_ROOM_MEMBER_PROFILE_CACHE_ENTRIES_PER_ROOM, MAX_ROOM_MEMBER_PROFILE_CACHE_ENTRIES_TOTAL,

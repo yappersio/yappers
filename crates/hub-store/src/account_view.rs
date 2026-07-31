@@ -1197,6 +1197,22 @@ pub(crate) fn check_prepared_current_sibling_room_intent_in_write(
     Ok(())
 }
 
+pub(crate) fn check_prepared_current_sibling_room_intent_for_install_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedCurrentSiblingRoomIntent,
+    expected_local_account: AccountId,
+    expected_room_id: RoomId,
+    expected_authority_reference: &RoomSiblingAuthorityReference,
+) -> Result<(), PreparedCurrentSiblingRoomIntentError> {
+    if prepared.local_account != expected_local_account
+        || prepared.room_id != expected_room_id
+        || prepared.authority_reference != *expected_authority_reference
+    {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared);
+    }
+    check_prepared_current_sibling_room_intent_in_write(write, prepared)
+}
+
 fn current_checkpoint_for_sibling_intent_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
@@ -1964,7 +1980,7 @@ pub(crate) mod sibling_room_intent_tests {
             AccountViewCheckpoint, AccountViewIdBody, AccountViewSnapshot,
             TrustedRelationshipLaneHeads, derive_account_view_id,
         },
-        bounded::{BoundedBytes, BoundedString, BoundedVec},
+        bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
             DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
@@ -2016,6 +2032,9 @@ pub(crate) mod sibling_room_intent_tests {
     pub(crate) struct CreatedRoomCompletionFixture {
         pub account: AccountId,
         pub device: DeviceKeyBundle,
+        pub provider_device: DeviceKeyBundle,
+        pub sibling_selectors: [(DeviceId, u32); 2],
+        pub operations: Vec<RootGovernanceEnvelope>,
         pub manifest_id: ManifestId,
         pub genesis: RoomGenesis,
         pub governance: hub_viewbase::CompleteGovernance,
@@ -2025,11 +2044,11 @@ pub(crate) mod sibling_room_intent_tests {
     pub(crate) fn install_created_room_completion_fixture(
         store: &Store,
     ) -> CreatedRoomCompletionFixture {
-        let root = AccountMnemonic::generate(&mut PatternEntropy(51))
+        let root = AccountMnemonic::generate(&mut PatternEntropy(1))
             .unwrap()
             .derive_root_signing_key()
             .unwrap();
-        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(52)).unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
         let authorization = root
             .authorize_device(
                 &device,
@@ -2039,9 +2058,30 @@ pub(crate) mod sibling_room_intent_tests {
                 0,
             )
             .unwrap();
-        let operations = vec![authorization];
+        let provider_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let provider_authorization = root
+            .authorize_device(
+                &provider_device,
+                binding(&root, &provider_device, 55),
+                MailboxInboxId::from_bytes([54; 32]),
+                GovernanceRefs::new(vec![authorization.unsigned.governance_op_id]).unwrap(),
+                1,
+            )
+            .unwrap();
+        let operations = vec![authorization, provider_authorization];
         let validated = validated_manifest(&operations);
         let manifest = validated.manifest().clone();
+        let active_devices = manifest.id_body.active_devices.as_slice();
+        let sibling_selectors = [
+            (
+                active_devices[0].device_id,
+                active_devices[0].device_generation,
+            ),
+            (
+                active_devices[1].device_id,
+                active_devices[1].device_generation,
+            ),
+        ];
         store
             .governance()
             .merge_closure(&operations, manifest.id_body.governance_heads.as_slice())
@@ -2146,11 +2186,41 @@ pub(crate) mod sibling_room_intent_tests {
         CreatedRoomCompletionFixture {
             account,
             device,
+            provider_device,
+            sibling_selectors,
+            operations,
             manifest_id: manifest.manifest_id,
             genesis,
             governance,
             manifests,
         }
+    }
+
+    pub(crate) fn install_joined_room_membership(
+        store: &Store,
+        account: AccountId,
+        room_id: RoomId,
+        member_grant_operation_id: RoomOperationId,
+        provider_account_id: AccountId,
+    ) {
+        let mut checkpoint = current_checkpoint_for_sibling_intent_in_read(
+            &store.database().begin_read().unwrap(),
+            account,
+        )
+        .unwrap();
+        checkpoint.snapshot.id_body.room_memberships =
+            RoomMembershipViews::new(vec![RoomMembershipView {
+                room_id,
+                membership_epoch: 1,
+                member_grant_operation_id,
+                provider_account_id,
+                membership_operation_id: OperationId::from_bytes([0x79; 32]),
+                authored_at_ms: 3,
+            }])
+            .unwrap();
+        checkpoint.snapshot.view_id = derive_account_view_id(&checkpoint.snapshot.id_body).unwrap();
+        checkpoint.validate_integrity().unwrap();
+        put_trusted_checkpoint(store, &checkpoint);
     }
 
     impl Fixture {
