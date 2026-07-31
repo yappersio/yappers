@@ -464,6 +464,19 @@ pub async fn update_space_channel(
 }
 
 #[tauri::command]
+pub async fn archive_space_channel(
+    space_id: String,
+    channel_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceChannelMutationResponse, CommandError> {
+    state
+        .archive_space_channel(space_id, channel_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn create_space_category(
     space_id: String,
     name: String,

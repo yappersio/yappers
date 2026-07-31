@@ -6,6 +6,7 @@ import {
   acceptSpaceInvite,
   approveSpaceJoinRequest,
   applySpaceMessageAction,
+  archiveSpaceChannel,
   blockContact,
   archiveSpaceCategory,
   assignSpaceChannelCategory,
@@ -608,6 +609,7 @@ describe("spaces query bridge contract", () => {
     vi.mocked(invoke)
       .mockResolvedValueOnce(createdSpace)
       .mockResolvedValueOnce(mutatedChannel)
+      .mockResolvedValueOnce(mutatedChannel)
       .mockResolvedValueOnce(mutatedChannel);
 
     await expect(createSpace("Cave", "unlisted")).resolves.toEqual(createdSpace);
@@ -643,6 +645,15 @@ describe("spaces query bridge contract", () => {
       name: null,
       topic: { kind: "clear" },
       position: null,
+    });
+
+    await expect(
+      archiveSpaceChannel("space-id", "channel-id", aboveSafeInteger),
+    ).resolves.toEqual(mutatedChannel);
+    expect(invoke).toHaveBeenLastCalledWith("archive_space_channel", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      expectedRoomRevision: aboveSafeInteger,
     });
   });
 

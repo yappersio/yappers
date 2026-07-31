@@ -1061,6 +1061,18 @@ export function updateSpaceChannel(
   });
 }
 
+export function archiveSpaceChannel(
+  spaceId: string,
+  channelId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceChannelMutationResponse> {
+  return invoke<SpaceChannelMutationResponse>("archive_space_channel", {
+    spaceId,
+    channelId,
+    expectedRoomRevision,
+  });
+}
+
 export function createSpaceCategory(
   spaceId: string,
   name: string,
