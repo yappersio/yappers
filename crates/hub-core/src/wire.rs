@@ -348,6 +348,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Domain-separated identity of one exact sibling Space recovery closure.
+    RoomSiblingClosureIdentityDigest,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated binding to one sibling transcript and Iroh TLS exporter.
     RoomSiblingExporterBinding,
     32

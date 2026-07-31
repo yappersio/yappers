@@ -67,6 +67,7 @@ pub mod room_retention;
 pub mod room_retention_evidence;
 pub mod room_session;
 pub mod room_sibling_bootstrap;
+pub mod room_sibling_completion;
 pub mod room_sibling_session;
 pub mod room_sync;
 pub mod sender_authority;
