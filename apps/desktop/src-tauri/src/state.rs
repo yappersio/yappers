@@ -67,11 +67,12 @@ mod profile;
 mod rooms;
 pub use rooms::{
     AcceptSpaceInviteResponse, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
-    CreateSpaceResponse, IncomingSpaceInvitesPageResponse, OutgoingSpaceInvitesPageResponse,
-    SendSpaceMessageResponse, SpaceChannelMutationResponse, SpaceChannelTopicChangeInput,
-    SpaceDetailResponse, SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse,
-    SpaceJoinRequestsPageResponse, SpaceMembersPageResponse, SpaceMessageActionInput,
-    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    CreateSpaceResponse, IncomingSpaceInvitesPageResponse, MarkSpaceChannelReadResponse,
+    OutgoingSpaceInvitesPageResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
+    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
+    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
+    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceMetadataMutationResponse,
+    SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -316,6 +317,8 @@ pub enum DesktopStateError {
     SpaceAccessDenied,
     SpaceAdminRequired,
     SpaceStaleRevision,
+    SpaceReadCursorUnavailable,
+    SpaceReadConflict,
     SpaceAuthorityUnavailable,
     InvalidSpaceAvatar,
     SpaceAvatarStorage,

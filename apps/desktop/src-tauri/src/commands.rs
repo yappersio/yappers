@@ -8,12 +8,12 @@ use crate::state::{
     ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
     FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError,
-    MarkConversationReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
-    RecentActivityResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
-    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
-    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
-    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceMetadataMutationResponse,
-    SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
+    MarkConversationReadResponse, MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse,
+    PacketDeliveryResponse, RecentActivityResponse, SendSpaceMessageResponse,
+    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
+    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
+    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessagesPageResponse,
+    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -104,6 +104,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAccessDenied => "space_access_denied",
             DesktopStateError::SpaceAdminRequired => "space_admin_required",
             DesktopStateError::SpaceStaleRevision => "space_stale_revision",
+            DesktopStateError::SpaceReadCursorUnavailable => "space_read_cursor_unavailable",
+            DesktopStateError::SpaceReadConflict => "space_read_conflict",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
             DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
@@ -509,6 +511,20 @@ pub async fn get_space_messages(
 }
 
 #[tauri::command]
+pub async fn mark_space_channel_read(
+    space_id: String,
+    channel_id: String,
+    message_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<MarkSpaceChannelReadResponse, CommandError> {
+    state
+        .mark_space_channel_read(space_id, channel_id, message_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_incoming_space_invites_page(
     cursor: Option<String>,
     limit: usize,
@@ -897,6 +913,11 @@ mod tests {
                 DesktopStateError::SpaceStaleRevision,
                 "space_stale_revision",
             ),
+            (
+                DesktopStateError::SpaceReadCursorUnavailable,
+                "space_read_cursor_unavailable",
+            ),
+            (DesktopStateError::SpaceReadConflict, "space_read_conflict"),
             (
                 DesktopStateError::SpaceAuthorityUnavailable,
                 "space_authority_unavailable",
