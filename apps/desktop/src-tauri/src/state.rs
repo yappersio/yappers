@@ -613,6 +613,17 @@ impl DesktopState {
         })
     }
 
+    pub(crate) async fn avatar_resolution_context(
+        &self,
+    ) -> Option<(Arc<HubApp>, FilesystemBlobStore, AccountId)> {
+        let account_id = self.event_account_id()?;
+        let blobs = self.content_blobs.lock().await.as_ref()?.clone();
+        if self.event_account_id() != Some(account_id) {
+            return None;
+        }
+        Some((Arc::clone(&self.app), blobs, account_id))
+    }
+
     pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
         let _operation = self.operations.lock().await;
         self.require_joiner_pairing_inactive()?;

@@ -1,5 +1,6 @@
 #[cfg(target_os = "windows")]
 pub mod audio;
+mod avatar_protocol;
 mod commands;
 mod invalidation;
 mod network;
@@ -31,6 +32,7 @@ pub fn run() {
     }));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
+    let builder = avatar_protocol::register(builder);
     let app = builder
         .setup(|app| {
             let state = tauri::async_runtime::block_on(state::DesktopState::open_embedded(None))?;
@@ -140,6 +142,36 @@ fn spawn_content_gc(app: AppHandle) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn run_registers_avatar_protocol() {
+        let source = include_str!("lib.rs");
+        assert!(source.contains("avatar_protocol::register(builder)"));
+    }
+
+    #[test]
+    fn avatar_protocol_origins_are_in_production_and_development_csp() {
+        let config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).expect("valid Tauri config");
+        let security = &config["app"]["security"];
+        for key in ["csp", "devCsp"] {
+            let csp = security[key].as_str().expect("string CSP");
+            let img_src = csp
+                .split(';')
+                .find(|directive| directive.trim_start().starts_with("img-src "))
+                .expect("img-src directive");
+            assert!(
+                img_src
+                    .split_ascii_whitespace()
+                    .any(|value| value == "hub-avatar:")
+            );
+            assert!(
+                img_src
+                    .split_ascii_whitespace()
+                    .any(|value| value == "http://hub-avatar.localhost")
+            );
+        }
+    }
+
     #[test]
     fn run_registers_every_space_command() {
         let source = include_str!("lib.rs");
