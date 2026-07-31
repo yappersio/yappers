@@ -244,24 +244,19 @@ impl DesktopNetwork {
                 Err(AccountNetworkSupervisorError::Stopped)
             }
             None => {
+                let Some(content) = self.content.clone() else {
+                    return Err(AccountNetworkSupervisorError::Stopped);
+                };
                 if !run_before_full_network_start_hook(&app, session) {
                     return Err(AccountNetworkSupervisorError::Stopped);
                 }
-                let supervisor = match self.content.clone() {
-                    Some(content) => {
-                        AccountNetworkSupervisor::start_with_content(
-                            app,
-                            config.mode,
-                            config.mailbox.clone(),
-                            content,
-                        )
-                        .await?
-                    }
-                    None => {
-                        AccountNetworkSupervisor::start(app, config.mode, config.mailbox.clone())
-                            .await?
-                    }
-                };
+                let supervisor = AccountNetworkSupervisor::start_with_content(
+                    app,
+                    config.mode,
+                    config.mailbox.clone(),
+                    content,
+                )
+                .await?;
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
                 Ok(true)
             }

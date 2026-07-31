@@ -115,6 +115,184 @@ async fn content_storage_initializes_reconciles_and_shuts_down() {
     assert!(state.content_blobs.lock().await.is_none());
 }
 
+#[tokio::test]
+async fn branding_release_is_drained_before_full_network_start() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route)),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+
+    let blobs =
+        FilesystemBlobStore::load(state.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY))
+            .await
+            .unwrap();
+    let avatar = test_room_avatar();
+    let reference = avatar.reference().clone();
+    blobs.import_pinned_room_branding(&avatar).await.unwrap();
+    let preparation = hub_store::RoomBrandingPreparationId::from_bytes([31; 16]);
+    state
+        .app
+        .store()
+        .room_branding()
+        .prepare(None, preparation, reference.clone().into(), 1)
+        .unwrap();
+    let owner = hub_store::RoomBrandingPinOwner {
+        room_id: hub_core::ids::RoomId::from_bytes([32; 32]),
+        accepted_room_revision: 2,
+        promoted_at_ms: 2,
+    };
+    state
+        .app
+        .store()
+        .room_branding()
+        .promote(reference.branding_id, 1, preparation, owner, 2)
+        .unwrap();
+    state
+        .app
+        .store()
+        .room_branding()
+        .schedule_pin_owner_release(
+            reference.branding_id,
+            2,
+            &owner,
+            hub_store::RoomBrandingReleaseIntentId::from_bytes([33; 16]),
+            3,
+        )
+        .unwrap();
+    blobs.shutdown().await.unwrap();
+
+    let report = state.initialize_content_storage().await.unwrap();
+    assert_eq!(report.removed_branding_orphans, 1);
+    assert_eq!(report.completed_branding_releases, 1);
+    assert!(
+        state
+            .content_blobs
+            .lock()
+            .await
+            .as_ref()
+            .unwrap()
+            .list_room_branding_pins()
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(state.network.lock().await.has_content_runtime());
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&starts);
+    let hook_app = Arc::clone(&state.app);
+    let account_id = state.event_account_id().unwrap();
+    let session = *state.network_generation.borrow() + 1;
+    crate::network::set_before_full_network_start_hook(
+        account_id,
+        session,
+        Box::new(move || {
+            assert!(
+                hook_app
+                    .store()
+                    .room_branding()
+                    .pending_releases(1)
+                    .unwrap()
+                    .is_empty()
+            );
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            false
+        }),
+    );
+
+    state.start_network().await.unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn missing_branding_bytes_block_full_network_start() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route)),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+
+    let reference = test_room_avatar().reference().clone();
+    state
+        .app
+        .store()
+        .room_branding()
+        .prepare(
+            None,
+            hub_store::RoomBrandingPreparationId::from_bytes([41; 16]),
+            reference.into(),
+            1,
+        )
+        .unwrap();
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&starts);
+    let account_id = state.event_account_id().unwrap();
+    let session = *state.network_generation.borrow() + 1;
+    crate::network::set_before_full_network_start_hook(
+        account_id,
+        session,
+        Box::new(move || {
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+    );
+
+    state.start_network().await.unwrap();
+    assert_eq!(starts.load(Ordering::SeqCst), 0);
+    assert!(state.snapshot().unwrap().backend.content_storage_degraded);
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+    crate::network::clear_before_full_network_start_hook(account_id, session);
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn content_resource_settings_update_unknown_overrides_and_persist() {
@@ -175,6 +353,15 @@ async fn content_resource_settings_update_unknown_overrides_and_persist() {
     }
     let saturated = serde_json::to_value(state.content_resource_settings().await.unwrap()).unwrap();
     assert_eq!(saturated["decision"], "serve_concurrency_limit");
+}
+
+fn test_room_avatar() -> hub_net::ValidatedRoomAvatar {
+    let encoded = data_encoding::BASE64
+        .decode(
+            b"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+        )
+        .unwrap();
+    hub_net::validate_room_avatar(encoded).unwrap()
 }
 
 #[cfg(windows)]

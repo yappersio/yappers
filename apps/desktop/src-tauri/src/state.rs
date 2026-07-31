@@ -718,6 +718,14 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
+        let content_storage_open = self.content_blobs.lock().await.is_some();
+        if !content_storage_open {
+            if self.initialize_content_storage().await.is_err() {
+                self.set_content_storage_degraded(true);
+                return self.set_network_status(NetworkStatus::Error);
+            }
+            self.set_content_storage_degraded(false);
+        }
         let generation = self.begin_network_generation();
         let mut generation_changes = self.network_generation.subscribe();
         let mut revision = None;
