@@ -777,6 +777,15 @@ export function installTauriMock(initial) {
         });
       }
     },
+    emitInvalidated(event) {
+      for (const [eventId, callbackId] of listeners) {
+        callbacks[callbackId]?.({
+          event: "app-state-changed",
+          id: eventId,
+          payload: structuredClone(event),
+        });
+      }
+    },
     failNext(command, code = "mock_command_failed") {
       failCommand = command;
       failCode = code;

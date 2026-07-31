@@ -340,6 +340,17 @@ export type SpaceMembershipState =
   | "catching_up"
   | "ready"
   | "degraded";
+export type SpaceUnreadReason =
+  | "incomplete_history"
+  | "retention_boundary"
+  | "cursor_unavailable"
+  | "incomplete_aggregate"
+  | "local_unavailable";
+export type SpaceUnreadState =
+  | { kind: "none" }
+  | { kind: "exact"; count: number }
+  | { kind: "marker_only"; reason: SpaceUnreadReason }
+  | { kind: "unknown"; reason: SpaceUnreadReason };
 
 export interface SpaceSummary {
   spaceId: string;
@@ -349,6 +360,7 @@ export interface SpaceSummary {
   visibility: SpaceVisibility;
   role: SpaceRole;
   syncState: SpaceSyncState | null;
+  unread: SpaceUnreadState;
 }
 
 export interface SpacesPageResponse {
@@ -366,6 +378,7 @@ export interface SpaceChannelSummary {
   position: number;
   archived: boolean;
   allowedActions: Array<"update" | "archive">;
+  unread: SpaceUnreadState;
 }
 
 export interface CreateSpaceResponse {
@@ -419,6 +432,7 @@ export interface SpaceDetail {
   capabilities: SpaceCapability[];
   runtimeRevision: string;
   syncState: SpaceSyncState | null;
+  unread: SpaceUnreadState;
 }
 
 export interface SpaceDetailResponse {
@@ -472,6 +486,14 @@ export interface SendSpaceMessageResponse {
   write: "inserted" | "already_applied";
   outboxWrite: "enqueued" | "duplicate";
   durabilityState: "pending" | "replicated" | "expired" | "dead_letter";
+}
+
+export interface MarkSpaceChannelReadResponse {
+  spaceId: string;
+  channelId: string;
+  messageId: string;
+  roomRevision: string;
+  write: "inserted" | "updated" | "unchanged";
 }
 
 export type SpaceMessageAction =
@@ -869,6 +891,20 @@ export function getSpaceMessages(
     channelId,
     cursor,
     limit,
+  });
+}
+
+export function markSpaceChannelRead(
+  spaceId: string,
+  channelId: string,
+  messageId: string,
+  expectedRoomRevision: string,
+): Promise<MarkSpaceChannelReadResponse> {
+  return invoke<MarkSpaceChannelReadResponse>("mark_space_channel_read", {
+    spaceId,
+    channelId,
+    messageId,
+    expectedRoomRevision,
   });
 }
 

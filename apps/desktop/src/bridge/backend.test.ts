@@ -24,6 +24,7 @@ import {
   ignoreContact,
   inviteSpaceMember,
   markConversationRead,
+  markSpaceChannelRead,
   removeSpaceAvatar,
   revokeSpaceInvite,
   resumeAccountBackup,
@@ -50,6 +51,7 @@ import {
   type SendSpaceMessageResponse,
   type SpaceMessageAction,
   type SpaceMessageActionResponse,
+  type MarkSpaceChannelReadResponse,
 } from "./backend";
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -236,6 +238,7 @@ describe("spaces query bridge contract", () => {
         visibility: "unlisted",
         role: "owner",
         syncState: "ready",
+        unread: { kind: "exact", count: 2 },
       },
     ],
     nextCursor: "010203",
@@ -260,11 +263,16 @@ describe("spaces query bridge contract", () => {
           position: 0,
           archived: false,
           allowedActions: ["update", "archive"],
+          unread: {
+            kind: "marker_only",
+            reason: "retention_boundary",
+          },
         },
       ],
       capabilities: ["send_messages", "manage_channels"],
       runtimeRevision: "9007199254740994",
       syncState: "ready",
+      unread: { kind: "unknown", reason: "incomplete_aggregate" },
     },
   } satisfies SpaceDetailResponse;
   const messagesPage = {
@@ -743,6 +751,32 @@ describe("spaces query bridge contract", () => {
       spaceId: "space-id",
       channelId: "channel-id",
       contentBase64: "aGVsbG8=",
+    });
+  });
+
+  it("marks the authoritative visible Space message with its exact revision", async () => {
+    const marked = {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      roomRevision: "18446744073709551615",
+      write: "updated",
+    } satisfies MarkSpaceChannelReadResponse;
+    vi.mocked(invoke).mockResolvedValue(marked);
+
+    expect(
+      await markSpaceChannelRead(
+        "space-id",
+        "channel-id",
+        "message-id",
+        "18446744073709551615",
+      ),
+    ).toEqual(marked);
+    expect(invoke).toHaveBeenLastCalledWith("mark_space_channel_read", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      expectedRoomRevision: "18446744073709551615",
     });
   });
 

@@ -59,6 +59,7 @@ describe("Dock target registry", () => {
         visibility: "unlisted",
         role: "member",
         syncState: "ready",
+        unread: { kind: "marker_only", reason: "retention_boundary" },
       },
     ];
     const targets = deriveDockEntityTargets({ contacts, devices, spaces });
@@ -75,6 +76,7 @@ describe("Dock target registry", () => {
         avatarAsset: null,
         role: "member",
         syncState: "ready",
+        unread: { kind: "marker_only", reason: "retention_boundary" },
       },
       target: { kind: "route", route: "spaces" },
     });

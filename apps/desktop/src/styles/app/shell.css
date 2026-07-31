@@ -356,6 +356,20 @@
   font-size: var(--hub-type-caption-size);
 }
 
+.dock-unread-badge {
+  position: absolute;
+  top: 0;
+  right: 0;
+  margin: 0;
+  pointer-events: none;
+}
+
+.dock-folder-space-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .dock-folder-popover {
   left: calc(var(--hub-layout-dock-width) - var(--hub-space-2));
 }
