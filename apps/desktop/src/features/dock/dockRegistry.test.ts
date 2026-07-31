@@ -72,6 +72,7 @@ describe("Dock target registry", () => {
       ref: { kind: "space", spaceId: "space" },
       space: {
         name: "Project room",
+        avatarAsset: null,
         role: "member",
         syncState: "ready",
       },

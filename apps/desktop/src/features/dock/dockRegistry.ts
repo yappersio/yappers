@@ -42,7 +42,7 @@ export interface SpaceDockTarget {
   ref: Extract<PersistedEntityRef, { kind: "space" }>;
   space: Pick<
     SpaceSummary,
-    "spaceId" | "name" | "role" | "syncState"
+    "spaceId" | "name" | "avatarAsset" | "role" | "syncState"
   >;
   target: { kind: "route"; route: "spaces" };
 }
@@ -107,6 +107,7 @@ export function deriveDockEntityTargets({
       space: {
         spaceId: space.spaceId,
         name: space.name,
+        avatarAsset: space.avatarAsset,
         role: space.role,
         syncState: space.syncState,
       },
