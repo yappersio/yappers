@@ -405,6 +405,7 @@ fn signed_room_genesis(
         name: BoundedString::new("Bootstrap room".to_owned()).unwrap(),
         limits: RoomLimitProfile {
             max_channels: 8,
+            max_categories: 8,
             segment_max_operations: 128,
             segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
         },

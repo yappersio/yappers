@@ -1530,6 +1530,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
                 visibility: RoomVisibility::UNLISTED,
                 limits: RoomLimitProfile {
                     max_channels: 8,
+                    max_categories: 8,
                     segment_max_operations: 128,
                     segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
                 },

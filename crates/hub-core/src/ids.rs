@@ -260,6 +260,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one shared room channel category.
+    RoomCategoryId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one immutable room channel segment.
     RoomSegmentId,
     32

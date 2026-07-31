@@ -60,12 +60,14 @@ impl<'de> Deserialize<'de> for RoomVisibility {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomLimitProfile {
     pub max_channels: u16,
+    pub max_categories: u16,
     pub segment_max_operations: u32,
     pub segment_max_bytes: u32,
 }
 
 impl RoomLimitProfile {
     pub const MAX_CHANNELS: u16 = 500;
+    pub const MAX_CATEGORIES: u16 = 500;
     pub const MAX_SEGMENT_OPERATIONS: u32 = 10_000;
     pub const MIN_SEGMENT_BYTES: u32 = 65_536;
     pub const MAX_SEGMENT_BYTES: u32 = 8_388_608;
@@ -73,6 +75,9 @@ impl RoomLimitProfile {
     pub fn validate(self) -> Result<(), RoomShapeError> {
         if !(1..=Self::MAX_CHANNELS).contains(&self.max_channels) {
             return Err(RoomShapeError::InvalidChannelLimit);
+        }
+        if !(1..=Self::MAX_CATEGORIES).contains(&self.max_categories) {
+            return Err(RoomShapeError::InvalidCategoryLimit);
         }
         if !(1..=Self::MAX_SEGMENT_OPERATIONS).contains(&self.segment_max_operations) {
             return Err(RoomShapeError::InvalidSegmentOperationLimit);
@@ -206,6 +211,8 @@ pub enum RoomShapeError {
     InvalidName,
     #[error("room channel limit is outside the supported range")]
     InvalidChannelLimit,
+    #[error("room category limit is outside the supported range")]
+    InvalidCategoryLimit,
     #[error("room segment operation limit is outside the supported range")]
     InvalidSegmentOperationLimit,
     #[error("room segment byte limit is outside the supported range")]
