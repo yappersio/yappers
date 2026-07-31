@@ -351,8 +351,8 @@ pub use room_join_bootstrap_runtime::{
     RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,
 };
 pub use room_membership_authoring::{
-    RoomMembershipAuthoring, RoomMembershipAuthoringError, RoomMembershipWrite,
-    RoomMembershipWriteOutcome,
+    CreatedRoomWriteOutcome, RoomMembershipAuthoring, RoomMembershipAuthoringError,
+    RoomMembershipWrite, RoomMembershipWriteOutcome,
 };
 pub use room_runtime::{
     RoomDeliveryRuntimeEntry, RoomLifecycleRuntimeEntry, RoomLifecycleRuntimeProjection,

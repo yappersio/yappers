@@ -60,6 +60,7 @@ pub struct AccountReduction {
     activity: ActivityProjection,
     created_rooms: CreatedRoomReduction,
     room_memberships: RoomMembershipReduction,
+    accepted_source_operations: BTreeSet<OperationId>,
 }
 
 impl AccountReduction {
@@ -96,6 +97,11 @@ impl AccountReduction {
     #[must_use]
     pub fn room_memberships(&self) -> &RoomMembershipReduction {
         &self.room_memberships
+    }
+
+    #[must_use]
+    pub fn accepts_source_operation(&self, operation_id: OperationId) -> bool {
+        self.accepted_source_operations.contains(&operation_id)
     }
 }
 
@@ -171,6 +177,12 @@ fn reduce_account_with_limits(
 
     let manifest = governance.manifest.clone()?;
     let source_heads = collect_sources(input.account_id, manifest.manifest_id, input.sources)?;
+    let accepted_source_operations = input
+        .sources
+        .iter()
+        .flat_map(|source| source.accepted().iter())
+        .map(|accepted| accepted.operation().unsigned.operation_id)
+        .collect();
     let accepted_count = input.sources.iter().fold(0usize, |total, source| {
         total.saturating_add(source.accepted().len())
     });
@@ -253,6 +265,7 @@ fn reduce_account_with_limits(
         activity,
         created_rooms,
         room_memberships,
+        accepted_source_operations,
     })
 }
 
