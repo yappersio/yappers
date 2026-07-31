@@ -345,7 +345,10 @@ impl HubApp {
             identity.account_id(),
             VaultRecordKind::Device,
         ))?;
-        validate_unlocked(identity, vault)
+        let unlocked = validate_unlocked(identity, vault)?;
+        self.rooms()
+            .repair_local_creator_intents(unlocked.signing_device());
+        Ok(unlocked)
     }
 
     pub fn unlock_local_device_password(
@@ -359,7 +362,10 @@ impl HubApp {
             password,
             now_ms,
         )?;
-        validate_unlocked(identity, vault)
+        let unlocked = validate_unlocked(identity, vault)?;
+        self.rooms()
+            .repair_local_creator_intents(unlocked.signing_device());
+        Ok(unlocked)
     }
 
     fn local_identity(&self) -> Result<LocalIdentity, LocalDeviceUnlockError> {
