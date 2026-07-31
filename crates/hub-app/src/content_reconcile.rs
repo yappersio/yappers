@@ -5,6 +5,7 @@ use hub_core::{
     room_metadata::RoomAvatarContentRef,
     wire::WireVersion,
 };
+use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{CiphertextBlobStatus, FilesystemBlobStore, MAX_CONTENT_PINS};
 use hub_store::{
     MAX_ROOM_BRANDING_RECONCILIATION_PAGE, PhysicalBlobKey, RoomBrandingReconciliationEntry,
@@ -14,6 +15,7 @@ use hub_store::{
 use crate::HubApp;
 
 const MAX_BRANDING_SNAPSHOT_RESTARTS: usize = 4;
+const MAX_BRANDING_RELEASE_ID_ATTEMPTS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ContentPinReconciliationReport {
@@ -23,6 +25,7 @@ pub struct ContentPinReconciliationReport {
     pub scanned_branding_pins: usize,
     pub retained_branding_pins: usize,
     pub removed_branding_orphans: usize,
+    pub abandoned_branding_preparations: usize,
     pub completed_branding_releases: usize,
     pub admitted_unowned_blobs: usize,
 }
@@ -33,6 +36,11 @@ pub async fn reconcile_content_pins(
     now_ms: u64,
 ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
     let _operation = app.acquire_physical_blob_operation().await;
+    // Production avatar authoring holds this same permit continuously from
+    // import through prepare, room-core commit, or explicit abort. A visible
+    // Prepared entry therefore has no active writer while reconciliation owns
+    // it; there is intentionally no TTL heuristic here.
+    let abandoned_branding_preparations = abandon_prepared_branding(app, now_ms)?;
     app.store().content_gc().refresh_eligibility(now_ms)?;
     let pins = blobs.list_content_pins().await?;
     let branding_pins = blobs.list_room_branding_pins().await?;
@@ -175,9 +183,67 @@ pub async fn reconcile_content_pins(
         scanned_branding_pins: branding_pins.len(),
         retained_branding_pins,
         removed_branding_orphans,
+        abandoned_branding_preparations,
         completed_branding_releases,
         admitted_unowned_blobs: admitted_keys.len(),
     })
+}
+
+fn abandon_prepared_branding(
+    app: &HubApp,
+    now_ms: u64,
+) -> Result<usize, ContentPinReconciliationError> {
+    let snapshot = branding_snapshot(app)?;
+    let mut entropy = OsEntropy;
+    let mut abandoned = 0_usize;
+    for entry in snapshot {
+        let mut revision = entry.revision;
+        for (preparation_id, updated_at_ms) in entry.prepared {
+            let requested_at_ms = now_ms.max(updated_at_ms);
+            let record = schedule_abandoned_preparation_release(
+                app,
+                entry.branding_id,
+                revision,
+                preparation_id,
+                requested_at_ms,
+                &mut entropy,
+            )?;
+            revision = record.revision;
+            abandoned = abandoned
+                .checked_add(1)
+                .ok_or(ContentPinReconciliationError::PinQuotaExceeded)?;
+        }
+    }
+    Ok(abandoned)
+}
+
+fn schedule_abandoned_preparation_release(
+    app: &HubApp,
+    branding_id: RoomBrandingId,
+    expected_revision: u64,
+    preparation_id: hub_store::RoomBrandingPreparationId,
+    requested_at_ms: u64,
+    entropy: &mut OsEntropy,
+) -> Result<hub_store::RoomBrandingRecord, ContentPinReconciliationError> {
+    for _ in 0..MAX_BRANDING_RELEASE_ID_ATTEMPTS {
+        let mut bytes = [0_u8; 16];
+        entropy.fill(&mut bytes)?;
+        if bytes.iter().all(|byte| *byte == 0) {
+            continue;
+        }
+        match app.store().room_branding().schedule_preparation_release(
+            branding_id,
+            expected_revision,
+            preparation_id,
+            hub_store::RoomBrandingReleaseIntentId::from_bytes(bytes),
+            requested_at_ms,
+        ) {
+            Ok((record, _)) => return Ok(record),
+            Err(RoomBrandingStoreError::IdempotencyConflict) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(ContentPinReconciliationError::BrandingReleaseIdUnavailable)
 }
 
 fn branding_snapshot(
@@ -267,6 +333,8 @@ pub enum ContentPinReconciliationError {
     DuplicateBrandingPin,
     #[error("room branding reconciliation snapshot kept changing")]
     BrandingSnapshotBusy,
+    #[error("could not allocate a room branding release id")]
+    BrandingReleaseIdUnavailable,
     #[error("durable pinned content has no Iroh pin: {0:?}")]
     MissingPin(ContentId),
     #[error("durable content and Iroh pin hashes disagree: {0:?}")]
@@ -284,6 +352,8 @@ pub enum ContentPinReconciliationError {
     #[error(transparent)]
     RoomBranding(#[from] hub_store::RoomBrandingStoreError),
     #[error(transparent)]
+    Entropy(#[from] hub_crypto::EntropyError),
+    #[error(transparent)]
     PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
     #[error(transparent)]
     ContentGc(#[from] crate::ContentGcError),
@@ -295,8 +365,44 @@ mod tests {
     use hub_net::RoomBrandingPin;
     use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
+    fn promote_branding(
+        app: &HubApp,
+        reference: RoomAvatarContentRef,
+        preparation_id: hub_store::RoomBrandingPreparationId,
+        room_id: hub_core::ids::RoomId,
+        prepared_at_ms: u64,
+        promoted_at_ms: u64,
+    ) -> hub_store::RoomBrandingPinOwner {
+        let (record, _) = app
+            .store()
+            .room_branding()
+            .prepare(
+                None,
+                preparation_id,
+                reference.clone().into(),
+                prepared_at_ms,
+            )
+            .unwrap();
+        let owner = hub_store::RoomBrandingPinOwner {
+            room_id,
+            accepted_room_revision: promoted_at_ms,
+            promoted_at_ms,
+        };
+        app.store()
+            .room_branding()
+            .promote(
+                reference.branding_id,
+                record.revision,
+                preparation_id,
+                owner,
+                promoted_at_ms,
+            )
+            .unwrap();
+        owner
+    }
+
     #[tokio::test]
-    async fn prepared_branding_repairs_missing_exact_tag_from_complete_bytes() {
+    async fn promoted_branding_repairs_missing_exact_tag_from_complete_bytes() {
         let directory = tempfile::tempdir().unwrap();
         let blobs = FilesystemBlobStore::load(directory.path().join("branding-repair-blobs"))
             .await
@@ -314,19 +420,19 @@ mod tests {
                 .unwrap()
         );
         let app = HubApp::open(Some(&directory.path().join("branding-repair-app"))).unwrap();
-        app.store()
-            .room_branding()
-            .prepare(
-                None,
-                hub_store::RoomBrandingPreparationId::from_bytes([31; 16]),
-                reference.clone().into(),
-                1,
-            )
-            .unwrap();
+        promote_branding(
+            &app,
+            reference.clone(),
+            hub_store::RoomBrandingPreparationId::from_bytes([31; 16]),
+            hub_core::ids::RoomId::from_bytes([32; 32]),
+            1,
+            2,
+        );
 
-        let report = reconcile_content_pins(&app, &blobs, 2).await.unwrap();
+        let report = reconcile_content_pins(&app, &blobs, 3).await.unwrap();
 
         assert_eq!(report.retained_branding_pins, 1);
+        assert_eq!(report.abandoned_branding_preparations, 0);
         assert_eq!(
             blobs.list_room_branding_pins().await.unwrap(),
             [RoomBrandingPin {
@@ -358,15 +464,14 @@ mod tests {
             let mut reference = base_reference.clone();
             reference.branding_id = RoomBrandingId::from_bytes(branding_id);
             blobs.ensure_room_branding_pin(&reference).await.unwrap();
-            app.store()
-                .room_branding()
-                .prepare(
-                    None,
-                    hub_store::RoomBrandingPreparationId::from_bytes(preparation_id),
-                    reference.into(),
-                    1,
-                )
-                .unwrap();
+            promote_branding(
+                &app,
+                reference,
+                hub_store::RoomBrandingPreparationId::from_bytes(preparation_id),
+                hub_core::ids::RoomId::from_bytes(branding_id),
+                1,
+                2,
+            );
         }
 
         let report = reconcile_content_pins(&app, &blobs, 2).await.unwrap();
@@ -392,15 +497,14 @@ mod tests {
         let mut expected_reference = expected.reference().clone();
         expected_reference.branding_id = pinned_reference.branding_id;
         let app = HubApp::open(Some(&directory.path().join("branding-conflict-app"))).unwrap();
-        app.store()
-            .room_branding()
-            .prepare(
-                None,
-                hub_store::RoomBrandingPreparationId::from_bytes([43; 16]),
-                expected_reference.into(),
-                1,
-            )
-            .unwrap();
+        promote_branding(
+            &app,
+            expected_reference,
+            hub_store::RoomBrandingPreparationId::from_bytes([43; 16]),
+            hub_core::ids::RoomId::from_bytes([44; 32]),
+            1,
+            2,
+        );
 
         assert!(matches!(
             reconcile_content_pins(&app, &blobs, 2).await,
@@ -426,15 +530,14 @@ mod tests {
         let avatar = hub_net::validate_room_avatar(test_png()).unwrap();
         let reference = avatar.reference().clone();
         let app = HubApp::open(Some(&directory.path().join("branding-missing-app"))).unwrap();
-        app.store()
-            .room_branding()
-            .prepare(
-                None,
-                hub_store::RoomBrandingPreparationId::from_bytes([44; 16]),
-                reference.clone().into(),
-                1,
-            )
-            .unwrap();
+        promote_branding(
+            &app,
+            reference.clone(),
+            hub_store::RoomBrandingPreparationId::from_bytes([44; 16]),
+            hub_core::ids::RoomId::from_bytes([45; 32]),
+            1,
+            2,
+        );
 
         assert!(matches!(
             reconcile_content_pins(&app, &blobs, 2).await,
@@ -446,12 +549,12 @@ mod tests {
         assert_eq!(
             app.store()
                 .room_branding()
-                .prepared(1)
+                .get(reference.branding_id)
                 .unwrap()
-                .first()
                 .unwrap()
-                .branding_id,
-            reference.branding_id
+                .pin_owners
+                .len(),
+            1
         );
         blobs.shutdown().await.unwrap();
     }
@@ -467,15 +570,14 @@ mod tests {
         let required = hub_net::validate_room_avatar(test_png_with_pixel(2)).unwrap();
         let required_reference = required.reference().clone();
         let app = HubApp::open(Some(&directory.path().join("branding-capacity-app"))).unwrap();
-        app.store()
-            .room_branding()
-            .prepare(
-                None,
-                hub_store::RoomBrandingPreparationId::from_bytes([49; 16]),
-                required_reference.into(),
-                1,
-            )
-            .unwrap();
+        promote_branding(
+            &app,
+            required_reference,
+            hub_store::RoomBrandingPreparationId::from_bytes([49; 16]),
+            hub_core::ids::RoomId::from_bytes([50; 32]),
+            1,
+            2,
+        );
 
         assert!(matches!(
             reconcile_content_pins(&app, &blobs, 2).await,
@@ -487,6 +589,117 @@ mod tests {
             blobs.list_room_branding_pins().await.unwrap().is_empty(),
             "snapshot-proven orphan must free namespace capacity before repair"
         );
+        blobs.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn abandoned_preparation_schedules_releases_and_removes_its_exact_tag() {
+        let directory = tempfile::tempdir().unwrap();
+        let blobs = FilesystemBlobStore::load(directory.path().join("abandoned-branding-blobs"))
+            .await
+            .unwrap();
+        let avatar = hub_net::validate_room_avatar(test_png()).unwrap();
+        let reference = avatar.reference().clone();
+        blobs.import_pinned_room_branding(&avatar).await.unwrap();
+        let app = HubApp::open(Some(&directory.path().join("abandoned-branding-app"))).unwrap();
+        app.store()
+            .room_branding()
+            .prepare(
+                None,
+                hub_store::RoomBrandingPreparationId::from_bytes([50; 16]),
+                reference.clone().into(),
+                9,
+            )
+            .unwrap();
+
+        let report = reconcile_content_pins(&app, &blobs, 2).await.unwrap();
+
+        assert_eq!(report.abandoned_branding_preparations, 1);
+        assert_eq!(report.removed_branding_orphans, 1);
+        assert_eq!(report.completed_branding_releases, 1);
+        assert!(blobs.list_room_branding_pins().await.unwrap().is_empty());
+        let record = app
+            .store()
+            .room_branding()
+            .get(reference.branding_id)
+            .unwrap()
+            .unwrap();
+        assert!(record.pin_owners.is_empty());
+        assert_eq!(record.release_intents.len(), 1);
+        assert_eq!(record.release_intents[0].requested_at_ms, 9);
+        assert_eq!(record.release_intents[0].completed_at_ms, Some(9));
+        blobs.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn abandoned_preparations_restart_once_and_chain_record_revisions() {
+        let directory = tempfile::tempdir().unwrap();
+        let blobs = FilesystemBlobStore::load(directory.path().join("abandoned-replay-blobs"))
+            .await
+            .unwrap();
+        let avatar = hub_net::validate_room_avatar(test_png()).unwrap();
+        let reference = avatar.reference().clone();
+        blobs.import_pinned_room_branding(&avatar).await.unwrap();
+        let app_path = directory.path().join("abandoned-replay-app");
+        let app = HubApp::open(Some(&app_path)).unwrap();
+        let first = hub_store::RoomBrandingPreparationId::from_bytes([51; 16]);
+        let (record, _) = app
+            .store()
+            .room_branding()
+            .prepare(None, first, reference.clone().into(), 3)
+            .unwrap();
+        app.store()
+            .room_branding()
+            .prepare(
+                Some(record.revision),
+                hub_store::RoomBrandingPreparationId::from_bytes([52; 16]),
+                reference.clone().into(),
+                7,
+            )
+            .unwrap();
+        drop(app);
+        let restarted = HubApp::open(Some(&app_path)).unwrap();
+
+        let report = reconcile_content_pins(&restarted, &blobs, 4).await.unwrap();
+
+        assert_eq!(report.abandoned_branding_preparations, 2);
+        assert_eq!(report.completed_branding_releases, 2);
+        let record = restarted
+            .store()
+            .room_branding()
+            .get(reference.branding_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.release_intents.len(), 2);
+        assert_ne!(
+            record.release_intents[0].intent_id,
+            record.release_intents[1].intent_id
+        );
+        assert!(
+            record.release_intents.iter().all(|intent| intent
+                .intent_id
+                .as_bytes()
+                .iter()
+                .any(|byte| *byte != 0))
+        );
+        assert!(
+            record
+                .release_intents
+                .iter()
+                .any(|intent| intent.requested_at_ms == 4)
+        );
+        assert!(
+            record
+                .release_intents
+                .iter()
+                .any(|intent| intent.requested_at_ms == 7)
+        );
+
+        let replay = reconcile_content_pins(&restarted, &blobs, 8).await.unwrap();
+
+        assert_eq!(replay.abandoned_branding_preparations, 0);
+        assert_eq!(replay.completed_branding_releases, 0);
+        assert!(blobs.list_room_branding_pins().await.unwrap().is_empty());
         blobs.shutdown().await.unwrap();
     }
 
@@ -775,17 +988,16 @@ mod tests {
                 1,
             )
             .unwrap();
-        app.store()
-            .room_branding()
-            .prepare(
-                None,
-                hub_store::RoomBrandingPreparationId::from_bytes([37; 16]),
-                reference.clone().into(),
-                1,
-            )
-            .unwrap();
+        promote_branding(
+            &app,
+            reference.clone(),
+            hub_store::RoomBrandingPreparationId::from_bytes([37; 16]),
+            hub_core::ids::RoomId::from_bytes([38; 32]),
+            1,
+            2,
+        );
 
-        let report = reconcile_content_pins(&app, &blobs, 2).await.unwrap();
+        let report = reconcile_content_pins(&app, &blobs, 3).await.unwrap();
 
         assert_eq!(report.retained_pins, 1);
         assert_eq!(report.retained_branding_pins, 1);
