@@ -292,6 +292,31 @@ pub fn sibling_session_fixture(
     RoomSiblingHello,
     RoomSiblingHello,
 ) {
+    let (receiver, provider, receiver_hello, provider_hello, _) =
+        sibling_session_fixture_for_mnemonic(
+            MNEMONIC,
+            endpoint_receiver,
+            endpoint_provider,
+            recovery_nonce,
+            receiver_session_nonce,
+            provider_session_nonce,
+        );
+    (receiver, provider, receiver_hello, provider_hello)
+}
+
+pub fn sibling_transfer_fixture(
+    endpoint_receiver: IrohEndpointId,
+    endpoint_provider: IrohEndpointId,
+    recovery_nonce: u8,
+    receiver_session_nonce: u8,
+    provider_session_nonce: u8,
+) -> (
+    Arc<DeviceKeyBundle>,
+    Arc<DeviceKeyBundle>,
+    RoomSiblingHello,
+    RoomSiblingHello,
+    RoomGenesis,
+) {
     sibling_session_fixture_for_mnemonic(
         MNEMONIC,
         endpoint_receiver,
@@ -314,14 +339,16 @@ pub fn foreign_sibling_session_fixture(
     RoomSiblingHello,
     RoomSiblingHello,
 ) {
-    sibling_session_fixture_for_mnemonic(
-        SECOND_MNEMONIC,
-        endpoint_receiver,
-        endpoint_provider,
-        recovery_nonce,
-        receiver_session_nonce,
-        provider_session_nonce,
-    )
+    let (receiver, provider, receiver_hello, provider_hello, _) =
+        sibling_session_fixture_for_mnemonic(
+            SECOND_MNEMONIC,
+            endpoint_receiver,
+            endpoint_provider,
+            recovery_nonce,
+            receiver_session_nonce,
+            provider_session_nonce,
+        );
+    (receiver, provider, receiver_hello, provider_hello)
 }
 
 fn sibling_session_fixture_for_mnemonic(
@@ -336,6 +363,7 @@ fn sibling_session_fixture_for_mnemonic(
     Arc<DeviceKeyBundle>,
     RoomSiblingHello,
     RoomSiblingHello,
+    RoomGenesis,
 ) {
     let root = AccountMnemonic::import(mnemonic)
         .unwrap()
@@ -357,8 +385,10 @@ fn sibling_session_fixture_for_mnemonic(
             .as_millis(),
     )
     .unwrap();
+    let genesis = signed_room_genesis(&root, &provider, proof.manifest.manifest_id);
+    let room_id = derive_room_id(&genesis).unwrap();
     let authority_reference =
-        RoomSiblingAuthorityReference::created(hub_core::ids::OperationId::from_bytes([91; 32]));
+        RoomSiblingAuthorityReference::created(genesis.source_operation.unsigned.operation_id);
     let receiver_hello = sibling_hello(
         RoomSiblingRole::RECEIVER,
         &receiver,
@@ -371,6 +401,7 @@ fn sibling_session_fixture_for_mnemonic(
         receiver_session_nonce,
         now,
         Vec::new(),
+        room_id,
     );
     let provider_hello = sibling_hello(
         RoomSiblingRole::PROVIDER,
@@ -384,8 +415,9 @@ fn sibling_session_fixture_for_mnemonic(
         provider_session_nonce,
         now,
         vec![[93; 32]],
+        room_id,
     );
-    (receiver, provider, receiver_hello, provider_hello)
+    (receiver, provider, receiver_hello, provider_hello, genesis)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -401,6 +433,7 @@ fn sibling_hello(
     session_nonce: u8,
     now: u64,
     room_core_heads: Vec<[u8; 32]>,
+    room_id: RoomId,
 ) -> RoomSiblingHello {
     let entry = proof
         .manifest
@@ -414,7 +447,7 @@ fn sibling_hello(
         version: WireVersion::new(),
         protocol_discriminator: ROOM_SIBLING_PROTOCOL_DISCRIMINATOR,
         role,
-        room_id: RoomId::from_bytes([90; 32]),
+        room_id,
         authority_reference,
         recovery_nonce: RoomSiblingRecoveryNonce::from_bytes([recovery_nonce; 32]),
         account_id: proof.manifest.id_body.account_id,
