@@ -20,6 +20,7 @@ pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;
 pub mod local_message;
+pub mod local_space_read;
 pub mod outbox_payload;
 pub mod pairing;
 pub mod pairing_bootstrap;
@@ -73,6 +74,11 @@ pub use hub_card_governance_bootstrap::{
 pub use local_message::{
     LocalMessageBinding, LocalMessageDirection, LocalMessageError, MAX_LOCAL_MESSAGE_BYTES,
     MAX_SEALED_LOCAL_MESSAGE_BYTES, SealedLocalMessage, open_local_message, seal_local_message,
+};
+pub use local_space_read::{
+    LocalSpaceReadBinding, LocalSpaceReadError, LocalSpaceReadOrder,
+    MAX_SEALED_LOCAL_SPACE_READ_BYTES, SealedLocalSpaceRead, open_local_space_read,
+    seal_local_space_read,
 };
 pub use outbox_payload::{
     MAX_SEALED_OUTBOX_PAYLOAD_BYTES, OutboxPayloadError, SealedOutboxPayload, open_outbox_payload,
