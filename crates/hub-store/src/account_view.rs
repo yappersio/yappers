@@ -3,7 +3,10 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
-    ids::{AccountId, DocumentId, GovernanceOpId, ManifestId, PacketId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeviceId, DocumentId, GovernanceOpId, ManifestId, PacketId, RoomId,
+        RoomOperationId,
+    },
     manifest::DeviceManifest,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -14,6 +17,7 @@ use hub_core::{
         RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
         StoredRelationshipLaneQuarantine,
     },
+    room_sibling_session::{RoomSiblingAuthorityReference, RoomSiblingAuthorityReferenceKind},
     view::TrustedSourceHeads,
     wire::ContactState,
 };
@@ -66,6 +70,27 @@ pub(crate) struct PreparedCurrentRoomMembership {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PreparedCurrentRoomMembershipSeal;
+
+/// Opaque proof that an exact sibling-room authority reference and two
+/// distinct device selectors were current in one fully validated local
+/// account-view checkpoint when prepared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedCurrentSiblingRoomIntent {
+    local_account: AccountId,
+    room_id: RoomId,
+    authority_reference: RoomSiblingAuthorityReference,
+    receiver_device_id: DeviceId,
+    receiver_device_generation: u32,
+    provider_device_id: DeviceId,
+    provider_device_generation: u32,
+    manifest_id: ManifestId,
+    evidence: PreparedAccountEvidenceCas,
+    digest: [u8; 32],
+    _seal: PreparedCurrentSiblingRoomIntentSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedCurrentSiblingRoomIntentSeal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewSourceChainEvidence {
@@ -339,6 +364,34 @@ impl<'store> AccountViewRepository<'store> {
             || !persisted_by_peer.is_empty()
             || peer_frontiers != current.peer_governance.as_slice();
         Ok((!stale).then_some(checkpoint))
+    }
+
+    /// Prepares a sealed proof for a same-account sibling room session.
+    pub fn prepare_current_sibling_room_intent(
+        &self,
+        local_account: AccountId,
+        room_id: RoomId,
+        authority_reference: RoomSiblingAuthorityReference,
+        receiver_device_id: DeviceId,
+        receiver_device_generation: u32,
+        provider_device_id: DeviceId,
+        provider_device_generation: u32,
+    ) -> Result<PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        prepare_current_sibling_room_intent_in_read(
+            &read,
+            local_account,
+            room_id,
+            authority_reference,
+            receiver_device_id,
+            receiver_device_generation,
+            provider_device_id,
+            provider_device_generation,
+        )
     }
 
     pub fn publish_validated_checkpoint(
@@ -915,6 +968,271 @@ fn derive_prepared_current_room_membership_digest(
     *hasher.finalize().as_bytes()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn prepare_current_sibling_room_intent_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    room_id: RoomId,
+    authority_reference: RoomSiblingAuthorityReference,
+    receiver_device_id: DeviceId,
+    receiver_device_generation: u32,
+    provider_device_id: DeviceId,
+    provider_device_generation: u32,
+) -> Result<PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError> {
+    validate_sibling_room_intent_shape(
+        local_account,
+        &authority_reference,
+        receiver_device_id,
+        receiver_device_generation,
+        provider_device_id,
+        provider_device_generation,
+    )?;
+    let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, local_account)?;
+    let evidence = load_evidence_in_read(read, local_account, None)
+        .map_err(map_current_sibling_room_intent_evidence_error)?;
+    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
+        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+        || !checkpoint_matches_sibling_room_intent(
+            &checkpoint,
+            local_account,
+            room_id,
+            &authority_reference,
+            receiver_device_id,
+            receiver_device_generation,
+            provider_device_id,
+            provider_device_generation,
+            None,
+        )
+    {
+        return Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable);
+    }
+    let manifest_id = checkpoint.snapshot.id_body.manifest.manifest_id;
+    let evidence = evidence
+        .prepared_account_cas()
+        .cloned()
+        .ok_or(PreparedCurrentSiblingRoomIntentError::InvalidPrepared)?;
+    let mut prepared = PreparedCurrentSiblingRoomIntent {
+        local_account,
+        room_id,
+        authority_reference,
+        receiver_device_id,
+        receiver_device_generation,
+        provider_device_id,
+        provider_device_generation,
+        manifest_id,
+        evidence,
+        digest: [0; 32],
+        _seal: PreparedCurrentSiblingRoomIntentSeal,
+    };
+    prepared.digest = derive_prepared_current_sibling_room_intent_digest(&prepared)?;
+    Ok(prepared)
+}
+
+#[allow(dead_code)] // Consumed by the sibling-room closure installer slice.
+pub(crate) fn check_prepared_current_sibling_room_intent_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedCurrentSiblingRoomIntent,
+) -> Result<(), PreparedCurrentSiblingRoomIntentError> {
+    validate_sibling_room_intent_shape(
+        prepared.local_account,
+        &prepared.authority_reference,
+        prepared.receiver_device_id,
+        prepared.receiver_device_generation,
+        prepared.provider_device_id,
+        prepared.provider_device_generation,
+    )?;
+    if prepared.evidence.account_id() != prepared.local_account
+        || prepared.digest != derive_prepared_current_sibling_room_intent_digest(prepared)?
+    {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared);
+    }
+    prepared_cas::check_sealed_in_write(write, &prepared.evidence).map_err(
+        |error| match error {
+            AccountViewCheckpointStoreError::Store(error) => {
+                PreparedCurrentSiblingRoomIntentError::Store(error)
+            }
+            AccountViewCheckpointStoreError::CandidateChanged => {
+                PreparedCurrentSiblingRoomIntentError::PreparedStateChanged
+            }
+            _ => PreparedCurrentSiblingRoomIntentError::InvalidPrepared,
+        },
+    )?;
+    let checkpoints = write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?;
+    let checkpoint = checkpoints
+        .get(prepared.local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)?;
+    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidAccountView);
+    }
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
+    if !checkpoint_matches_sibling_room_intent(
+        &checkpoint,
+        prepared.local_account,
+        prepared.room_id,
+        &prepared.authority_reference,
+        prepared.receiver_device_id,
+        prepared.receiver_device_generation,
+        prepared.provider_device_id,
+        prepared.provider_device_generation,
+        Some(prepared.manifest_id),
+    ) {
+        return Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable);
+    }
+    Ok(())
+}
+
+fn current_checkpoint_for_sibling_intent_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+) -> Result<AccountViewCheckpoint, PreparedCurrentSiblingRoomIntentError> {
+    let checkpoint = read
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentSiblingRoomIntentError::AccountViewUnavailable)?;
+    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidAccountView);
+    }
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
+    if checkpoint.account_id != local_account {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidAccountView);
+    }
+    Ok(checkpoint)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn checkpoint_matches_sibling_room_intent(
+    checkpoint: &AccountViewCheckpoint,
+    local_account: AccountId,
+    room_id: RoomId,
+    authority_reference: &RoomSiblingAuthorityReference,
+    receiver_device_id: DeviceId,
+    receiver_device_generation: u32,
+    provider_device_id: DeviceId,
+    provider_device_generation: u32,
+    expected_manifest_id: Option<ManifestId>,
+) -> bool {
+    let manifest = &checkpoint.snapshot.id_body.manifest;
+    if checkpoint.account_id != local_account
+        || checkpoint.snapshot.id_body.account_id != local_account
+        || manifest.id_body.account_id != local_account
+        || expected_manifest_id.is_some_and(|manifest_id| manifest.manifest_id != manifest_id)
+    {
+        return false;
+    }
+    let selector_is_active = |device_id, device_generation| {
+        manifest
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|device| {
+                device.device_id == device_id && device.device_generation == device_generation
+            })
+    };
+    if !selector_is_active(receiver_device_id, receiver_device_generation)
+        || !selector_is_active(provider_device_id, provider_device_generation)
+    {
+        return false;
+    }
+    match authority_reference.kind {
+        RoomSiblingAuthorityReferenceKind::CREATED => authority_reference
+            .creator_genesis_operation_id
+            .is_some_and(|genesis| {
+                checkpoint
+                    .snapshot
+                    .id_body
+                    .created_rooms
+                    .as_slice()
+                    .iter()
+                    .any(|created| {
+                        created.room_id == room_id
+                            && created.creator_genesis_operation_id == genesis
+                    })
+            }),
+        RoomSiblingAuthorityReferenceKind::JOINED => authority_reference
+            .member_grant_operation_id
+            .zip(authority_reference.original_provider_account_id)
+            .is_some_and(|(grant, provider)| {
+                checkpoint
+                    .snapshot
+                    .id_body
+                    .room_memberships
+                    .as_slice()
+                    .iter()
+                    .any(|membership| {
+                        membership.room_id == room_id
+                            && membership.member_grant_operation_id == grant
+                            && membership.provider_account_id == provider
+                    })
+            }),
+        _ => false,
+    }
+}
+
+fn validate_sibling_room_intent_shape(
+    local_account: AccountId,
+    authority_reference: &RoomSiblingAuthorityReference,
+    receiver_device_id: DeviceId,
+    receiver_device_generation: u32,
+    provider_device_id: DeviceId,
+    provider_device_generation: u32,
+) -> Result<(), PreparedCurrentSiblingRoomIntentError> {
+    if authority_reference.validate_shape().is_err()
+        || (receiver_device_id == provider_device_id
+            && receiver_device_generation == provider_device_generation)
+        || (authority_reference.kind == RoomSiblingAuthorityReferenceKind::JOINED
+            && authority_reference.original_provider_account_id == Some(local_account))
+    {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared);
+    }
+    Ok(())
+}
+
+fn derive_prepared_current_sibling_room_intent_digest(
+    prepared: &PreparedCurrentSiblingRoomIntent,
+) -> Result<[u8; 32], PreparedCurrentSiblingRoomIntentError> {
+    let authority_reference = encode_canonical_body(&prepared.authority_reference)
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidPrepared)?;
+    let authority_reference_len = u32::try_from(authority_reference.len())
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidPrepared)?;
+    let mut hasher = blake3::Hasher::new_derive_key("hub.current-sibling-room-intent.v1");
+    hasher.update(prepared.local_account.as_bytes());
+    hasher.update(prepared.room_id.as_bytes());
+    hasher.update(&authority_reference_len.to_be_bytes());
+    hasher.update(&authority_reference);
+    hasher.update(prepared.receiver_device_id.as_bytes());
+    hasher.update(&prepared.receiver_device_generation.to_be_bytes());
+    hasher.update(prepared.provider_device_id.as_bytes());
+    hasher.update(&prepared.provider_device_generation.to_be_bytes());
+    hasher.update(prepared.manifest_id.as_bytes());
+    hasher.update(&prepared.evidence.digest());
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn map_current_sibling_room_intent_evidence_error(
+    error: AccountViewEvidenceStoreError,
+) -> PreparedCurrentSiblingRoomIntentError {
+    match error {
+        AccountViewEvidenceStoreError::Store(error) => {
+            PreparedCurrentSiblingRoomIntentError::Store(error)
+        }
+        _ => PreparedCurrentSiblingRoomIntentError::InvalidAccountView,
+    }
+}
+
 fn map_current_room_membership_evidence_error(
     error: AccountViewEvidenceStoreError,
 ) -> PreparedCurrentRoomMembershipError {
@@ -1189,6 +1507,22 @@ pub(crate) enum PreparedCurrentRoomMembershipError {
     InvalidPrepared,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PreparedCurrentSiblingRoomIntentError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("current account-view checkpoint is unavailable")]
+    AccountViewUnavailable,
+    #[error("current account-view checkpoint is invalid")]
+    InvalidAccountView,
+    #[error("exact current sibling-room intent is unavailable")]
+    IntentUnavailable,
+    #[error("sibling-room prepared state changed before commit")]
+    PreparedStateChanged,
+    #[error("sibling-room prepared transition is invalid")]
+    InvalidPrepared,
+}
+
 fn validate_checkpoint_candidate_shape(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     candidate: &UntrustedAccountViewEvidence,
@@ -1412,6 +1746,412 @@ pub enum AccountViewCheckpointStoreError {
     UsageMismatch,
     #[error("peer-governance evidence is invalid")]
     PeerGovernance,
+}
+
+#[cfg(test)]
+mod sibling_room_intent_tests {
+    use super::*;
+    use hub_core::{
+        account_view::{
+            AccountEvidenceFrontier, AccountGovernanceHeads, AccountPeerGovernanceFrontiers,
+            AccountViewCheckpoint, AccountViewIdBody, AccountViewSnapshot,
+            TrustedRelationshipLaneHeads, derive_account_view_id,
+        },
+        bounded::BoundedVec,
+        codec::encode_canonical_body,
+        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        ids::{
+            AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, RoomId,
+            RoomOperationId,
+        },
+        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+        relationship_store::RelationshipQuarantineFrontier,
+        room_sibling_session::RoomSiblingAuthorityReference,
+        view::{CreatedRoomView, CreatedRoomViews, RoomMembershipView, RoomMembershipViews},
+        wire::WireVersion,
+    };
+    use hub_crypto::{
+        AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
+    };
+    use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 = self.0.wrapping_add(1);
+            destination.fill(self.0);
+            Ok(())
+        }
+    }
+
+    struct Fixture {
+        root: RootSigningKey,
+        governance: Vec<RootGovernanceEnvelope>,
+        account: AccountId,
+        receiver: DeviceId,
+        provider_device: DeviceId,
+        created_room: RoomId,
+        created_genesis: OperationId,
+        joined_room: RoomId,
+        joined_grant: RoomOperationId,
+        original_provider: AccountId,
+        checkpoint: AccountViewCheckpoint,
+    }
+
+    impl Fixture {
+        fn install(store: &Store) -> Self {
+            let root = AccountMnemonic::generate(&mut PatternEntropy(1))
+                .unwrap()
+                .derive_root_signing_key()
+                .unwrap();
+            let receiver = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+            let provider_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+            let mailbox = MailboxInboxId::from_bytes([30; 32]);
+            let receiver_op = root
+                .authorize_device(
+                    &receiver,
+                    binding(&root, &receiver, 31),
+                    mailbox,
+                    GovernanceRefs::new(Vec::new()).unwrap(),
+                    0,
+                )
+                .unwrap();
+            let provider_op = root
+                .authorize_device(
+                    &provider_device,
+                    binding(&root, &provider_device, 32),
+                    mailbox,
+                    GovernanceRefs::new(vec![receiver_op.unsigned.governance_op_id]).unwrap(),
+                    1,
+                )
+                .unwrap();
+            let operations = vec![receiver_op, provider_op];
+            let validated = validated_manifest(&operations);
+            let manifest = validated.manifest().clone();
+            store
+                .governance()
+                .merge_closure(&operations, manifest.id_body.governance_heads.as_slice())
+                .unwrap();
+            store.manifests().put_trusted(&validated).unwrap();
+
+            let account = root.account_id();
+            let created_room = RoomId::from_bytes([41; 32]);
+            let joined_room = RoomId::from_bytes([42; 32]);
+            let created_genesis = OperationId::from_bytes([43; 32]);
+            let joined_grant = RoomOperationId::from_bytes([44; 32]);
+            let original_provider = AccountId::from_bytes([45; 32]);
+            let id_body = AccountViewIdBody {
+                version: WireVersion::new(),
+                account_id: account,
+                manifest,
+                source_heads: BoundedVec::new(Vec::new()).unwrap(),
+                relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+                profile: None,
+                contacts: BoundedVec::new(Vec::new()).unwrap(),
+                created_rooms: CreatedRoomViews::new(vec![CreatedRoomView {
+                    room_id: created_room,
+                    creator_genesis_operation_id: created_genesis,
+                    created_operation_id: OperationId::from_bytes([46; 32]),
+                    created_at_ms: 1,
+                }])
+                .unwrap(),
+                room_memberships: RoomMembershipViews::new(vec![RoomMembershipView {
+                    room_id: joined_room,
+                    membership_epoch: 1,
+                    member_grant_operation_id: joined_grant,
+                    provider_account_id: original_provider,
+                    membership_operation_id: OperationId::from_bytes([47; 32]),
+                    authored_at_ms: 2,
+                }])
+                .unwrap(),
+                activity_retention: None,
+                activity: BoundedVec::new(Vec::new()).unwrap(),
+            };
+            let checkpoint = AccountViewCheckpoint {
+                version: WireVersion::new(),
+                account_id: account,
+                frontier: AccountEvidenceFrontier {
+                    version: WireVersion::new(),
+                    account_id: account,
+                    governance_heads: AccountGovernanceHeads::new(
+                        id_body
+                            .manifest
+                            .id_body
+                            .governance_heads
+                            .as_slice()
+                            .to_vec(),
+                    )
+                    .unwrap(),
+                    source_heads: BoundedVec::new(Vec::new()).unwrap(),
+                    quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
+                    documents: BoundedVec::new(Vec::new()).unwrap(),
+                    peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
+                },
+                snapshot: AccountViewSnapshot {
+                    version: WireVersion::new(),
+                    view_id: derive_account_view_id(&id_body).unwrap(),
+                    id_body,
+                },
+            };
+            checkpoint.validate_integrity().unwrap();
+            put_checkpoint(store, &checkpoint);
+            Self {
+                root,
+                governance: operations,
+                account,
+                receiver: receiver.device_id(),
+                provider_device: provider_device.device_id(),
+                created_room,
+                created_genesis,
+                joined_room,
+                joined_grant,
+                original_provider,
+                checkpoint,
+            }
+        }
+
+        fn prepare_created(
+            &self,
+            store: &Store,
+        ) -> Result<PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError>
+        {
+            store.account_views().prepare_current_sibling_room_intent(
+                self.account,
+                self.created_room,
+                RoomSiblingAuthorityReference::created(self.created_genesis),
+                self.receiver,
+                1,
+                self.provider_device,
+                1,
+            )
+        }
+
+        fn install_provider_revoked_manifest(&self, store: &Store) {
+            let parent = self.governance.last().unwrap().unsigned.governance_op_id;
+            let revoked = self
+                .root
+                .revoke_device(
+                    self.provider_device,
+                    1,
+                    0,
+                    None,
+                    GovernanceRefs::new(vec![parent]).unwrap(),
+                    2,
+                )
+                .unwrap();
+            let mut governance = self.governance.clone();
+            governance.push(revoked);
+            store
+                .manifests()
+                .put_trusted(&validated_manifest(&governance))
+                .unwrap();
+        }
+    }
+
+    fn binding(
+        root: &RootSigningKey,
+        device: &DeviceKeyBundle,
+        marker: u8,
+    ) -> hub_core::manifest::TransportBinding {
+        device
+            .sign_transport_binding(TransportBindingUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
+                addressing_generation: 1,
+                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap()
+    }
+
+    fn validated_manifest(operations: &[RootGovernanceEnvelope]) -> ValidatedManifest {
+        let authority =
+            validate_complete_governance(operations[0].unsigned.id_body.account_id, operations)
+                .unwrap()
+                .authority_snapshot()
+                .unwrap();
+        let mut catalog = ManifestCatalog::new();
+        catalog
+            .validate_and_insert(authority.manifest(), operations)
+            .unwrap();
+        catalog
+            .validated_manifest(authority.manifest().manifest_id)
+            .unwrap()
+    }
+
+    fn put_checkpoint(store: &Store, checkpoint: &AccountViewCheckpoint) {
+        let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .unwrap()
+            .insert(
+                checkpoint.account_id.as_bytes().as_slice(),
+                encode_canonical_body(checkpoint).unwrap().as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+    }
+
+    fn assert_prepared_in_write(
+        store: &Store,
+        prepared: &PreparedCurrentSiblingRoomIntent,
+    ) -> Result<(), PreparedCurrentSiblingRoomIntentError> {
+        let write = store.database().begin_write().unwrap();
+        let result = check_prepared_current_sibling_room_intent_in_write(&write, prepared);
+        drop(write);
+        result
+    }
+
+    #[test]
+    fn prepares_and_rechecks_created_and_joined_sibling_intents() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+
+        let created = fixture.prepare_created(&store).unwrap();
+        assert_prepared_in_write(&store, &created).unwrap();
+        let joined = store
+            .account_views()
+            .prepare_current_sibling_room_intent(
+                fixture.account,
+                fixture.joined_room,
+                RoomSiblingAuthorityReference::joined(
+                    fixture.joined_grant,
+                    fixture.original_provider,
+                ),
+                fixture.receiver,
+                1,
+                fixture.provider_device,
+                1,
+            )
+            .unwrap();
+        assert_prepared_in_write(&store, &joined).unwrap();
+    }
+
+    #[test]
+    fn rejects_wrong_authority_selectors_and_changed_prepared_state() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+
+        let prepare =
+            |room_id, reference, receiver, receiver_generation, provider, provider_generation| {
+                store.account_views().prepare_current_sibling_room_intent(
+                    fixture.account,
+                    room_id,
+                    reference,
+                    receiver,
+                    receiver_generation,
+                    provider,
+                    provider_generation,
+                )
+            };
+        assert!(matches!(
+            prepare(
+                fixture.created_room,
+                RoomSiblingAuthorityReference::created(OperationId::from_bytes([60; 32])),
+                fixture.receiver,
+                1,
+                fixture.provider_device,
+                1,
+            ),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+        assert!(matches!(
+            prepare(
+                fixture.joined_room,
+                RoomSiblingAuthorityReference::joined(
+                    fixture.joined_grant,
+                    AccountId::from_bytes([61; 32]),
+                ),
+                fixture.receiver,
+                1,
+                fixture.provider_device,
+                1,
+            ),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+        assert!(matches!(
+            prepare(
+                RoomId::from_bytes([62; 32]),
+                RoomSiblingAuthorityReference::created(fixture.created_genesis),
+                fixture.receiver,
+                1,
+                fixture.provider_device,
+                1,
+            ),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+        assert!(matches!(
+            prepare(
+                fixture.created_room,
+                RoomSiblingAuthorityReference::created(fixture.created_genesis),
+                fixture.receiver,
+                2,
+                fixture.provider_device,
+                1,
+            ),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+        assert!(matches!(
+            prepare(
+                fixture.created_room,
+                RoomSiblingAuthorityReference::created(fixture.created_genesis),
+                fixture.receiver,
+                1,
+                fixture.receiver,
+                1,
+            ),
+            Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared)
+        ));
+
+        let prepared = fixture.prepare_created(&store).unwrap();
+        let mut changed = prepared.clone();
+        changed.digest[0] ^= 1;
+        assert!(matches!(
+            assert_prepared_in_write(&store, &changed),
+            Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared)
+        ));
+        let mut changed = prepared.clone();
+        changed.manifest_id = ManifestId::from_bytes([63; 32]);
+        changed.digest = derive_prepared_current_sibling_room_intent_digest(&changed).unwrap();
+        assert!(matches!(
+            assert_prepared_in_write(&store, &changed),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+        let mut changed = prepared.clone();
+        changed.provider_device_id = DeviceId::from_bytes([64; 32]);
+        changed.digest = derive_prepared_current_sibling_room_intent_digest(&changed).unwrap();
+        assert!(matches!(
+            assert_prepared_in_write(&store, &changed),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+
+        let mut replacement = fixture.checkpoint.clone();
+        let mut created = replacement.snapshot.id_body.created_rooms.as_slice()[0].clone();
+        created.created_at_ms += 1;
+        replacement.snapshot.id_body.created_rooms = CreatedRoomViews::new(vec![created]).unwrap();
+        replacement.snapshot.view_id =
+            derive_account_view_id(&replacement.snapshot.id_body).unwrap();
+        replacement.validate_integrity().unwrap();
+        put_checkpoint(&store, &replacement);
+        assert!(matches!(
+            assert_prepared_in_write(&store, &prepared),
+            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
+        ));
+
+        put_checkpoint(&store, &fixture.checkpoint);
+        let prepared = fixture.prepare_created(&store).unwrap();
+        fixture.install_provider_revoked_manifest(&store);
+        assert!(matches!(
+            assert_prepared_in_write(&store, &prepared),
+            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
+        ));
+    }
 }
 
 impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {

@@ -401,7 +401,8 @@ pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundar
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
-    AccountViewSourceChainEvidence, UntrustedAccountViewEvidence,
+    AccountViewSourceChainEvidence, PreparedCurrentSiblingRoomIntent,
+    PreparedCurrentSiblingRoomIntentError, UntrustedAccountViewEvidence,
 };
 pub use activity_publication::{
     ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
