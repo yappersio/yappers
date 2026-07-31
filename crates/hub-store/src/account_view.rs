@@ -441,6 +441,20 @@ impl<'store> AccountViewRepository<'store> {
         )
     }
 
+    /// Revalidates a sealed sibling-room intent against one current read
+    /// snapshot without mutating account-view state.
+    pub fn check_current_sibling_room_intent(
+        &self,
+        prepared: &PreparedCurrentSiblingRoomIntent,
+    ) -> Result<(), PreparedCurrentSiblingRoomIntentError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        check_prepared_current_sibling_room_intent_in_read(&read, prepared)
+    }
+
     pub fn publish_validated_checkpoint(
         &self,
         candidate: &UntrustedAccountViewEvidence,
@@ -1135,6 +1149,49 @@ fn prepare_current_sibling_room_intent_in_read(
     };
     prepared.digest = derive_prepared_current_sibling_room_intent_digest(&prepared)?;
     Ok(prepared)
+}
+
+fn check_prepared_current_sibling_room_intent_in_read(
+    read: &redb::ReadTransaction,
+    prepared: &PreparedCurrentSiblingRoomIntent,
+) -> Result<(), PreparedCurrentSiblingRoomIntentError> {
+    validate_sibling_room_intent_shape(
+        prepared.local_account,
+        &prepared.authority_reference,
+        prepared.receiver_device_id,
+        prepared.receiver_device_generation,
+        prepared.provider_device_id,
+        prepared.provider_device_generation,
+    )?;
+    if prepared.evidence.account_id() != prepared.local_account
+        || prepared.digest != derive_prepared_current_sibling_room_intent_digest(prepared)?
+    {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared);
+    }
+    prepared_cas::check_in_read(read, &prepared.evidence).map_err(|error| match error {
+        AccountViewCheckpointStoreError::Store(error) => {
+            PreparedCurrentSiblingRoomIntentError::Store(error)
+        }
+        AccountViewCheckpointStoreError::CandidateChanged => {
+            PreparedCurrentSiblingRoomIntentError::PreparedStateChanged
+        }
+        _ => PreparedCurrentSiblingRoomIntentError::InvalidPrepared,
+    })?;
+    let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, prepared.local_account)?;
+    if !checkpoint_matches_sibling_room_intent(
+        &checkpoint,
+        prepared.local_account,
+        prepared.room_id,
+        &prepared.authority_reference,
+        prepared.receiver_device_id,
+        prepared.receiver_device_generation,
+        prepared.provider_device_id,
+        prepared.provider_device_generation,
+        Some(prepared.manifest_id),
+    ) {
+        return Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable);
+    }
+    Ok(())
 }
 
 #[allow(dead_code)] // Consumed by the sibling-room closure installer slice.
@@ -2497,6 +2554,10 @@ pub(crate) mod sibling_room_intent_tests {
         let fixture = Fixture::install(&store);
 
         let created = fixture.prepare_created(&store).unwrap();
+        store
+            .account_views()
+            .check_current_sibling_room_intent(&created)
+            .unwrap();
         assert_prepared_in_write(&store, &created).unwrap();
         let joined = store
             .account_views()
@@ -2512,6 +2573,10 @@ pub(crate) mod sibling_room_intent_tests {
                 fixture.provider_device,
                 1,
             )
+            .unwrap();
+        store
+            .account_views()
+            .check_current_sibling_room_intent(&joined)
             .unwrap();
         assert_prepared_in_write(&store, &joined).unwrap();
     }
@@ -2695,6 +2760,12 @@ pub(crate) mod sibling_room_intent_tests {
         replacement.validate_integrity().unwrap();
         put_checkpoint(&store, &replacement);
         assert!(matches!(
+            store
+                .account_views()
+                .check_current_sibling_room_intent(&prepared),
+            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
+        ));
+        assert!(matches!(
             assert_prepared_in_write(&store, &prepared),
             Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
         ));
@@ -2702,6 +2773,12 @@ pub(crate) mod sibling_room_intent_tests {
         put_checkpoint(&store, &fixture.checkpoint);
         let prepared = fixture.prepare_created(&store).unwrap();
         fixture.install_provider_revoked_manifest(&store);
+        assert!(matches!(
+            store
+                .account_views()
+                .check_current_sibling_room_intent(&prepared),
+            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
+        ));
         assert!(matches!(
             assert_prepared_in_write(&store, &prepared),
             Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
