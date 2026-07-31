@@ -10,6 +10,7 @@ mod peer_governance;
 mod room_bootstrap;
 mod room_bootstrap_flow;
 mod room_bootstrap_io;
+mod room_bootstrap_transfer_flow;
 mod room_live;
 mod room_live_admission;
 mod room_live_io;
