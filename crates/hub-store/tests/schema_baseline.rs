@@ -132,7 +132,7 @@ const EXPECTED_TABLES: [&str; 112] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 7);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 8);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -577,7 +577,7 @@ fn prerelease_recovery_archives_old_baseline_and_opens_fresh_baseline() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", 999)
+        .insert("schema_version", CURRENT_SCHEMA_VERSION - 1)
         .unwrap();
     write.commit().unwrap();
     drop(database);

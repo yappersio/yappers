@@ -238,6 +238,7 @@ fn accepted_checkpoint(local_account: AccountId, peer_account: AccountId) -> Acc
             private_policy_operation_id: None,
         }])
         .unwrap(),
+        created_rooms: BoundedVec::new(Vec::new()).unwrap(),
         room_memberships: RoomMembershipViews::new(Vec::new()).unwrap(),
         activity_retention: None,
         activity: ActivityViews::new(Vec::new()).unwrap(),

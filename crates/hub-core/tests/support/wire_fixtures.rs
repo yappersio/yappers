@@ -14,7 +14,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     manifest::derive_manifest_id,
     packet::derive_packet_id,
-    view::RoomMembershipView,
+    view::{CreatedRoomView, RoomMembershipView},
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion,
         derive_capability_id, derive_encryption_key_id,
@@ -24,7 +24,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(93);
+    let mut vectors = Vec::with_capacity(94);
 
     account_domain_vectors(&mut vectors);
 
@@ -273,7 +273,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 93, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 94, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -488,6 +488,16 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
         empty_operation_parents(),
         &created_membership,
+    );
+    body(
+        vectors,
+        "BODY_CREATED_ROOM_VIEW",
+        &CreatedRoomView {
+            room_id: created_membership.room_id,
+            creator_genesis_operation_id: created_membership.creator_genesis_operation_id,
+            created_operation_id: OperationId::from_bytes([49; 32]),
+            created_at_ms: 1_234,
+        },
     );
 
     let membership_predecessors = [

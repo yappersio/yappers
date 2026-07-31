@@ -9,7 +9,7 @@ use hub_core::{
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     view::{
         AccountReductionIdBody, AccountReductionSnapshot, ActivityRetentionView, ContactView,
-        ReducedContactView, RelationshipEventProvenance, RoomMembershipView,
+        CreatedRoomView, ReducedContactView, RelationshipEventProvenance, RoomMembershipView,
         TrustedRelationshipLaneHead, derive_account_view_id,
     },
     wire::{ContactState, ReducedContactState, WireVersion},
@@ -40,6 +40,7 @@ fn body() -> AccountReductionIdBody {
         source_heads: BoundedVec::new(Vec::new()).expect("heads"),
         profile: None,
         contacts: BoundedVec::new(Vec::new()).expect("contacts"),
+        created_rooms: BoundedVec::new(Vec::new()).expect("created rooms"),
         room_memberships: BoundedVec::new(Vec::new()).expect("memberships"),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).expect("activity"),
@@ -105,6 +106,45 @@ fn membership(marker: u8, epoch: u32) -> RoomMembershipView {
         membership_operation_id: OperationId::from_bytes([marker; 32]),
         authored_at_ms: u64::from(marker),
     }
+}
+
+fn created_room(marker: u8) -> CreatedRoomView {
+    CreatedRoomView {
+        room_id: RoomId::from_bytes([marker; 32]),
+        creator_genesis_operation_id: OperationId::from_bytes([marker.saturating_add(10); 32]),
+        created_operation_id: OperationId::from_bytes([marker.saturating_add(20); 32]),
+        created_at_ms: u64::from(marker),
+    }
+}
+
+#[test]
+fn created_room_view_shape_and_order_are_canonical() {
+    let value = created_room(1);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<CreatedRoomView>(&encoded).unwrap(),
+        value
+    );
+    assert_eq!(
+        <CreatedRoomView as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "created-room-view-v1"
+    );
+
+    let mut id_body = body();
+    id_body.created_rooms = BoundedVec::new(vec![created_room(2), created_room(1)]).unwrap();
+    assert!(encode_canonical_body(&id_body).is_err());
+
+    let mut id_body = body();
+    id_body.created_rooms = BoundedVec::new(vec![created_room(1), created_room(1)]).unwrap();
+    assert!(encode_canonical_body(&id_body).is_err());
+
+    let mut invalid = created_room(1);
+    invalid.creator_genesis_operation_id = OperationId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&invalid).is_err());
+
+    let mut zero_time = created_room(1);
+    zero_time.created_at_ms = 0;
+    assert!(encode_canonical_body(&zero_time).is_ok());
 }
 
 #[test]

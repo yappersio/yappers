@@ -1185,6 +1185,7 @@ mod tests {
                 private_policy_operation_id: None,
             }])
             .unwrap(),
+            created_rooms: BoundedVec::new(Vec::new()).unwrap(),
             room_memberships: BoundedVec::new(Vec::new()).unwrap(),
             activity_retention: None,
             activity: BoundedVec::new(Vec::new()).unwrap(),

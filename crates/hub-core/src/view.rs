@@ -20,7 +20,8 @@ use crate::{
         CONTACT_VIEWS, DISPLAY_NAME_BYTES, GOVERNANCE_HEADS_PARENTS, PROFILE_SMALL_AVATAR_BYTES,
         RELATIONSHIP_EVENT_PROVENANCE_BYTES, RELATIONSHIP_FREEZE_OPENINGS,
         ROOM_MEMBERSHIP_ACCOUNT_TIPS, ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES,
-        ROOM_MEMBERSHIP_FRONTIER_TIPS, TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES, TRUSTED_SOURCE_HEADS,
+        ROOM_MEMBERSHIP_FRONTIER_TIPS, ROOM_MEMBERSHIP_VIEWS, TRUSTED_RELATIONSHIP_LANE_HEAD_BYTES,
+        TRUSTED_SOURCE_HEADS,
     },
     manifest::DeviceManifest,
     wire::{ContactState, ReducedContactState, WireVersion},
@@ -29,6 +30,7 @@ use crate::{
 pub type TrustedSourceHeads = BoundedVec<TrustedSourceHead, TRUSTED_SOURCE_HEADS>;
 pub type ReducedContactViews = BoundedVec<ReducedContactView, CONTACT_VIEWS>;
 pub type ActivityViews = BoundedVec<ActivityView, ACTIVITY_VIEWS>;
+pub type CreatedRoomViews = BoundedVec<CreatedRoomView, ROOM_MEMBERSHIP_VIEWS>;
 pub type RoomMembershipViews = BoundedVec<RoomMembershipView, ROOM_MEMBERSHIP_ACCOUNT_TIPS>;
 pub type RelationshipGovernanceHeads = BoundedVec<GovernanceOpId, GOVERNANCE_HEADS_PARENTS>;
 pub type RelationshipFreezeGovernanceIds = BoundedVec<GovernanceOpId, RELATIONSHIP_FREEZE_OPENINGS>;
@@ -76,6 +78,14 @@ pub struct ActivityRetentionView {
     pub checkpoint_operation_id: OperationId,
     pub minimum_partition: u32,
     pub minimum_generation: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreatedRoomView {
+    pub room_id: RoomId,
+    pub creator_genesis_operation_id: OperationId,
+    pub created_operation_id: OperationId,
+    pub created_at_ms: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +138,7 @@ pub struct AccountReductionIdBody {
     pub source_heads: TrustedSourceHeads,
     pub profile: Option<ProfileView>,
     pub contacts: ReducedContactViews,
+    pub created_rooms: CreatedRoomViews,
     pub room_memberships: RoomMembershipViews,
     pub activity_retention: Option<ActivityRetentionView>,
     pub activity: ActivityViews,
@@ -212,6 +223,18 @@ impl RoomMembershipView {
             || self.membership_operation_id.as_bytes() == &[0; 32]
         {
             return Err(ViewShapeError::InvalidRoomMembership);
+        }
+        Ok(())
+    }
+}
+
+impl CreatedRoomView {
+    pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
+        if self.room_id.as_bytes() == &[0; 32]
+            || self.creator_genesis_operation_id.as_bytes() == &[0; 32]
+            || self.created_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(ViewShapeError::InvalidCreatedRoom);
         }
         Ok(())
     }
@@ -310,6 +333,7 @@ impl AccountReductionIdBody {
             }
             contact.validate_shape()?;
         }
+        validate_created_room_views(&self.created_rooms)?;
         validate_room_membership_views(&self.room_memberships)?;
         if let Some(retention) = &self.activity_retention {
             retention.validate_shape()?;
@@ -399,6 +423,22 @@ pub(crate) fn validate_room_membership_views(
     Ok(())
 }
 
+pub(crate) fn validate_created_room_views(
+    created_rooms: &CreatedRoomViews,
+) -> Result<(), ViewShapeError> {
+    if !created_rooms
+        .as_slice()
+        .windows(2)
+        .all(|pair| pair[0].room_id < pair[1].room_id)
+    {
+        return Err(ViewShapeError::CreatedRoomsNotSortedUnique);
+    }
+    for created_room in created_rooms.as_slice() {
+        created_room.validate_shape()?;
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ViewShapeError {
     #[error("source head selector and sequence must be nonzero")]
@@ -425,6 +465,10 @@ pub enum ViewShapeError {
     SelfContact,
     #[error("room membership metadata is invalid")]
     InvalidRoomMembership,
+    #[error("created-room metadata is invalid")]
+    InvalidCreatedRoom,
+    #[error("created rooms are not sorted and unique by room id")]
+    CreatedRoomsNotSortedUnique,
     #[error("room memberships are not sorted and unique by room id")]
     RoomMembershipsNotSortedUnique,
     #[error("a room membership frontier exceeds its tip limit")]
@@ -464,6 +508,18 @@ pub fn derive_account_view_id(
 impl private::Sealed for AccountReductionIdBody {}
 
 impl private::Sealed for RoomMembershipView {}
+
+impl private::Sealed for CreatedRoomView {}
+
+impl CanonicalBody for CreatedRoomView {
+    const BODY_NAME: &'static str = "created-room-view-v1";
+    const MAX_BODY_BYTES: usize = ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        CreatedRoomView::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid created-room-view-v1"))
+    }
+}
 
 impl CanonicalBody for RoomMembershipView {
     const BODY_NAME: &'static str = "room-membership-view-v1";

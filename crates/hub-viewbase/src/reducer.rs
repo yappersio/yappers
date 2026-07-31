@@ -4,8 +4,9 @@ use hub_core::{
     ids::{AccountId, OperationId},
     limits::TRUSTED_SOURCE_HEADS,
     view::{
-        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, ReducedContactViews,
-        RoomMembershipViews, TrustedSourceHead, TrustedSourceHeads, derive_account_view_id,
+        AccountReductionIdBody, AccountReductionSnapshot, ActivityViews, CreatedRoomViews,
+        ReducedContactViews, RoomMembershipViews, TrustedSourceHead, TrustedSourceHeads,
+        derive_account_view_id,
     },
     wire::WireVersion,
 };
@@ -212,6 +213,8 @@ fn reduce_account_with_limits(
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         profile: profile.profile.clone(),
         contacts: ReducedContactViews::new(contacts.contacts.clone())
+            .map_err(|_| AccountReduceError::SnapshotLimit)?,
+        created_rooms: CreatedRoomViews::new(Vec::new())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,
         room_memberships: RoomMembershipViews::new(room_memberships.memberships().to_vec())
             .map_err(|_| AccountReduceError::SnapshotLimit)?,

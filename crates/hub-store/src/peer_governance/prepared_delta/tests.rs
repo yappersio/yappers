@@ -291,6 +291,7 @@ fn install_current_checkpoint(store: &Store, local: AccountId, peer: AccountId) 
         relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
         profile: None,
         contacts: ContactViews::new(Vec::new()).unwrap(),
+        created_rooms: BoundedVec::new(Vec::new()).unwrap(),
         room_memberships: BoundedVec::new(Vec::new()).unwrap(),
         activity_retention: None,
         activity: BoundedVec::new(Vec::new()).unwrap(),
