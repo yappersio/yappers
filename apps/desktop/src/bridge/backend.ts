@@ -361,6 +361,7 @@ export interface SpaceSummary {
   role: SpaceRole;
   syncState: SpaceSyncState | null;
   unread: SpaceUnreadState;
+  mentionUnread: SpaceUnreadState;
 }
 
 export interface SpacesPageResponse {
@@ -380,6 +381,7 @@ export interface SpaceChannelSummary {
   archived: boolean;
   allowedActions: Array<"update" | "archive">;
   unread: SpaceUnreadState;
+  mentionUnread: SpaceUnreadState;
 }
 
 export interface SpaceCategorySummary {
@@ -462,6 +464,7 @@ export interface SpaceDetail {
   runtimeRevision: string;
   syncState: SpaceSyncState | null;
   unread: SpaceUnreadState;
+  mentionUnread: SpaceUnreadState;
 }
 
 export interface SpaceDetailResponse {
@@ -487,7 +490,9 @@ export interface SpaceMessage {
   authorAccountId: string;
   createdAtMs: string;
   logicalOrder: string;
-  contentBase64: string | null;
+  text: string | null;
+  mentionedAccountIds: string[];
+  attentionMentionedAccountIds: string[];
   attachmentRefsBase64: string[];
   edited: boolean;
   deleted: boolean;
@@ -517,6 +522,15 @@ export interface SendSpaceMessageResponse {
   durabilityState: "pending" | "replicated" | "expired" | "dead_letter";
 }
 
+export interface SpaceMessageCreatePayload {
+  text: string;
+  mentionedAccountIds: string[];
+}
+
+export type SpaceMessageEditPayload =
+  | { text: string; mentionedAccountIds: string[] }
+  | { text: null; mentionedAccountIds: [] };
+
 export interface MarkSpaceChannelReadResponse {
   spaceId: string;
   channelId: string;
@@ -526,7 +540,7 @@ export interface MarkSpaceChannelReadResponse {
 }
 
 export type SpaceMessageAction =
-  | { kind: "edit"; contentBase64: string }
+  | ({ kind: "edit" } & SpaceMessageEditPayload)
   | { kind: "delete" }
   | { kind: "add_reaction"; reaction: string }
   | { kind: "remove_reaction"; reaction: string }
@@ -1264,12 +1278,13 @@ export function changeSpaceGovernance(
 export function sendSpaceMessage(
   spaceId: string,
   channelId: string,
-  contentBase64: string,
+  payload: SpaceMessageCreatePayload,
 ): Promise<SendSpaceMessageResponse> {
   return invoke<SendSpaceMessageResponse>("send_space_message", {
     spaceId,
     channelId,
-    contentBase64,
+    text: payload.text,
+    mentionedAccountIds: payload.mentionedAccountIds,
   });
 }
 

@@ -42,7 +42,13 @@ export interface SpaceDockTarget {
   ref: Extract<PersistedEntityRef, { kind: "space" }>;
   space: Pick<
     SpaceSummary,
-    "spaceId" | "name" | "avatarAsset" | "role" | "syncState" | "unread"
+    | "spaceId"
+    | "name"
+    | "avatarAsset"
+    | "role"
+    | "syncState"
+    | "unread"
+    | "mentionUnread"
   >;
   target: { kind: "route"; route: "spaces" };
 }
@@ -111,6 +117,7 @@ export function deriveDockEntityTargets({
         role: space.role,
         syncState: space.syncState,
         unread: space.unread,
+        mentionUnread: space.mentionUnread,
       },
       target: { kind: "route", route: "spaces" },
     });

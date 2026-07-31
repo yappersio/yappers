@@ -60,6 +60,7 @@ describe("Dock target registry", () => {
         role: "member",
         syncState: "ready",
         unread: { kind: "marker_only", reason: "retention_boundary" },
+        mentionUnread: { kind: "exact", count: 2 },
       },
     ];
     const targets = deriveDockEntityTargets({ contacts, devices, spaces });
@@ -77,6 +78,7 @@ describe("Dock target registry", () => {
         role: "member",
         syncState: "ready",
         unread: { kind: "marker_only", reason: "retention_boundary" },
+        mentionUnread: { kind: "exact", count: 2 },
       },
       target: { kind: "route", route: "spaces" },
     });

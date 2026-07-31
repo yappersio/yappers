@@ -245,6 +245,7 @@ describe("spaces query bridge contract", () => {
         role: "owner",
         syncState: "ready",
         unread: { kind: "exact", count: 2 },
+        mentionUnread: { kind: "none" },
       },
     ],
     nextCursor: "010203",
@@ -282,12 +283,14 @@ describe("spaces query bridge contract", () => {
             kind: "marker_only",
             reason: "retention_boundary",
           },
+          mentionUnread: { kind: "exact", count: 1 },
         },
       ],
       capabilities: ["send_messages", "manage_channels"],
       runtimeRevision: "9007199254740994",
       syncState: "ready",
       unread: { kind: "unknown", reason: "incomplete_aggregate" },
+      mentionUnread: { kind: "exact", count: 1 },
     },
   } satisfies SpaceDetailResponse;
   const messagesPage = {
@@ -301,7 +304,9 @@ describe("spaces query bridge contract", () => {
         authorAccountId: "author-id",
         createdAtMs: "9007199254740995",
         logicalOrder: "9007199254740996",
-        contentBase64: "aGVsbG8=",
+        text: "hello",
+        mentionedAccountIds: ["1".repeat(64)],
+        attentionMentionedAccountIds: ["2".repeat(64)],
         attachmentRefsBase64: ["YXR0YWNobWVudA=="],
         edited: false,
         deleted: false,
@@ -887,7 +892,7 @@ describe("spaces query bridge contract", () => {
     expect(alreadyApproved.write).toBe("already_approved");
   });
 
-  it("sends base64 content and preserves only truthful durable outcome state", async () => {
+  it("sends typed text and explicit mention identities", async () => {
     const sent = {
       spaceId: "space-id",
       channelId: "channel-id",
@@ -901,12 +906,16 @@ describe("spaces query bridge contract", () => {
     vi.mocked(invoke).mockResolvedValue(sent);
 
     expect(
-      await sendSpaceMessage("space-id", "channel-id", "aGVsbG8="),
+      await sendSpaceMessage("space-id", "channel-id", {
+        text: "hello",
+        mentionedAccountIds: ["1".repeat(64)],
+      }),
     ).toEqual(sent);
     expect(invoke).toHaveBeenLastCalledWith("send_space_message", {
       spaceId: "space-id",
       channelId: "channel-id",
-      contentBase64: "aGVsbG8=",
+      text: "hello",
+      mentionedAccountIds: ["1".repeat(64)],
     });
   });
 
@@ -937,7 +946,11 @@ describe("spaces query bridge contract", () => {
   });
 
   it.each<SpaceMessageAction>([
-    { kind: "edit", contentBase64: "ZWRpdGVk" },
+    {
+      kind: "edit",
+      text: "edited",
+      mentionedAccountIds: ["1".repeat(64)],
+    },
     { kind: "delete" },
     { kind: "add_reaction", reaction: "stone" },
     { kind: "remove_reaction", reaction: "stone" },
