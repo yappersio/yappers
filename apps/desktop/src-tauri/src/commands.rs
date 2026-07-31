@@ -714,11 +714,12 @@ pub async fn change_space_governance(
 pub async fn send_space_message(
     space_id: String,
     channel_id: String,
-    content_base64: String,
+    text: Option<String>,
+    mentioned_account_ids: Vec<String>,
     state: State<'_, DesktopState>,
 ) -> Result<SendSpaceMessageResponse, CommandError> {
     state
-        .send_space_message(space_id, channel_id, content_base64)
+        .send_space_message(space_id, channel_id, text, mentioned_account_ids)
         .await
         .map_err(Into::into)
 }
