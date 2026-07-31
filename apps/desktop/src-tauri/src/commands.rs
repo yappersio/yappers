@@ -13,8 +13,9 @@ use crate::state::{
     SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
     SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
     SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
-    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessagesPageResponse,
-    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
+    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
+    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -121,8 +122,11 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
             DesktopStateError::InvalidSpaceMessageId => "invalid_space_message_id",
             DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
+            DesktopStateError::InvalidSpaceSearchQuery => "space_search_query_invalid",
             DesktopStateError::SpaceMessageDeleted => "space_message_deleted",
             DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
+            DesktopStateError::SpaceSearchProjectionChanged => "space_search_projection_changed",
+            DesktopStateError::SpaceSearchReductionLimit => "space_search_reduction_limit",
         };
         Self { code }
     }
@@ -572,6 +576,21 @@ pub async fn get_space_messages(
 ) -> Result<SpaceMessagesPageResponse, CommandError> {
     state
         .space_messages(space_id, channel_id, cursor, limit)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn search_space_messages(
+    space_id: String,
+    channel_id: String,
+    query: String,
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceMessageSearchPageResponse, CommandError> {
+    state
+        .search_space_messages(space_id, channel_id, query, cursor, limit)
         .await
         .map_err(Into::into)
 }
@@ -1038,12 +1057,24 @@ mod tests {
                 "space_message_invalid",
             ),
             (
+                DesktopStateError::InvalidSpaceSearchQuery,
+                "space_search_query_invalid",
+            ),
+            (
                 DesktopStateError::SpaceMessageDeleted,
                 "space_message_deleted",
             ),
             (
                 DesktopStateError::SpaceMessageDeliveryFailed,
                 "space_message_delivery_failed",
+            ),
+            (
+                DesktopStateError::SpaceSearchProjectionChanged,
+                "space_search_projection_changed",
+            ),
+            (
+                DesktopStateError::SpaceSearchReductionLimit,
+                "space_search_reduction_limit",
             ),
             (DesktopStateError::SpaceProjection, "backend_unavailable"),
         ];

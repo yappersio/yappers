@@ -72,8 +72,8 @@ pub use rooms::{
     SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
     SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
     SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
-    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceMetadataMutationResponse,
-    SpaceVisibility, SpacesPageResponse,
+    SpaceMessageActionInput, SpaceMessageSearchPageResponse, SpaceMessagesPageResponse,
+    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -334,8 +334,11 @@ pub enum DesktopStateError {
     SpaceJoinRequestNotFound,
     InvalidSpaceMessageId,
     InvalidSpaceMessage,
+    InvalidSpaceSearchQuery,
     SpaceMessageDeleted,
     SpaceMessageDeliveryFailed,
+    SpaceSearchProjectionChanged,
+    SpaceSearchReductionLimit,
 }
 
 fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {
