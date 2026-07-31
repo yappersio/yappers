@@ -10,6 +10,7 @@ use crate::state::{
     FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError,
     MarkConversationReadResponse, MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse,
     PacketDeliveryResponse, RecentActivityResponse, SendSpaceMessageResponse,
+    SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
     SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
     SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
     SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessagesPageResponse,
@@ -93,13 +94,17 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::ProfileRefreshPending => "profile_refresh_pending",
             DesktopStateError::InvalidSpaceId => "invalid_space_id",
             DesktopStateError::InvalidSpaceChannelId => "invalid_space_channel_id",
+            DesktopStateError::InvalidSpaceCategoryId => "invalid_space_category_id",
             DesktopStateError::InvalidSpaceCursor => "invalid_space_cursor",
             DesktopStateError::InvalidSpaceMutation => "space_invalid",
             DesktopStateError::InvalidSpaceChannelMutation => "space_channel_invalid",
+            DesktopStateError::InvalidSpaceCategoryMutation => "space_category_invalid",
             DesktopStateError::SpacePageLimitInvalid => "space_page_limit_invalid",
             DesktopStateError::SpaceNotFound => "space_not_found",
             DesktopStateError::SpaceChannelNotFound => "space_channel_not_found",
             DesktopStateError::SpaceChannelArchived => "space_channel_archived",
+            DesktopStateError::SpaceCategoryNotFound => "space_category_not_found",
+            DesktopStateError::SpaceCategoryArchived => "space_category_archived",
             DesktopStateError::SpaceHistoryUnavailable => "space_history_unavailable",
             DesktopStateError::SpaceAccessDenied => "space_access_denied",
             DesktopStateError::SpaceAdminRequired => "space_admin_required",
@@ -450,6 +455,67 @@ pub async fn update_space_channel(
             topic,
             position,
         )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn create_space_category(
+    space_id: String,
+    name: String,
+    position: u32,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceCategoryMutationResponse, CommandError> {
+    state
+        .create_space_category(space_id, name, position)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn update_space_category(
+    space_id: String,
+    category_id: String,
+    expected_room_revision: String,
+    name: Option<String>,
+    position: Option<u32>,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceCategoryMutationResponse, CommandError> {
+    state
+        .update_space_category(
+            space_id,
+            category_id,
+            expected_room_revision,
+            name,
+            position,
+        )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn archive_space_category(
+    space_id: String,
+    category_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceCategoryMutationResponse, CommandError> {
+    state
+        .archive_space_category(space_id, category_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn assign_space_channel_category(
+    space_id: String,
+    channel_id: String,
+    assignment: SpaceChannelCategoryAssignmentInput,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceChannelMutationResponse, CommandError> {
+    state
+        .assign_space_channel_category(space_id, channel_id, assignment, expected_room_revision)
         .await
         .map_err(Into::into)
 }
@@ -879,6 +945,10 @@ mod tests {
                 "invalid_space_channel_id",
             ),
             (
+                DesktopStateError::InvalidSpaceCategoryId,
+                "invalid_space_category_id",
+            ),
+            (
                 DesktopStateError::InvalidSpaceCursor,
                 "invalid_space_cursor",
             ),
@@ -886,6 +956,10 @@ mod tests {
             (
                 DesktopStateError::InvalidSpaceChannelMutation,
                 "space_channel_invalid",
+            ),
+            (
+                DesktopStateError::InvalidSpaceCategoryMutation,
+                "space_category_invalid",
             ),
             (
                 DesktopStateError::SpacePageLimitInvalid,
@@ -899,6 +973,14 @@ mod tests {
             (
                 DesktopStateError::SpaceChannelArchived,
                 "space_channel_archived",
+            ),
+            (
+                DesktopStateError::SpaceCategoryNotFound,
+                "space_category_not_found",
+            ),
+            (
+                DesktopStateError::SpaceCategoryArchived,
+                "space_category_archived",
             ),
             (
                 DesktopStateError::SpaceHistoryUnavailable,

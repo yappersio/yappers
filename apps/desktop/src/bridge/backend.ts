@@ -376,9 +376,17 @@ export interface SpaceChannelSummary {
   name: string;
   topic: string | null;
   position: number;
+  categoryId: string | null;
   archived: boolean;
   allowedActions: Array<"update" | "archive">;
   unread: SpaceUnreadState;
+}
+
+export interface SpaceCategorySummary {
+  categoryId: string;
+  name: string;
+  position: number;
+  allowedActions: Array<"update" | "archive">;
 }
 
 export interface CreateSpaceResponse {
@@ -410,6 +418,26 @@ export interface SpaceChannelMutationResponse {
   channel: AuthoredSpaceChannel;
 }
 
+export interface AuthoredSpaceCategory {
+  categoryId: string;
+  name: string;
+  position: number;
+  archived: boolean;
+}
+
+export interface SpaceCategoryMutationResponse {
+  spaceId: string;
+  operationId: string;
+  roomRevision: string;
+  write: "inserted" | "already_applied";
+  archived: boolean;
+  category: AuthoredSpaceCategory;
+}
+
+export type SpaceChannelCategoryAssignment =
+  | { kind: "clear" }
+  | { kind: "set"; categoryId: string };
+
 export interface SpaceAvatarMutationResponse {
   spaceId: string;
   operationId: string | null;
@@ -428,6 +456,7 @@ export interface SpaceDetail {
   role: SpaceRole;
   isMember: boolean;
   isBanned: boolean;
+  categories: SpaceCategorySummary[];
   channels: SpaceChannelSummary[];
   capabilities: SpaceCapability[];
   runtimeRevision: string;
@@ -808,6 +837,161 @@ export function clearConversationHistory(
   });
 }
 
+function parseSpaceDetailResponse(value: unknown): SpaceDetailResponse {
+  const response = record(value, "Space detail response");
+  exactKeys(response, ["revision", "space"], "Space detail response");
+  assertRevision(response.revision);
+  const space = record(response.space, "Space detail");
+  const categories = array(space.categories, "Space detail categories");
+  for (const category of categories) {
+    parseSpaceCategorySummary(category);
+  }
+  const channels = array(space.channels, "Space detail channels");
+  for (const channel of channels) {
+    const entry = record(channel, "Space detail channel");
+    if (!("categoryId" in entry)) {
+      throw new Error("Space detail channel categoryId is missing");
+    }
+    if (entry.categoryId !== null) {
+      assertCategoryId(entry.categoryId);
+    }
+  }
+  return value as SpaceDetailResponse;
+}
+
+function parseSpaceCategoryMutationResponse(
+  value: unknown,
+): SpaceCategoryMutationResponse {
+  const response = record(value, "Space category mutation response");
+  exactKeys(
+    response,
+    [
+      "spaceId",
+      "operationId",
+      "roomRevision",
+      "write",
+      "archived",
+      "category",
+    ],
+    "Space category mutation response",
+  );
+  assertId(response.spaceId, "spaceId");
+  assertId(response.operationId, "operationId");
+  assertRevision(response.roomRevision);
+  if (response.write !== "inserted" && response.write !== "already_applied") {
+    throw new Error("Space category mutation write is invalid");
+  }
+  if (typeof response.archived !== "boolean") {
+    throw new Error("Space category mutation archived is invalid");
+  }
+  parseAuthoredSpaceCategory(response.category);
+  return value as SpaceCategoryMutationResponse;
+}
+
+function parseSpaceCategorySummary(value: unknown): void {
+  const category = record(value, "Space category summary");
+  exactKeys(
+    category,
+    ["categoryId", "name", "position", "allowedActions"],
+    "Space category summary",
+  );
+  assertCategoryId(category.categoryId);
+  if (typeof category.name !== "string" || !Number.isSafeInteger(category.position)) {
+    throw new Error("Space category summary is invalid");
+  }
+  assertCategoryActions(category.allowedActions);
+}
+
+function parseAuthoredSpaceCategory(value: unknown): void {
+  const category = record(value, "Authored Space category");
+  exactKeys(
+    category,
+    ["categoryId", "name", "position", "archived"],
+    "Authored Space category",
+  );
+  assertCategoryId(category.categoryId);
+  if (
+    typeof category.name !== "string" ||
+    !Number.isSafeInteger(category.position) ||
+    typeof category.archived !== "boolean"
+  ) {
+    throw new Error("Authored Space category is invalid");
+  }
+}
+
+function assertChannelCategoryAssignment(
+  assignment: SpaceChannelCategoryAssignment,
+): void {
+  const value = record(assignment, "Space channel category assignment");
+  if (value.kind === "clear") {
+    exactKeys(value, ["kind"], "Space channel category assignment");
+    return;
+  }
+  if (value.kind === "set") {
+    exactKeys(
+      value,
+      ["kind", "categoryId"],
+      "Space channel category assignment",
+    );
+    assertCategoryId(value.categoryId);
+    return;
+  }
+  throw new Error("Space channel category assignment kind is invalid");
+}
+
+function assertCategoryActions(value: unknown): void {
+  const actions = array(value, "Space category actions");
+  if (
+    actions.some((action) => action !== "update" && action !== "archive") ||
+    new Set(actions).size !== actions.length
+  ) {
+    throw new Error("Space category actions are invalid");
+  }
+}
+
+function assertCategoryId(value: unknown): void {
+  assertId(value, "categoryId");
+}
+
+function assertId(value: unknown, field: string): void {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/iu.test(value)) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertRevision(value: unknown): void {
+  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value)) {
+    throw new Error("revision is invalid");
+  }
+}
+
+function record(value: unknown, context: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${context} is invalid`);
+  }
+  return value as Record<string, unknown>;
+}
+
+function array(value: unknown, context: string): unknown[] {
+  if (!Array.isArray(value)) {
+    throw new Error(`${context} is invalid`);
+  }
+  return value;
+}
+
+function exactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+  context: string,
+): void {
+  if (
+    Object.keys(value).length !== keys.length ||
+    keys.some((key) => !(key in value))
+  ) {
+    throw new Error(`${context} shape is invalid`);
+  }
+}
+
 export function getSpacesPage(
   cursor: string | null,
   limit: number,
@@ -854,6 +1038,66 @@ export function updateSpaceChannel(
   });
 }
 
+export function createSpaceCategory(
+  spaceId: string,
+  name: string,
+  position: number,
+): Promise<SpaceCategoryMutationResponse> {
+  return invoke<unknown>("create_space_category", {
+    spaceId,
+    name,
+    position,
+  }).then(parseSpaceCategoryMutationResponse);
+}
+
+export function updateSpaceCategory(
+  spaceId: string,
+  categoryId: string,
+  expectedRoomRevision: string,
+  name: string | null,
+  position: number | null,
+): Promise<SpaceCategoryMutationResponse> {
+  assertCategoryId(categoryId);
+  assertRevision(expectedRoomRevision);
+  return invoke<unknown>("update_space_category", {
+    spaceId,
+    categoryId,
+    expectedRoomRevision,
+    name,
+    position,
+  }).then(parseSpaceCategoryMutationResponse);
+}
+
+export function archiveSpaceCategory(
+  spaceId: string,
+  categoryId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceCategoryMutationResponse> {
+  assertCategoryId(categoryId);
+  assertRevision(expectedRoomRevision);
+  return invoke<unknown>("archive_space_category", {
+    spaceId,
+    categoryId,
+    expectedRoomRevision,
+  }).then(parseSpaceCategoryMutationResponse);
+}
+
+export function assignSpaceChannelCategory(
+  spaceId: string,
+  channelId: string,
+  assignment: SpaceChannelCategoryAssignment,
+  expectedRoomRevision: string,
+): Promise<SpaceChannelMutationResponse> {
+  assertChannelCategoryAssignment(assignment);
+  assertRevision(expectedRoomRevision);
+  return invoke<SpaceChannelMutationResponse>("assign_space_channel_category", {
+    spaceId,
+    channelId,
+    assignment,
+    expectedRoomRevision,
+  });
+}
+
 export function setSpaceAvatar(
   spaceId: string,
   expectedRoomRevision: string,
@@ -877,7 +1121,9 @@ export function removeSpaceAvatar(
 }
 
 export function getSpaceDetail(spaceId: string): Promise<SpaceDetailResponse> {
-  return invoke<SpaceDetailResponse>("get_space_detail", { spaceId });
+  return invoke<unknown>("get_space_detail", { spaceId }).then(
+    parseSpaceDetailResponse,
+  );
 }
 
 export function getSpaceMessages(

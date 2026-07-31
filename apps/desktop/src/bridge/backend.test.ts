@@ -7,11 +7,14 @@ import {
   approveSpaceJoinRequest,
   applySpaceMessageAction,
   blockContact,
+  archiveSpaceCategory,
+  assignSpaceChannelCategory,
   changeSpaceGovernance,
   clearConversationHistory,
   commandErrorCode,
   createAccount,
   createSpace,
+  createSpaceCategory,
   createSpaceChannel,
   getConversationPage,
   getIncomingSpaceInvitesPage,
@@ -31,6 +34,7 @@ import {
   sendSpaceMessage,
   setSpaceAvatar,
   updateSpaceChannel,
+  updateSpaceCategory,
   type AccountBackupResponse,
   type AcceptSpaceInviteResponse,
   type ApproveSpaceJoinRequestResponse,
@@ -40,6 +44,7 @@ import {
   type IncomingSpaceInvitesPageResponse,
   type OutgoingSpaceInvitesPageResponse,
   type SpaceDetailResponse,
+  type SpaceCategoryMutationResponse,
   type SpaceAvatarMutationResponse,
   type SpaceGovernanceChange,
   type SpaceGovernanceMutationResponse,
@@ -225,6 +230,7 @@ describe("conversation history bridge contract", () => {
 
 describe("spaces query bridge contract", () => {
   const aboveSafeInteger = "18446744073709551615";
+  const categoryId = "c".repeat(64);
   const spacesPage = {
     revision: aboveSafeInteger,
     accountId: "account-id",
@@ -254,6 +260,14 @@ describe("spaces query bridge contract", () => {
       role: "owner",
       isMember: true,
       isBanned: false,
+      categories: [
+        {
+          categoryId,
+          name: "Roadmap",
+          position: 0,
+          allowedActions: ["update", "archive"],
+        },
+      ],
       channels: [
         {
           channelId: "channel-id",
@@ -261,6 +275,7 @@ describe("spaces query bridge contract", () => {
           name: "general",
           topic: null,
           position: 0,
+          categoryId,
           archived: false,
           allowedActions: ["update", "archive"],
           unread: {
@@ -424,6 +439,19 @@ describe("spaces query bridge contract", () => {
       archived: false,
     },
   } satisfies SpaceChannelMutationResponse;
+  const mutatedCategory = {
+    spaceId: "a".repeat(64),
+    operationId: "b".repeat(64),
+    roomRevision: aboveSafeInteger,
+    write: "inserted",
+    archived: false,
+    category: {
+      categoryId,
+      name: "Roadmap",
+      position: 0,
+      archived: false,
+    },
+  } satisfies SpaceCategoryMutationResponse;
   const governanceMutation = {
     spaceId: "space-id",
     targetAccountId: "target-id",
@@ -610,6 +638,134 @@ describe("spaces query bridge contract", () => {
       topic,
       position: null,
     });
+  });
+
+  it("uses category command names and refreshes authoritative detail after assignment", async () => {
+    const clearDetail = {
+      ...detail,
+      space: {
+        ...detail.space,
+        channels: [{ ...detail.space.channels[0]!, categoryId: null }],
+      },
+    } satisfies SpaceDetailResponse;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(mutatedCategory)
+      .mockResolvedValueOnce(mutatedCategory)
+      .mockResolvedValueOnce({ ...mutatedCategory, archived: true })
+      .mockResolvedValueOnce(mutatedChannel)
+      .mockResolvedValueOnce(clearDetail)
+      .mockResolvedValueOnce(mutatedChannel)
+      .mockResolvedValueOnce(detail);
+
+    await expect(
+      createSpaceCategory("space-id", "Roadmap", 0),
+    ).resolves.toEqual(mutatedCategory);
+    expect(invoke).toHaveBeenLastCalledWith("create_space_category", {
+      spaceId: "space-id",
+      name: "Roadmap",
+      position: 0,
+    });
+
+    await expect(
+      updateSpaceCategory(
+        "space-id",
+        categoryId,
+        aboveSafeInteger,
+        "Planning",
+        null,
+      ),
+    ).resolves.toEqual(mutatedCategory);
+    expect(invoke).toHaveBeenLastCalledWith("update_space_category", {
+      spaceId: "space-id",
+      categoryId,
+      expectedRoomRevision: aboveSafeInteger,
+      name: "Planning",
+      position: null,
+    });
+
+    await expect(
+      archiveSpaceCategory("space-id", categoryId, aboveSafeInteger),
+    ).resolves.toMatchObject({ archived: true });
+    expect(invoke).toHaveBeenLastCalledWith("archive_space_category", {
+      spaceId: "space-id",
+      categoryId,
+      expectedRoomRevision: aboveSafeInteger,
+    });
+
+    await expect(
+      assignSpaceChannelCategory(
+        "space-id",
+        "channel-id",
+        { kind: "clear" },
+        aboveSafeInteger,
+      ),
+    ).resolves.toEqual(mutatedChannel);
+    expect(invoke).toHaveBeenLastCalledWith("assign_space_channel_category", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      assignment: { kind: "clear" },
+      expectedRoomRevision: aboveSafeInteger,
+    });
+
+    await expect(getSpaceDetail("space-id")).resolves.toEqual(clearDetail);
+    expect(clearDetail.space.channels[0]?.categoryId).toBeNull();
+
+    await expect(
+      assignSpaceChannelCategory(
+        "space-id",
+        "channel-id",
+        { kind: "set", categoryId },
+        aboveSafeInteger,
+      ),
+    ).resolves.toEqual(mutatedChannel);
+    expect(invoke).toHaveBeenLastCalledWith("assign_space_channel_category", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      assignment: { kind: "set", categoryId },
+      expectedRoomRevision: aboveSafeInteger,
+    });
+
+    await expect(getSpaceDetail("space-id")).resolves.toEqual(detail);
+    expect(detail.space.channels[0]?.categoryId).toBe(categoryId);
+    expect("categoryId" in mutatedChannel.channel).toBe(false);
+  });
+
+  it("rejects malformed category DTOs, revisions, assignments, and detail shapes", async () => {
+    expect(() =>
+      updateSpaceCategory("space-id", "not-a-category", aboveSafeInteger, null, 0),
+    ).toThrow("categoryId is invalid");
+    expect(() =>
+      archiveSpaceCategory(
+        "space-id",
+        categoryId,
+        9007199254740992 as unknown as string,
+      ),
+    ).toThrow("revision is invalid");
+    expect(() =>
+      assignSpaceChannelCategory(
+        "space-id",
+        "channel-id",
+        { kind: "unchanged" } as unknown as { kind: "clear" },
+        aboveSafeInteger,
+      ),
+    ).toThrow("kind is invalid");
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      ...mutatedCategory,
+      category: { ...mutatedCategory.category, unexpected: true },
+    });
+    await expect(
+      createSpaceCategory("space-id", "Roadmap", 0),
+    ).rejects.toThrow("shape is invalid");
+
+    vi.mocked(invoke).mockResolvedValueOnce({
+      ...detail,
+      space: {
+        ...detail.space,
+        channels: [{ ...detail.space.channels[0]!, categoryId: "malformed" }],
+      },
+    });
+    await expect(getSpaceDetail("space-id")).rejects.toThrow("categoryId is invalid");
   });
 
   it("uses exact avatar mutation names and camelCase arguments", async () => {
