@@ -4,7 +4,7 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, PairingSessionId,
-        PeerGovernanceRequestId, RoomSessionAuthoritySubjectId,
+        PeerGovernanceRequestId, RoomSessionAuthoritySubjectId, RoomSiblingAuthoritySubjectId,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
     manifest::{
@@ -434,6 +434,17 @@ impl CurrentManifestAuthority {
         self.for_subject(device, ManifestAuthoritySubject::RoomSession(subject_id))
     }
 
+    pub fn for_room_sibling_session(
+        &self,
+        device: &DeviceKeyBundle,
+        subject_id: RoomSiblingAuthoritySubjectId,
+    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
+        self.for_subject(
+            device,
+            ManifestAuthoritySubject::RoomSiblingSession(subject_id),
+        )
+    }
+
     pub(crate) fn pages_for_carrier(
         &self,
         carrier: &ManifestAuthorityCarrier,
@@ -814,7 +825,10 @@ impl From<AccountRebuildError> for ManifestAuthorityError {
 mod tests {
     use hub_core::{
         governance::GovernanceRefs,
-        ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ReceiptAuthoritySubjectId},
+        ids::{
+            AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ReceiptAuthoritySubjectId,
+            RoomSessionAuthoritySubjectId, RoomSiblingAuthoritySubjectId,
+        },
         manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
         sender_authority::{AuthorityRole, SelectedTransportEvidence},
         wire::{ContentType, PacketKind, PacketNonce, PayloadClass},
@@ -950,6 +964,45 @@ mod tests {
             .unwrap();
         assert!(exchange.carrier.inline_manifest_proof.is_none());
         assert!(!exchange.pages.is_empty());
+    }
+
+    #[test]
+    fn room_sibling_session_authority_is_typed_and_requires_current_device() {
+        let directory = tempfile::tempdir().unwrap();
+        let password = VaultPassword::new("room-sibling-session-authority");
+        let app = initialized_app(directory.path(), &password);
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let local = app.unlock_local_device_password(&password, 1).unwrap();
+        let authority = app
+            .current_manifest_authority(identity.account_id())
+            .unwrap();
+        let sibling_subject = RoomSiblingAuthoritySubjectId::from_bytes([7; 32]);
+        let sibling = authority
+            .for_room_sibling_session(local.signing_device(), sibling_subject)
+            .unwrap();
+        assert_eq!(
+            sibling.carrier.binding.unsigned.subject,
+            ManifestAuthoritySubject::RoomSiblingSession(sibling_subject)
+        );
+        assert_eq!(
+            authority.pages_for_carrier(&sibling.carrier).unwrap(),
+            sibling.pages
+        );
+
+        let room_subject = RoomSessionAuthoritySubjectId::from_bytes([7; 32]);
+        let room = authority
+            .for_room_session(local.signing_device(), room_subject)
+            .unwrap();
+        assert_ne!(
+            sibling.carrier.binding.unsigned.subject,
+            room.carrier.binding.unsigned.subject
+        );
+
+        let inactive = DeviceKeyBundle::generate(1, &mut CounterEntropy(700)).unwrap();
+        assert!(matches!(
+            authority.for_room_sibling_session(&inactive, sibling_subject),
+            Err(ManifestAuthorityError::DeviceInactive)
+        ));
     }
 
     #[test]
