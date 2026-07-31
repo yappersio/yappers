@@ -102,6 +102,8 @@ pub(crate) const RELATIONSHIP_STAGING: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_staging");
 pub(crate) const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("account_view_checkpoints");
+pub(crate) const ACCOUNT_VIEW_VALIDATED_EVIDENCE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("account_view_validated_evidence");
 pub(crate) const PEER_GOVERNANCE_EVIDENCE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_evidence");
 pub(crate) const PEER_GOVERNANCE_FRONTIER: TableDefinition<&[u8], &[u8]> =
@@ -129,6 +131,8 @@ pub(crate) const PEER_TRANSPORT_USAGE: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PEER_TRANSPORT_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_transport_directory_usage");
 pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
+pub(crate) const ROOM_SIBLING_BOOTSTRAP_COMPLETIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_sibling_bootstrap_completions");
 pub(crate) const ROOM_BRANDING: TableDefinition<&[u8], &[u8]> = crate::room_branding::TABLE;
 pub(crate) const ROOM_MEMBER_PROFILE_CARDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_member_profile_cards");
@@ -210,7 +214,7 @@ pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
 pub(crate) const SPACE_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_read_markers");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -227,6 +231,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     RELATIONSHIP_EVENT_PUBLICATION,
     RELATIONSHIP_STAGING,
     ACCOUNT_VIEW_CHECKPOINTS,
+    ACCOUNT_VIEW_VALIDATED_EVIDENCE,
     ACTIVITY_RETENTION_READY,
     PEER_GOVERNANCE_EVIDENCE,
     PEER_GOVERNANCE_FRONTIER,
@@ -246,7 +251,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 33] = [
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 112] = [
+pub(crate) const TABLE_NAMES: [&str; 114] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -303,6 +308,7 @@ pub(crate) const TABLE_NAMES: [&str; 112] = [
     "relationship_event_publication",
     "relationship_staging",
     "account_view_checkpoints",
+    "account_view_validated_evidence",
     "peer_governance_evidence",
     "peer_governance_frontier",
     "peer_governance_refresh",
@@ -317,6 +323,7 @@ pub(crate) const TABLE_NAMES: [&str; 112] = [
     "peer_transport_usage",
     "peer_transport_directory_usage",
     "room_core",
+    "room_sibling_bootstrap_completions",
     "room_branding_records",
     "room_member_profile_cards",
     "room_freeze_openings",

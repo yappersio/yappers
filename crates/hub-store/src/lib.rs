@@ -61,6 +61,8 @@ mod room_retention_quarantine;
 mod room_retention_store;
 mod room_revision_audit;
 mod room_segment;
+mod room_sibling_authority_audit;
+mod room_sibling_completion;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -356,6 +358,10 @@ pub use room_retention_store::{
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
     RoomSegmentRepository, RoomSegmentStableState, RoomSegmentStoreError,
+};
+pub use room_sibling_completion::{
+    MAX_ROOM_SIBLING_COMPLETION_BYTES_TOTAL, RoomSiblingCompletionInsertOutcome,
+    RoomSiblingCompletionRepository, RoomSiblingCompletionStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{

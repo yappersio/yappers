@@ -199,6 +199,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let table = read
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
+    let mut checkpoint_hashes = std::collections::BTreeMap::new();
     let mut count = 0_usize;
     for entry in table.iter().map_err(StoreError::from)? {
         let (key, value) = entry.map_err(StoreError::from)?;
@@ -224,6 +225,52 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
                 "account-view checkpoint key mismatches value",
             ));
         }
+        let checkpoint_bytes = encode_canonical_body(&checkpoint)
+            .map_err(|_| StoreError::Corrupt("account-view checkpoint is invalid"))?;
+        checkpoint_hashes.insert(
+            account_id,
+            blake3::derive_key(
+                "hub.account-view-validated-checkpoint.v1",
+                &checkpoint_bytes,
+            ),
+        );
+    }
+
+    let validated = read
+        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+        .map_err(StoreError::from)?;
+    let mut validated_count = 0_usize;
+    for entry in validated.iter().map_err(StoreError::from)? {
+        let (key, value) = entry.map_err(StoreError::from)?;
+        validated_count = validated_count
+            .checked_add(1)
+            .filter(|count| *count <= 4_096)
+            .ok_or(StoreError::Corrupt(
+                "validated account-view evidence count exceeds account bound",
+            ))?;
+        let account_id =
+            AccountId::from_bytes(key.value().try_into().map_err(|_| {
+                StoreError::Corrupt("validated account-view evidence key is invalid")
+            })?);
+        let value: [u8; 64] = value
+            .value()
+            .try_into()
+            .map_err(|_| StoreError::Corrupt("validated account-view evidence value is invalid"))?;
+        let expected_hash = checkpoint_hashes
+            .get(&account_id)
+            .ok_or(StoreError::Corrupt(
+                "validated account-view evidence has no checkpoint",
+            ))?;
+        if value[32..] != expected_hash[..] {
+            return Err(StoreError::Corrupt(
+                "validated account-view evidence checkpoint hash mismatches",
+            ));
+        }
+    }
+    if validated_count != checkpoint_hashes.len() {
+        return Err(StoreError::Corrupt(
+            "account-view checkpoint lacks validated evidence",
+        ));
     }
     Ok(())
 }
@@ -511,6 +558,14 @@ impl<'store> AccountViewRepository<'store> {
             }
         }
         crate::relationship::persist_usage(&write, &account_usage, &directory_usage)?;
+        let post_publish_token =
+            derive_post_publish_evidence_token(candidate, &target_reservation, next_quarantine)?;
+        persist_validated_evidence_token_in_write(
+            &write,
+            candidate.account_id,
+            post_publish_token,
+            checkpoint,
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
@@ -558,6 +613,12 @@ impl<'store> AccountViewRepository<'store> {
                 checkpoint_bytes.as_slice(),
             )
             .map_err(StoreError::from)?;
+        persist_validated_evidence_token_in_write(
+            &write,
+            candidate.account_id,
+            candidate.evidence_token,
+            checkpoint,
+        )?;
         crate::activity_retention::publish_ready_in_write(&write, checkpoint)?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
@@ -606,9 +667,57 @@ impl<'store> AccountViewRepository<'store> {
             .map_err(StoreError::from)?;
         crate::relationship::durable_write(&mut write)?;
         crate::pairing_catch_up::apply_ready_transition_in_write(&write, &prepared)?;
+        persist_validated_evidence_token_in_write(
+            &write,
+            candidate.account_id,
+            candidate.evidence_token,
+            checkpoint,
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
+}
+
+fn persist_validated_evidence_token_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    evidence_token: [u8; 32],
+    checkpoint: &AccountViewCheckpoint,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    let checkpoint_bytes = encode_canonical_body(checkpoint)
+        .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
+    let checkpoint_hash = blake3::derive_key(
+        "hub.account-view-validated-checkpoint.v1",
+        &checkpoint_bytes,
+    );
+    let mut value = [0_u8; 64];
+    value[..32].copy_from_slice(&evidence_token);
+    value[32..].copy_from_slice(&checkpoint_hash);
+    write
+        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+        .map_err(StoreError::from)?
+        .insert(account_id.as_bytes().as_slice(), value.as_slice())
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+fn derive_post_publish_evidence_token(
+    candidate: &UntrustedAccountViewEvidence,
+    target_reservation: &reservation::RelationshipPeerReservation,
+    quarantine_frontier: RelationshipQuarantineFrontier,
+) -> Result<[u8; 32], AccountViewCheckpointStoreError> {
+    let mut evidence = candidate.clone();
+    evidence.publication = None;
+    evidence.quarantine_frontier = quarantine_frontier;
+    let reservation = evidence
+        .reservations
+        .iter_mut()
+        .find(|reservation| reservation.document_id == target_reservation.document_id)
+        .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?;
+    reservation.materialized = target_reservation.is_materialized();
+    reservation.publication_gate_count = target_reservation.publication_gate_count;
+    reservation.hold = target_reservation.hold.clone();
+    derive_evidence_token(&evidence).map_err(|_| AccountViewCheckpointStoreError::CandidateMismatch)
 }
 
 fn load_evidence_in_read(
@@ -1112,6 +1221,101 @@ fn current_checkpoint_for_sibling_intent_in_read(
     Ok(checkpoint)
 }
 
+/// Audits only the durable account-view authority reference retained by a
+/// sibling completion marker. Device selectors are intentionally excluded:
+/// they authorize the live install, not the durable completion identity.
+pub(crate) fn audit_current_sibling_authority_reference_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    room_id: RoomId,
+    authority_reference: &RoomSiblingAuthorityReference,
+) -> Result<(), StoreError> {
+    authority_reference
+        .validate_shape()
+        .map_err(|_| StoreError::Corrupt("room sibling completion authority is invalid"))?;
+    let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, local_account)
+        .map_err(|_| StoreError::Corrupt("room sibling completion account view is invalid"))?;
+    let evidence = load_evidence_in_read(read, local_account, None)
+        .map_err(|_| StoreError::Corrupt("room sibling completion account evidence is invalid"))?;
+    if !validated_checkpoint_matches_current_evidence_in_read(
+        read,
+        local_account,
+        &checkpoint,
+        &evidence,
+    )? || checkpoint.frontier.quarantine != evidence.quarantine_frontier
+        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+        || checkpoint.account_id != local_account
+        || checkpoint.snapshot.id_body.account_id != local_account
+    {
+        return Err(StoreError::Corrupt(
+            "room sibling completion account view is not current",
+        ));
+    }
+    let matches = match authority_reference.kind {
+        RoomSiblingAuthorityReferenceKind::CREATED => authority_reference
+            .creator_genesis_operation_id
+            .is_some_and(|genesis| {
+                checkpoint
+                    .snapshot
+                    .id_body
+                    .created_rooms
+                    .as_slice()
+                    .iter()
+                    .any(|created| {
+                        created.room_id == room_id
+                            && created.creator_genesis_operation_id == genesis
+                    })
+            }),
+        RoomSiblingAuthorityReferenceKind::JOINED => authority_reference
+            .member_grant_operation_id
+            .zip(authority_reference.original_provider_account_id)
+            .is_some_and(|(grant, provider)| {
+                provider != local_account
+                    && checkpoint
+                        .snapshot
+                        .id_body
+                        .room_memberships
+                        .as_slice()
+                        .iter()
+                        .any(|membership| {
+                            membership.room_id == room_id
+                                && membership.member_grant_operation_id == grant
+                                && membership.provider_account_id == provider
+                        })
+            }),
+        _ => false,
+    };
+    if !matches {
+        return Err(StoreError::Corrupt(
+            "room sibling completion authority is not current",
+        ));
+    }
+    Ok(())
+}
+
+fn validated_checkpoint_matches_current_evidence_in_read(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    checkpoint: &AccountViewCheckpoint,
+    evidence: &UntrustedAccountViewEvidence,
+) -> Result<bool, StoreError> {
+    let table = read.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
+    let Some(stored) = table.get(account_id.as_bytes().as_slice())? else {
+        return Ok(false);
+    };
+    let stored: [u8; 64] = stored
+        .value()
+        .try_into()
+        .map_err(|_| StoreError::Corrupt("validated account-view evidence is invalid"))?;
+    let checkpoint_bytes = encode_canonical_body(checkpoint)
+        .map_err(|_| StoreError::Corrupt("validated account-view checkpoint is invalid"))?;
+    let checkpoint_hash = blake3::derive_key(
+        "hub.account-view-validated-checkpoint.v1",
+        &checkpoint_bytes,
+    );
+    Ok(stored[..32] == evidence.evidence_token && stored[32..] == checkpoint_hash)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn checkpoint_matches_sibling_room_intent(
     checkpoint: &AccountViewCheckpoint,
@@ -1423,6 +1627,9 @@ pub(crate) fn invalidate_in_write(
 ) -> Result<(), StoreError> {
     write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+        .remove(account_id.as_bytes().as_slice())?;
+    write
+        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?
         .remove(account_id.as_bytes().as_slice())?;
     Ok(())
 }
@@ -1749,7 +1956,7 @@ pub enum AccountViewCheckpointStoreError {
 }
 
 #[cfg(test)]
-mod sibling_room_intent_tests {
+pub(crate) mod sibling_room_intent_tests {
     use super::*;
     use hub_core::{
         account_view::{
@@ -1757,18 +1964,25 @@ mod sibling_room_intent_tests {
             AccountViewCheckpoint, AccountViewIdBody, AccountViewSnapshot,
             TrustedRelationshipLaneHeads, derive_account_view_id,
         },
-        bounded::BoundedVec,
+        bounded::{BoundedBytes, BoundedString, BoundedVec},
         codec::encode_canonical_body,
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
+        governance::{
+            DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
+            SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
+        },
         ids::{
             AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, RoomId,
             RoomOperationId,
         },
         manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
         relationship_store::RelationshipQuarantineFrontier,
+        room::{
+            RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomName, RoomVisibility,
+            derive_room_id,
+        },
         room_sibling_session::RoomSiblingAuthorityReference,
         view::{CreatedRoomView, CreatedRoomViews, RoomMembershipView, RoomMembershipViews},
-        wire::WireVersion,
+        wire::{DeviceOperationKind, DocumentKind, WireVersion},
     };
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
@@ -1797,6 +2011,146 @@ mod sibling_room_intent_tests {
         joined_grant: RoomOperationId,
         original_provider: AccountId,
         checkpoint: AccountViewCheckpoint,
+    }
+
+    pub(crate) struct CreatedRoomCompletionFixture {
+        pub account: AccountId,
+        pub device: DeviceKeyBundle,
+        pub manifest_id: ManifestId,
+        pub genesis: RoomGenesis,
+        pub governance: hub_viewbase::CompleteGovernance,
+        pub manifests: ManifestCatalog,
+    }
+
+    pub(crate) fn install_created_room_completion_fixture(
+        store: &Store,
+    ) -> CreatedRoomCompletionFixture {
+        let root = AccountMnemonic::generate(&mut PatternEntropy(51))
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(52)).unwrap();
+        let authorization = root
+            .authorize_device(
+                &device,
+                binding(&root, &device, 53),
+                MailboxInboxId::from_bytes([54; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        let operations = vec![authorization];
+        let validated = validated_manifest(&operations);
+        let manifest = validated.manifest().clone();
+        store
+            .governance()
+            .merge_closure(&operations, manifest.id_body.governance_heads.as_slice())
+            .unwrap();
+        store.manifests().put_trusted(&validated).unwrap();
+
+        let scope_id = derive_scope_id(&ScopeIdBody::account(root.account_id())).unwrap();
+        let document_id = derive_document_id(&DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id,
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        })
+        .unwrap();
+        let intent = RoomGenesisIntent {
+            version: WireVersion::new(),
+            nonce: [0x61; 32],
+            visibility: RoomVisibility::UNLISTED,
+            name: RoomName::new("Completion fixture".to_owned()).unwrap(),
+            limits: RoomLimitProfile {
+                max_channels: 4,
+                max_categories: 4,
+                segment_max_operations: 64,
+                segment_max_bytes: 65_536,
+            },
+        };
+        let genesis_body = OperationIdBody {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            scope_id,
+            document_id,
+            author_device_id: device.device_id(),
+            author_device_generation: device.generation(),
+            author_manifest_id: manifest.manifest_id,
+            source_seq: 1,
+            previous_operation_id: None,
+            created_at_ms: 1,
+            carrier_kind: DeviceOperationKind::ROOM_GENESIS,
+            schema_version: 1,
+            payload: BoundedBytes::new(encode_canonical_body(&intent).unwrap()).unwrap(),
+        };
+        let genesis = RoomGenesis {
+            version: WireVersion::new(),
+            source_operation: device
+                .sign_operation(SignedOpUnsigned {
+                    version: WireVersion::new(),
+                    operation_id: derive_operation_id(&genesis_body).unwrap(),
+                    id_body: genesis_body,
+                })
+                .unwrap(),
+        };
+        let room_id = derive_room_id(&genesis).unwrap();
+        let account = root.account_id();
+        let id_body = AccountViewIdBody {
+            version: WireVersion::new(),
+            account_id: account,
+            manifest: manifest.clone(),
+            source_heads: BoundedVec::new(Vec::new()).unwrap(),
+            relationship_heads: TrustedRelationshipLaneHeads::new(Vec::new()).unwrap(),
+            profile: None,
+            contacts: BoundedVec::new(Vec::new()).unwrap(),
+            created_rooms: CreatedRoomViews::new(vec![CreatedRoomView {
+                room_id,
+                creator_genesis_operation_id: genesis.source_operation.unsigned.operation_id,
+                created_operation_id: OperationId::from_bytes([0x62; 32]),
+                created_at_ms: 1,
+            }])
+            .unwrap(),
+            room_memberships: RoomMembershipViews::new(Vec::new()).unwrap(),
+            activity_retention: None,
+            activity: BoundedVec::new(Vec::new()).unwrap(),
+        };
+        let checkpoint = AccountViewCheckpoint {
+            version: WireVersion::new(),
+            account_id: account,
+            frontier: AccountEvidenceFrontier {
+                version: WireVersion::new(),
+                account_id: account,
+                governance_heads: AccountGovernanceHeads::new(
+                    manifest.id_body.governance_heads.as_slice().to_vec(),
+                )
+                .unwrap(),
+                source_heads: BoundedVec::new(Vec::new()).unwrap(),
+                quarantine: RelationshipQuarantineFrontier::empty(account).unwrap(),
+                documents: BoundedVec::new(Vec::new()).unwrap(),
+                peer_governance: AccountPeerGovernanceFrontiers::new(Vec::new()).unwrap(),
+            },
+            snapshot: AccountViewSnapshot {
+                version: WireVersion::new(),
+                view_id: derive_account_view_id(&id_body).unwrap(),
+                id_body,
+            },
+        };
+        checkpoint.validate_integrity().unwrap();
+        put_trusted_checkpoint(store, &checkpoint);
+        let governance = validate_complete_governance(account, &operations).unwrap();
+        let mut manifests = ManifestCatalog::new();
+        manifests
+            .validate_and_insert(&manifest, &operations)
+            .unwrap();
+        CreatedRoomCompletionFixture {
+            account,
+            device,
+            manifest_id: manifest.manifest_id,
+            genesis,
+            governance,
+            manifests,
+        }
     }
 
     impl Fixture {
@@ -1895,7 +2249,7 @@ mod sibling_room_intent_tests {
                 },
             };
             checkpoint.validate_integrity().unwrap();
-            put_checkpoint(store, &checkpoint);
+            put_trusted_checkpoint(store, &checkpoint);
             Self {
                 root,
                 governance: operations,
@@ -1996,6 +2350,66 @@ mod sibling_room_intent_tests {
         write.commit().unwrap();
     }
 
+    fn put_trusted_checkpoint(store: &Store, checkpoint: &AccountViewCheckpoint) {
+        put_checkpoint(store, checkpoint);
+        let read = store.database().begin_read().unwrap();
+        let evidence = load_evidence_in_read(&read, checkpoint.account_id, None).unwrap();
+        drop(read);
+        let write = store.database().begin_write().unwrap();
+        persist_validated_evidence_token_in_write(
+            &write,
+            checkpoint.account_id,
+            evidence.evidence_token,
+            checkpoint,
+        )
+        .unwrap();
+        write.commit().unwrap();
+    }
+
+    #[test]
+    fn account_view_audit_requires_exact_checkpoint_companion_binding() {
+        let missing_temp = tempfile::tempdir().unwrap();
+        let missing = Store::open(Some(missing_temp.path())).unwrap();
+        let missing_fixture = Fixture::install(&missing);
+        let write = missing.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+            .unwrap()
+            .remove(missing_fixture.account.as_bytes().as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        assert!(audit(missing.database()).is_err());
+
+        let orphan_temp = tempfile::tempdir().unwrap();
+        let orphan = Store::open(Some(orphan_temp.path())).unwrap();
+        let orphan_fixture = Fixture::install(&orphan);
+        let write = orphan.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .unwrap()
+            .remove(orphan_fixture.account.as_bytes().as_slice())
+            .unwrap();
+        write.commit().unwrap();
+        assert!(audit(orphan.database()).is_err());
+
+        let hash_temp = tempfile::tempdir().unwrap();
+        let hash = Store::open(Some(hash_temp.path())).unwrap();
+        let hash_fixture = Fixture::install(&hash);
+        let write = hash.database().begin_write().unwrap();
+        let mut invalid = [0_u8; 64];
+        invalid[..32].copy_from_slice(&hash_fixture.checkpoint.account_id.as_bytes()[..]);
+        write
+            .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+            .unwrap()
+            .insert(
+                hash_fixture.account.as_bytes().as_slice(),
+                invalid.as_slice(),
+            )
+            .unwrap();
+        write.commit().unwrap();
+        assert!(audit(hash.database()).is_err());
+    }
+
     fn assert_prepared_in_write(
         store: &Store,
         prepared: &PreparedCurrentSiblingRoomIntent,
@@ -2030,6 +2444,77 @@ mod sibling_room_intent_tests {
             )
             .unwrap();
         assert_prepared_in_write(&store, &joined).unwrap();
+    }
+
+    #[test]
+    fn sibling_completion_audit_rejects_forged_created_and_joined_checkpoints() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+
+        audit_current_sibling_authority_reference_in_read(
+            &store.database().begin_read().unwrap(),
+            fixture.account,
+            fixture.created_room,
+            &RoomSiblingAuthorityReference::created(fixture.created_genesis),
+        )
+        .unwrap();
+        audit_current_sibling_authority_reference_in_read(
+            &store.database().begin_read().unwrap(),
+            fixture.account,
+            fixture.joined_room,
+            &RoomSiblingAuthorityReference::joined(fixture.joined_grant, fixture.original_provider),
+        )
+        .unwrap();
+
+        let mut forged_created = fixture.checkpoint.clone();
+        forged_created.snapshot.id_body.created_rooms =
+            CreatedRoomViews::new(vec![CreatedRoomView {
+                room_id: fixture.created_room,
+                creator_genesis_operation_id: OperationId::from_bytes([0x71; 32]),
+                created_operation_id: OperationId::from_bytes([0x72; 32]),
+                created_at_ms: 3,
+            }])
+            .unwrap();
+        forged_created.snapshot.view_id =
+            derive_account_view_id(&forged_created.snapshot.id_body).unwrap();
+        put_checkpoint(&store, &forged_created);
+        assert!(
+            audit_current_sibling_authority_reference_in_read(
+                &store.database().begin_read().unwrap(),
+                fixture.account,
+                fixture.created_room,
+                &RoomSiblingAuthorityReference::created(OperationId::from_bytes([0x71; 32])),
+            )
+            .is_err()
+        );
+
+        let mut forged_joined = fixture.checkpoint.clone();
+        forged_joined.snapshot.id_body.room_memberships =
+            RoomMembershipViews::new(vec![RoomMembershipView {
+                room_id: fixture.joined_room,
+                membership_epoch: 2,
+                member_grant_operation_id: RoomOperationId::from_bytes([0x73; 32]),
+                provider_account_id: fixture.original_provider,
+                membership_operation_id: OperationId::from_bytes([0x74; 32]),
+                authored_at_ms: 4,
+            }])
+            .unwrap();
+        forged_joined.snapshot.view_id =
+            derive_account_view_id(&forged_joined.snapshot.id_body).unwrap();
+        put_checkpoint(&store, &forged_joined);
+        assert!(
+            audit_current_sibling_authority_reference_in_read(
+                &store.database().begin_read().unwrap(),
+                fixture.account,
+                fixture.joined_room,
+                &RoomSiblingAuthorityReference::joined(
+                    RoomOperationId::from_bytes([0x73; 32]),
+                    fixture.original_provider,
+                ),
+            )
+            .is_err()
+        );
     }
 
     #[test]
