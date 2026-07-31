@@ -78,6 +78,7 @@ mod room_avatar_asset;
 mod room_join_bootstrap_runtime;
 mod room_membership_authoring;
 mod room_runtime;
+mod room_sibling_recovery;
 mod rooms;
 #[cfg(test)]
 mod rooms_tests;
@@ -357,6 +358,10 @@ pub use room_membership_authoring::{
 pub use room_runtime::{
     RoomDeliveryRuntimeEntry, RoomLifecycleRuntimeEntry, RoomLifecycleRuntimeProjection,
     RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection, RoomRuntimeState,
+};
+pub use room_sibling_recovery::{
+    RoomSiblingRecoveryCandidate, RoomSiblingRecoveryPlanError, RoomSiblingRecoverySource,
+    RoomSiblingRecoverySourcePlan,
 };
 pub use rooms::{
     AuthoredRoomMemberProfileCard, IncomingRoomInviteAction, IncomingRoomInviteQueryCursor,
