@@ -5,12 +5,14 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationBody,
         AccountOperationPayload, AccountRequestExpired, AccountRequestIgnored,
         ActivityRetentionCheckpoint, ContactAccepted, ContactRemoved, ContactRequested,
-        PacketActivity, ProfileSet, RequestWithdrawn, RoomMembershipJoined,
+        PacketActivity, ProfileSet, RequestWithdrawn, RoomMembershipCreated, RoomMembershipJoined,
+        RoomMembershipReplaced,
     },
     ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     limits::{
         ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS, PROFILE_SMALL_AVATAR_BYTES,
-        SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        ROOM_MEMBERSHIP_ACCOUNT_TIPS, ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES,
+        ROOM_MEMBERSHIP_FRONTIER_TIPS, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
     wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
 };
@@ -67,18 +69,35 @@ fn account_operation_and_activity_codes_are_exact_and_closed() {
         (AccountOperationKind::ACTIVITY_PACKET, 10),
         (AccountOperationKind::ACTIVITY_RETENTION_CHECKPOINT, 11),
         (AccountOperationKind::ROOM_MEMBERSHIP_JOINED, 12),
+        (AccountOperationKind::ROOM_MEMBERSHIP_CREATED, 13),
+        (AccountOperationKind::ROOM_MEMBERSHIP_REPLACED, 14),
     ];
     for (kind, code) in operation_codes {
         assert_eq!(kind.code(), code);
         assert_eq!(AccountOperationKind::from_code(code).unwrap(), kind);
     }
     assert!(AccountOperationKind::from_code(0).is_err());
-    assert!(AccountOperationKind::from_code(13).is_err());
+    assert!(AccountOperationKind::from_code(15).is_err());
 
     assert_eq!(ActivityDirection::SENT.code(), 1);
     assert_eq!(ActivityDirection::RECEIVED.code(), 2);
     assert!(ActivityDirection::from_code(0).is_err());
     assert!(ActivityDirection::from_code(3).is_err());
+}
+
+#[test]
+fn room_membership_discovery_contract_names_and_limits_are_exact() {
+    assert_eq!(
+        <RoomMembershipCreated as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "room-membership-created-v1"
+    );
+    assert_eq!(
+        <RoomMembershipReplaced as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "room-membership-replaced-v1"
+    );
+    assert_eq!(ROOM_MEMBERSHIP_FRONTIER_TIPS, 64);
+    assert_eq!(ROOM_MEMBERSHIP_ACCOUNT_TIPS, 1_024);
+    assert_eq!(ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES, 256 * 1_024);
 }
 
 #[test]
@@ -199,6 +218,29 @@ fn every_kind_accepts_its_selected_canonical_body() {
             provider_account_id: account(15),
         },
     );
+    assert_carrier_roundtrip(
+        AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
+        RoomMembershipCreated {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([16; 32]),
+            creator_genesis_operation_id: operation_id(17),
+        },
+    );
+    assert_carrier_roundtrip(
+        AccountOperationKind::ROOM_MEMBERSHIP_REPLACED,
+        RoomMembershipReplaced {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([18; 32]),
+            membership_epoch: 2,
+            predecessor_membership_operation_ids: BoundedVec::new(vec![
+                operation_id(19),
+                operation_id(20),
+            ])
+            .unwrap(),
+            member_grant_operation_id: RoomOperationId::from_bytes([21; 32]),
+            provider_account_id: account(22),
+        },
+    );
 }
 
 #[test]
@@ -227,11 +269,59 @@ fn carrier_rejects_unknown_kind_and_wrong_selected_body() {
 
     let valid = carrier(AccountOperationKind::CONTACT_REQUESTED, &requested);
     let mut encoded = encode_canonical_body(&valid).unwrap();
-    encoded[1] = 13;
+    encoded[1] = 15;
     assert!(matches!(
         decode_canonical_body::<AccountOperationPayload>(&encoded),
         Err(CanonicalWireError::Decode(_))
     ));
+}
+
+#[test]
+fn room_membership_discovery_shapes_fail_closed() {
+    let created = RoomMembershipCreated {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([0; 32]),
+        creator_genesis_operation_id: operation_id(1),
+    };
+    assert!(encode_canonical_body(&created).is_err());
+    let created = RoomMembershipCreated {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        creator_genesis_operation_id: operation_id(0),
+    };
+    assert!(encode_canonical_body(&created).is_err());
+
+    let replacement = |membership_epoch, predecessors| RoomMembershipReplaced {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        membership_epoch,
+        predecessor_membership_operation_ids: BoundedVec::new(predecessors).unwrap(),
+        member_grant_operation_id: RoomOperationId::from_bytes([2; 32]),
+        provider_account_id: account(3),
+    };
+    assert!(encode_canonical_body(&replacement(1, vec![operation_id(1)])).is_err());
+    assert!(encode_canonical_body(&replacement(2, Vec::new())).is_err());
+    assert!(
+        encode_canonical_body(&replacement(2, vec![operation_id(2), operation_id(1)])).is_err()
+    );
+    assert!(
+        encode_canonical_body(&replacement(2, vec![operation_id(1), operation_id(1)])).is_err()
+    );
+
+    let mut zero_selector = replacement(2, vec![operation_id(1)]);
+    zero_selector.provider_account_id = account(0);
+    assert!(encode_canonical_body(&zero_selector).is_err());
+    let mut zero_selector = replacement(2, vec![operation_id(1)]);
+    zero_selector.room_id = RoomId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&zero_selector).is_err());
+    let mut zero_selector = replacement(2, vec![operation_id(1)]);
+    zero_selector.member_grant_operation_id = RoomOperationId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&zero_selector).is_err());
+
+    let maximum = (1..=64).map(operation_id).collect();
+    assert!(encode_canonical_body(&replacement(2, maximum)).is_ok());
+    let overflow = (1..=65).map(operation_id).collect();
+    assert!(BoundedVec::<OperationId, ROOM_MEMBERSHIP_FRONTIER_TIPS>::new(overflow).is_err());
 }
 
 #[test]

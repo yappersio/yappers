@@ -5,7 +5,7 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
         AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
         ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
-        RoomMembershipJoined,
+        RoomMembershipCreated, RoomMembershipJoined, RoomMembershipReplaced,
     },
     domains::{AadDomain, SignatureDomain, aad_transcript, signature_preimage},
     governance::{
@@ -23,7 +23,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(88);
+    let mut vectors = Vec::with_capacity(92);
 
     account_domain_vectors(&mut vectors);
 
@@ -272,7 +272,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 88, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 92, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"
@@ -473,6 +473,42 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         AccountOperationKind::ROOM_MEMBERSHIP_JOINED,
         empty_operation_parents(),
         &room_membership,
+    );
+
+    let created_membership = RoomMembershipCreated {
+        version,
+        room_id: RoomId::from_bytes([43; 32]),
+        creator_genesis_operation_id: OperationId::from_bytes([44; 32]),
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_ROOM_MEMBERSHIP_CREATED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_ROOM_MEMBERSHIP_CREATED",
+        AccountOperationKind::ROOM_MEMBERSHIP_CREATED,
+        empty_operation_parents(),
+        &created_membership,
+    );
+
+    let membership_predecessors = [
+        OperationId::from_bytes([45; 32]),
+        OperationId::from_bytes([46; 32]),
+    ];
+    let replaced_membership = RoomMembershipReplaced {
+        version,
+        room_id: RoomId::from_bytes([43; 32]),
+        membership_epoch: 2,
+        predecessor_membership_operation_ids: BoundedVec::new(membership_predecessors.to_vec())
+            .expect("fixture membership predecessors must fit"),
+        member_grant_operation_id: RoomOperationId::from_bytes([47; 32]),
+        provider_account_id: AccountId::from_bytes([48; 32]),
+    };
+    domain_body_and_payload(
+        vectors,
+        "BODY_ROOM_MEMBERSHIP_REPLACED",
+        "BODY_ACCOUNT_OPERATION_PAYLOAD_ROOM_MEMBERSHIP_REPLACED",
+        AccountOperationKind::ROOM_MEMBERSHIP_REPLACED,
+        operation_parents(membership_predecessors),
+        &replaced_membership,
     );
 }
 

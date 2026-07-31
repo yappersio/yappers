@@ -682,6 +682,8 @@ closed_u16_registry!(
         ACTIVITY_PACKET = 10,
         ACTIVITY_RETENTION_CHECKPOINT = 11,
         ROOM_MEMBERSHIP_JOINED = 12,
+        ROOM_MEMBERSHIP_CREATED = 13,
+        ROOM_MEMBERSHIP_REPLACED = 14,
     }
 );
 closed_u16_registry!(

@@ -8,7 +8,8 @@ use crate::{
     ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
-        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
+        DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBERSHIP_FRONTIER_TIPS,
+        SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
     wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
 };
@@ -18,6 +19,7 @@ pub type AccountOperationBody = BoundedBytes<ACCOUNT_OPERATION_BODY_BYTES>;
 pub type ProfileDisplayName = BoundedString<DISPLAY_NAME_BYTES>;
 pub type ProfileText = BoundedString<ABOUT_STATUS_BYTES>;
 pub type ProfileSmallAvatar = BoundedBytes<PROFILE_SMALL_AVATAR_BYTES>;
+pub type RoomMembershipPredecessors = BoundedVec<OperationId, ROOM_MEMBERSHIP_FRONTIER_TIPS>;
 
 // Every relationship `peer_account` is checked against the owning account by
 // the reducer, which has the required owner context. Wire decoding cannot make
@@ -142,6 +144,26 @@ pub struct RoomMembershipJoined {
     pub provider_account_id: AccountId,
 }
 
+/// Creator-account navigation metadata. The reducer validates the referenced
+/// source operation as the accepted trusted `ROOM_GENESIS` for this room.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMembershipCreated {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    pub creator_genesis_operation_id: OperationId,
+}
+
+/// A causally replacing joined-membership discovery tip.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomMembershipReplaced {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    pub membership_epoch: u32,
+    pub predecessor_membership_operation_ids: RoomMembershipPredecessors,
+    pub member_grant_operation_id: RoomOperationId,
+    pub provider_account_id: AccountId,
+}
+
 pub(crate) fn activity_retention_coordinates_are_valid(
     minimum_partition: u32,
     minimum_generation: u32,
@@ -178,6 +200,10 @@ impl AccountOperationPayload {
             decode_canonical_body::<ActivityRetentionCheckpoint>(bytes).map(|_| ())
         } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_JOINED {
             decode_canonical_body::<RoomMembershipJoined>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_CREATED {
+            decode_canonical_body::<RoomMembershipCreated>(bytes).map(|_| ())
+        } else if self.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_REPLACED {
+            decode_canonical_body::<RoomMembershipReplaced>(bytes).map(|_| ())
         } else {
             return Err(CanonicalShapeError::new("unknown account operation kind"));
         };
@@ -257,6 +283,52 @@ impl CanonicalBody for RoomMembershipJoined {
         {
             return Err(CanonicalShapeError::new(
                 "room membership selectors must be nonzero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for RoomMembershipCreated {}
+impl CanonicalBody for RoomMembershipCreated {
+    const BODY_NAME: &'static str = "room-membership-created-v1";
+    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.room_id.as_bytes() == &[0; 32]
+            || self.creator_genesis_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(CanonicalShapeError::new(
+                "created room membership selectors must be nonzero",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl private::Sealed for RoomMembershipReplaced {}
+impl CanonicalBody for RoomMembershipReplaced {
+    const BODY_NAME: &'static str = "room-membership-replaced-v1";
+    const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        if self.room_id.as_bytes() == &[0; 32]
+            || self.member_grant_operation_id.as_bytes() == &[0; 32]
+            || self.provider_account_id.as_bytes() == &[0; 32]
+        {
+            return Err(CanonicalShapeError::new(
+                "replaced room membership selectors must be nonzero",
+            ));
+        }
+        if self.membership_epoch < 2 {
+            return Err(CanonicalShapeError::new(
+                "replacement membership epoch must be at least two",
+            ));
+        }
+        let predecessors = self.predecessor_membership_operation_ids.as_slice();
+        if predecessors.is_empty() || !strictly_sorted(predecessors) {
+            return Err(CanonicalShapeError::new(
+                "replacement predecessors must be nonempty, strictly sorted, and unique",
             ));
         }
         Ok(())
