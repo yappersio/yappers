@@ -58,6 +58,7 @@ use hub_core::{
     },
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
+    room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
     sender_authority::{
         SenderAuthorityBinding, SenderAuthorityBindingUnsigned, derive_sender_authority_binding_id,
     },
@@ -615,6 +616,52 @@ pub fn verify_room_session_proof_signature(
         SignatureDomain::RoomSessionInitiatorProof
     } else {
         SignatureDomain::RoomSessionResponderProof
+    };
+    verify_canonical(
+        signing_public_key,
+        domain,
+        &proof.unsigned,
+        proof.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_sibling_proof(
+    signing_key: &SigningSecret,
+    unsigned: RoomSiblingProofUnsigned,
+) -> Result<SignedRoomSiblingProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if unsigned.role == hub_core::room_sibling_session::RoomSiblingRole::RECEIVER {
+        SignatureDomain::RoomSiblingBootstrapInitiatorProof
+    } else {
+        SignatureDomain::RoomSiblingBootstrapResponderProof
+    };
+    let device_signature = sign_canonical(signing_key, domain, &unsigned)?;
+    Ok(SignedRoomSiblingProof {
+        version: WireVersion::new(),
+        protocol_discriminator: hub_core::room_sibling_session::ROOM_SIBLING_PROTOCOL_DISCRIMINATOR,
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies one sibling Space bootstrap proof against a supplied device key only.
+///
+/// Current manifest, synchronized discovery intent, and room authority remain
+/// separate checks.
+pub fn verify_room_sibling_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomSiblingProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if proof.unsigned.role == hub_core::room_sibling_session::RoomSiblingRole::RECEIVER
+    {
+        SignatureDomain::RoomSiblingBootstrapInitiatorProof
+    } else {
+        SignatureDomain::RoomSiblingBootstrapResponderProof
     };
     verify_canonical(
         signing_public_key,

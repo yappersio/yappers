@@ -29,6 +29,7 @@ pub mod profile_card;
 pub mod recovery;
 pub mod room_member_profile_card;
 pub mod room_session;
+pub mod room_sibling_session;
 pub mod root;
 pub mod seed;
 pub mod signing;
@@ -113,6 +114,10 @@ pub use room_session::{
     ROOM_SESSION_EXPORTER_LABEL, RoomSessionExporterSecret, create_room_session_proof,
     room_session_exporter_context, verify_room_session_proof_signature_only,
 };
+pub use room_sibling_session::{
+    ROOM_SIBLING_EXPORTER_LABEL, RoomSiblingExporterSecret, create_room_sibling_proof,
+    room_sibling_exporter_context, verify_room_sibling_proof_signature_only,
+};
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use signing::{
@@ -130,8 +135,9 @@ pub use signing::{
     verify_room_durability_claim_signature, verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature, verify_room_operation_signature,
     verify_room_provider_hint_signature, verify_room_session_proof_signature,
-    verify_root_governance, verify_sender_authority_binding_signature,
-    verify_stream_session_proof_signature, verify_transport_binding,
+    verify_room_sibling_proof_signature, verify_root_governance,
+    verify_sender_authority_binding_signature, verify_stream_session_proof_signature,
+    verify_transport_binding,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,
