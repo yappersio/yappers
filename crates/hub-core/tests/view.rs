@@ -4,13 +4,13 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, MailboxInboxId,
-        ManifestId, OperationId, RelationshipEventId,
+        ManifestId, OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     view::{
         AccountReductionIdBody, AccountReductionSnapshot, ActivityRetentionView, ContactView,
-        ReducedContactView, RelationshipEventProvenance, TrustedRelationshipLaneHead,
-        derive_account_view_id,
+        ReducedContactView, RelationshipEventProvenance, RoomMembershipView,
+        TrustedRelationshipLaneHead, derive_account_view_id,
     },
     wire::{ContactState, ReducedContactState, WireVersion},
 };
@@ -94,6 +94,49 @@ fn account_view_snapshot_round_trips_and_binds_exact_body() {
     let mut wrong = snapshot;
     wrong.view_id = AccountViewId::from_bytes([9; 32]);
     assert!(encode_canonical_body(&wrong).is_err());
+}
+
+fn membership(marker: u8, epoch: u32) -> RoomMembershipView {
+    RoomMembershipView {
+        room_id: RoomId::from_bytes([1; 32]),
+        membership_epoch: epoch,
+        member_grant_operation_id: RoomOperationId::from_bytes([marker; 32]),
+        provider_account_id: AccountId::from_bytes([2; 32]),
+        membership_operation_id: OperationId::from_bytes([marker; 32]),
+        authored_at_ms: u64::from(marker),
+    }
+}
+
+#[test]
+fn room_membership_frontier_shape_and_body_are_canonical() {
+    let value = membership(1, 1);
+    let encoded = encode_canonical_body(&value).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomMembershipView>(&encoded).unwrap(),
+        value
+    );
+    assert_eq!(
+        <RoomMembershipView as hub_core::codec::CanonicalBody>::BODY_NAME,
+        "room-membership-view-v1"
+    );
+
+    let mut id_body = body();
+    id_body.room_memberships = BoundedVec::new(vec![membership(2, 1), membership(1, 1)]).unwrap();
+    assert!(encode_canonical_body(&id_body).is_err());
+
+    let mut duplicate = membership(2, 1);
+    duplicate.member_grant_operation_id = RoomOperationId::from_bytes([1; 32]);
+    let mut id_body = body();
+    id_body.room_memberships = BoundedVec::new(vec![membership(1, 1), duplicate]).unwrap();
+    assert!(encode_canonical_body(&id_body).is_err());
+
+    let mut id_body = body();
+    id_body.room_memberships =
+        BoundedVec::new((1..=64).map(|marker| membership(marker, 1)).collect()).unwrap();
+    assert!(encode_canonical_body(&id_body).is_ok());
+    id_body.room_memberships =
+        BoundedVec::new((1..=65).map(|marker| membership(marker, 1)).collect()).unwrap();
+    assert!(encode_canonical_body(&id_body).is_err());
 }
 
 #[test]

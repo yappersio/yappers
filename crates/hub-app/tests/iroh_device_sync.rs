@@ -1445,7 +1445,7 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
         joined.provider_account_id
     );
     assert_eq!(
-        memberships[0].joined_operation_id,
+        memberships[0].membership_operation_id,
         operation_a
             .unsigned
             .operation_id

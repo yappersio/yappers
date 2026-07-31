@@ -26,6 +26,7 @@ use crate::{
     view::{
         ActivityRetentionView, ActivityView, ActivityViews, ContactView, ProfileView,
         RoomMembershipViews, TrustedRelationshipLaneHead, TrustedSourceHeads,
+        validate_room_membership_views,
     },
     wire::WireVersion,
 };
@@ -142,19 +143,8 @@ impl AccountViewIdBody {
                 return Err(AccountViewError::InvalidContactProvenance);
             }
         }
-        if !self
-            .room_memberships
-            .as_slice()
-            .windows(2)
-            .all(|pair| pair[0].room_id < pair[1].room_id)
-        {
-            return Err(AccountViewError::RoomMembershipsNotSortedUnique);
-        }
-        for membership in self.room_memberships.as_slice() {
-            membership
-                .validate_shape()
-                .map_err(|_| AccountViewError::InvalidRoomMembership)?;
-        }
+        validate_room_membership_views(&self.room_memberships)
+            .map_err(|_| AccountViewError::InvalidRoomMembership)?;
         if let Some(retention) = &self.activity_retention {
             retention
                 .validate_shape()

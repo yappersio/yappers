@@ -6,7 +6,7 @@ use hub_core::{
         AccountContactBlocked, AccountContactUnblocked, AccountOperationPayload,
         AccountRequestExpired, AccountRequestIgnored, ActivityRetentionCheckpoint, ContactAccepted,
         ContactRemoved, ContactRequested, PacketActivity, ProfileSet, RequestWithdrawn,
-        RoomMembershipJoined,
+        RoomMembershipCreated, RoomMembershipJoined, RoomMembershipReplaced,
     },
     governance::{DocumentIdBody, ScopeIdBody, derive_document_id, derive_scope_id},
     ids::{AccountId, DocumentId, OperationId},
@@ -97,6 +97,8 @@ pub enum DecodedDomainBody {
     PacketActivity(PacketActivity),
     ActivityRetentionCheckpoint(ActivityRetentionCheckpoint),
     RoomMembershipJoined(RoomMembershipJoined),
+    RoomMembershipCreated(RoomMembershipCreated),
+    RoomMembershipReplaced(RoomMembershipReplaced),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -356,6 +358,10 @@ fn decode_one(
         DecodedDomainBody::ActivityRetentionCheckpoint(decode_selected(bytes)?)
     } else if payload.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_JOINED {
         DecodedDomainBody::RoomMembershipJoined(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_CREATED {
+        DecodedDomainBody::RoomMembershipCreated(decode_selected(bytes)?)
+    } else if payload.operation_kind == AccountOperationKind::ROOM_MEMBERSHIP_REPLACED {
+        DecodedDomainBody::RoomMembershipReplaced(decode_selected(bytes)?)
     } else {
         DecodedDomainBody::PacketActivity(decode_selected(bytes)?)
     };
