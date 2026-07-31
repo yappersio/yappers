@@ -367,9 +367,9 @@ pub use rooms::{
     OutgoingRoomInviteQueryRecord, OutgoingRoomInviteTargetPlanPage, OutgoingRoomJoinGrantPlan,
     OutgoingRoomJoinGrantPlanStatus, OutgoingRoomJoinGrantTargetPlanPage, RoomBanRecord,
     RoomCapability, RoomChannelAction, RoomChannelAuthoringError, RoomChannelCreate,
-    RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUpdate,
-    RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState, RoomCreate,
-    RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
+    RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
+    RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState,
+    RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
     RoomDeliveryRetryReport, RoomDeliveryUseCases, RoomDetail, RoomDetailChannel,
     RoomDisplayNameUpdate, RoomGovernanceAuthoringError, RoomGovernanceChange,
     RoomGovernanceUpdate, RoomGovernanceWrite, RoomGovernanceWriteOutcome, RoomHistoryCursor,
@@ -385,9 +385,10 @@ pub use rooms::{
     RoomMessageAllowedAction, RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord,
     RoomMessageWrite, RoomMessageWriteOutcome, RoomMetadataAuthoringError,
     RoomMetadataAvatarUpdate, RoomMetadataNameUpdate, RoomMetadataUpdate, RoomMetadataWrite,
-    RoomMetadataWriteOutcome, RoomQueryError, RoomRetentionOutcome, RoomRetentionWrite,
-    RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome,
-    RoomSegmentRotateWrite, RoomSummary, RoomUseCases, RoomWriteOperation,
+    RoomMetadataWriteOutcome, RoomQueryError, RoomReadMarkOutcome, RoomReadStateError,
+    RoomRetentionOutcome, RoomRetentionWrite, RoomRetryPolicy, RoomSegmentOpenOutcome,
+    RoomSegmentOpenWrite, RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary,
+    RoomUnreadReason, RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use state_invalidation::{

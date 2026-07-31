@@ -60,10 +60,10 @@ pub(crate) use room_admission::{
     admit_local_room_segment_update, rebind_local_room_authority, recover_persisted_room,
 };
 pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
-pub(crate) use room_authority::RoomAuthorityRegistry;
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
+pub(crate) use room_authority::{CurrentRoomChannelHistory, RoomAuthorityRegistry};
 pub use room_content_provider::RoomContentProviderError;
 pub(crate) use room_content_provider::{
     apply_room_content_provider_claim, author_room_content_provider_claim,
