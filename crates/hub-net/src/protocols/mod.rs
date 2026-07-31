@@ -16,6 +16,7 @@ mod room_live_admission;
 mod room_live_io;
 mod room_session_transport;
 mod room_sibling_bootstrap;
+mod room_sibling_bootstrap_io;
 mod room_sync;
 mod room_sync_flow;
 mod room_sync_io;
@@ -80,6 +81,7 @@ pub use room_sibling_bootstrap::{
     RoomSiblingBootstrapResponderService, RoomSiblingBootstrapServiceError,
     RoomSiblingBootstrapSession,
 };
+pub use room_sibling_bootstrap_io::{RoomSiblingBootstrapIoError, RoomSiblingBootstrapSessionIo};
 pub use room_sync::{
     RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
     RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession,
