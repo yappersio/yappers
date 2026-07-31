@@ -333,6 +333,26 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh nonce shared by both peers for one sibling Space recovery attempt.
+    RoomSiblingRecoveryNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one sibling Space recovery peer.
+    RoomSiblingSessionNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated digest of one sibling Space recovery transcript.
+    RoomSiblingTranscriptDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated binding to one sibling transcript and Iroh TLS exporter.
+    RoomSiblingExporterBinding,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated digest of one exact sorted room metadata operation-id set.
     RoomMetadataOperationSetHash,
     32

@@ -42,6 +42,8 @@ pub enum SignatureDomain {
     RoomMetadataAcceptanceReceipt,
     RoomSessionInitiatorProof,
     RoomSessionResponderProof,
+    RoomSiblingBootstrapInitiatorProof,
+    RoomSiblingBootstrapResponderProof,
     DeviceCatalogRequest,
     DeviceCatalogPage,
     PeerGovernanceRequest,
@@ -91,6 +93,12 @@ impl SignatureDomain {
             Self::RoomMetadataAcceptanceReceipt => b"hub.room-metadata-acceptance-receipt.v1",
             Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
             Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
+            Self::RoomSiblingBootstrapInitiatorProof => {
+                b"hub.room-sibling-bootstrap.initiator-proof.v1"
+            }
+            Self::RoomSiblingBootstrapResponderProof => {
+                b"hub.room-sibling-bootstrap.responder-proof.v1"
+            }
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
             Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
             Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",
@@ -136,6 +144,9 @@ impl SignatureDomain {
             Self::RoomMetadataAcceptanceReceipt => MessageType::Receipt,
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
+            }
+            Self::RoomSiblingBootstrapInitiatorProof | Self::RoomSiblingBootstrapResponderProof => {
+                MessageType::RoomSiblingSession
             }
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,

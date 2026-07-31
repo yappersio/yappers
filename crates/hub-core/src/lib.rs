@@ -66,6 +66,7 @@ pub mod room_operation;
 pub mod room_retention;
 pub mod room_retention_evidence;
 pub mod room_session;
+pub mod room_sibling_session;
 pub mod room_sync;
 pub mod sender_authority;
 pub mod sparse_merkle;
@@ -90,6 +91,7 @@ pub const ALPN_MANIFEST_REFRESH: &[u8] = b"/hub/manifest-refresh/1";
 pub const ALPN_ROOM_LIVE: &[u8] = b"/hub/room-live/1";
 pub const ALPN_ROOM_SYNC: &[u8] = b"/hub/room-sync/1";
 pub const ALPN_ROOM_BOOTSTRAP: &[u8] = b"/hub/room-bootstrap/1";
+pub const ALPN_ROOM_SIBLING_BOOTSTRAP: &[u8] = b"/hub/room-sibling-bootstrap/1";
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 

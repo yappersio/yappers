@@ -9,7 +9,7 @@ use hub_core::ids::{
     MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
     ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, PairingSessionId,
     ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
-    SelectedTransportEvidenceDigest, SenderAuthorityBindingId,
+    RoomSiblingAuthoritySubjectId, SelectedTransportEvidenceDigest, SenderAuthorityBindingId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -42,6 +42,7 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(ManifestAuthorityEvidenceSetHash::BYTE_LEN, 32);
     assert_eq!(ManifestAuthorityEnvelopeDigest::BYTE_LEN, 32);
     assert_eq!(ReceiptAuthoritySubjectId::BYTE_LEN, 32);
+    assert_eq!(RoomSiblingAuthoritySubjectId::BYTE_LEN, 32);
     assert_eq!(SenderAuthorityBindingId::BYTE_LEN, 32);
     assert_eq!(SelectedTransportEvidenceDigest::BYTE_LEN, 32);
 
@@ -80,6 +81,9 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::LiveAudio, 0x0017),
         (MessageType::MailboxResolverGovernance, 0x0018),
         (MessageType::ManifestAuthority, 0x0019),
+        (MessageType::AccountRecovery, 0x001a),
+        (MessageType::RoomSiblingSession, 0x001b),
+        (MessageType::RoomSiblingBootstrap, 0x001c),
     ];
 
     for (message_type, code) in registered {
@@ -87,10 +91,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x001a), None);
+    assert_eq!(MessageType::from_code(0x001d), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x1a];
+    let invalid_postcard_code = [0x1d];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -259,6 +263,16 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::RoomSessionResponderProof,
             b"hub.room-session-responder-proof-signature.v1".as_slice(),
             MessageType::RoomSession,
+        ),
+        (
+            SignatureDomain::RoomSiblingBootstrapInitiatorProof,
+            b"hub.room-sibling-bootstrap.initiator-proof.v1".as_slice(),
+            MessageType::RoomSiblingSession,
+        ),
+        (
+            SignatureDomain::RoomSiblingBootstrapResponderProof,
+            b"hub.room-sibling-bootstrap.responder-proof.v1".as_slice(),
+            MessageType::RoomSiblingSession,
         ),
         (
             SignatureDomain::AudioSessionProof,
@@ -498,7 +512,7 @@ fn key_v1_limits_and_type_profiles_are_exact() {
         limits::max_body_bytes(MessageType::TransportBinding),
         262_144
     );
-    assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 262_144);
+    assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::Packet), 1_048_576);
     assert_eq!(limits::max_body_bytes(MessageType::Receipt), 131_072);
 }

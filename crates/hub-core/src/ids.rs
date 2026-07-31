@@ -225,6 +225,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated subject binding for one sibling Space recovery hello.
+    RoomSiblingAuthoritySubjectId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one complete peer-governance closure.
     PeerGovernanceClosureId,
     32

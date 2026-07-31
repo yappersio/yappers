@@ -376,5 +376,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
             DEVICE_SYNC_CONTROL_BODY_BYTES
         }
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
+        MessageType::RoomSiblingSession => ROOM_SESSION_HELLO_BYTES,
+        MessageType::RoomSiblingBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
     }
 }

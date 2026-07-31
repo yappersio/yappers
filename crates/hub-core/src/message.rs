@@ -35,6 +35,8 @@ pub enum MessageType {
     MailboxResolverGovernance = 0x0018,
     ManifestAuthority = 0x0019,
     AccountRecovery = 0x001a,
+    RoomSiblingSession = 0x001b,
+    RoomSiblingBootstrap = 0x001c,
 }
 
 impl MessageType {
@@ -68,6 +70,8 @@ impl MessageType {
             0x0018 => Some(Self::MailboxResolverGovernance),
             0x0019 => Some(Self::ManifestAuthority),
             0x001a => Some(Self::AccountRecovery),
+            0x001b => Some(Self::RoomSiblingSession),
+            0x001c => Some(Self::RoomSiblingBootstrap),
             _ => None,
         }
     }
