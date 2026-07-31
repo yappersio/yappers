@@ -24,9 +24,11 @@ import {
   ignoreContact,
   inviteSpaceMember,
   markConversationRead,
+  removeSpaceAvatar,
   revokeSpaceInvite,
   resumeAccountBackup,
   sendSpaceMessage,
+  setSpaceAvatar,
   updateSpaceChannel,
   type AccountBackupResponse,
   type AcceptSpaceInviteResponse,
@@ -37,6 +39,7 @@ import {
   type IncomingSpaceInvitesPageResponse,
   type OutgoingSpaceInvitesPageResponse,
   type SpaceDetailResponse,
+  type SpaceAvatarMutationResponse,
   type SpaceGovernanceChange,
   type SpaceGovernanceMutationResponse,
   type SpaceChannelMutationResponse,
@@ -228,6 +231,8 @@ describe("spaces query bridge contract", () => {
         spaceId: "space-id",
         revision: "9007199254740993",
         name: "Cave",
+        avatarAsset:
+          "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
         visibility: "unlisted",
         role: "owner",
         syncState: "ready",
@@ -241,6 +246,7 @@ describe("spaces query bridge contract", () => {
       spaceId: "space-id",
       revision: "9007199254740993",
       name: "Cave",
+      avatarAsset: null,
       visibility: "unlisted",
       role: "owner",
       isMember: true,
@@ -417,6 +423,14 @@ describe("spaces query bridge contract", () => {
     roomRevision: aboveSafeInteger,
     write: "inserted",
   } satisfies SpaceGovernanceMutationResponse;
+  const avatarMutation = {
+    spaceId: "space-id",
+    operationId: "avatar-operation-id",
+    roomRevision: aboveSafeInteger,
+    write: "inserted",
+    name: "Cave",
+    hasAvatar: true,
+  } satisfies SpaceAvatarMutationResponse;
   const acceptedInvite = {
     spaceId: "space-id",
     inviteOperationId: "invite-id",
@@ -510,6 +524,16 @@ describe("spaces query bridge contract", () => {
     expect(mutatedChannel.roomRevision).toBe(aboveSafeInteger);
     expect(governanceMutation.roomRevision).toBe(aboveSafeInteger);
     expect(approvedJoinRequest.roomRevision).toBe(aboveSafeInteger);
+    expect(avatarMutation.roomRevision).toBe(aboveSafeInteger);
+  });
+
+  it("passes opaque avatar projections through without exposing blob metadata", () => {
+    expect(spacesPage.spaces[0]?.avatarAsset).toBe(
+      "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
+    );
+    expect(detail.space.avatarAsset).toBeNull();
+    expect("blobHash" in spacesPage.spaces[0]!).toBe(false);
+    expect("contentRef" in detail.space).toBe(false);
   });
 
   it("uses exact mutation names, camelCase arguments, and durable outcomes", async () => {
@@ -577,6 +601,38 @@ describe("spaces query bridge contract", () => {
       name: null,
       topic,
       position: null,
+    });
+  });
+
+  it("uses exact avatar mutation names and camelCase arguments", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(avatarMutation)
+      .mockResolvedValueOnce({
+        ...avatarMutation,
+        operationId: null,
+        write: "already_applied",
+        hasAvatar: false,
+      } satisfies SpaceAvatarMutationResponse);
+
+    await expect(
+      setSpaceAvatar("space-id", aboveSafeInteger, "iVBORw0KGgo="),
+    ).resolves.toEqual(avatarMutation);
+    expect(invoke).toHaveBeenLastCalledWith("set_space_avatar", {
+      spaceId: "space-id",
+      expectedRoomRevision: aboveSafeInteger,
+      avatarBase64: "iVBORw0KGgo=",
+    });
+
+    await expect(
+      removeSpaceAvatar("space-id", aboveSafeInteger),
+    ).resolves.toMatchObject({
+      operationId: null,
+      write: "already_applied",
+      hasAvatar: false,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("remove_space_avatar", {
+      spaceId: "space-id",
+      expectedRoomRevision: aboveSafeInteger,
     });
   });
 

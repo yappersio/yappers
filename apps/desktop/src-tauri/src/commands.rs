@@ -12,8 +12,8 @@ use crate::state::{
     RecentActivityResponse, SendSpaceMessageResponse, SpaceChannelMutationResponse,
     SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
     SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
-    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse,
-    StartedJoinerPairing,
+    SpaceMessageActionInput, SpaceMessagesPageResponse, SpaceMetadataMutationResponse,
+    SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
 };
 
 #[derive(Debug, Serialize)]
@@ -105,6 +105,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAdminRequired => "space_admin_required",
             DesktopStateError::SpaceStaleRevision => "space_stale_revision",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
+            DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
+            DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
+            DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
             DesktopStateError::SpaceProjection => "backend_unavailable",
             DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
             DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
@@ -445,6 +448,31 @@ pub async fn update_space_channel(
             topic,
             position,
         )
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn set_space_avatar(
+    space_id: String,
+    expected_room_revision: String,
+    avatar_base64: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceMetadataMutationResponse, CommandError> {
+    state
+        .set_space_avatar(space_id, expected_room_revision, avatar_base64)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn remove_space_avatar(
+    space_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceMetadataMutationResponse, CommandError> {
+    state
+        .remove_space_avatar(space_id, expected_room_revision)
         .await
         .map_err(Into::into)
 }
@@ -872,6 +900,18 @@ mod tests {
             (
                 DesktopStateError::SpaceAuthorityUnavailable,
                 "space_authority_unavailable",
+            ),
+            (
+                DesktopStateError::InvalidSpaceAvatar,
+                "space_avatar_invalid",
+            ),
+            (
+                DesktopStateError::SpaceAvatarStorage,
+                "space_avatar_storage_failed",
+            ),
+            (
+                DesktopStateError::SpaceAvatarSigning,
+                "space_avatar_signing_failed",
             ),
             (
                 DesktopStateError::SpaceInviteNotFound,

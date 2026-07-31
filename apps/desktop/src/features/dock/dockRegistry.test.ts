@@ -55,6 +55,7 @@ describe("Dock target registry", () => {
         spaceId: "space",
         revision: "8",
         name: "Project room",
+        avatarAsset: null,
         visibility: "unlisted",
         role: "member",
         syncState: "ready",

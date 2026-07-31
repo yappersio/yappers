@@ -62,6 +62,8 @@ pub fn run() {
             commands::create_space,
             commands::create_space_channel,
             commands::update_space_channel,
+            commands::set_space_avatar,
+            commands::remove_space_avatar,
             commands::get_spaces_page,
             commands::get_space_detail,
             commands::get_space_messages,
@@ -184,6 +186,8 @@ mod tests {
             "commands::create_space",
             "commands::create_space_channel",
             "commands::update_space_channel",
+            "commands::set_space_avatar",
+            "commands::remove_space_avatar",
             "commands::get_spaces_page",
             "commands::get_space_detail",
             "commands::get_space_messages",
@@ -204,5 +208,25 @@ mod tests {
                 "missing Tauri command registration: {command}"
             );
         }
+    }
+
+    #[test]
+    fn avatar_mutation_takes_physical_permit_before_device_unlock() {
+        let source = include_str!("state/rooms.rs");
+        let method = source
+            .split_once("async fn update_space_avatar(")
+            .and_then(|(_, rest)| rest.split_once("pub async fn spaces_page("))
+            .map(|(method, _)| method)
+            .expect("avatar mutation method is present");
+        let blobs = method
+            .find(".content_blobs")
+            .expect("blob handle is cloned without retaining its mutex");
+        let permit = method
+            .find("write_operation().await")
+            .expect("physical blob write permit is acquired");
+        let unlock = method
+            .find("unlock_local_device_windows()")
+            .expect("device is unlocked");
+        assert!(blobs < permit && permit < unlock);
     }
 }

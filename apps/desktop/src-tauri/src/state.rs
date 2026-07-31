@@ -71,7 +71,7 @@ pub use rooms::{
     SendSpaceMessageResponse, SpaceChannelMutationResponse, SpaceChannelTopicChangeInput,
     SpaceDetailResponse, SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse,
     SpaceJoinRequestsPageResponse, SpaceMembersPageResponse, SpaceMessageActionInput,
-    SpaceMessagesPageResponse, SpaceVisibility, SpacesPageResponse,
+    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -317,6 +317,9 @@ pub enum DesktopStateError {
     SpaceAdminRequired,
     SpaceStaleRevision,
     SpaceAuthorityUnavailable,
+    InvalidSpaceAvatar,
+    SpaceAvatarStorage,
+    SpaceAvatarSigning,
     SpaceProjection,
     SpaceInviteNotFound,
     SpaceInviteInactive,

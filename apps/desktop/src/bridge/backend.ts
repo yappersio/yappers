@@ -345,6 +345,7 @@ export interface SpaceSummary {
   spaceId: string;
   revision: string;
   name: string;
+  avatarAsset: string | null;
   visibility: SpaceVisibility;
   role: SpaceRole;
   syncState: SpaceSyncState | null;
@@ -396,10 +397,20 @@ export interface SpaceChannelMutationResponse {
   channel: AuthoredSpaceChannel;
 }
 
+export interface SpaceAvatarMutationResponse {
+  spaceId: string;
+  operationId: string | null;
+  roomRevision: string;
+  write: "inserted" | "already_applied";
+  name: string;
+  hasAvatar: boolean;
+}
+
 export interface SpaceDetail {
   spaceId: string;
   revision: string;
   name: string;
+  avatarAsset: string | null;
   visibility: SpaceVisibility;
   role: SpaceRole;
   isMember: boolean;
@@ -818,6 +829,28 @@ export function updateSpaceChannel(
     name,
     topic,
     position,
+  });
+}
+
+export function setSpaceAvatar(
+  spaceId: string,
+  expectedRoomRevision: string,
+  avatarBase64: string,
+): Promise<SpaceAvatarMutationResponse> {
+  return invoke<SpaceAvatarMutationResponse>("set_space_avatar", {
+    spaceId,
+    expectedRoomRevision,
+    avatarBase64,
+  });
+}
+
+export function removeSpaceAvatar(
+  spaceId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceAvatarMutationResponse> {
+  return invoke<SpaceAvatarMutationResponse>("remove_space_avatar", {
+    spaceId,
+    expectedRoomRevision,
   });
 }
 
