@@ -8,7 +8,10 @@ import {
   commitMessagesCanvas,
   createMessagesCanvas,
 } from "./messagesMutations";
-import { reconcileLayoutEligibility } from "./reconcileLayout";
+import {
+  reconcileLayoutEligibility,
+  reconcileSpaceChannelEligibility,
+} from "./reconcileLayout";
 import {
   createDefaultUiLayout,
   parseUiLayoutDocument,
@@ -89,7 +92,7 @@ describe("UI layout schema", () => {
     ).toBeNull();
   });
 
-  it("migrates the bounded v0 dock shape into schema v3", () => {
+  it("migrates the bounded v0 dock shape into schema v4", () => {
     const migrated = migrateUiLayout(
       {
         schemaVersion: 0,
@@ -106,7 +109,7 @@ describe("UI layout schema", () => {
     expect(migrated).toMatchObject({
       migrated: true,
       document: {
-        schemaVersion: 3,
+        schemaVersion: 4,
         accountId: "account-a",
         layoutRevision: 1,
         messages: {
@@ -119,7 +122,7 @@ describe("UI layout schema", () => {
     });
   });
 
-  it("preserves schema v1 Dock semantics and writes one v3 replacement", async () => {
+  it("preserves schema v1 Dock semantics and writes one v4 replacement", async () => {
     const v1 = {
       schemaVersion: 1,
       accountId: "account-a",
@@ -138,7 +141,7 @@ describe("UI layout schema", () => {
     const store = createUiLayoutStore(storage);
     await store.getState().hydrate("account-a");
     expect(store.getState().document).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       layoutRevision: 19,
       dock: v1.dock,
       messages: {
@@ -158,7 +161,7 @@ describe("UI layout schema", () => {
     ).toMatchObject({ migrated: false });
   });
 
-  it("preserves schema v2 Messages semantics and writes one v3 replacement", async () => {
+  it("preserves schema v2 Messages semantics and writes one v4 replacement", async () => {
     const current = createDefaultUiLayout("account-a");
     const v2 = {
       schemaVersion: 2,
@@ -180,13 +183,55 @@ describe("UI layout schema", () => {
     await store.getState().hydrate("account-a");
 
     expect(store.getState().document).toMatchObject({
-      schemaVersion: 3,
+      schemaVersion: 4,
       layoutRevision: 8,
       dock: v2.dock,
       messages: v2.messages,
       spaces: { recentChannels: [] },
     });
     expect(storage.replacements).toBe(1);
+  });
+
+  it("preserves schema v3 layout semantics and writes one v4 replacement", async () => {
+    const current = createDefaultUiLayout("account-a");
+    const v3 = {
+      ...current,
+      schemaVersion: 3,
+      layoutRevision: 11,
+    } as const;
+    const storage = createMemoryStorage();
+    storage.values.set("account-a", JSON.stringify(v3));
+    const store = createUiLayoutStore(storage);
+
+    await store.getState().hydrate("account-a");
+
+    expect(store.getState().document).toEqual({
+      ...current,
+      schemaVersion: 4,
+      layoutRevision: 12,
+    });
+    expect(storage.replacements).toBe(1);
+  });
+
+  it("does not backport Space channel panels into schema v3", () => {
+    const current = createDefaultUiLayout("account-a");
+    current.messages.canvasOrder = ["canvas-a"];
+    current.messages.canvases["canvas-a"] = {
+      name: "Invalid backport",
+      focusedPanelId: "panel-space",
+      appearance: createDefaultAppearance(),
+      root: { type: "panel", instanceId: "panel-space" },
+      panels: {
+        "panel-space": {
+          kind: "space-channel",
+          source: { spaceId: "space-a", channelId: "general" },
+          appearanceOverrides: {},
+        },
+      },
+    };
+    expect(
+      migrateUiLayout({ ...current, schemaVersion: 3 }, "account-a"),
+    ).toBeNull();
   });
 
   it("rejects invalid and oversized persisted data", async () => {
@@ -259,6 +304,76 @@ describe("layout eligibility reconciliation", () => {
       { spaceId: "space-a", channelId: "general" },
     ]);
     expect(result.layoutRevision).toBe(document.layoutRevision + 1);
+  });
+
+  it("removes Space panels only after authoritative membership loss", () => {
+    let document = createMessagesCanvas(
+      createDefaultUiLayout("account-a"),
+      "canvas-a",
+      "Alpha",
+    );
+    document = commitMessagesCanvas(document, "canvas-a", {
+      ...document.messages.canvases["canvas-a"],
+      focusedPanelId: "panel-space",
+      panels: {
+        "panel-space": {
+          kind: "space-channel",
+          source: { spaceId: "space-a", channelId: "general" },
+          appearanceOverrides: {},
+        },
+      },
+      root: { type: "panel", instanceId: "panel-space" },
+    });
+
+    expect(reconcileLayoutEligibility(document, [])).toBe(document);
+    const result = reconcileLayoutEligibility(document, [], []);
+    expect(result.messages.canvases["canvas-a"]).toMatchObject({
+      focusedPanelId: null,
+      panels: {},
+      root: null,
+    });
+  });
+
+  it("removes an archived channel from every Canvas atomically", () => {
+    let document = createMessagesCanvas(
+      createDefaultUiLayout("account-a"),
+      "canvas-a",
+      "Alpha",
+    );
+    document = createMessagesCanvas(document, "canvas-b", "Beta");
+    for (const canvasId of ["canvas-a", "canvas-b"]) {
+      document = commitMessagesCanvas(document, canvasId, {
+        ...document.messages.canvases[canvasId],
+        focusedPanelId: `panel-${canvasId}`,
+        panels: {
+          [`panel-${canvasId}`]: {
+            kind: "space-channel",
+            source: { spaceId: "space-a", channelId: "archived" },
+            appearanceOverrides: {},
+          },
+        },
+        root: { type: "panel", instanceId: `panel-${canvasId}` },
+      });
+    }
+    const beforeRevision = document.layoutRevision;
+
+    const result = reconcileSpaceChannelEligibility(
+      document,
+      "space-a",
+      new Set(["general"]),
+    );
+
+    expect(result.layoutRevision).toBe(beforeRevision + 1);
+    expect(result.messages.canvases["canvas-a"].panels).toEqual({});
+    expect(result.messages.canvases["canvas-b"].panels).toEqual({});
+    expect(parseUiLayoutDocument(result, "account-a")).toEqual(result);
+    expect(
+      reconcileSpaceChannelEligibility(
+        result,
+        "space-a",
+        new Set(["../invalid"]),
+      ),
+    ).toBe(result);
   });
 
   it("keeps reconciliation output bounded and reparseable", () => {

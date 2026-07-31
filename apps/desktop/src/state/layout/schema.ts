@@ -14,6 +14,7 @@ import {
 import {
   createDefaultMessagesLayout,
   parseMessagesLayout,
+  parseMessagesLayoutV3,
   type MessagesLayout,
 } from "./messagesSchema";
 import {
@@ -35,6 +36,7 @@ export type {
   CanvasLayoutNode,
   CanvasPanelInstance,
   CanvasRecord,
+  SpaceChannelPanel,
   MessagesDestination,
   MessagesLayout,
 } from "./messagesSchema";
@@ -78,6 +80,15 @@ export interface UiLayoutDocumentV2 {
   layoutRevision: number;
   dock: DockLayout;
   messages: MessagesLayout;
+}
+
+export interface UiLayoutDocumentV3 {
+  schemaVersion: 3;
+  accountId: string;
+  layoutRevision: number;
+  dock: DockLayout;
+  messages: MessagesLayout;
+  spaces: SpacesLayout;
 }
 
 export interface UiLayoutDocument {
@@ -156,7 +167,7 @@ export function parseUiLayoutDocumentV2(
     return null;
   }
   const dock = parseDockLayout(input.dock);
-  const messages = parseMessagesLayout(input.messages, isBoundedStableId);
+  const messages = parseMessagesLayoutV3(input.messages, isBoundedStableId);
   if (dock === null || messages === null) return null;
   return {
     schemaVersion: 2,
@@ -164,6 +175,41 @@ export function parseUiLayoutDocumentV2(
     layoutRevision: input.layoutRevision,
     dock,
     messages,
+  };
+}
+
+export function parseUiLayoutDocumentV3(
+  input: unknown,
+  expectedAccountId: string,
+): UiLayoutDocumentV3 | null {
+  if (
+    !hasOnlyKeys(input, [
+      "schemaVersion",
+      "accountId",
+      "layoutRevision",
+      "dock",
+      "messages",
+      "spaces",
+    ]) ||
+    input.schemaVersion !== 3 ||
+    encodedJsonByteLength(input) > UI_LAYOUT_MAX_BYTES ||
+    input.accountId !== expectedAccountId ||
+    !isBoundedStableId(input.accountId) ||
+    !isLayoutRevision(input.layoutRevision)
+  ) {
+    return null;
+  }
+  const dock = parseDockLayout(input.dock);
+  const messages = parseMessagesLayoutV3(input.messages, isBoundedStableId);
+  const spaces = parseSpacesLayout(input.spaces, isBoundedStableId);
+  if (dock === null || messages === null || spaces === null) return null;
+  return {
+    schemaVersion: 3,
+    accountId: input.accountId,
+    layoutRevision: input.layoutRevision,
+    dock,
+    messages,
+    spaces,
   };
 }
 

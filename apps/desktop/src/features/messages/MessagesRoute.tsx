@@ -3,7 +3,13 @@ import {
   UserRound,
 } from "lucide-react";
 import { useEffect, useRef, type RefObject } from "react";
-import { Link, Navigate, useParams } from "react-router";
+import {
+  Link,
+  Navigate,
+  useLocation,
+  useNavigate,
+  useParams,
+} from "react-router";
 
 import {
   buildConversationRoute,
@@ -21,6 +27,10 @@ import { useUtilityStore } from "../../state/utility/utilityStore";
 import { ConversationPanel } from "./ConversationPanel";
 import { MessagesViewRail } from "./MessagesViewRail";
 import { CanvasViewport } from "./canvas/CanvasViewport";
+import {
+  CanvasInactiveSpaceEligibilityReconciler,
+  CanvasSpaceEligibilityOwner,
+} from "./canvas/SpaceChannelPanel";
 import { useCompactCanvas } from "./canvas/useCompactCanvas";
 import { conversationEligibility } from "./messagesModel";
 import { resolveAppearance } from "./appearance/appearanceResolver";
@@ -31,6 +41,9 @@ import type {
   AppearanceConfig,
   MessagesAppearanceTarget,
 } from "../../state/layout/appearanceSchema";
+import {
+  readCanvasSpaceChannelLocationIntent,
+} from "../../app/targets/messagesSpaceChannelHandoff";
 
 export function MessagesRoute({
   view,
@@ -46,6 +59,8 @@ export function MessagesRoute({
   onSnapshot(snapshot: AppSnapshot): void;
 }) {
   const { messages } = useI18n();
+  const location = useLocation();
+  const navigate = useNavigate();
   const { peerAccountId, canvasId } = useParams<{
     peerAccountId?: string;
     canvasId?: string;
@@ -75,6 +90,30 @@ export function MessagesRoute({
     view === "canvas" && canvasId !== undefined
       ? document?.messages.canvases[canvasId]
       : undefined;
+  const canvasSpaceIds = [
+    ...new Set(
+      Object.values(document?.messages.canvases ?? {}).flatMap((candidate) =>
+        Object.values(candidate.panels).flatMap((panel) =>
+          panel.kind === "space-channel" ? [panel.source.spaceId] : [],
+        ),
+      ),
+    ),
+  ];
+  const activeCanvasSpaceIds = [
+    ...new Set(
+      Object.values(canvas?.panels ?? {}).flatMap((panel) =>
+        panel.kind === "space-channel" ? [panel.source.spaceId] : [],
+      ),
+    ),
+  ];
+  const activeCanvasSpaceIdSet = new Set(activeCanvasSpaceIds);
+  const inactiveCanvasSpaceIds = canvasSpaceIds.filter(
+    (spaceId) => !activeCanvasSpaceIdSet.has(spaceId),
+  );
+  const initialSpaceChannelIntent = readCanvasSpaceChannelLocationIntent(
+    location.state,
+    accountId,
+  );
   const routeKey =
     view === "classic"
       ? `classic:${peerAccountId ?? ""}`
@@ -200,6 +239,19 @@ export function MessagesRoute({
           >
             {canvas.name}
           </h1>
+          {activeCanvasSpaceIds.map((spaceId) => (
+            <CanvasSpaceEligibilityOwner
+              key={spaceId}
+              accountId={accountId}
+              canonicalRevision={canonicalRevision}
+              spaceId={spaceId}
+            />
+          ))}
+          <CanvasInactiveSpaceEligibilityReconciler
+            accountId={accountId}
+            canonicalRevision={canonicalRevision}
+            spaceIds={inactiveCanvasSpaceIds}
+          />
           <CanvasViewport
             accountId={accountId}
             canvasId={canvasId}
@@ -207,6 +259,13 @@ export function MessagesRoute({
             contacts={contacts}
             canonicalRevision={canonicalRevision}
             onSnapshot={onSnapshot}
+            initialSpaceChannelIntent={initialSpaceChannelIntent}
+            onInitialSpaceChannelIntentHandled={() =>
+              void navigate(location.pathname, {
+                replace: true,
+                state: productLocationState(accountId),
+              })
+            }
           />
         </section>
       </div>

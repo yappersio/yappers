@@ -19,7 +19,7 @@ import {
   type UiLayoutDocument,
 } from "./schema";
 
-describe("Messages layout schema v2", () => {
+describe("Messages layout schema v4", () => {
   it("defaults to Classic with no implicit Canvas", () => {
     expect(createDefaultMessagesLayout()).toMatchObject({
       lastDestination: { type: "classic" },
@@ -62,8 +62,8 @@ describe("Messages layout schema v2", () => {
       if (root?.type === "axis") root.weights = [0.8, 0.8];
     }],
     ["duplicate conversation", (document: UiLayoutDocument) => {
-      document.messages.canvases["canvas-a"].panels["panel-b"].source.accountId =
-        "peer-a";
+      const panel = document.messages.canvases["canvas-a"].panels["panel-b"];
+      if (panel.kind === "private-conversation") panel.source.accountId = "peer-a";
     }],
     ["unreferenced panel", (document: UiLayoutDocument) => {
       document.messages.canvases["canvas-a"].panels["panel-c"] =
@@ -127,6 +127,28 @@ describe("Messages layout schema v2", () => {
       root,
       panels,
     });
+    expect(parseUiLayoutDocument(document, "account-a")).toBeNull();
+  });
+
+  it("accepts one exact Space channel source and rejects duplicates", () => {
+    const document = createDefaultUiLayout("account-a");
+    const channel: CanvasPanelInstance = {
+      kind: "space-channel",
+      source: { spaceId: "space-a", channelId: "general" },
+      appearanceOverrides: {},
+    };
+    document.messages = messagesWithCanvas(
+      canvasWithPanels([
+        panel("panel-a", "peer-a"),
+        { instanceId: "panel-space", instance: channel },
+      ]),
+    );
+    expect(parseUiLayoutDocument(document, "account-a")).toEqual(document);
+    document.messages.canvases["canvas-a"].panels["panel-space-copy"] = channel;
+    const root = document.messages.canvases["canvas-a"].root;
+    if (root?.type !== "axis") throw new Error("fixture axis missing");
+    root.children.push({ type: "panel", instanceId: "panel-space-copy" });
+    root.weights = root.children.map(() => 1 / root.children.length);
     expect(parseUiLayoutDocument(document, "account-a")).toBeNull();
   });
 

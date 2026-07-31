@@ -586,12 +586,43 @@
 
 .canvas-panel-host > .conversation-panel,
 .canvas-panel-host > .message-history-loading,
-.canvas-panel-host > .message-history-error {
+.canvas-panel-host > .message-history-error,
+.canvas-panel-host > .canvas-space-channel,
+.canvas-panel-host > .canvas-space-channel-state {
   min-height: 0;
   overflow: hidden;
   border: 0;
   border-radius: 0 0 var(--hub-radius-panel) var(--hub-radius-panel);
   background: var(--hub-surface-content);
+}
+
+.canvas-space-channel {
+  block-size: 100%;
+  max-block-size: 100%;
+  min-block-size: 0;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.canvas-space-channel[data-sync-notice="true"] {
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+.canvas-space-channel > .space-timeline {
+  min-block-size: 0;
+}
+
+.canvas-space-channel .space-composer-controls button {
+  white-space: nowrap;
+}
+
+.canvas-space-channel-notice,
+.canvas-space-channel-state {
+  margin: 0;
+  padding: var(--hub-space-2) var(--hub-space-3);
+  color: var(--hub-text-muted);
+  font-size: var(--hub-type-caption-size);
 }
 
 @media (max-width: 639px) {

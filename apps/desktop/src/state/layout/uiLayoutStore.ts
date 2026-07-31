@@ -33,7 +33,10 @@ import type {
 import type { MessagesDestination } from "./messagesSchema";
 import type { CanvasRecord } from "./messagesSchema";
 import { collectManagedBackgroundAssetIds } from "./managedAssetRefs";
-import { reconcileLayoutEligibility } from "./reconcileLayout";
+import {
+  reconcileLayoutEligibility,
+  reconcileSpaceChannelEligibility,
+} from "./reconcileLayout";
 import { rememberSpaceChannel } from "./spacesMutations";
 import {
   createDefaultUiLayout,
@@ -72,6 +75,10 @@ export interface UiLayoutState {
   reconcile(
     eligibleRefs: readonly PersistedEntityRef[],
     authoritativeSpaceIds?: readonly string[],
+  ): Promise<UiLayoutCommitResult>;
+  reconcileSpaceChannels(
+    spaceId: string,
+    eligibleChannelIds: readonly string[],
   ): Promise<UiLayoutCommitResult>;
   pin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
   unpin(ref: PersistedEntityRef): Promise<UiLayoutCommitResult>;
@@ -303,6 +310,14 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           ),
         );
       },
+      reconcileSpaceChannels: (spaceId, eligibleChannelIds) =>
+        commit((document) =>
+          reconcileSpaceChannelEligibility(
+            document,
+            spaceId,
+            new Set(eligibleChannelIds),
+          ),
+        ),
       pin: (ref) => commit((document) => pinDockEntity(document, ref)),
       unpin: (ref) => commit((document) => unpinDockEntity(document, ref)),
       move: (ref, direction) =>

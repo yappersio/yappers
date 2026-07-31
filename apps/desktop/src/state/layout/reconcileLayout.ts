@@ -84,10 +84,12 @@ export function reconcileLayoutEligibility(
       ref.kind === "contact" ? [ref.accountId] : [],
     ),
   );
+  const eligibleSpaceIds =
+    authoritativeSpaceIds === undefined ? null : new Set(spaceIds);
   let messagesChanged = false;
   const canvases = Object.fromEntries(
     Object.entries(document.messages.canvases).map(([canvasId, canvas]) => {
-      const next = reconcileCanvas(canvas, acceptedAccountIds);
+      const next = reconcileCanvas(canvas, acceptedAccountIds, eligibleSpaceIds);
       messagesChanged ||= next !== canvas;
       return [canvasId, next];
     }),
@@ -95,8 +97,6 @@ export function reconcileLayoutEligibility(
   const nextMessages = messagesChanged
     ? { ...document.messages, canvases }
     : document.messages;
-  const eligibleSpaceIds =
-    authoritativeSpaceIds === undefined ? null : new Set(spaceIds);
   const recentChannels =
     eligibleSpaceIds === null
       ? document.spaces.recentChannels
@@ -128,6 +128,48 @@ export function reconcileLayoutEligibility(
   };
 }
 
+export function reconcileSpaceChannelEligibility(
+  document: UiLayoutDocument,
+  spaceId: string,
+  eligibleChannelIds: ReadonlySet<string>,
+): UiLayoutDocument {
+  if (
+    !isBoundedStableId(spaceId) ||
+    [...eligibleChannelIds].some((channelId) => !isBoundedStableId(channelId))
+  ) {
+    return document;
+  }
+  let changed = false;
+  const canvases = Object.fromEntries(
+    Object.entries(document.messages.canvases).map(([canvasId, canvas]) => {
+      const panels = Object.fromEntries(
+        Object.entries(canvas.panels).filter(([, panel]) => {
+          const keep =
+            panel.kind !== "space-channel" ||
+            panel.source.spaceId !== spaceId ||
+            eligibleChannelIds.has(panel.source.channelId);
+          changed ||= !keep;
+          return keep;
+        }),
+      );
+      return [
+        canvasId,
+        Object.keys(panels).length === Object.keys(canvas.panels).length
+          ? canvas
+          : reconcileCanvasPanels(canvas, panels),
+      ];
+    }),
+  );
+  if (!changed || document.layoutRevision >= Number.MAX_SAFE_INTEGER) {
+    return document;
+  }
+  return {
+    ...document,
+    layoutRevision: document.layoutRevision + 1,
+    messages: { ...document.messages, canvases },
+  };
+}
+
 function persistedDockSpaceIds(
   document: UiLayoutDocument,
 ): string[] {
@@ -150,15 +192,28 @@ function persistedDockSpaceIds(
 function reconcileCanvas(
   canvas: CanvasRecord,
   acceptedAccountIds: ReadonlySet<string>,
+  eligibleSpaceIds: ReadonlySet<string> | null,
 ): CanvasRecord {
   const panels = Object.fromEntries(
-    Object.entries(canvas.panels).filter(([, panel]) =>
-      acceptedAccountIds.has(panel.source.accountId),
-    ),
+    Object.entries(canvas.panels).filter(([, panel]) => {
+      switch (panel.kind) {
+        case "private-conversation":
+          return acceptedAccountIds.has(panel.source.accountId);
+        case "space-channel":
+          return eligibleSpaceIds === null || eligibleSpaceIds.has(panel.source.spaceId);
+      }
+    }),
   );
   if (Object.keys(panels).length === Object.keys(canvas.panels).length) {
     return canvas;
   }
+  return reconcileCanvasPanels(canvas, panels);
+}
+
+function reconcileCanvasPanels(
+  canvas: CanvasRecord,
+  panels: CanvasRecord["panels"],
+): CanvasRecord {
   const root = normalizeNode(canvas.root, panels, new Set());
   return {
     ...canvas,

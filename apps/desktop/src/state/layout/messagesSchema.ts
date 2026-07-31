@@ -47,7 +47,18 @@ export interface PrivateConversationPanel {
   appearanceOverrides: AppearanceOverrides;
 }
 
-export type CanvasPanelInstance = PrivateConversationPanel;
+export interface SpaceChannelPanel {
+  kind: "space-channel";
+  source: {
+    spaceId: string;
+    channelId: string;
+  };
+  appearanceOverrides: AppearanceOverrides;
+}
+
+export type CanvasPanelInstance =
+  | PrivateConversationPanel
+  | SpaceChannelPanel;
 
 export interface CanvasRecord {
   name: string;
@@ -87,6 +98,21 @@ export function createDefaultMessagesLayout(): MessagesLayout {
 export function parseMessagesLayout(
   input: unknown,
   isStableId: (input: unknown) => input is string,
+): MessagesLayout | null {
+  return parseMessagesLayoutVersion(input, isStableId, true);
+}
+
+export function parseMessagesLayoutV3(
+  input: unknown,
+  isStableId: (input: unknown) => input is string,
+): MessagesLayout | null {
+  return parseMessagesLayoutVersion(input, isStableId, false);
+}
+
+function parseMessagesLayoutVersion(
+  input: unknown,
+  isStableId: (input: unknown) => input is string,
+  allowSpaceChannels: boolean,
 ): MessagesLayout | null {
   if (!hasOnlyKeys(input, ["defaults", "lastDestination", "classic", "canvasOrder", "canvases"])) {
     return null;
@@ -148,6 +174,7 @@ export function parseMessagesLayout(
       input.canvases[canvasId],
       isStableId,
       managedAssets,
+      allowSpaceChannels,
     );
     if (parsed === null) return null;
     canvases[canvasId] = parsed;
@@ -174,6 +201,7 @@ function parseCanvas(
   input: unknown,
   isStableId: (input: unknown) => input is string,
   managedAssets: Set<string>,
+  allowSpaceChannels: boolean,
 ): CanvasRecord | null {
   if (!hasOnlyKeys(input, ["name", "focusedPanelId", "appearance", "root", "panels"])) {
     return null;
@@ -189,12 +217,18 @@ function parseCanvas(
   if (appearance === null) return null;
 
   const panels: Record<string, CanvasPanelInstance> = {};
-  const conversations = new Set<string>();
+  const sources = new Set<string>();
   for (const [instanceId, value] of Object.entries(input.panels)) {
     if (!isLocalLayoutId(instanceId)) return null;
-    const panel = parsePanel(value, isStableId, managedAssets);
-    if (panel === null || conversations.has(panel.source.accountId)) return null;
-    conversations.add(panel.source.accountId);
+    const panel = parsePanel(
+      value,
+      isStableId,
+      managedAssets,
+      allowSpaceChannels,
+    );
+    const sourceKey = panel === null ? null : panelSourceKey(panel);
+    if (panel === null || sourceKey === null || sources.has(sourceKey)) return null;
+    sources.add(sourceKey);
     panels[instanceId] = panel;
   }
 
@@ -232,14 +266,9 @@ function parsePanel(
   input: unknown,
   isStableId: (input: unknown) => input is string,
   managedAssets: Set<string>,
+  allowSpaceChannels: boolean,
 ): CanvasPanelInstance | null {
-  if (
-    !hasOnlyKeys(input, ["kind", "source", "appearanceOverrides"]) ||
-    input.kind !== "private-conversation" ||
-    !hasOnlyKeys(input.source, ["type", "accountId"]) ||
-    input.source.type !== "contact" ||
-    !isStableId(input.source.accountId)
-  ) {
+  if (!hasOnlyKeys(input, ["kind", "source", "appearanceOverrides"])) {
     return null;
   }
   const appearanceOverrides = parseAppearance(
@@ -247,13 +276,55 @@ function parsePanel(
     true,
     managedAssets,
   );
-  return appearanceOverrides === null
-    ? null
-    : {
+  if (appearanceOverrides === null) return null;
+  if (
+    input.kind === "private-conversation" &&
+    hasOnlyKeys(input.source, ["type", "accountId"]) &&
+    input.source.type === "contact" &&
+    isStableId(input.source.accountId)
+  ) {
+    return {
         kind: "private-conversation",
         source: { type: "contact", accountId: input.source.accountId },
         appearanceOverrides,
       };
+  }
+  if (
+    allowSpaceChannels &&
+    input.kind === "space-channel" &&
+    hasOnlyKeys(input.source, ["spaceId", "channelId"]) &&
+    isStableId(input.source.spaceId) &&
+    isStableId(input.source.channelId)
+  ) {
+    return {
+      kind: "space-channel",
+      source: {
+        spaceId: input.source.spaceId,
+        channelId: input.source.channelId,
+      },
+      appearanceOverrides,
+    };
+  }
+  return null;
+}
+
+export function panelSourceKey(panel: CanvasPanelInstance): string {
+  switch (panel.kind) {
+    case "private-conversation":
+      return JSON.stringify(["private-conversation", panel.source.accountId]);
+    case "space-channel":
+      return spaceChannelSourceKey(
+        panel.source.spaceId,
+        panel.source.channelId,
+      );
+  }
+}
+
+export function spaceChannelSourceKey(
+  spaceId: string,
+  channelId: string,
+): string {
+  return JSON.stringify(["space-channel", spaceId, channelId]);
 }
 
 function parseLayoutNode(
