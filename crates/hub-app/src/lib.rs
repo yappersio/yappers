@@ -74,6 +74,7 @@ mod relationship_delivery;
 mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
+mod room_avatar_asset;
 mod room_join_bootstrap_runtime;
 mod room_membership_authoring;
 mod room_runtime;
@@ -342,6 +343,10 @@ pub use relationship_publication_runtime::{
     RelationshipPublicationRuntimeTrigger,
 };
 pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveUseCases};
+pub use room_avatar_asset::{
+    ResolvedRoomAvatarAsset, RoomAvatarAssetMediaType, RoomAvatarAssetToken,
+    RoomAvatarAssetUnavailable,
+};
 pub use room_join_bootstrap_runtime::{
     RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,
 };
@@ -489,6 +494,7 @@ pub struct HubApp {
     content_provider_health: Mutex<hub_net::ProviderHealth>,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
+    room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry,
 }
 
 pub(crate) struct PhysicalBlobOperationPermit<'a> {
@@ -667,6 +673,7 @@ impl HubApp {
             content_provider_health: Mutex::new(hub_net::ProviderHealth::new()),
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
+            room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry::default(),
         }
     }
 
@@ -735,6 +742,7 @@ impl HubApp {
     }
 
     pub(crate) fn notify_legacy_account_state_changed(&self, account_id: hub_core::ids::AccountId) {
+        self.room_avatar_assets.clear_account(account_id);
         let _ = self.account_changes.send(AccountStateChange { account_id });
     }
 
@@ -743,6 +751,14 @@ impl HubApp {
         account_id: hub_core::ids::AccountId,
         effect: RoomInvalidation,
     ) {
+        let invalidated_room_id = match effect {
+            RoomInvalidation::Room { room_id }
+            | RoomInvalidation::Core { room_id, .. }
+            | RoomInvalidation::Channel { room_id, .. }
+            | RoomInvalidation::Lifecycle { room_id }
+            | RoomInvalidation::LifecycleDelivery { room_id } => room_id,
+        };
+        self.room_avatar_assets.clear_room(invalidated_room_id);
         let scopes = match effect {
             RoomInvalidation::Room { room_id } => {
                 vec![StateInvalidationScope::Space { room_id }]
@@ -788,6 +804,7 @@ impl HubApp {
         lifecycle_changed: bool,
         channel_ids: impl IntoIterator<Item = hub_core::ids::RoomChannelId>,
     ) {
+        self.room_avatar_assets.clear_room(room_id);
         let mut channel_ids = channel_ids.into_iter().collect::<Vec<_>>();
         channel_ids.sort_unstable();
         channel_ids.dedup();
