@@ -111,6 +111,7 @@ pub use room_session::{
     RoomSyncPeerAccess, RoomSyncPeerAuthorizationError, RoomSyncPeerAuthorizer,
 };
 pub use room_sibling_auth::{
+    AuthorizedRoomSiblingProvider, PreparedRoomSiblingProviderHello,
     PreparedRoomSiblingReceiverHello, RoomSiblingAuthError, RoomSiblingNetworkAuth,
 };
 pub use session::{
