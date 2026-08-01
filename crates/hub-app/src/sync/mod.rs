@@ -82,6 +82,7 @@ pub use room_live_network::{
     RoomLiveNetworkAuth, RoomLiveNetworkError, RoomLiveNetworkResponder,
     RoomLiveResponderSessionHandler,
 };
+pub(crate) use room_network::current_room_sync_equality_page;
 #[cfg(test)]
 pub(crate) use room_network::test_support::{RoomBootstrapFixture, RoomNetworkFixture};
 pub use room_network::{
