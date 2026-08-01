@@ -130,10 +130,11 @@ pub use recovery_document::{
     PreparedRoomRecoveryIndexTransition,
 };
 pub use retained_recovery::{
-    AcceptedRetainedRoomClosure, RetainedRoomChannelIndexDocument,
-    RetainedRoomClosureRecoveryError, RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument,
-    RetainedRoomSegmentDocument, RoomSiblingAuthorityReferenceError,
-    recover_persisted_retained_room_closure, recover_retained_room_closure,
+    AcceptedRetainedRoomClosure, AcceptedSiblingRetainedRoomClosure,
+    RetainedRoomChannelIndexDocument, RetainedRoomClosureRecoveryError,
+    RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument, RetainedRoomSegmentDocument,
+    RoomSiblingAuthorityReferenceError, recover_persisted_retained_room_closure,
+    recover_retained_room_closure, recover_sibling_retained_room_closure,
     validate_sibling_authority_reference,
 };
 pub use retention_admission::{
