@@ -12,6 +12,9 @@ use hub_store::{LocalIdentity, TransportBindingSelector};
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
+use crate::joined_space_lifecycle_runtime::{
+    JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError,
+};
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
@@ -106,6 +109,7 @@ pub struct AccountNetworkRuntime {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
@@ -298,6 +302,7 @@ impl AccountNetworkRuntime {
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
+                joined_space_lifecycle: backgrounds.joined_space_lifecycle,
                 recovery_discovery: backgrounds.recovery_discovery,
                 relationship_publication,
                 content,
@@ -397,6 +402,13 @@ impl AccountNetworkRuntime {
             Arc::clone(&device),
             routes.account_sync,
             config.account_sync,
+            inbound_events.clone(),
+        )?;
+        let joined_space_lifecycle = JoinedSpaceLifecycleRuntime::spawn(
+            Arc::clone(&app),
+            endpoint.clone(),
+            identity,
+            Arc::clone(&device),
             inbound_events,
         )?;
         let inbox = Arc::new(MailboxInbox::new_with_authority(
@@ -432,6 +444,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            joined_space_lifecycle,
             recovery_discovery,
         })
     }
@@ -556,6 +569,7 @@ impl AccountNetworkRuntime {
         self.delivery_peers = routes.delivery_peers;
         self.room_join_bootstrap_peers = routes.room_join_bootstrap_peers;
         self.manifest_devices = routes.manifest_devices;
+        self.joined_space_lifecycle.wake().await?;
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
             mailbox_destinations_changed,
@@ -577,6 +591,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            joined_space_lifecycle,
             relationship_publication,
             recovery_discovery,
             content,
@@ -587,6 +602,7 @@ impl AccountNetworkRuntime {
         if let Some(recovery_discovery) = recovery_discovery {
             failed |= recovery_discovery.shutdown().await.is_err();
         }
+        let joined_space_lifecycle_error = joined_space_lifecycle.shutdown().await.err();
         failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
@@ -596,6 +612,9 @@ impl AccountNetworkRuntime {
             failed |= content.shutdown(server).await;
         } else {
             failed |= server.shutdown().await.is_err();
+        }
+        if let Some(error) = joined_space_lifecycle_error {
+            return Err(AccountNetworkRuntimeError::JoinedSpaceLifecycle(error));
         }
         if failed {
             return Err(AccountNetworkRuntimeError::Shutdown);
@@ -631,6 +650,7 @@ struct AccountNetworkBackgrounds {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
@@ -869,6 +889,8 @@ pub enum AccountNetworkRuntimeError {
     ManifestRefresh(#[from] ManifestRefreshRetryRuntimeError),
     #[error(transparent)]
     AccountSync(#[from] AccountSyncRuntimeError),
+    #[error(transparent)]
+    JoinedSpaceLifecycle(#[from] JoinedSpaceLifecycleRuntimeError),
     #[error("account recovery discovery could not start: {0}")]
     AccountRecoveryDiscovery(#[from] std::io::Error),
     #[error(transparent)]

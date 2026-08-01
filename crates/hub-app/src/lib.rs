@@ -45,6 +45,7 @@ mod friend_private_decision;
 mod friend_request_outbound;
 mod friends;
 mod hub_card_bootstrap_import;
+mod joined_space_lifecycle_runtime;
 mod local_device;
 mod local_hub_card;
 mod mailbox_inbox;
@@ -246,6 +247,7 @@ use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
     TransportBindingInstallOutcome, TransportBindingStoreError,
 };
+pub use joined_space_lifecycle_runtime::JoinedSpaceLifecycleRuntimeError;
 pub use local_device::{
     LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalRootImportError,
     LocalRootUnlockError, LocalTransportBindingError, UnlockedLocalDevice,
@@ -356,8 +358,9 @@ pub use room_membership_authoring::{
     RoomMembershipWrite, RoomMembershipWriteOutcome,
 };
 pub use room_runtime::{
-    RoomDeliveryRuntimeEntry, RoomLifecycleRuntimeEntry, RoomLifecycleRuntimeProjection,
-    RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection, RoomRuntimeState,
+    JoinedSpaceLifecycleState, RoomDeliveryRuntimeEntry, RoomLifecycleRuntimeEntry,
+    RoomLifecycleRuntimeProjection, RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection,
+    RoomRuntimeState,
 };
 pub use room_sibling_recovery::{
     RoomSiblingRecoveryCandidate, RoomSiblingRecoveryPlanError, RoomSiblingRecoverySource,
@@ -893,6 +896,63 @@ impl HubApp {
             room_runtime::RoomRuntimeSource::Bootstrap,
             Some(state),
         )
+    }
+
+    pub(crate) fn clear_room_bootstrap_runtime(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<bool, RoomRuntimeError> {
+        self.transition_room_runtime_source(
+            account_id,
+            room_id,
+            room_runtime::RoomRuntimeSource::Bootstrap,
+            None,
+        )
+    }
+
+    pub(crate) fn transition_joined_space_lifecycle(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        state: JoinedSpaceLifecycleState,
+    ) -> Result<bool, RoomRuntimeError> {
+        self.set_joined_space_lifecycle(account_id, room_id, Some(state))
+    }
+
+    pub(crate) fn clear_joined_space_lifecycle(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<bool, RoomRuntimeError> {
+        self.set_joined_space_lifecycle(account_id, room_id, None)
+    }
+
+    fn set_joined_space_lifecycle(
+        &self,
+        account_id: hub_core::ids::AccountId,
+        room_id: hub_core::ids::RoomId,
+        state: Option<JoinedSpaceLifecycleState>,
+    ) -> Result<bool, RoomRuntimeError> {
+        let current = self
+            .store()
+            .local_identity()
+            .map_err(|_| RoomRuntimeError::Unavailable)?
+            .ok_or(RoomRuntimeError::AccountScopeMismatch)?;
+        if current.account_id() != account_id {
+            return Err(RoomRuntimeError::AccountScopeMismatch);
+        }
+        let changed = self.room_runtime.transition_joined_space(room_id, state)?;
+        if changed {
+            let _ = self.publish_state_invalidation(
+                account_id,
+                [
+                    StateInvalidationScope::SpaceLifecycle { room_id },
+                    StateInvalidationScope::SpaceRuntime { room_id },
+                ],
+            );
+        }
+        Ok(changed)
     }
 
     pub(crate) fn transition_room_delivery_runtime(
