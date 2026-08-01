@@ -57,9 +57,11 @@ pub use relationship_registry::{
 };
 pub use relationship_session::{RelationshipSyncSession, RelationshipSyncSessionError};
 pub(crate) use room_admission::{
-    AdmittedJoinedRoomClosure, JoinedRoomClosureAdmissionInput, admit_joined_room_closure,
+    AdmittedJoinedRoomClosure, AdmittedSiblingRoomClosure, JoinedRoomClosureAdmissionInput,
+    SiblingRoomClosureAdmissionInput, admit_joined_room_closure,
     admit_local_room_channel_index_update, admit_local_room_core_update, admit_local_room_creation,
-    admit_local_room_segment_update, rebind_local_room_authority, recover_persisted_room,
+    admit_local_room_segment_update, admit_sibling_room_closure, rebind_local_room_authority,
+    recover_persisted_room,
 };
 pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub use room_authority::{

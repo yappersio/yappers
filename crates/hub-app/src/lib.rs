@@ -1181,6 +1181,59 @@ impl HubApp {
         Ok(revision)
     }
 
+    pub(crate) fn install_sibling_room(
+        &self,
+        admitted: sync::AdmittedSiblingRoomClosure,
+        installed_at_ms: u64,
+    ) -> Result<
+        hub_core::room_sibling_completion::RoomSiblingBootstrapCompletion,
+        sync::RoomAuthorityRegistryError,
+    > {
+        let (
+            local_account_id,
+            authority_reference,
+            prepared_intent,
+            closure,
+            prepared_authorities,
+            authority_guards,
+            metadata_authority_guard,
+            session_authority_guard,
+            freezes,
+            genesis_freezes,
+        ) = admitted.into_parts();
+        let room_id = closure.closure().recovery().room_core().room_id();
+        let owner = self
+            .room_owners
+            .owner(room_id)
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let guard = owner
+            .lock()
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let completion = self.room_authority.install_sibling_room(
+            self.store(),
+            closure,
+            local_account_id,
+            &authority_reference,
+            &prepared_intent,
+            &session_authority_guard,
+            &prepared_authorities,
+            &authority_guards,
+            metadata_authority_guard.as_ref(),
+            &freezes,
+            &genesis_freezes,
+            installed_at_ms,
+        )?;
+        drop(guard);
+        self.publish_room_invalidation(
+            local_account_id,
+            RoomInvalidation::Core {
+                room_id,
+                lifecycle: true,
+            },
+        );
+        Ok(completion)
+    }
+
     pub fn rebind_local_room_authority(
         &self,
         room_id: hub_core::ids::RoomId,
