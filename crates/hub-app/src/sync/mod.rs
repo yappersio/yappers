@@ -30,6 +30,7 @@ mod room_registry_tests;
 mod room_session;
 #[cfg(test)]
 mod room_session_tests;
+mod room_sibling_auth;
 mod session;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
@@ -108,6 +109,9 @@ pub use room_session::{
     AuthorizedRoomSyncPeer, PendingRoomDocumentSync, RecoveringRoomSyncPeer,
     RoomDocumentSyncReceive, RoomDocumentSyncSession, RoomDocumentSyncSessionError,
     RoomSyncPeerAccess, RoomSyncPeerAuthorizationError, RoomSyncPeerAuthorizer,
+};
+pub use room_sibling_auth::{
+    PreparedRoomSiblingReceiverHello, RoomSiblingAuthError, RoomSiblingNetworkAuth,
 };
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
