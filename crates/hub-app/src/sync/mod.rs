@@ -116,7 +116,9 @@ pub use room_sibling_auth::{
     PreparedRoomSiblingReceiverHello, RoomSiblingAuthError, RoomSiblingNetworkAuth,
 };
 pub use room_sibling_network::{
-    AuthorizedRoomSiblingReceiverSession, RoomSiblingNetworkClient, RoomSiblingNetworkClientError,
+    AuthorizedRoomSiblingProviderSession, AuthorizedRoomSiblingReceiverSession,
+    RoomSiblingNetworkClient, RoomSiblingNetworkClientError, RoomSiblingNetworkResponder,
+    RoomSiblingResponderSessionHandler,
 };
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
