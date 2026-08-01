@@ -13,7 +13,8 @@ use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
     ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
-    RoomLiveHandler, RoomSyncHandler, live_audio::LiveAudioProtocolHandler,
+    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
+    live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
 
@@ -29,8 +30,10 @@ use crate::{
     sync::{
         DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomBootstrapDriverResponder,
         RoomBootstrapNetworkResponder, RoomLiveIngressHandler, RoomLiveNetworkAuth,
-        RoomLiveNetworkError, RoomLiveNetworkResponder, RoomSyncDriverResponder,
-        RoomSyncNetworkAuth, RoomSyncNetworkError, RoomSyncNetworkResponder,
+        RoomLiveNetworkError, RoomLiveNetworkResponder, RoomSiblingAuthError,
+        RoomSiblingDriverResponder, RoomSiblingNetworkAuth, RoomSiblingNetworkResponder,
+        RoomSyncDriverResponder, RoomSyncNetworkAuth, RoomSyncNetworkError,
+        RoomSyncNetworkResponder,
     },
 };
 
@@ -149,6 +152,10 @@ impl AccountProtocolServer {
             RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomBootstrapDriverResponder::default(),
         );
+        let room_sibling = RoomSiblingNetworkResponder::new(
+            RoomSiblingNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            RoomSiblingDriverResponder::default(),
+        );
         let (audio_responder, incoming_audio) =
             incoming_audio_responder(AudioSessionResponderAuthService::new(
                 Arc::clone(&app),
@@ -208,6 +215,10 @@ impl AccountProtocolServer {
             .accept_handler(
                 HubProtocol::RoomBootstrap,
                 RoomBootstrapHandler::new(identity.iroh_endpoint_id(), room_bootstrap),
+            )?
+            .accept_handler(
+                HubProtocol::RoomSiblingBootstrap,
+                RoomSiblingBootstrapHandler::new(identity.iroh_endpoint_id(), room_sibling),
             )?
             .accept_handler(
                 HubProtocol::LiveAudio,
@@ -394,7 +405,15 @@ pub enum AccountProtocolServerError {
     #[error(transparent)]
     RoomSync(Box<RoomSyncNetworkError>),
     #[error(transparent)]
+    RoomSibling(Box<RoomSiblingAuthError>),
+    #[error(transparent)]
     RouterBuild(#[from] hub_net::HubRouterBuildError),
+}
+
+impl From<RoomSiblingAuthError> for AccountProtocolServerError {
+    fn from(error: RoomSiblingAuthError) -> Self {
+        Self::RoomSibling(Box::new(error))
+    }
 }
 
 #[cfg(test)]
@@ -437,6 +456,50 @@ fn run_protocol_bind_hook(
         Ok(())
     } else {
         Err(AccountProtocolServerError::TestBindFailure)
+    }
+}
+
+#[cfg(test)]
+mod sibling_protocol_tests {
+    use std::{sync::Arc, time::Duration};
+
+    use hub_net::{EndpointConfig, EndpointMode, HubProtocol};
+    use iroh::SecretKey;
+    use tokio::time::timeout;
+
+    use super::AccountProtocolServer;
+    use crate::{HubApp, InitialVaultProtector};
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn account_server_registers_room_sibling_bootstrap_alpn() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let server = AccountProtocolServer::start(Arc::clone(&app), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let client =
+            EndpointConfig::new(SecretKey::from_bytes(&[0xd3; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+
+        let connection = timeout(
+            Duration::from_secs(10),
+            client.connect(
+                server.endpoint_addr(),
+                HubProtocol::RoomSiblingBootstrap.alpn(),
+            ),
+        )
+        .await
+        .expect("room sibling ALPN connect timeout")
+        .expect("room sibling ALPN registered");
+        connection.close(0_u32.into(), b"registration proven");
+
+        server.shutdown().await.unwrap();
+        client.close().await;
     }
 }
 
