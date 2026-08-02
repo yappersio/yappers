@@ -82,6 +82,8 @@ pub const ROOM_TERMINAL_GOVERNANCE_CLOSURE_OPERATION_IDS: usize =
 /// Maximum canonical bytes for one signed terminal room-governance acceptance receipt.
 pub const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES: usize =
     DOCUMENT_SYNC_HEADS * 80 + 2_048;
+/// Maximum canonical bytes for an exact terminal-governance acceptance acknowledgement.
+pub const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_ACK_BYTES: usize = 1_024;
 pub const ROOM_AVATAR_ENCODED_BYTES: usize = 512 * 1_024;
 pub const ROOM_AVATAR_DECODED_ALLOC_BYTES: usize = 8 * 1_024 * 1_024;
 pub const ROOM_AVATAR_MAX_DIMENSION: u16 = 1_024;
@@ -387,5 +389,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
         MessageType::RoomSiblingSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomSiblingBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
+        MessageType::RoomTerminalGovernance => ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES,
     }
 }

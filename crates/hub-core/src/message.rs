@@ -37,6 +37,7 @@ pub enum MessageType {
     AccountRecovery = 0x001a,
     RoomSiblingSession = 0x001b,
     RoomSiblingBootstrap = 0x001c,
+    RoomTerminalGovernance = 0x001d,
 }
 
 impl MessageType {
@@ -72,6 +73,7 @@ impl MessageType {
             0x001a => Some(Self::AccountRecovery),
             0x001b => Some(Self::RoomSiblingSession),
             0x001c => Some(Self::RoomSiblingBootstrap),
+            0x001d => Some(Self::RoomTerminalGovernance),
             _ => None,
         }
     }
