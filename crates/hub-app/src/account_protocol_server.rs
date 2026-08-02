@@ -13,7 +13,7 @@ use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
     ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
-    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
+    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler, RoomTerminalGovernanceHandler,
     live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
@@ -33,7 +33,8 @@ use crate::{
         RoomLiveNetworkError, RoomLiveNetworkResponder, RoomSiblingAuthError,
         RoomSiblingDriverResponder, RoomSiblingNetworkAuth, RoomSiblingNetworkResponder,
         RoomSyncDriverResponder, RoomSyncNetworkAuth, RoomSyncNetworkError,
-        RoomSyncNetworkResponder,
+        RoomSyncNetworkResponder, RoomTerminalGovernanceDriverResponder,
+        RoomTerminalGovernanceNetworkResponder,
     },
 };
 
@@ -148,6 +149,10 @@ impl AccountProtocolServer {
             RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomSyncDriverResponder,
         );
+        let room_terminal_governance = RoomTerminalGovernanceNetworkResponder::new(
+            RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            RoomTerminalGovernanceDriverResponder::default(),
+        );
         let room_bootstrap = RoomBootstrapNetworkResponder::new(
             RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomBootstrapDriverResponder::default(),
@@ -211,6 +216,13 @@ impl AccountProtocolServer {
             .accept_handler(
                 HubProtocol::RoomSync,
                 RoomSyncHandler::new(identity.iroh_endpoint_id(), room_sync),
+            )?
+            .accept_handler(
+                HubProtocol::RoomTerminalGovernance,
+                RoomTerminalGovernanceHandler::new(
+                    identity.iroh_endpoint_id(),
+                    room_terminal_governance,
+                ),
             )?
             .accept_handler(
                 HubProtocol::RoomBootstrap,
@@ -472,7 +484,7 @@ mod sibling_protocol_tests {
 
     #[cfg(windows)]
     #[tokio::test]
-    async fn account_server_registers_room_sibling_bootstrap_alpn() {
+    async fn account_server_registers_room_extension_alpns() {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         app.create_account(InitialVaultProtector::WindowsUser)
@@ -486,17 +498,19 @@ mod sibling_protocol_tests {
                 .await
                 .unwrap();
 
-        let connection = timeout(
-            Duration::from_secs(10),
-            client.connect(
-                server.endpoint_addr(),
-                HubProtocol::RoomSiblingBootstrap.alpn(),
-            ),
-        )
-        .await
-        .expect("room sibling ALPN connect timeout")
-        .expect("room sibling ALPN registered");
-        connection.close(0_u32.into(), b"registration proven");
+        for protocol in [
+            HubProtocol::RoomSiblingBootstrap,
+            HubProtocol::RoomTerminalGovernance,
+        ] {
+            let connection = timeout(
+                Duration::from_secs(10),
+                client.connect(server.endpoint_addr(), protocol.alpn()),
+            )
+            .await
+            .expect("room extension ALPN connect timeout")
+            .expect("room extension ALPN registered");
+            connection.close(0_u32.into(), b"registration proven");
+        }
 
         server.shutdown().await.unwrap();
         client.close().await;

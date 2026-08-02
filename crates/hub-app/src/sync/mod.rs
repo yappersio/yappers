@@ -104,6 +104,9 @@ pub use room_network::{
     run_room_sync_initiator_with_content_provider_catch_up, run_room_sync_recovery_initiator,
     run_room_sync_responder,
 };
+pub(crate) use room_network::{
+    RoomTerminalGovernanceDriverResponder, RoomTerminalGovernanceNetworkResponder,
+};
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub(crate) use room_provider::{
     apply_room_provider_hint, author_room_provider_hint, room_provider_routes,
