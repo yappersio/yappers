@@ -280,7 +280,8 @@ pub use room_existing_recovery::{
     RoomExistingRecoveryDocument, RoomExistingRecoveryError, RoomExistingRecoveryInput,
     RoomExistingRecoveryPeer, RoomExistingRecoveryRepository, RoomExistingRecoveryResult,
     RoomExistingRecoverySealedBundle, RoomExistingRecoveryStableState,
-    RoomExistingRecoveryStoreError,
+    RoomExistingRecoveryStoreError, RoomOrdinaryAtomicInput, RoomOrdinaryAtomicResult,
+    RoomOrdinaryAtomicSelection, RoomTerminalOrdinaryAtomicInput,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
@@ -367,9 +368,9 @@ pub use room_sibling_completion::{
 pub use room_terminal_governance::{
     IncomingRoomTerminalGovernanceNotice, MAX_ROOM_TERMINAL_GOVERNANCE_BYTES_TOTAL,
     MAX_ROOM_TERMINAL_GOVERNANCE_RECORDS, OutgoingRoomTerminalGovernanceObligation,
-    PreparedRoomTerminalGovernanceObligations, RoomTerminalGovernanceAcceptanceOutbox,
-    RoomTerminalGovernanceObligationState, RoomTerminalGovernanceRepository,
-    RoomTerminalGovernanceStoreError,
+    PreparedIncomingRoomTerminalGovernanceAcceptance, PreparedRoomTerminalGovernanceObligations,
+    RoomTerminalGovernanceAcceptanceOutbox, RoomTerminalGovernanceObligationState,
+    RoomTerminalGovernanceRepository, RoomTerminalGovernanceStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
