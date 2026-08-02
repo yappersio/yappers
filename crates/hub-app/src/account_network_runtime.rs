@@ -1,14 +1,20 @@
 use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
 use hub_core::{
+    device_sync::SyncBudget,
     ids::{AccountId, DeviceId, ManifestId},
     wire::ContactState,
 };
+use hub_crypto::verify_transport_binding;
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohEndpointId,
     endpoint_addr_from_hints,
 };
-use hub_store::{LocalIdentity, TransportBindingSelector};
+use hub_store::{
+    LocalIdentity, OutgoingRoomTerminalGovernanceObligation, PeerGovernanceFrontierGuard,
+    TransportBindingSelector,
+};
+use hub_viewbase::validate_complete_governance;
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
@@ -16,6 +22,11 @@ use crate::joined_space_lifecycle_runtime::{
     JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError, JoinedSpacePeerRoute,
 };
 use crate::room_live_delivery_runtime::{RoomLiveDeliveryRuntime, RoomLivePeerRoute};
+use crate::sync::{
+    RoomSyncNetworkAuth, RoomTerminalGovernanceDriverError,
+    RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
+    run_room_terminal_governance_provider,
+};
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
@@ -935,6 +946,142 @@ fn binding_destination(binding: &hub_core::manifest::TransportBinding) -> Option
     .ok()
 }
 
+pub(crate) async fn deliver_room_terminal_governance_once(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    obligation: OutgoingRoomTerminalGovernanceObligation,
+    budget: SyncBudget,
+) -> Result<RoomTerminalGovernanceProviderOutcome, RoomTerminalGovernanceDeliveryError> {
+    let route = build_room_terminal_governance_route(&app, identity.account_id(), obligation)?;
+    let auth = RoomSyncNetworkAuth::new(app, identity, device)?;
+    let session = auth
+        .establish_terminal_provider(
+            endpoint,
+            route.destination,
+            route.obligation,
+            route.target_guard,
+        )
+        .await?;
+    run_room_terminal_governance_provider(session, budget)
+        .await
+        .map_err(Into::into)
+}
+
+#[derive(Clone, Debug)]
+struct RoomTerminalGovernanceRoute {
+    obligation: OutgoingRoomTerminalGovernanceObligation,
+    target_guard: PeerGovernanceFrontierGuard,
+    destination: IrohEndpointAddr,
+}
+
+fn build_room_terminal_governance_route(
+    app: &HubApp,
+    local_account_id: AccountId,
+    obligation: OutgoingRoomTerminalGovernanceObligation,
+) -> Result<RoomTerminalGovernanceRoute, RoomTerminalGovernanceDeliveryError> {
+    if obligation.local_account_id != local_account_id
+        || obligation.notice.provider_account_id != local_account_id
+        || obligation.notice.target_account_id == local_account_id
+        || obligation.notice.validate_shape().is_err()
+    {
+        return Err(RoomTerminalGovernanceDeliveryError::InvalidRoute);
+    }
+    let stored = app
+        .store()
+        .room_terminal_governance()
+        .obligation(
+            local_account_id,
+            obligation.target_device_id,
+            obligation.target_device_generation,
+            obligation.notice.room_id,
+            obligation.notice.terminal_operation_id,
+        )?
+        .ok_or(RoomTerminalGovernanceDeliveryError::StaleObligation)?;
+    if stored != obligation {
+        return Err(RoomTerminalGovernanceDeliveryError::StaleObligation);
+    }
+
+    let target_account_id = obligation.notice.target_account_id;
+    let (snapshot, target_guard) = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(local_account_id, target_account_id)?;
+    let snapshot = snapshot.ok_or(RoomTerminalGovernanceDeliveryError::TargetAuthorityMissing)?;
+    if snapshot.frontier.refresh_required || snapshot.frontier != obligation.target_frontier {
+        return Err(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority);
+    }
+    let governance = validate_complete_governance(target_account_id, &snapshot.operations)?;
+    let authority = governance
+        .authority_snapshot()
+        .map_err(|_| RoomTerminalGovernanceDeliveryError::StaleTargetAuthority)?;
+    let manifest = authority.manifest();
+    if manifest.id_body.account_id != target_account_id
+        || manifest.manifest_id != obligation.target_manifest_id
+        || manifest.id_body.generation != obligation.target_manifest_generation
+    {
+        return Err(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority);
+    }
+    let target = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|target| {
+            target.device_id == obligation.target_device_id
+                && target.device_generation == obligation.target_device_generation
+        })
+        .ok_or(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority)?;
+    let binding = &target.transport_binding;
+    if binding.unsigned.account_id != target_account_id
+        || binding.unsigned.device_id != obligation.target_device_id
+        || binding.unsigned.device_generation != obligation.target_device_generation
+    {
+        return Err(RoomTerminalGovernanceDeliveryError::InvalidTargetBinding);
+    }
+    verify_transport_binding(target.signing_public_key, binding)
+        .map_err(|_| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
+    let destination = binding_destination(binding)
+        .ok_or(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint)?;
+    if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
+        return Err(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint);
+    }
+    Ok(RoomTerminalGovernanceRoute {
+        obligation,
+        target_guard,
+        destination,
+    })
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RoomTerminalGovernanceDeliveryError {
+    #[error("terminal-governance route does not match the local provider")]
+    InvalidRoute,
+    #[error("terminal-governance obligation changed before delivery")]
+    StaleObligation,
+    #[error("terminal-governance target authority is unavailable")]
+    TargetAuthorityMissing,
+    #[error("terminal-governance target authority changed before delivery")]
+    StaleTargetAuthority,
+    #[error("terminal-governance target transport binding is invalid")]
+    InvalidTargetBinding,
+    #[error("terminal-governance target endpoint is invalid")]
+    InvalidTargetEndpoint,
+    #[error(transparent)]
+    TerminalStore(#[from] hub_store::RoomTerminalGovernanceStoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    Network(#[from] crate::sync::RoomSyncNetworkError),
+    #[error(transparent)]
+    Client(#[from] RoomTerminalGovernanceNetworkClientError),
+    #[error(transparent)]
+    Driver(#[from] RoomTerminalGovernanceDriverError),
+}
+
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
     let millis = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1023,6 +1170,49 @@ mod publication_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{RoomGovernanceChange, RoomGovernanceUpdate, sync::RoomNetworkFixture};
+
+    async fn terminal_route_fixture()
+    -> (RoomNetworkFixture, OutgoingRoomTerminalGovernanceObligation) {
+        let fixture = RoomNetworkFixture::new().await;
+        let current = fixture
+            .app_a
+            .current_room_authority(fixture.room_id)
+            .expect("current room authority");
+        let revision = current.revision();
+        drop(current);
+        let changed = fixture
+            .app_a
+            .rooms()
+            .change_governance(
+                &fixture.device_a,
+                fixture.room_id,
+                RoomGovernanceUpdate {
+                    expected_room_revision: revision,
+                    change: RoomGovernanceChange::RevokeMember {
+                        account_id: fixture.identity_b.account_id(),
+                    },
+                },
+                now_ms().expect("current time"),
+            )
+            .await
+            .expect("revoke room member");
+        let operation_id = changed.operation_id.expect("terminal operation id");
+        let obligation = fixture
+            .app_a
+            .store()
+            .room_terminal_governance()
+            .obligation(
+                fixture.identity_a.account_id(),
+                fixture.identity_b.device_id(),
+                fixture.identity_b.device_generation(),
+                fixture.room_id,
+                operation_id,
+            )
+            .expect("read terminal obligation")
+            .expect("terminal obligation");
+        (fixture, obligation)
+    }
 
     #[test]
     fn only_changed_route_rebuild_candidates_are_retryable() {
@@ -1037,5 +1227,54 @@ mod tests {
 
         assert!(is_route_rebuild_race(&changed));
         assert!(!is_route_rebuild_race(&mismatch));
+    }
+
+    #[tokio::test]
+    async fn terminal_route_uses_exact_peer_governance_baseline_device() {
+        let (fixture, obligation) = terminal_route_fixture().await;
+        let route = build_room_terminal_governance_route(
+            &fixture.app_a,
+            fixture.identity_a.account_id(),
+            obligation.clone(),
+        )
+        .expect("build exact terminal route");
+
+        assert_eq!(route.obligation, obligation);
+        assert_eq!(
+            route.target_guard.local_account(),
+            fixture.identity_a.account_id()
+        );
+        assert_eq!(
+            route.target_guard.peer_account(),
+            fixture.identity_b.account_id()
+        );
+        assert_eq!(
+            route.destination.id.as_bytes(),
+            fixture.identity_b.iroh_endpoint_id().as_bytes()
+        );
+
+        fixture.endpoint_b.close().await;
+        fixture.endpoint_a.close().await;
+    }
+
+    #[tokio::test]
+    async fn terminal_route_rejects_substituted_target_generation() {
+        let (fixture, mut obligation) = terminal_route_fixture().await;
+        obligation.target_device_generation = obligation
+            .target_device_generation
+            .checked_add(1)
+            .expect("target generation increment");
+
+        assert!(matches!(
+            build_room_terminal_governance_route(
+                &fixture.app_a,
+                fixture.identity_a.account_id(),
+                obligation,
+            ),
+            Err(RoomTerminalGovernanceDeliveryError::StaleObligation)
+        ));
+
+        fixture.endpoint_b.close().await;
+        fixture.endpoint_a.close().await;
     }
 }
