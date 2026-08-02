@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use hub_core::ids::AccountId;
 use hub_net::{HubConnectionEvents, IrohEndpoint, IrohEndpointAddr};
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
 };
 
@@ -19,6 +19,42 @@ mod scheduler;
 
 pub const MAX_DELIVERY_RETRY_ROUTES: usize = 512;
 const COMMAND_CAPACITY: usize = 64;
+const WAKE_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeliveryRetryWake {
+    local_account: AccountId,
+    peer_account: AccountId,
+}
+
+pub(crate) struct DeliveryRetryWakeRegistry {
+    sender: broadcast::Sender<DeliveryRetryWake>,
+}
+
+impl DeliveryRetryWakeRegistry {
+    pub(crate) fn new() -> Self {
+        let (sender, _) = broadcast::channel(WAKE_CAPACITY);
+        Self { sender }
+    }
+
+    fn subscribe(&self) -> broadcast::Receiver<DeliveryRetryWake> {
+        self.sender.subscribe()
+    }
+
+    fn signal(&self, local_account: AccountId, peer_account: AccountId) {
+        let _ = self.sender.send(DeliveryRetryWake {
+            local_account,
+            peer_account,
+        });
+    }
+}
+
+impl HubApp {
+    pub(crate) fn signal_delivery_retry(&self, local_account: AccountId, peer_account: AccountId) {
+        self.delivery_retry_wakes
+            .signal(local_account, peer_account);
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct DeliveryRetryRoute {
@@ -357,6 +393,7 @@ impl DeliveryRetryRuntime {
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
         let connection_rx = connection_events.subscribe();
+        let wake_rx = app.delivery_retry_wakes.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
@@ -366,6 +403,7 @@ impl DeliveryRetryRuntime {
             initial_routes,
             config,
             connection_rx,
+            wake_rx,
             command_rx,
             snapshot_tx,
             startup_reply,

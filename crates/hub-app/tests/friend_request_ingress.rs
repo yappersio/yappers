@@ -1537,6 +1537,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             },
             2_600,
         )
+        .await
         .unwrap();
     let invite = app
         .rooms()
@@ -1547,6 +1548,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             room.room_revision,
             2_700,
         )
+        .await
         .unwrap();
     app.rebuild_account_view(receiver_account).unwrap();
     let request = RoomJoinRequest {
@@ -1649,7 +1651,8 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             request.request_nonce,
             pending.room_revision + 1,
             3_000,
-        ),
+        )
+        .await,
         Err(RoomJoinApprovalError::StaleRevision {
             expected,
             actual,
@@ -1665,6 +1668,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             pending.room_revision,
             3_100,
         )
+        .await
         .unwrap();
     assert_eq!(approved.write, RoomJoinApprovalWrite::Inserted);
     assert_eq!(approved.grant.room_id, room.room_id);
@@ -1708,6 +1712,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             pending.room_revision,
             3_200,
         )
+        .await
         .unwrap();
     assert_eq!(repeated.write, RoomJoinApprovalWrite::AlreadyApproved);
     assert_eq!(repeated.grant_operation_id, approved.grant_operation_id);

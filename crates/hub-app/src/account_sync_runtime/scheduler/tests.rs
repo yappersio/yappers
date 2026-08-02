@@ -5,10 +5,15 @@ use hub_crypto::VaultPassword;
 use hub_net::HubProtocol;
 use iroh::{EndpointAddr, SecretKey};
 
-use super::{PendingRoutes, connection_triggers_account_sync, initial_route_map};
+use super::{
+    AccountSyncFailureClass, PendingRoutes, classify_sync_failure,
+    connection_triggers_account_sync, initial_route_map, run_with_attempt_timeout,
+    runtime_task_failure_report,
+};
 use crate::{
-    AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig, AccountSyncRuntimeError,
-    HubApp, InitialVaultProtector, MAX_ACCOUNT_SYNC_ROUTES,
+    AccountSyncError, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
+    AccountSyncRuntimeError, HubApp, InitialVaultProtector, MAX_ACCOUNT_SYNC_ROUTES,
+    sync::DeviceSyncNetworkError,
 };
 
 fn route(index: u8) -> AccountSyncRoute {
@@ -63,6 +68,20 @@ fn pending_routes_coalesce_and_skip_removed_routes() {
 }
 
 #[test]
+fn pending_routes_retain_one_rerun_queued_during_an_active_attempt() {
+    let routes = initial_route_map(vec![route(1)]).unwrap();
+    let key = route(1).key();
+    let mut pending = PendingRoutes::default();
+    pending.queue([key]);
+
+    assert_eq!(pending.take(&routes), vec![route(1)]);
+    pending.queue([key, key]);
+
+    assert_eq!(pending.take(&routes), vec![route(1)]);
+    assert!(pending.take(&routes).is_empty());
+}
+
+#[test]
 fn account_sync_connections_cannot_retrigger_account_sync() {
     assert!(connection_triggers_account_sync(
         HubProtocol::ManifestRefresh
@@ -74,6 +93,61 @@ fn account_sync_connections_cannot_retrigger_account_sync() {
     ] {
         assert!(!connection_triggers_account_sync(protocol));
     }
+}
+
+#[test]
+fn sync_failures_have_fixed_redacted_classes() {
+    assert_eq!(
+        classify_sync_failure(&AccountSyncError::AccountNotInitialized),
+        AccountSyncFailureClass::LocalState
+    );
+    assert_eq!(
+        classify_sync_failure(&AccountSyncError::PeerBindingUnavailable),
+        AccountSyncFailureClass::RouteUnavailable
+    );
+    assert_eq!(
+        classify_sync_failure(&AccountSyncError::PeerNotActive),
+        AccountSyncFailureClass::PeerAuthority
+    );
+    assert_eq!(
+        classify_sync_failure(&AccountSyncError::InvalidCatalogEntry),
+        AccountSyncFailureClass::Catalog
+    );
+    assert_eq!(
+        classify_sync_failure(&AccountSyncError::PeerGovernanceTargetMismatch),
+        AccountSyncFailureClass::PeerGovernance
+    );
+    assert_eq!(
+        classify_sync_failure(&AccountSyncError::DeviceSync(Box::new(
+            DeviceSyncNetworkError::InvalidTarget,
+        ))),
+        AccountSyncFailureClass::DeviceSync
+    );
+}
+
+#[test]
+fn runtime_task_failure_report_is_bounded_and_fully_classified() {
+    let report = runtime_task_failure_report(MAX_ACCOUNT_SYNC_ROUTES);
+
+    assert_eq!(report.routes_considered, MAX_ACCOUNT_SYNC_ROUTES as u32);
+    assert_eq!(report.failed, MAX_ACCOUNT_SYNC_ROUTES as u32);
+    assert_eq!(report.runtime_task_failures, MAX_ACCOUNT_SYNC_ROUTES as u32);
+    assert_eq!(report.attempt_timeout_failures, 0);
+    assert_eq!(report.local_state_failures, 0);
+    assert_eq!(report.route_unavailable_failures, 0);
+    assert_eq!(report.peer_authority_failures, 0);
+    assert_eq!(report.catalog_failures, 0);
+    assert_eq!(report.peer_governance_failures, 0);
+    assert_eq!(report.device_sync_failures, 0);
+    assert_eq!(report.manifest_refresh_failures, 0);
+}
+
+#[tokio::test]
+async fn account_sync_attempt_timeout_releases_a_stalled_future() {
+    let result =
+        run_with_attempt_timeout(Duration::from_millis(1), std::future::pending::<()>()).await;
+
+    assert!(result.is_none());
 }
 
 #[tokio::test]
@@ -106,7 +180,12 @@ async fn shutdown_cancels_an_unreachable_in_flight_sync() {
             1,
             unreachable,
         )],
-        AccountSyncRuntimeConfig::new(Duration::from_secs(60), Duration::from_secs(60)).unwrap(),
+        AccountSyncRuntimeConfig::new(
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+            Duration::from_secs(60),
+        )
+        .unwrap(),
         connection_events.clone(),
     )
     .unwrap();

@@ -20,8 +20,8 @@ use crate::HubApp;
 use super::{
     DeliveryRetryRoute, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError,
     DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
-    MAX_DELIVERY_RETRY_ROUTES, RoomControlRetryDrivers, RuntimeCommand, room_invites,
-    room_join_grants, room_join_requests,
+    DeliveryRetryWake, MAX_DELIVERY_RETRY_ROUTES, RoomControlRetryDrivers, RuntimeCommand,
+    room_invites, room_join_grants, room_join_requests,
 };
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
@@ -43,6 +43,7 @@ pub(super) fn spawn_runtime(
     initial_routes: Vec<DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
     connection_rx: broadcast::Receiver<HubConnectionEvent>,
+    wake_rx: broadcast::Receiver<DeliveryRetryWake>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
@@ -56,6 +57,7 @@ pub(super) fn spawn_runtime(
             routes,
             config,
             connection_rx,
+            wake_rx,
             command_rx,
             snapshots,
             startup_reply,
@@ -83,14 +85,36 @@ struct PendingTriggers {
     recovery_queue: VecDeque<RetryRouteKey>,
     recovery_membership: BTreeSet<RetryRouteKey>,
     interval: bool,
+    last_selected: Option<PendingTriggerKind>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingTriggerKind {
+    Recovery,
+    Interval,
+}
+
+enum PendingTriggerSelection<T> {
+    Recovery(Vec<T>),
+    Interval,
+    None,
 }
 
 impl PendingTriggers {
     fn queue_recovery(&mut self, keys: impl IntoIterator<Item = RetryRouteKey>) {
         for key in keys {
+            if self.recovery_membership.len() >= MAX_DELIVERY_RETRY_ROUTES {
+                break;
+            }
             if self.recovery_membership.insert(key) {
                 self.recovery_queue.push_back(key);
             }
+        }
+    }
+
+    fn remove_recovery(&mut self, key: &RetryRouteKey) {
+        if self.recovery_membership.remove(key) {
+            self.recovery_queue.retain(|queued| queued != key);
         }
     }
 
@@ -98,11 +122,16 @@ impl PendingTriggers {
         self.interval = true;
     }
 
-    fn take_recovery_batch<T>(
+    fn take_next<T>(
         &mut self,
         limit: usize,
         mut resolve: impl FnMut(&RetryRouteKey) -> Option<T>,
-    ) -> Vec<T> {
+    ) -> PendingTriggerSelection<T> {
+        if self.interval && self.last_selected == Some(PendingTriggerKind::Recovery) {
+            self.interval = false;
+            self.last_selected = Some(PendingTriggerKind::Interval);
+            return PendingTriggerSelection::Interval;
+        }
         let mut selected = Vec::with_capacity(limit);
         while selected.len() < limit {
             let Some(key) = self.recovery_queue.pop_front() else {
@@ -113,11 +142,15 @@ impl PendingTriggers {
                 selected.push(value);
             }
         }
-        selected
-    }
-
-    fn take_interval(&mut self) -> bool {
-        std::mem::take(&mut self.interval)
+        if !selected.is_empty() {
+            self.last_selected = Some(PendingTriggerKind::Recovery);
+            PendingTriggerSelection::Recovery(selected)
+        } else if std::mem::take(&mut self.interval) {
+            self.last_selected = Some(PendingTriggerKind::Interval);
+            PendingTriggerSelection::Interval
+        } else {
+            PendingTriggerSelection::None
+        }
     }
 }
 
@@ -125,6 +158,7 @@ struct RuntimeInputs {
     routes: BTreeMap<(AccountId, AccountId), DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
     connection_rx: tokio::sync::broadcast::Receiver<HubConnectionEvent>,
+    wake_rx: broadcast::Receiver<DeliveryRetryWake>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
     startup_reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
@@ -136,6 +170,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         mut routes,
         config,
         mut connection_rx,
+        mut wake_rx,
         mut command_rx,
         snapshots,
         startup_reply,
@@ -206,6 +241,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     let removed = routes.remove(&key).is_some();
                     if removed {
+                        pending.remove_recovery(&key);
                         {
                             let mut invite_cursors = room_control.invite_cursors.lock().await;
                             remove_cursor(&mut *invite_cursors, &key);
@@ -279,6 +315,42 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         config,
                         &snapshots,
                         DeliveryRetryTrigger::ConnectionEventsLagged,
+                        room_control.clone(),
+                    );
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            },
+            wake = wake_rx.recv() => match wake {
+                Ok(wake) => {
+                    let key = (wake.local_account, wake.peer_account);
+                    if routes.contains_key(&key) {
+                        pending.queue_recovery([key]);
+                    }
+                    spawn_pending_if_idle(
+                        &mut flushes,
+                        &app,
+                        &endpoint,
+                        &routes,
+                        &mut route_cursor,
+                        &mut pending,
+                        config,
+                        &snapshots,
+                        DeliveryRetryTrigger::RecoveryCoalesced,
+                        room_control.clone(),
+                    );
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    pending.queue_recovery(routes.keys().copied());
+                    spawn_pending_if_idle(
+                        &mut flushes,
+                        &app,
+                        &endpoint,
+                        &routes,
+                        &mut route_cursor,
+                        &mut pending,
+                        config,
+                        &snapshots,
+                        DeliveryRetryTrigger::RecoveryCoalesced,
                         room_control.clone(),
                     );
                 }
@@ -380,10 +452,8 @@ fn spawn_pending_if_idle(
     if !flushes.is_empty() {
         return;
     }
-    let recovery_routes =
-        pending.take_recovery_batch(MAX_ROUTES_PER_TRIGGER, |key| routes.get(key).cloned());
-    if !recovery_routes.is_empty() {
-        spawn_flush(
+    match pending.take_next(MAX_ROUTES_PER_TRIGGER, |key| routes.get(key).cloned()) {
+        PendingTriggerSelection::Recovery(recovery_routes) => spawn_flush(
             flushes,
             Arc::clone(app),
             endpoint.clone(),
@@ -394,9 +464,8 @@ fn spawn_pending_if_idle(
             recovery_trigger,
             None,
             room_control,
-        );
-    } else if pending.take_interval() {
-        spawn_flush(
+        ),
+        PendingTriggerSelection::Interval => spawn_flush(
             flushes,
             Arc::clone(app),
             endpoint.clone(),
@@ -407,7 +476,8 @@ fn spawn_pending_if_idle(
             DeliveryRetryTrigger::Interval,
             None,
             room_control,
-        );
+        ),
+        PendingTriggerSelection::None => {}
     }
 }
 

@@ -2,8 +2,9 @@ use hub_core::ids::AccountId;
 
 use super::super::{DeliveryRetryRuntimeReport, DeliveryRetryTrigger};
 use super::{
-    PendingTriggers, ensure_cursor, join_grant_cursor_should_reset, merge_report,
-    merge_room_join_grant_report, merge_room_join_request_report, remove_cursor,
+    PendingTriggerSelection, PendingTriggers, RetryRouteKey, ensure_cursor,
+    join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
+    merge_room_join_request_report, remove_cursor,
 };
 
 #[test]
@@ -45,16 +46,22 @@ fn pending_triggers_preserve_target_routes_and_interval_semantics() {
     pending.queue_interval();
 
     assert_eq!(pending.recovery_membership.len(), 2);
-    assert_eq!(
-        pending.take_recovery_batch(8, |key| Some(*key)),
-        vec![first, second]
-    );
-    assert!(pending.take_interval());
-    assert!(!pending.take_interval());
+    let PendingTriggerSelection::Recovery(selected) = pending.take_next(8, |key| Some(*key)) else {
+        panic!("recovery must be selected first");
+    };
+    assert_eq!(selected, vec![first, second]);
+    assert!(matches!(
+        pending.take_next::<RetryRouteKey>(8, |_| None),
+        PendingTriggerSelection::Interval
+    ));
+    assert!(matches!(
+        pending.take_next::<RetryRouteKey>(8, |_| None),
+        PendingTriggerSelection::None
+    ));
 }
 
 #[test]
-fn recovery_requeue_moves_to_tail_and_cannot_starve_interval() {
+fn continuously_requeued_recovery_cannot_starve_interval() {
     let keys = (0_u8..10)
         .map(|index| {
             (
@@ -67,14 +74,20 @@ fn recovery_requeue_moves_to_tail_and_cannot_starve_interval() {
     pending.queue_recovery(keys.iter().copied());
     pending.queue_interval();
 
-    assert_eq!(pending.take_recovery_batch(8, |key| Some(*key)), keys[..8]);
+    let PendingTriggerSelection::Recovery(first) = pending.take_next(8, |key| Some(*key)) else {
+        panic!("recovery must be selected first");
+    };
+    assert_eq!(first, keys[..8]);
     pending.queue_recovery([keys[0]]);
-    assert_eq!(
-        pending.take_recovery_batch(8, |key| Some(*key)),
-        vec![keys[8], keys[9], keys[0]]
-    );
+    assert!(matches!(
+        pending.take_next::<RetryRouteKey>(8, |_| None),
+        PendingTriggerSelection::Interval
+    ));
+    let PendingTriggerSelection::Recovery(second) = pending.take_next(8, |key| Some(*key)) else {
+        panic!("recovery must resume after interval");
+    };
+    assert_eq!(second, vec![keys[8], keys[9], keys[0]]);
     assert!(pending.recovery_queue.is_empty());
-    assert!(pending.take_interval());
 }
 
 #[test]
@@ -93,11 +106,35 @@ fn stale_recovery_prefix_cannot_hide_valid_tail() {
     let mut pending = PendingTriggers::default();
     pending.queue_recovery(keys);
 
-    assert_eq!(
-        pending.take_recovery_batch(8, |key| valid.contains(key).then_some(*key)),
-        valid.into_iter().collect::<Vec<_>>()
-    );
+    let PendingTriggerSelection::Recovery(selected) =
+        pending.take_next(8, |key| valid.contains(key).then_some(*key))
+    else {
+        panic!("valid recovery tail must be selected");
+    };
+    assert_eq!(selected, valid.into_iter().collect::<Vec<_>>());
     assert!(pending.recovery_queue.is_empty());
+}
+
+#[test]
+fn recovery_queue_is_bounded_and_removed_routes_are_purged() {
+    let mut pending = PendingTriggers::default();
+    let keys = (0..super::super::MAX_DELIVERY_RETRY_ROUTES + 32).map(|index| {
+        let bytes = (index as u64).to_le_bytes();
+        let mut local = [0_u8; 32];
+        local[..8].copy_from_slice(&bytes);
+        let mut peer = [1_u8; 32];
+        peer[..8].copy_from_slice(&bytes);
+        (AccountId::from_bytes(local), AccountId::from_bytes(peer))
+    });
+    pending.queue_recovery(keys);
+    assert_eq!(
+        pending.recovery_membership.len(),
+        super::super::MAX_DELIVERY_RETRY_ROUTES
+    );
+    let removed = *pending.recovery_membership.iter().next().unwrap();
+    pending.remove_recovery(&removed);
+    assert!(!pending.recovery_membership.contains(&removed));
+    assert!(!pending.recovery_queue.contains(&removed));
 }
 
 #[test]

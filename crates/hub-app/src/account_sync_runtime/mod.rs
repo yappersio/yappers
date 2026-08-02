@@ -55,19 +55,22 @@ impl AccountSyncRoute {
 pub struct AccountSyncRuntimeConfig {
     pub interval: Duration,
     pub connection_cooldown: Duration,
+    pub attempt_timeout: Duration,
 }
 
 impl AccountSyncRuntimeConfig {
     pub fn new(
         interval: Duration,
         connection_cooldown: Duration,
+        attempt_timeout: Duration,
     ) -> Result<Self, AccountSyncRuntimeError> {
-        if interval.is_zero() || connection_cooldown.is_zero() {
+        if interval.is_zero() || connection_cooldown.is_zero() || attempt_timeout.is_zero() {
             return Err(AccountSyncRuntimeError::InvalidConfig);
         }
         Ok(Self {
             interval,
             connection_cooldown,
+            attempt_timeout,
         })
     }
 }
@@ -77,6 +80,7 @@ impl Default for AccountSyncRuntimeConfig {
         Self {
             interval: Duration::from_secs(30),
             connection_cooldown: Duration::from_secs(30),
+            attempt_timeout: Duration::from_secs(45),
         }
     }
 }
@@ -85,12 +89,92 @@ impl Default for AccountSyncRuntimeConfig {
 pub struct AccountSyncRuntimeReport {
     pub routes_considered: u32,
     pub succeeded: u32,
+    pub deferred: u32,
     pub failed: u32,
+    pub documents_processed: u32,
+    pub account_core_applied_changes: u32,
+    pub account_core_sent_bytes: u64,
+    pub account_core_received_bytes: u64,
+    pub local_state_failures: u32,
+    pub route_unavailable_failures: u32,
+    pub peer_authority_failures: u32,
+    pub catalog_failures: u32,
+    pub peer_governance_failures: u32,
+    pub device_sync_failures: u32,
+    pub manifest_refresh_failures: u32,
+    pub runtime_task_failures: u32,
+    pub attempt_timeout_failures: u32,
+    pub last_catalog_failure: Option<&'static str>,
+    pub last_device_sync_failure: Option<AccountDeviceSyncFailure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountDeviceSyncFailure {
+    Connect,
+    Stream,
+    Frame,
+    Wire,
+    Document,
+    Authority,
+    CatchUp,
+    Session,
+    RelationshipSession(crate::sync::DeviceSyncErrorDetail),
+    RelationshipRegistry,
+    Store,
+    AccountViewCheckpoint,
+    Rebuild,
+    UnexpectedDocument,
+    InvalidTarget,
+    AuthenticatedEndpointChanged,
+    UnexpectedRecordKind,
+    RemoteInvalidOpen,
+    RemoteUnauthorized,
+    RemoteLimitExceeded,
+    RemoteProtocol(crate::sync::DeviceSyncErrorDetail),
+    RemoteConflict,
+    RemoteInternal,
+    ConnectionTimeout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AccountSyncFailureClass {
+    LocalState,
+    RouteUnavailable,
+    PeerAuthority,
+    Catalog,
+    PeerGovernance,
+    DeviceSync,
+    ManifestRefresh,
+    RuntimeTask,
+    AttemptTimeout,
+}
+
+impl AccountSyncRuntimeReport {
+    fn record_failures(&mut self, class: AccountSyncFailureClass, count: u32) {
+        self.failed = self.failed.saturating_add(count);
+        let classified = match class {
+            AccountSyncFailureClass::LocalState => &mut self.local_state_failures,
+            AccountSyncFailureClass::RouteUnavailable => &mut self.route_unavailable_failures,
+            AccountSyncFailureClass::PeerAuthority => &mut self.peer_authority_failures,
+            AccountSyncFailureClass::Catalog => &mut self.catalog_failures,
+            AccountSyncFailureClass::PeerGovernance => &mut self.peer_governance_failures,
+            AccountSyncFailureClass::DeviceSync => &mut self.device_sync_failures,
+            AccountSyncFailureClass::ManifestRefresh => &mut self.manifest_refresh_failures,
+            AccountSyncFailureClass::RuntimeTask => &mut self.runtime_task_failures,
+            AccountSyncFailureClass::AttemptTimeout => &mut self.attempt_timeout_failures,
+        };
+        *classified = classified.saturating_add(count);
+    }
+
+    fn record_failure(&mut self, class: AccountSyncFailureClass) {
+        self.record_failures(class, 1);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountSyncTrigger {
     Startup,
+    AccountMutation,
     Interval,
     ConnectionEstablished,
     RouteUpsert,
@@ -119,8 +203,13 @@ impl AccountSyncRuntime {
         config: AccountSyncRuntimeConfig,
         connection_events: HubConnectionEvents,
     ) -> Result<Self, AccountSyncRuntimeError> {
-        AccountSyncRuntimeConfig::new(config.interval, config.connection_cooldown)?;
+        AccountSyncRuntimeConfig::new(
+            config.interval,
+            config.connection_cooldown,
+            config.attempt_timeout,
+        )?;
         let connection_rx = connection_events.subscribe();
+        let state_rx = app.subscribe_state_invalidations();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let join = scheduler::spawn_runtime(
@@ -131,6 +220,7 @@ impl AccountSyncRuntime {
             initial_routes,
             config,
             connection_rx,
+            state_rx,
             command_rx,
             snapshot_tx,
         )?;
