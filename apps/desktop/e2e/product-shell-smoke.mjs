@@ -5397,7 +5397,17 @@ async function exerciseMessageDelivery(browser) {
   await page.goto(url);
   await page.getByRole("link", { name: "Messages", exact: true }).click();
   await page.getByRole("link", { name: "Open conversation with Ada" }).click();
-  await page.getByText("Private message 12 from encrypted local history").waitFor();
+  await page
+    .getByRole("heading", { name: "Conversation with Ada", exact: true })
+    .waitFor();
+  const firstPageRows = page.locator(".messages-conversation .message-row");
+  await firstPageRows.first().waitFor();
+  assert.equal(await firstPageRows.count(), 7, "newest conversation page was incomplete");
+  assert.match(
+    await page.locator(".messages-conversation .message-list").innerText(),
+    /Private message 12 from encrypted local history/u,
+    "newest conversation message was not rendered",
+  );
   assert.ok(
     (await page.locator('.message-row:not([data-message-group="single"])').count()) >
       0,
