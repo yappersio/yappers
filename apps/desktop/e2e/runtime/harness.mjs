@@ -17,6 +17,7 @@ import {
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 const MIN_CLIENTS = 3;
@@ -400,7 +401,7 @@ export async function removeRuntimeRoot(owner) {
     const safeRoot = await assertOwnedRuntimeRoot(owner, "deleting");
     await assertNoReparsePoints(safeRoot);
     const tombstone = `${safeRoot}.deleting-${randomUUID()}`;
-    await rename(safeRoot, tombstone);
+    await renameWithTransientRetry(safeRoot, tombstone);
     renamed = true;
     state.tombstone = tombstone;
     await rm(tombstone, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
@@ -409,6 +410,23 @@ export async function removeRuntimeRoot(owner) {
   } catch (error) {
     state.phase = renamed ? "cleanup_failed" : "active";
     throw error;
+  }
+}
+
+async function renameWithTransientRetry(source, destination) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await rename(source, destination);
+      return;
+    } catch (error) {
+      if (
+        attempt >= 20 ||
+        !["EACCES", "EBUSY", "EPERM"].includes(error?.code)
+      ) {
+        throw error;
+      }
+      await delay(100);
+    }
   }
 }
 
@@ -477,7 +495,13 @@ async function assertNoReparsePoints(root) {
     const current = pending.pop();
     for (const entry of await readdir(current, { withFileTypes: true })) {
       const candidate = path.join(current, entry.name);
-      const metadata = await lstat(candidate);
+      let metadata;
+      try {
+        metadata = await lstat(candidate);
+      } catch (error) {
+        if (error?.code === "ENOENT") continue;
+        throw error;
+      }
       assert.equal(metadata.isSymbolicLink(), false, `runtime root contains reparse link: ${entry.name}`);
       if (metadata.isDirectory()) pending.push(candidate);
     }
