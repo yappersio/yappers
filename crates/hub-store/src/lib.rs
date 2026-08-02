@@ -63,6 +63,7 @@ mod room_revision_audit;
 mod room_segment;
 mod room_sibling_authority_audit;
 mod room_sibling_completion;
+mod room_terminal_governance;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -362,6 +363,12 @@ pub use room_segment::{
 pub use room_sibling_completion::{
     MAX_ROOM_SIBLING_COMPLETION_BYTES_TOTAL, RoomSiblingCompletionInsertOutcome,
     RoomSiblingCompletionRepository, RoomSiblingCompletionStoreError,
+};
+pub use room_terminal_governance::{
+    IncomingRoomTerminalGovernanceNotice, MAX_ROOM_TERMINAL_GOVERNANCE_BYTES_TOTAL,
+    MAX_ROOM_TERMINAL_GOVERNANCE_RECORDS, OutgoingRoomTerminalGovernanceObligation,
+    RoomTerminalGovernanceAcceptanceOutbox, RoomTerminalGovernanceObligationState,
+    RoomTerminalGovernanceRepository, RoomTerminalGovernanceStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{

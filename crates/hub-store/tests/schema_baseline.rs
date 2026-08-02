@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 114] = [
+const EXPECTED_TABLES: [&str; 117] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -105,6 +105,9 @@ const EXPECTED_TABLES: [&str; 114] = [
     "room_join_grants",
     "room_join_grant_commitments",
     "room_join_grant_intents",
+    "room_terminal_governance_notices",
+    "room_terminal_governance_obligations",
+    "room_terminal_governance_acceptance_outbox",
     "room_invite_deliveries",
     "room_account_authority_state",
     "room_account_authority_governance",
@@ -134,7 +137,7 @@ const EXPECTED_TABLES: [&str; 114] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 9);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 10);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
