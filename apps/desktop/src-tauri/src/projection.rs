@@ -94,18 +94,10 @@ pub fn ready_account_snapshot(
     friend_invite: Option<String>,
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
-        .project_account(identity.account_id(), now_ms)
+        .project_ready_account(identity.account_id(), now_ms)
         .map_err(|_| DesktopStateError::AccountProjection)?;
-    let devices = app
-        .devices()
-        .list()
-        .map_err(|_| DesktopStateError::DeviceProjection)?;
-    if projection
-        .manifest_id
-        .is_some_and(|manifest_id| manifest_id != devices.manifest_id)
-    {
-        return Err(DesktopStateError::DeviceProjection);
-    }
+    let devices = projection.devices;
+    let projection = projection.account;
     let is_admin = app
         .has_local_root(identity.account_id())
         .map_err(|_| DesktopStateError::DeviceProjection)?;
