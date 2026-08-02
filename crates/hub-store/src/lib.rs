@@ -367,8 +367,9 @@ pub use room_sibling_completion::{
 pub use room_terminal_governance::{
     IncomingRoomTerminalGovernanceNotice, MAX_ROOM_TERMINAL_GOVERNANCE_BYTES_TOTAL,
     MAX_ROOM_TERMINAL_GOVERNANCE_RECORDS, OutgoingRoomTerminalGovernanceObligation,
-    RoomTerminalGovernanceAcceptanceOutbox, RoomTerminalGovernanceObligationState,
-    RoomTerminalGovernanceRepository, RoomTerminalGovernanceStoreError,
+    PreparedRoomTerminalGovernanceObligations, RoomTerminalGovernanceAcceptanceOutbox,
+    RoomTerminalGovernanceObligationState, RoomTerminalGovernanceRepository,
+    RoomTerminalGovernanceStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
