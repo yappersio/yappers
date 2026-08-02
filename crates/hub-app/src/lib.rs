@@ -77,6 +77,7 @@ mod relationship_publication_runtime;
 mod retrieve;
 mod room_avatar_asset;
 mod room_join_bootstrap_runtime;
+mod room_live_delivery_runtime;
 mod room_membership_authoring;
 mod room_runtime;
 mod room_sibling_recovery;
@@ -122,18 +123,18 @@ pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{AccountPairingApprovalError, AccountPairingApprovalReport};
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
-    AccountProjectionError,
+    AccountProjectionError, ReadyAccountProjection,
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
 pub use account_sync::{
-    AccountDocumentSyncReport, AccountSyncError, AccountSyncReport, AccountSyncStatus,
-    AccountSyncUseCases, PeerAccountSyncStatus,
+    AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
+    AccountSyncStatus, AccountSyncUseCases, PeerAccountSyncStatus,
 };
 pub use account_sync_runtime::{
-    AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig, AccountSyncRuntimeError,
-    AccountSyncRuntimeReport, AccountSyncRuntimeSnapshot, AccountSyncTrigger,
-    MAX_ACCOUNT_SYNC_ROUTES,
+    AccountDeviceSyncFailure, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
+    AccountSyncRuntimeError, AccountSyncRuntimeReport, AccountSyncRuntimeSnapshot,
+    AccountSyncTrigger, MAX_ACCOUNT_SYNC_ROUTES,
 };
 pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
 pub use activity::{
@@ -143,9 +144,9 @@ pub use activity::{
     DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     LocalDiagnosticProviderDetail, LocalDiagnosticQueryError, LocalDiagnosticRecord,
-    LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError,
-    NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases, StreamActivityError,
-    StreamActivityItem, StreamActivityObservation, StreamActivityState,
+    LocalDiagnosticRoomSyncFailure, LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS,
+    NetworkActivityError, NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
+    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
     StreamActivityTransportPath,
 };
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
@@ -499,6 +500,7 @@ pub struct HubApp {
         Arc<relationship_publication_runtime::RelationshipPublicationWakeRegistry>,
     room_join_bootstrap_owners: room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry,
     room_join_bootstrap_wakes: room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry,
+    delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
@@ -679,6 +681,7 @@ impl HubApp {
                 room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry::default(),
             room_join_bootstrap_wakes:
                 room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry::new(),
+            delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations,

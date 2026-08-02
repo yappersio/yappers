@@ -13,8 +13,9 @@ use hub_store::{LocalIdentity, TransportBindingSelector};
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
 use crate::joined_space_lifecycle_runtime::{
-    JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError,
+    JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError, JoinedSpacePeerRoute,
 };
+use crate::room_live_delivery_runtime::{RoomLiveDeliveryRuntime, RoomLivePeerRoute};
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
     AccountSyncRuntimeConfig, AccountSyncRuntimeError, ContentProviderLifecycleRuntime,
@@ -37,6 +38,10 @@ use crate::{
         ProductionRoomJoinRequestRetryDriver,
     },
 };
+
+const MAX_ROUTE_REBUILD_RACE_ATTEMPTS: usize = 4;
+
+const MAX_JOINED_SPACE_PEER_ENDPOINTS_PER_ACCOUNT: usize = 8;
 
 #[derive(Clone, Debug)]
 pub struct AccountContentRuntimeConfig {
@@ -71,6 +76,7 @@ pub struct AccountNetworkRouteReport {
     pub unresolved_manifest_devices: u16,
     pub account_sync_routes: u16,
     pub unresolved_account_sync_devices: u16,
+    pub joined_space_peer_routes: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -109,6 +115,7 @@ pub struct AccountNetworkRuntime {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    room_live_delivery: RoomLiveDeliveryRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -302,6 +309,7 @@ impl AccountNetworkRuntime {
                 mailbox_poll: backgrounds.mailbox_poll,
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
+                room_live_delivery: backgrounds.room_live_delivery,
                 joined_space_lifecycle: backgrounds.joined_space_lifecycle,
                 recovery_discovery: backgrounds.recovery_discovery,
                 relationship_publication,
@@ -358,6 +366,8 @@ impl AccountNetworkRuntime {
         }
         let delivery_peers = routes.delivery_peers.clone();
         let room_join_bootstrap_peers = routes.room_join_bootstrap_peers.clone();
+        let joined_space_peer_routes = routes.joined_space_peer_routes.clone();
+        let room_live_peer_routes = routes.room_live_peer_routes.clone();
         let manifest_devices = routes.manifest_devices.clone();
         let endpoint = server.endpoint().clone();
         let inbound_events = server.connection_events();
@@ -404,11 +414,21 @@ impl AccountNetworkRuntime {
             config.account_sync,
             inbound_events.clone(),
         )?;
+        let room_live_delivery = RoomLiveDeliveryRuntime::spawn(
+            Arc::clone(&app),
+            endpoint.clone(),
+            identity,
+            Arc::clone(&device),
+            room_live_peer_routes,
+            inbound_events.clone(),
+        )
+        .map_err(|error| AccountNetworkRuntimeError::RoomLive(Box::new(error)))?;
         let joined_space_lifecycle = JoinedSpaceLifecycleRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity,
             Arc::clone(&device),
+            joined_space_peer_routes,
             inbound_events,
         )?;
         let inbox = Arc::new(MailboxInbox::new_with_authority(
@@ -444,6 +464,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            room_live_delivery,
             joined_space_lifecycle,
             recovery_discovery,
         })
@@ -488,6 +509,16 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    pub fn account_sync_snapshot(&self) -> Option<crate::AccountSyncRuntimeSnapshot> {
+        *self.account_sync.subscribe().borrow()
+    }
+
+    #[must_use]
+    pub fn delivery_retry_snapshot(&self) -> Option<crate::DeliveryRetryRuntimeSnapshot> {
+        *self.delivery_retry.subscribe().borrow()
+    }
+
+    #[must_use]
     pub(crate) const fn authority_manifest_id(&self) -> ManifestId {
         self.authority_manifest_id
     }
@@ -503,7 +534,7 @@ impl AccountNetworkRuntime {
                 current_manifest_id: authority.manifest().manifest_id,
             });
         }
-        let routes = build_routes(
+        let routes = build_routes_after_race(
             &self.app,
             identity,
             self.server.signing_device(),
@@ -531,6 +562,8 @@ impl AccountNetworkRuntime {
         let room_join_bootstrap_routes_applied = routes.room_join_bootstrap.len() as u16;
         let manifest_routes_applied = routes.manifest_refresh.len() as u16;
         let account_sync_routes_applied = routes.account_sync.len() as u16;
+        let joined_space_peer_routes = routes.joined_space_peer_routes.clone();
+        let room_live_peer_routes = routes.room_live_peer_routes.clone();
         let mailbox_destinations_changed = self
             .mailbox_poll
             .replace_destinations(mailbox_destinations)
@@ -547,6 +580,13 @@ impl AccountNetworkRuntime {
         for route in routes.account_sync {
             self.account_sync.upsert_route(route).await?;
         }
+        self.joined_space_lifecycle
+            .replace_peer_routes(joined_space_peer_routes)
+            .await?;
+        self.room_live_delivery
+            .replace_routes(room_live_peer_routes)
+            .await
+            .map_err(|_| AccountNetworkRuntimeError::Shutdown)?;
         for peer_account in &stale_delivery {
             self.delivery_retry
                 .remove_route(identity.account_id(), *peer_account)
@@ -591,6 +631,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            room_live_delivery,
             joined_space_lifecycle,
             relationship_publication,
             recovery_discovery,
@@ -603,6 +644,7 @@ impl AccountNetworkRuntime {
             failed |= recovery_discovery.shutdown().await.is_err();
         }
         let joined_space_lifecycle_error = joined_space_lifecycle.shutdown().await.err();
+        failed |= room_live_delivery.shutdown().await.is_err();
         failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
@@ -621,6 +663,35 @@ impl AccountNetworkRuntime {
         }
         Ok(())
     }
+}
+
+fn build_routes_after_race(
+    app: &Arc<HubApp>,
+    identity: LocalIdentity,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    authority: &crate::CurrentManifestAuthority,
+) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
+    for attempt in 0..MAX_ROUTE_REBUILD_RACE_ATTEMPTS {
+        match build_routes(app, identity, Arc::clone(&device), authority) {
+            Err(error)
+                if is_route_rebuild_race(&error)
+                    && attempt + 1 < MAX_ROUTE_REBUILD_RACE_ATTEMPTS =>
+            {
+                continue;
+            }
+            result => return result,
+        }
+    }
+    unreachable!("bounded route rebuild loop always returns on its final attempt")
+}
+
+fn is_route_rebuild_race(error: &AccountNetworkRuntimeError) -> bool {
+    matches!(
+        error,
+        AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+            hub_store::AccountViewCheckpointStoreError::CandidateChanged
+        ))
+    )
 }
 
 struct AccountContentRuntimes {
@@ -650,6 +721,7 @@ struct AccountNetworkBackgrounds {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    room_live_delivery: RoomLiveDeliveryRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
@@ -662,6 +734,8 @@ struct AccountNetworkRoutes {
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
     room_join_bootstrap: Vec<RoomJoinBootstrapRoute>,
+    joined_space_peer_routes: Vec<JoinedSpacePeerRoute>,
+    room_live_peer_routes: Vec<RoomLivePeerRoute>,
     manifest_refresh: Vec<ManifestRefreshRetryRoute>,
     account_sync: Vec<AccountSyncRoute>,
 }
@@ -682,6 +756,8 @@ fn build_routes(
     }
     let mut delivery = Vec::new();
     let mut room_join_bootstrap = Vec::new();
+    let mut joined_space_peer_routes = Vec::new();
+    let mut room_live_peer_routes = Vec::new();
     let mut delivery_peers = BTreeSet::new();
     let mut room_join_bootstrap_peers = BTreeSet::new();
     let mut direct_only_peers = 0_u16;
@@ -724,6 +800,24 @@ fn build_routes(
             &card.unsigned.mailbox_service_relay_urls,
         );
         if contact.state == ContactState::ACCEPTED {
+            let mut destinations = snapshot
+                .transport_bindings()
+                .iter()
+                .filter_map(binding_destination)
+                .collect::<Vec<_>>();
+            destinations.sort_unstable_by_key(|destination| *destination.id.as_bytes());
+            destinations.dedup_by_key(|destination| *destination.id.as_bytes());
+            destinations.truncate(MAX_JOINED_SPACE_PEER_ENDPOINTS_PER_ACCOUNT);
+            joined_space_peer_routes.extend(
+                destinations.iter().cloned().map(|destination| {
+                    JoinedSpacePeerRoute::new(contact.peer_account, destination)
+                }),
+            );
+            room_live_peer_routes.extend(
+                destinations
+                    .into_iter()
+                    .map(|destination| RoomLivePeerRoute::new(contact.peer_account, destination)),
+            );
             room_join_bootstrap.push(RoomJoinBootstrapRoute::new(
                 Arc::clone(&device),
                 identity.account_id(),
@@ -784,6 +878,14 @@ fn build_routes(
             entry.device_generation,
             destination.clone(),
         ));
+        joined_space_peer_routes.push(JoinedSpacePeerRoute::new(
+            identity.account_id(),
+            destination.clone(),
+        ));
+        room_live_peer_routes.push(RoomLivePeerRoute::new(
+            identity.account_id(),
+            destination.clone(),
+        ));
         manifest_refresh.push(ManifestRefreshRetryRoute::new(
             identity.account_id(),
             entry.device_id,
@@ -802,6 +904,7 @@ fn build_routes(
         unresolved_manifest_devices,
         account_sync_routes: account_sync.len() as u16,
         unresolved_account_sync_devices: unresolved_manifest_devices,
+        joined_space_peer_routes: joined_space_peer_routes.len() as u16,
     };
     Ok(AccountNetworkRoutes {
         authority_manifest_id: manifest.manifest_id,
@@ -811,6 +914,8 @@ fn build_routes(
         report,
         delivery,
         room_join_bootstrap,
+        joined_space_peer_routes,
+        room_live_peer_routes,
         manifest_refresh,
         account_sync,
     })
@@ -914,3 +1019,23 @@ impl From<AccountProtocolServerError> for AccountNetworkRuntimeError {
 #[cfg(all(test, windows))]
 #[path = "account_network_runtime/publication_tests.rs"]
 mod publication_tests;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_changed_route_rebuild_candidates_are_retryable() {
+        let changed =
+            AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+            ));
+        let mismatch =
+            AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
+            ));
+
+        assert!(is_route_rebuild_race(&changed));
+        assert!(!is_route_rebuild_race(&mismatch));
+    }
+}

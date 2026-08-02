@@ -7,7 +7,7 @@ use hub_store::LocalIdentity;
 use crate::{
     AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
     AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
-    DefaultMailboxRoute, HubApp, IncomingAudioSessions,
+    AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, IncomingAudioSessions,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
@@ -31,6 +31,7 @@ pub struct AccountNetworkSupervisor {
     content: Option<AccountContentRuntimeConfig>,
     runtime: Option<AccountNetworkRuntime>,
     restart_count: u64,
+    last_refresh_failure: Option<&'static str>,
 }
 
 impl AccountNetworkSupervisor {
@@ -89,6 +90,7 @@ impl AccountNetworkSupervisor {
             content,
             runtime: None,
             restart_count: 0,
+            last_refresh_failure: None,
         };
         let runtime = supervisor.start_stable_runtime().await?;
         supervisor.runtime = Some(runtime);
@@ -115,8 +117,27 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
+        self.runtime
+            .as_ref()
+            .and_then(AccountNetworkRuntime::account_sync_snapshot)
+    }
+
+    #[must_use]
+    pub fn delivery_retry_snapshot(&self) -> Option<crate::DeliveryRetryRuntimeSnapshot> {
+        self.runtime
+            .as_ref()
+            .and_then(AccountNetworkRuntime::delivery_retry_snapshot)
+    }
+
+    #[must_use]
     pub const fn restart_count(&self) -> u64 {
         self.restart_count
+    }
+
+    #[must_use]
+    pub const fn last_refresh_failure(&self) -> Option<&'static str> {
+        self.last_refresh_failure
     }
 
     #[must_use]
@@ -160,7 +181,10 @@ impl AccountNetworkSupervisor {
             .reconcile_routes()
             .await;
         match result {
-            Ok(report) => Ok(AccountNetworkRefresh::Reconciled(report)),
+            Ok(report) => {
+                self.last_refresh_failure = None;
+                Ok(AccountNetworkRefresh::Reconciled(report))
+            }
             Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
                 started_manifest_id,
                 current_manifest_id,
@@ -169,6 +193,7 @@ impl AccountNetworkSupervisor {
                     .await
             }
             Err(error) => {
+                self.last_refresh_failure = Some(classify_refresh_failure(&error));
                 let runtime = self
                     .runtime
                     .take()
@@ -195,6 +220,7 @@ impl AccountNetworkSupervisor {
         let runtime = self.start_stable_runtime().await?;
         let routes = runtime.route_report();
         self.runtime = Some(runtime);
+        self.last_refresh_failure = None;
         Ok(routes)
     }
 
@@ -220,6 +246,7 @@ impl AccountNetworkSupervisor {
         let captured_manifest_id = runtime.authority_manifest_id();
         self.runtime = Some(runtime);
         self.restart_count = next_restart_count;
+        self.last_refresh_failure = None;
         Ok(AccountNetworkRefresh::Restarted {
             previous_manifest_id,
             current_manifest_id: captured_manifest_id,
@@ -307,6 +334,71 @@ impl AccountNetworkSupervisor {
             .shutdown()
             .await
             .map_err(|error| AccountNetworkSupervisorError::Shutdown(Box::new(error)))
+    }
+}
+
+fn classify_refresh_failure(error: &AccountNetworkRuntimeError) -> &'static str {
+    match error {
+        AccountNetworkRuntimeError::AccountNotInitialized => "account_not_initialized",
+        AccountNetworkRuntimeError::ClockUnavailable => "clock_unavailable",
+        AccountNetworkRuntimeError::ClockOverflow => "clock_overflow",
+        AccountNetworkRuntimeError::Shutdown => "child_shutdown",
+        AccountNetworkRuntimeError::RelationshipPublicationStartupFatal { .. } => {
+            "relationship_publication_startup_fatal"
+        }
+        AccountNetworkRuntimeError::StartupCleanup { .. } => "startup_cleanup",
+        AccountNetworkRuntimeError::AuthorityRestartRequired { .. } => "authority_restart_required",
+        AccountNetworkRuntimeError::Protocol(_) => "protocol",
+        AccountNetworkRuntimeError::RebuildAccountView(error) => classify_rebuild_failure(error),
+        AccountNetworkRuntimeError::ManifestAuthority(_) => "manifest_authority",
+        AccountNetworkRuntimeError::HubCard(_) => "hub_card",
+        AccountNetworkRuntimeError::TransportBinding(_) => "transport_binding",
+        AccountNetworkRuntimeError::EndpointHints(_) => "endpoint_hints",
+        AccountNetworkRuntimeError::DeliveryRetry(_) => "delivery_retry",
+        AccountNetworkRuntimeError::RoomJoinBootstrap(_) => "room_join_bootstrap",
+        AccountNetworkRuntimeError::MailboxInbox(_) => "mailbox_inbox",
+        AccountNetworkRuntimeError::LocalMailboxRoute(_) => "local_mailbox_route",
+        AccountNetworkRuntimeError::MailboxPoll(_) => "mailbox_poll",
+        AccountNetworkRuntimeError::ManifestRefresh(_) => "manifest_refresh",
+        AccountNetworkRuntimeError::AccountSync(_) => "account_sync",
+        AccountNetworkRuntimeError::JoinedSpaceLifecycle(
+            crate::JoinedSpaceLifecycleRuntimeError::RuntimeClosed,
+        ) => "joined_space_lifecycle_runtime_closed",
+        AccountNetworkRuntimeError::JoinedSpaceLifecycle(_) => "joined_space_lifecycle",
+        AccountNetworkRuntimeError::AccountRecoveryDiscovery(_) => "account_recovery_discovery",
+        AccountNetworkRuntimeError::RelationshipPublication(_) => "relationship_publication",
+        AccountNetworkRuntimeError::ContentProviderLifecycle(_) => "content_provider_lifecycle",
+        AccountNetworkRuntimeError::RoomLive(_) => "room_live",
+        AccountNetworkRuntimeError::PairingRuntime(_) => "pairing_runtime",
+        AccountNetworkRuntimeError::LocalAccountActivation(_) => "local_account_activation",
+    }
+}
+
+fn classify_rebuild_failure(error: &crate::RebuildAccountViewError) -> &'static str {
+    match error {
+        crate::RebuildAccountViewError::Prepare(error) => match error.as_ref() {
+            crate::AccountViewPublicationError::SyncedRelationshipReservationMissing => {
+                "rebuild_synced_relationship_reservation_missing"
+            }
+            crate::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
+                "rebuild_synced_relationship_descriptor_mismatch"
+            }
+            crate::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
+                "rebuild_synced_relationship_governance_mismatch"
+            }
+            crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing => {
+                "rebuild_synced_relationship_peer_authority_missing"
+            }
+            _ => "rebuild_prepare",
+        },
+        crate::RebuildAccountViewError::Store(
+            hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+        ) => "rebuild_candidate_changed",
+        crate::RebuildAccountViewError::Store(
+            hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
+        ) => "rebuild_candidate_mismatch",
+        crate::RebuildAccountViewError::Store(_) => "rebuild_store",
+        crate::RebuildAccountViewError::Authority(_) => "rebuild_authority",
     }
 }
 
