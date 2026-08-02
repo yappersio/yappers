@@ -108,6 +108,7 @@ impl RoomGovernanceState {
 pub struct RoomGovernanceReduction {
     state: RoomGovernanceState,
     current_member_grants: Vec<(AccountId, RoomOperationId)>,
+    current_member_denials: Vec<(AccountId, RoomOperationId)>,
     accepted_invites: Vec<AcceptedRoomInvite>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
@@ -139,6 +140,17 @@ impl RoomGovernanceReduction {
             .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
             .ok()
             .is_some_and(|index| self.current_member_grants[index].1 == operation_id)
+    }
+
+    #[must_use]
+    pub fn final_effective_member_denial_operation_id(
+        &self,
+        account_id: AccountId,
+    ) -> Option<RoomOperationId> {
+        self.current_member_denials
+            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
+            .ok()
+            .map(|index| self.current_member_denials[index].1)
     }
 
     #[must_use]
@@ -753,6 +765,16 @@ fn finish_reduction(
         .filter(|(account_id, event)| event.granted && !final_state.is_banned(**account_id))
         .map(|(account_id, event)| (*account_id, event.operation_id))
         .collect();
+    let current_member_denials = final_state
+        .member_grants
+        .iter()
+        .filter(|(account_id, event)| {
+            !event.granted
+                && !final_state.is_member(**account_id)
+                && !final_state.is_banned(**account_id)
+        })
+        .map(|(account_id, event)| (*account_id, event.operation_id))
+        .collect();
     let mut accepted_invites = dag
         .admitted()
         .iter()
@@ -803,6 +825,7 @@ fn finish_reduction(
     Ok(RoomGovernanceReduction {
         state,
         current_member_grants,
+        current_member_denials,
         accepted_invites,
         accepted,
         rejected,

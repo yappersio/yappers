@@ -51,6 +51,7 @@ mod staging_document_tests;
 mod sync_document;
 #[cfg(test)]
 mod sync_document_tests;
+mod terminal_governance;
 
 pub use account_authority::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
 pub use admission::{
@@ -185,5 +186,6 @@ pub use staging_document::{
 pub use sync_document::{
     RoomDocumentSyncApply, RoomDocumentSyncError, RoomDocumentSyncSnapshot, RoomDocumentSyncStaging,
 };
+pub use terminal_governance::{AcceptedTerminalGovernanceWitness, TerminalGovernanceWitnessError};
 
 pub const CRATE_ROLE: &str = "room authority, convergent history, and durability";
