@@ -398,14 +398,23 @@ impl<'store> DeliveryUseCases<'store> {
             )?;
         let room_delivery = if let Some(dispatch) = room_invite {
             Some((dispatch.room_id, dispatch.invite_operation_id))
+        } else if let Some(dispatch) = self
+            .store
+            .outbox()
+            .outgoing_room_join_request_dispatch_by_delivery(
+                unsigned.sender_account,
+                unsigned.delivery_id,
+            )?
+        {
+            Some((dispatch.room_id, dispatch.invite_operation_id))
         } else {
             self.store
                 .outbox()
-                .outgoing_room_join_request_dispatch_by_delivery(
+                .outgoing_room_join_grant_dispatch_by_delivery(
                     unsigned.sender_account,
                     unsigned.delivery_id,
                 )?
-                .map(|dispatch| (dispatch.room_id, dispatch.invite_operation_id))
+                .map(|dispatch| (dispatch.room_id, dispatch.grant_operation_id))
         };
         let outcome = self.apply_receipt(
             &body.receipt,
