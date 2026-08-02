@@ -20,6 +20,8 @@ mod room_sibling_bootstrap_io;
 mod room_sync;
 mod room_sync_flow;
 mod room_sync_io;
+mod room_terminal_governance;
+mod room_terminal_governance_io;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -87,3 +89,12 @@ pub use room_sync::{
     RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError, RoomSyncSession,
 };
 pub use room_sync_io::{RoomSyncIoError, RoomSyncSessionIo};
+pub use room_terminal_governance::{
+    RoomTerminalGovernanceClient, RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
+    RoomTerminalGovernanceInitiatorService, RoomTerminalGovernanceProtocolError,
+    RoomTerminalGovernanceResponderService, RoomTerminalGovernanceServiceError,
+    RoomTerminalGovernanceSession,
+};
+pub use room_terminal_governance_io::{
+    RoomTerminalGovernanceIoError, RoomTerminalGovernanceSessionIo,
+};

@@ -90,9 +90,14 @@ pub use protocols::{
     RoomSiblingBootstrapServiceError, RoomSiblingBootstrapSession, RoomSiblingBootstrapSessionIo,
     RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
     RoomSyncIoError, RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError,
-    RoomSyncSession, RoomSyncSessionIo, UnverifiedMailboxFetchResult,
-    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
-    reserve_fetch_response_bytes, reserve_fetch_response_components,
+    RoomSyncSession, RoomSyncSessionIo, RoomTerminalGovernanceClient,
+    RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
+    RoomTerminalGovernanceInitiatorService, RoomTerminalGovernanceIoError,
+    RoomTerminalGovernanceProtocolError, RoomTerminalGovernanceResponderService,
+    RoomTerminalGovernanceServiceError, RoomTerminalGovernanceSession,
+    RoomTerminalGovernanceSessionIo, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
+    reserve_fetch_response_components,
 };
 pub use resources::{
     AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,
