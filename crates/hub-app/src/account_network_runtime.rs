@@ -11,7 +11,8 @@ use hub_net::{
     endpoint_addr_from_hints,
 };
 use hub_store::{
-    LocalIdentity, OutgoingRoomTerminalGovernanceObligation, PeerGovernanceFrontierGuard,
+    DueRoomTerminalGovernanceAcceptanceWork, LocalIdentity,
+    OutgoingRoomTerminalGovernanceObligation, PeerGovernanceFrontierGuard,
     TransportBindingSelector,
 };
 use hub_viewbase::validate_complete_governance;
@@ -23,9 +24,10 @@ use crate::joined_space_lifecycle_runtime::{
 };
 use crate::room_live_delivery_runtime::{RoomLiveDeliveryRuntime, RoomLivePeerRoute};
 use crate::sync::{
-    RoomSyncNetworkAuth, RoomTerminalGovernanceDriverError,
+    RoomSyncNetworkAuth, RoomTerminalGovernanceAcceptanceDriverError,
+    RoomTerminalGovernanceAcceptanceNetworkClientError, RoomTerminalGovernanceDriverError,
     RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
-    run_room_terminal_governance_provider,
+    run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
 };
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
@@ -38,7 +40,8 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot,
+    RelationshipPublicationRuntimeSnapshot, RoomTerminalGovernanceRetryRuntime,
+    RoomTerminalGovernanceRetryRuntimeConfig, RoomTerminalGovernanceRetryRuntimeError,
     delivery_retry_runtime::RoomControlRetryDrivers,
     room_join_bootstrap_runtime::{
         RoomJoinBootstrapRoute, RoomJoinBootstrapRuntime, RoomJoinBootstrapRuntimeConfig,
@@ -112,6 +115,7 @@ pub struct AccountNetworkRuntimeConfig {
     pub manifest_refresh: ManifestRefreshRetryRuntimeConfig,
     pub account_sync: AccountSyncRuntimeConfig,
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
+    pub room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntimeConfig,
 }
 
 pub struct AccountNetworkRuntime {
@@ -129,6 +133,7 @@ pub struct AccountNetworkRuntime {
     room_live_delivery: RoomLiveDeliveryRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     relationship_publication: RelationshipPublicationRuntime,
+    room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
@@ -322,6 +327,7 @@ impl AccountNetworkRuntime {
                 account_sync: backgrounds.account_sync,
                 room_live_delivery: backgrounds.room_live_delivery,
                 joined_space_lifecycle: backgrounds.joined_space_lifecycle,
+                room_terminal_governance_retry: backgrounds.room_terminal_governance_retry,
                 recovery_discovery: backgrounds.recovery_discovery,
                 relationship_publication,
                 content,
@@ -442,6 +448,13 @@ impl AccountNetworkRuntime {
             joined_space_peer_routes,
             inbound_events,
         )?;
+        let room_terminal_governance_retry = RoomTerminalGovernanceRetryRuntime::spawn(
+            Arc::clone(&app),
+            endpoint.clone(),
+            identity,
+            Arc::clone(&device),
+            config.room_terminal_governance_retry,
+        )?;
         let inbox = Arc::new(MailboxInbox::new_with_authority(
             Arc::clone(&app),
             device,
@@ -477,6 +490,7 @@ impl AccountNetworkRuntime {
             account_sync,
             room_live_delivery,
             joined_space_lifecycle,
+            room_terminal_governance_retry,
             recovery_discovery,
         })
     }
@@ -621,6 +635,7 @@ impl AccountNetworkRuntime {
         self.room_join_bootstrap_peers = routes.room_join_bootstrap_peers;
         self.manifest_devices = routes.manifest_devices;
         self.joined_space_lifecycle.wake().await?;
+        self.room_terminal_governance_retry.wake().await?;
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
             mailbox_destinations_changed,
@@ -645,6 +660,7 @@ impl AccountNetworkRuntime {
             room_live_delivery,
             joined_space_lifecycle,
             relationship_publication,
+            room_terminal_governance_retry,
             recovery_discovery,
             content,
             server,
@@ -660,6 +676,7 @@ impl AccountNetworkRuntime {
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
+        failed |= room_terminal_governance_retry.shutdown().await.is_err();
         failed |= relationship_publication.shutdown().await.is_err();
         if let Some(content) = content {
             failed |= content.shutdown(server).await;
@@ -734,6 +751,7 @@ struct AccountNetworkBackgrounds {
     account_sync: AccountSyncRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
+    room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
 }
 
@@ -969,6 +987,128 @@ pub(crate) async fn deliver_room_terminal_governance_once(
         .map_err(Into::into)
 }
 
+pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
+    app: Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    device: Arc<hub_crypto::DeviceKeyBundle>,
+    work: DueRoomTerminalGovernanceAcceptanceWork,
+) -> Result<(), RoomTerminalGovernanceAcceptanceDeliveryError> {
+    let route = build_room_terminal_governance_acceptance_route(&app, identity, work)?;
+    let auth = RoomSyncNetworkAuth::new(app, identity, device)?;
+    let session = auth
+        .establish_terminal_acceptance_target(endpoint, route.destination, route.work)
+        .await?;
+    run_room_terminal_governance_acceptance_target(session)
+        .await
+        .map_err(Into::into)
+}
+
+#[derive(Clone, Debug)]
+struct RoomTerminalGovernanceAcceptanceRoute {
+    work: DueRoomTerminalGovernanceAcceptanceWork,
+    destination: IrohEndpointAddr,
+}
+
+fn build_room_terminal_governance_acceptance_route(
+    app: &HubApp,
+    identity: LocalIdentity,
+    work: DueRoomTerminalGovernanceAcceptanceWork,
+) -> Result<RoomTerminalGovernanceAcceptanceRoute, RoomTerminalGovernanceAcceptanceDeliveryError> {
+    let local_account_id = identity.account_id();
+    let acceptance = &work.acceptance;
+    let incoming = &work.incoming_notice;
+    let receipt = &acceptance.receipt.unsigned;
+    if acceptance.local_account_id != local_account_id
+        || incoming.local_account_id != local_account_id
+        || receipt.accepter_account_id != local_account_id
+        || acceptance.local_device_id != identity.device_id()
+        || acceptance.local_device_generation != identity.device_generation()
+        || receipt.accepter_manifest_id != identity.manifest_id()
+        || receipt.notice.target_account_id != local_account_id
+        || receipt.notice.provider_account_id == local_account_id
+        || receipt.notice.validate_shape().is_err()
+        || acceptance.local_device_id != incoming.local_device_id
+        || acceptance.local_device_generation != incoming.local_device_generation
+        || receipt.accepter_device_id != acceptance.local_device_id
+        || receipt.accepter_device_generation != acceptance.local_device_generation
+        || incoming.notice != receipt.notice
+    {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidRoute);
+    }
+    let current_acceptance = app
+        .store()
+        .room_terminal_governance()
+        .acceptance_outbox(
+            local_account_id,
+            acceptance.local_device_id,
+            acceptance.local_device_generation,
+            receipt.notice.room_id,
+            receipt.notice.terminal_operation_id,
+        )?
+        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::StaleWork)?;
+    let current_notice = app
+        .store()
+        .room_terminal_governance()
+        .incoming_notice(
+            local_account_id,
+            acceptance.local_device_id,
+            acceptance.local_device_generation,
+            receipt.notice.room_id,
+            receipt.notice.terminal_operation_id,
+        )?
+        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::StaleWork)?;
+    if current_acceptance != *acceptance || current_notice != *incoming {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::StaleWork);
+    }
+
+    let provider_account_id = receipt.notice.provider_account_id;
+    let (snapshot, _) = app
+        .store()
+        .peer_governance()
+        .snapshot_with_guard(local_account_id, provider_account_id)?;
+    let snapshot =
+        snapshot.ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::ProviderAuthorityMissing)?;
+    if snapshot.frontier.refresh_required || snapshot.frontier != incoming.provider_frontier {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority);
+    }
+    let governance = validate_complete_governance(provider_account_id, &snapshot.operations)?;
+    let authority = governance
+        .authority_snapshot()
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority)?;
+    let manifest = authority.manifest();
+    if manifest.id_body.account_id != provider_account_id
+        || manifest.manifest_id != incoming.provider_manifest_id
+    {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority);
+    }
+    let provider = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == incoming.provider_device_id
+                && entry.device_generation == incoming.provider_device_generation
+        })
+        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority)?;
+    let binding = &provider.transport_binding;
+    if binding.unsigned.account_id != provider_account_id
+        || binding.unsigned.device_id != incoming.provider_device_id
+        || binding.unsigned.device_generation != incoming.provider_device_generation
+    {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding);
+    }
+    verify_transport_binding(provider.signing_public_key, binding)
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
+    let destination = binding_destination(binding)
+        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint)?;
+    if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint);
+    }
+    Ok(RoomTerminalGovernanceAcceptanceRoute { work, destination })
+}
+
 #[derive(Clone, Debug)]
 struct RoomTerminalGovernanceRoute {
     obligation: OutgoingRoomTerminalGovernanceObligation,
@@ -1082,6 +1222,34 @@ pub(crate) enum RoomTerminalGovernanceDeliveryError {
     Driver(#[from] RoomTerminalGovernanceDriverError),
 }
 
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum RoomTerminalGovernanceAcceptanceDeliveryError {
+    #[error("terminal-governance acceptance route does not match the local target")]
+    InvalidRoute,
+    #[error("terminal-governance acceptance work changed before delivery")]
+    StaleWork,
+    #[error("terminal-governance provider authority is unavailable")]
+    ProviderAuthorityMissing,
+    #[error("terminal-governance provider authority changed before delivery")]
+    StaleProviderAuthority,
+    #[error("terminal-governance provider transport binding is invalid")]
+    InvalidProviderBinding,
+    #[error("terminal-governance provider endpoint is invalid")]
+    InvalidProviderEndpoint,
+    #[error(transparent)]
+    TerminalStore(#[from] hub_store::RoomTerminalGovernanceStoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    Network(#[from] crate::sync::RoomSyncNetworkError),
+    #[error(transparent)]
+    Client(#[from] RoomTerminalGovernanceAcceptanceNetworkClientError),
+    #[error(transparent)]
+    Driver(#[from] RoomTerminalGovernanceAcceptanceDriverError),
+}
+
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
     let millis = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -1147,6 +1315,8 @@ pub enum AccountNetworkRuntimeError {
     AccountRecoveryDiscovery(#[from] std::io::Error),
     #[error(transparent)]
     RelationshipPublication(#[from] RelationshipPublicationRuntimeError),
+    #[error(transparent)]
+    RoomTerminalGovernanceRetry(#[from] RoomTerminalGovernanceRetryRuntimeError),
     #[error(transparent)]
     ContentProviderLifecycle(#[from] ContentProviderLifecycleRuntimeError),
     #[error(transparent)]

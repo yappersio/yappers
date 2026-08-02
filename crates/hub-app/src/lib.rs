@@ -81,6 +81,7 @@ mod room_live_delivery_runtime;
 mod room_membership_authoring;
 mod room_runtime;
 mod room_sibling_recovery;
+mod room_terminal_governance_retry_runtime;
 mod rooms;
 #[cfg(test)]
 mod rooms_tests;
@@ -366,6 +367,11 @@ pub use room_runtime::{
 pub use room_sibling_recovery::{
     RoomSiblingRecoveryCandidate, RoomSiblingRecoveryPlanError, RoomSiblingRecoverySource,
     RoomSiblingRecoverySourcePlan,
+};
+pub use room_terminal_governance_retry_runtime::{
+    RoomTerminalGovernanceRetryRuntime, RoomTerminalGovernanceRetryRuntimeConfig,
+    RoomTerminalGovernanceRetryRuntimeError, RoomTerminalGovernanceRetryRuntimeReport,
+    RoomTerminalGovernanceRetryRuntimeSnapshot, RoomTerminalGovernanceRetryTrigger,
 };
 pub use rooms::{
     AuthoredRoomMemberProfileCard, IncomingRoomInviteAction, IncomingRoomInviteQueryCursor,

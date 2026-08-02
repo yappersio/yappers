@@ -13,7 +13,8 @@ use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
     HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
     ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
-    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler, RoomTerminalGovernanceHandler,
+    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
+    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceHandler,
     live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
@@ -33,7 +34,8 @@ use crate::{
         RoomLiveNetworkError, RoomLiveNetworkResponder, RoomSiblingAuthError,
         RoomSiblingDriverResponder, RoomSiblingNetworkAuth, RoomSiblingNetworkResponder,
         RoomSyncDriverResponder, RoomSyncNetworkAuth, RoomSyncNetworkError,
-        RoomSyncNetworkResponder, RoomTerminalGovernanceDriverResponder,
+        RoomSyncNetworkResponder, RoomTerminalGovernanceAcceptanceDriverResponder,
+        RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverResponder,
         RoomTerminalGovernanceNetworkResponder,
     },
 };
@@ -153,6 +155,11 @@ impl AccountProtocolServer {
             RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomTerminalGovernanceDriverResponder::default(),
         );
+        let room_terminal_governance_acceptance =
+            RoomTerminalGovernanceAcceptanceNetworkResponder::new(
+                RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+                RoomTerminalGovernanceAcceptanceDriverResponder,
+            );
         let room_bootstrap = RoomBootstrapNetworkResponder::new(
             RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
             RoomBootstrapDriverResponder::default(),
@@ -222,6 +229,13 @@ impl AccountProtocolServer {
                 RoomTerminalGovernanceHandler::new(
                     identity.iroh_endpoint_id(),
                     room_terminal_governance,
+                ),
+            )?
+            .accept_handler(
+                HubProtocol::RoomTerminalGovernanceAcceptance,
+                RoomTerminalGovernanceAcceptanceHandler::new(
+                    identity.iroh_endpoint_id(),
+                    room_terminal_governance_acceptance,
                 ),
             )?
             .accept_handler(
@@ -501,6 +515,7 @@ mod sibling_protocol_tests {
         for protocol in [
             HubProtocol::RoomSiblingBootstrap,
             HubProtocol::RoomTerminalGovernance,
+            HubProtocol::RoomTerminalGovernanceAcceptance,
         ] {
             let connection = timeout(
                 Duration::from_secs(10),

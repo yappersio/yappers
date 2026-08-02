@@ -105,9 +105,12 @@ pub use room_network::{
     run_room_sync_responder,
 };
 pub(crate) use room_network::{
-    RoomTerminalGovernanceDriverError, RoomTerminalGovernanceDriverResponder,
-    RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceNetworkResponder,
-    RoomTerminalGovernanceProviderOutcome, run_room_terminal_governance_provider,
+    RoomTerminalGovernanceAcceptanceDriverError, RoomTerminalGovernanceAcceptanceDriverResponder,
+    RoomTerminalGovernanceAcceptanceNetworkClientError,
+    RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverError,
+    RoomTerminalGovernanceDriverResponder, RoomTerminalGovernanceNetworkClientError,
+    RoomTerminalGovernanceNetworkResponder, RoomTerminalGovernanceProviderOutcome,
+    run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub(crate) use room_provider::{

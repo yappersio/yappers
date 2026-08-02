@@ -367,6 +367,9 @@ fn classify_refresh_failure(error: &AccountNetworkRuntimeError) -> &'static str 
         AccountNetworkRuntimeError::JoinedSpaceLifecycle(_) => "joined_space_lifecycle",
         AccountNetworkRuntimeError::AccountRecoveryDiscovery(_) => "account_recovery_discovery",
         AccountNetworkRuntimeError::RelationshipPublication(_) => "relationship_publication",
+        AccountNetworkRuntimeError::RoomTerminalGovernanceRetry(_) => {
+            "room_terminal_governance_retry"
+        }
         AccountNetworkRuntimeError::ContentProviderLifecycle(_) => "content_provider_lifecycle",
         AccountNetworkRuntimeError::RoomLive(_) => "room_live",
         AccountNetworkRuntimeError::PairingRuntime(_) => "pairing_runtime",
