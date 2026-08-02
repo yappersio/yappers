@@ -363,6 +363,11 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Domain-separated digest of one exact terminal room-governance causal closure.
+    RoomTerminalGovernanceClosureSetHash,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated hash of one mailbox command's selected payload.
     MailboxPayloadHash,
     32

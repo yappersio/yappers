@@ -59,6 +59,9 @@ use hub_core::{
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
+    room_terminal_governance::{
+        RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
+    },
     sender_authority::{
         SenderAuthorityBinding, SenderAuthorityBindingUnsigned, derive_sender_authority_binding_id,
     },
@@ -1364,6 +1367,108 @@ pub fn verify_room_metadata_acceptance_receipt_for_manifest(
         })
         .ok_or(CryptoError::SelectorMismatch)?;
     verify_room_metadata_acceptance_receipt_signature(accepter_device.signing_public_key, receipt)
+}
+
+pub(crate) fn sign_room_terminal_governance_acceptance_receipt(
+    signing_key: &SigningSecret,
+    unsigned: RoomTerminalGovernanceAcceptanceReceiptUnsigned,
+) -> Result<RoomTerminalGovernanceAcceptanceReceipt, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomTerminalGovernanceAcceptanceReceipt,
+        &unsigned,
+    )?;
+    Ok(RoomTerminalGovernanceAcceptanceReceipt {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub fn verify_room_terminal_governance_acceptance_receipt_signature(
+    signing_public_key: Ed25519PublicKey,
+    receipt: &RoomTerminalGovernanceAcceptanceReceipt,
+) -> Result<(), CryptoError> {
+    receipt
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomTerminalGovernanceAcceptanceReceipt,
+        &receipt.unsigned,
+        receipt.device_signature,
+    )
+}
+
+#[derive(Clone)]
+/// Proof of a receipt signature against one supplied integral device manifest only.
+///
+/// This does not prove current account or room authority, terminal semantics, or
+/// settlement. The next caller must require a peer-governance guard plus an exact
+/// notice and validated terminal causal-closure witness.
+pub struct CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt(
+    RoomTerminalGovernanceAcceptanceReceipt,
+);
+
+impl CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt {
+    #[must_use]
+    pub fn receipt(&self) -> &RoomTerminalGovernanceAcceptanceReceipt {
+        &self.0
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> RoomTerminalGovernanceAcceptanceReceipt {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt")
+            .field("room_id", &self.0.unsigned.notice.room_id)
+            .field(
+                "terminal_operation_id",
+                &self.0.unsigned.notice.terminal_operation_id,
+            )
+            .field("accepter_account_id", &self.0.unsigned.accepter_account_id)
+            .finish_non_exhaustive()
+    }
+}
+
+pub fn verify_room_terminal_governance_acceptance_receipt_for_manifest(
+    receipt: &RoomTerminalGovernanceAcceptanceReceipt,
+    accepter_manifest: &DeviceManifest,
+) -> Result<CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt, CryptoError> {
+    receipt
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    accepter_manifest
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if receipt.unsigned.accepter_account_id != accepter_manifest.id_body.account_id
+        || receipt.unsigned.accepter_manifest_id != accepter_manifest.manifest_id
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    let accepter_device = accepter_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|device| {
+            device.device_id == receipt.unsigned.accepter_device_id
+                && device.device_generation == receipt.unsigned.accepter_device_generation
+        })
+        .ok_or(CryptoError::SelectorMismatch)?;
+    verify_room_terminal_governance_acceptance_receipt_signature(
+        accepter_device.signing_public_key,
+        receipt,
+    )?;
+    Ok(CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt(receipt.clone()))
 }
 
 #[derive(Clone)]

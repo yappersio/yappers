@@ -31,6 +31,9 @@ use hub_core::{
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
+    room_terminal_governance::{
+        RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
+    },
     sender_authority::{SenderAuthorityBinding, SenderAuthorityBindingUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
@@ -52,8 +55,9 @@ use crate::{
         sign_profile_card, sign_receipt, sign_relationship_event, sign_room_durability_claim,
         sign_room_member_profile_card, sign_room_metadata_acceptance_receipt, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
-        sign_sender_authority_binding, sign_stream_resume_capability, sign_stream_session_proof,
-        sign_transport_binding, verify_device_operation, verify_transport_binding,
+        sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
+        sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
+        verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -651,6 +655,18 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_room_metadata_acceptance_receipt(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_terminal_governance_acceptance_receipt(
+        &self,
+        unsigned: RoomTerminalGovernanceAcceptanceReceiptUnsigned,
+    ) -> Result<RoomTerminalGovernanceAcceptanceReceipt, CryptoError> {
+        if unsigned.accepter_device_id != self.device_id
+            || unsigned.accepter_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_room_terminal_governance_acceptance_receipt(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_mailbox_device_command(

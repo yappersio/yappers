@@ -121,7 +121,8 @@ pub use room_sibling_session::{
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use signing::{
-    VerifiedReceipt, VerifiedTransportBinding, verify_account_governance_page_signature,
+    CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt, VerifiedReceipt,
+    VerifiedTransportBinding, verify_account_governance_page_signature,
     verify_account_governance_request_signature, verify_audio_session_proof_signature,
     verify_catalog_page_signature, verify_catalog_request_signature,
     verify_content_provider_claim_signature, verify_device_operation,
@@ -135,7 +136,9 @@ pub use signing::{
     verify_room_durability_claim_signature, verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature, verify_room_operation_signature,
     verify_room_provider_hint_signature, verify_room_session_proof_signature,
-    verify_room_sibling_proof_signature, verify_root_governance,
+    verify_room_sibling_proof_signature,
+    verify_room_terminal_governance_acceptance_receipt_for_manifest,
+    verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
     verify_sender_authority_binding_signature, verify_stream_session_proof_signature,
     verify_transport_binding,
 };

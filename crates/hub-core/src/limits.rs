@@ -74,6 +74,14 @@ pub const ROOM_METADATA_OPERATION_SET_BODY_BYTES: usize =
 /// The receipt carries the exact bounded room-core frontier, so this must cover
 /// all `DOCUMENT_SYNC_HEADS` fixed 32-byte values plus fixed receipt fields.
 pub const ROOM_METADATA_ACCEPTANCE_RECEIPT_BYTES: usize = DOCUMENT_SYNC_HEADS * 40 + 2_048;
+/// Maximum accepted room-governance frontier ids in one terminal acceptance receipt.
+pub const ROOM_TERMINAL_GOVERNANCE_HEADS: usize = DOCUMENT_SYNC_HEADS;
+/// Maximum exact causal operation ids committed by one terminal acceptance receipt.
+pub const ROOM_TERMINAL_GOVERNANCE_CLOSURE_OPERATION_IDS: usize =
+    ROOM_METADATA_ACCEPTANCE_OPERATION_IDS;
+/// Maximum canonical bytes for one signed terminal room-governance acceptance receipt.
+pub const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES: usize =
+    DOCUMENT_SYNC_HEADS * 80 + 2_048;
 pub const ROOM_AVATAR_ENCODED_BYTES: usize = 512 * 1_024;
 pub const ROOM_AVATAR_DECODED_ALLOC_BYTES: usize = 8 * 1_024 * 1_024;
 pub const ROOM_AVATAR_MAX_DIMENSION: u16 = 1_024;
