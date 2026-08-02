@@ -25,7 +25,13 @@ use crate::{
 
 const HANDSHAKE_ADMISSION_WINDOW: Duration = Duration::from_secs(1);
 const VALIDATED_HANDSHAKES_PER_WINDOW: usize = 16;
-const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize = 4;
+// Direct peers behind one NAT (and hermetic multi-process clients on loopback)
+// share an IP load-shedding key. Reserve global capacity for other sources,
+// while allowing one legitimate source to fan out across Hub's independent
+// RoomLive, RoomSync, and account protocols without deterministic starvation.
+const VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES: usize = 4;
+const VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW: usize =
+    VALIDATED_HANDSHAKES_PER_WINDOW - VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES;
 
 /// Versioned protocols owned by the Hub application.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -410,5 +416,26 @@ mod tests {
         assert!(!admission.allow_at(start, Some(source_a)));
         assert!(admission.allow_at(start, Some(source_b)));
         assert!(admission.sources.len() <= VALIDATED_HANDSHAKES_PER_WINDOW);
+    }
+
+    #[test]
+    fn handshake_admission_supports_nat_fanout_and_reserves_global_capacity() {
+        const PRODUCT_NAT_FANOUT_BURST: usize = 6;
+        let start = Instant::now();
+        let mut admission = HandshakeAdmission::new(start);
+        let nat = HandshakeSource::Ip("127.0.0.1".parse().unwrap());
+        let other = HandshakeSource::Relay(iroh::SecretKey::from_bytes(&[7; 32]).public());
+
+        for _ in 0..PRODUCT_NAT_FANOUT_BURST {
+            assert!(admission.allow_at(start, Some(nat)));
+        }
+        for _ in PRODUCT_NAT_FANOUT_BURST..VALIDATED_HANDSHAKES_PER_SOURCE_PER_WINDOW {
+            assert!(admission.allow_at(start, Some(nat)));
+        }
+        assert!(!admission.allow_at(start, Some(nat)));
+        for _ in 0..VALIDATED_HANDSHAKES_RESERVED_FOR_OTHER_SOURCES {
+            assert!(admission.allow_at(start, Some(other)));
+        }
+        assert!(!admission.allow_at(start, None));
     }
 }
