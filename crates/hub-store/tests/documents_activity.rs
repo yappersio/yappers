@@ -15,6 +15,7 @@ fn diagnostic(marker: u64) -> LocalDiagnosticObservation {
         direction: LocalDiagnosticDirection::Inbound,
         protocol: LocalDiagnosticProtocol::FriendPacket,
         outcome: LocalDiagnosticOutcome::Rejected,
+        room_sync_failure: None,
         byte_count: marker,
         provider_detail: None,
         stream_detail: None,

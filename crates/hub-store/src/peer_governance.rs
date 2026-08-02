@@ -248,6 +248,25 @@ impl<'store> PeerGovernanceRepository<'store> {
         Self { store }
     }
 
+    /// Reads only the bounded persisted frontier row for optimistic change detection.
+    ///
+    /// This token does not validate peer-governance evidence and must never grant authority.
+    pub fn persisted_frontier_token(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<Option<PeerGovernanceFrontier>, PeerGovernanceStoreError> {
+        if local_account == peer_account {
+            return Err(PeerGovernanceStoreError::InvalidGuard);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        frontier_in_read(&read, local_account, peer_account)
+    }
+
     pub fn snapshot(
         &self,
         local_account: AccountId,

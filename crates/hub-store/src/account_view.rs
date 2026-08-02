@@ -194,6 +194,14 @@ pub struct AccountViewRepository<'store> {
     store: &'store Store,
 }
 
+/// One durable read-snapshot for product account and device projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentAccountProjectionSource {
+    pub checkpoint: Option<AccountViewCheckpoint>,
+    pub governance_frontier: Vec<GovernanceOpId>,
+    pub governance_operations: Vec<RootGovernanceEnvelope>,
+}
+
 pub(crate) fn audit(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read().map_err(StoreError::from)?;
     let table = read
@@ -341,6 +349,13 @@ impl<'store> AccountViewRepository<'store> {
         Option<hub_core::account_view::AccountViewCheckpoint>,
         AccountViewCheckpointStoreError,
     > {
+        Ok(self.load_current_projection_source(account_id)?.checkpoint)
+    }
+
+    pub fn load_current_projection_source(
+        &self,
+        account_id: AccountId,
+    ) -> Result<CurrentAccountProjectionSource, AccountViewCheckpointStoreError> {
         let read = self
             .store
             .database()
@@ -358,8 +373,13 @@ impl<'store> AccountViewRepository<'store> {
             })
             .transpose()
             .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
+        let governance = governance::snapshot_in_read(&read, account_id)?;
         let Some(checkpoint) = checkpoint else {
-            return Ok(None);
+            return Ok(CurrentAccountProjectionSource {
+                checkpoint: None,
+                governance_frontier: governance.frontier,
+                governance_operations: governance.operations,
+            });
         };
         checkpoint
             .validate_integrity()
@@ -367,7 +387,6 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != account_id {
             return Err(AccountViewCheckpointStoreError::InvalidCheckpoint);
         }
-        let governance = governance::snapshot_in_read(&read, account_id)?;
         let sources = source_log::account_snapshot_in_read(&read, account_id)?;
         let documents = documents::account_view_documents_in_read(&read, account_id)?;
         let quarantine = quarantine::account_snapshot_in_read(&read, account_id)?;
@@ -410,7 +429,11 @@ impl<'store> AccountViewRepository<'store> {
             || quarantine.frontier != current.quarantine
             || !persisted_by_peer.is_empty()
             || peer_frontiers != current.peer_governance.as_slice();
-        Ok((!stale).then_some(checkpoint))
+        Ok(CurrentAccountProjectionSource {
+            checkpoint: (!stale).then_some(checkpoint),
+            governance_frontier: governance.frontier,
+            governance_operations: governance.operations,
+        })
     }
 
     /// Prepares a sealed proof for a same-account sibling room session.

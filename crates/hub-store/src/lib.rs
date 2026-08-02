@@ -359,7 +359,7 @@ pub use room_retention_store::{
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
-    RoomSegmentRepository, RoomSegmentStableState, RoomSegmentStoreError,
+    RoomSegmentOutboxCommit, RoomSegmentRepository, RoomSegmentStableState, RoomSegmentStoreError,
 };
 pub use room_sibling_completion::{
     MAX_ROOM_SIBLING_COMPLETION_BYTES_TOTAL, RoomSiblingCompletionInsertOutcome,
@@ -416,8 +416,9 @@ pub const CRATE_ROLE: &str = "durable logs, documents, inbox, and outbox boundar
 pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
-    AccountViewSourceChainEvidence, PreparedCurrentSiblingRoomIntent,
-    PreparedCurrentSiblingRoomIntentError, UntrustedAccountViewEvidence,
+    AccountViewSourceChainEvidence, CurrentAccountProjectionSource,
+    PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError,
+    UntrustedAccountViewEvidence,
 };
 pub use activity_publication::{
     ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,
@@ -437,7 +438,7 @@ pub use audio_session::{
 pub use local_diagnostics::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticRecord,
-    LocalDiagnosticRepository, LocalDiagnosticStoreError, LocalDiagnosticStreamDetail,
-    LocalDiagnosticStreamTransportPath, MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT,
-    MAX_RECENT_LOCAL_DIAGNOSTICS,
+    LocalDiagnosticRepository, LocalDiagnosticRoomSyncFailure, LocalDiagnosticStoreError,
+    LocalDiagnosticStreamDetail, LocalDiagnosticStreamTransportPath,
+    MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
