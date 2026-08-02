@@ -2,7 +2,8 @@ use hub_core::room_session::RoomSessionProtocol;
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_LIVE_AUDIO,
     ALPN_MANIFEST_REFRESH, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
-    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE, MVP_ALPNS,
+    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
+    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, MVP_ALPNS,
     limits::{
         ABSOLUTE_FRAME_BODY_BYTES, AUDIO_SESSION_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES,
         DEVICE_SYNC_CONTROL_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES,
@@ -120,6 +121,18 @@ fn limits_and_alpns_are_exact() {
     assert_eq!(
         RoomSessionProtocol::TERMINAL_GOVERNANCE.alpn(),
         ALPN_ROOM_TERMINAL_GOVERNANCE
+    );
+    assert_eq!(
+        ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE,
+        b"/hub/room-terminal-governance-acceptance/1"
+    );
+    assert_eq!(
+        RoomSessionProtocol::from_code(5).unwrap(),
+        RoomSessionProtocol::TERMINAL_GOVERNANCE_ACCEPTANCE
+    );
+    assert_eq!(
+        RoomSessionProtocol::TERMINAL_GOVERNANCE_ACCEPTANCE.alpn(),
+        ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE
     );
     assert_eq!(
         ALPN_ROOM_SIBLING_BOOTSTRAP,

@@ -10,6 +10,7 @@ use hub_core::{
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
     ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
+    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE,
 };
 use iroh::{
     Endpoint,
@@ -49,6 +50,7 @@ pub enum HubProtocol {
     RoomBootstrap,
     RoomSiblingBootstrap,
     RoomTerminalGovernance,
+    RoomTerminalGovernanceAcceptance,
     ByteStream,
     LiveAudio,
     AccountRecovery,
@@ -71,6 +73,7 @@ impl HubProtocol {
             Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
             Self::RoomSiblingBootstrap => ALPN_ROOM_SIBLING_BOOTSTRAP,
             Self::RoomTerminalGovernance => ALPN_ROOM_TERMINAL_GOVERNANCE,
+            Self::RoomTerminalGovernanceAcceptance => ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE,
             Self::ByteStream => ALPN_BYTE_STREAM,
             Self::LiveAudio => ALPN_LIVE_AUDIO,
             Self::AccountRecovery => ALPN_ACCOUNT_RECOVERY,
@@ -93,6 +96,7 @@ impl HubProtocol {
             Self::RoomBootstrap => "room-bootstrap",
             Self::RoomSiblingBootstrap => "room-sibling-bootstrap",
             Self::RoomTerminalGovernance => "room-terminal-governance",
+            Self::RoomTerminalGovernanceAcceptance => "room-terminal-governance-acceptance",
             Self::ByteStream => "byte-stream",
             Self::LiveAudio => "live-audio",
             Self::AccountRecovery => "account-recovery",

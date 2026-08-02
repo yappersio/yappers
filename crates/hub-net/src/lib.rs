@@ -22,7 +22,8 @@ use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
     ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
-    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE, MVP_ALPNS,
+    ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
+    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -90,8 +91,13 @@ pub use protocols::{
     RoomSiblingBootstrapServiceError, RoomSiblingBootstrapSession, RoomSiblingBootstrapSessionIo,
     RoomSyncClient, RoomSyncClientError, RoomSyncHandler, RoomSyncInitiatorService,
     RoomSyncIoError, RoomSyncProtocolError, RoomSyncResponderService, RoomSyncServiceError,
-    RoomSyncSession, RoomSyncSessionIo, RoomTerminalGovernanceClient,
-    RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
+    RoomSyncSession, RoomSyncSessionIo, RoomTerminalGovernanceAcceptanceClient,
+    RoomTerminalGovernanceAcceptanceClientError, RoomTerminalGovernanceAcceptanceHandler,
+    RoomTerminalGovernanceAcceptanceInitiatorService, RoomTerminalGovernanceAcceptanceIoError,
+    RoomTerminalGovernanceAcceptanceProtocolError,
+    RoomTerminalGovernanceAcceptanceResponderService, RoomTerminalGovernanceAcceptanceServiceError,
+    RoomTerminalGovernanceAcceptanceSession, RoomTerminalGovernanceAcceptanceSessionIo,
+    RoomTerminalGovernanceClient, RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
     RoomTerminalGovernanceInitiatorService, RoomTerminalGovernanceIoError,
     RoomTerminalGovernanceProtocolError, RoomTerminalGovernanceResponderService,
     RoomTerminalGovernanceServiceError, RoomTerminalGovernanceSession,
@@ -144,6 +150,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
         ALPN_ROOM_SIBLING_BOOTSTRAP => Some("room-sibling-bootstrap"),
         ALPN_ROOM_TERMINAL_GOVERNANCE => Some("room-terminal-governance"),
+        ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE => Some("room-terminal-governance-acceptance"),
         ALPN_BYTE_STREAM => Some("byte-stream"),
         ALPN_LIVE_AUDIO => Some("live-audio"),
         ALPN_ACCOUNT_RECOVERY => Some("account-recovery"),

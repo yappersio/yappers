@@ -21,6 +21,8 @@ mod room_sync;
 mod room_sync_flow;
 mod room_sync_io;
 mod room_terminal_governance;
+mod room_terminal_governance_acceptance;
+mod room_terminal_governance_acceptance_io;
 mod room_terminal_governance_io;
 
 pub use device_catalog::{
@@ -94,6 +96,16 @@ pub use room_terminal_governance::{
     RoomTerminalGovernanceInitiatorService, RoomTerminalGovernanceProtocolError,
     RoomTerminalGovernanceResponderService, RoomTerminalGovernanceServiceError,
     RoomTerminalGovernanceSession,
+};
+pub use room_terminal_governance_acceptance::{
+    RoomTerminalGovernanceAcceptanceClient, RoomTerminalGovernanceAcceptanceClientError,
+    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceAcceptanceInitiatorService,
+    RoomTerminalGovernanceAcceptanceProtocolError,
+    RoomTerminalGovernanceAcceptanceResponderService, RoomTerminalGovernanceAcceptanceServiceError,
+    RoomTerminalGovernanceAcceptanceSession,
+};
+pub use room_terminal_governance_acceptance_io::{
+    RoomTerminalGovernanceAcceptanceIoError, RoomTerminalGovernanceAcceptanceSessionIo,
 };
 pub use room_terminal_governance_io::{
     RoomTerminalGovernanceIoError, RoomTerminalGovernanceSessionIo,

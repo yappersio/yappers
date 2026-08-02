@@ -96,6 +96,8 @@ pub const ALPN_ROOM_SYNC: &[u8] = b"/hub/room-sync/1";
 pub const ALPN_ROOM_BOOTSTRAP: &[u8] = b"/hub/room-bootstrap/1";
 pub const ALPN_ROOM_SIBLING_BOOTSTRAP: &[u8] = b"/hub/room-sibling-bootstrap/1";
 pub const ALPN_ROOM_TERMINAL_GOVERNANCE: &[u8] = b"/hub/room-terminal-governance/1";
+pub const ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE: &[u8] =
+    b"/hub/room-terminal-governance-acceptance/1";
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 
