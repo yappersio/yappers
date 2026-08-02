@@ -395,6 +395,7 @@ impl ProtocolLimits {
             HubProtocol::RoomSync => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::RoomBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::RoomSiblingBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
+            HubProtocol::RoomTerminalGovernance => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::ByteStream => Self::byte_stream(),
             HubProtocol::LiveAudio => Self::live_audio(),
             HubProtocol::AccountRecovery => Self::new(8, 2, 1, 5, 20, 10, 10),
