@@ -130,12 +130,12 @@ pub use recovery_document::{
     PreparedRoomRecoveryIndexTransition,
 };
 pub use retained_recovery::{
-    AcceptedRetainedRoomClosure, AcceptedSiblingRetainedRoomClosure,
-    RetainedRoomChannelIndexDocument, RetainedRoomClosureRecoveryError,
-    RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument, RetainedRoomSegmentDocument,
-    RoomSiblingAuthorityReferenceError, recover_persisted_retained_room_closure,
-    recover_retained_room_closure, recover_sibling_retained_room_closure,
-    validate_sibling_authority_reference,
+    AcceptedExistingRoomUnion, AcceptedRetainedRoomClosure, AcceptedSiblingRetainedRoomClosure,
+    ExistingRoomUnionAdmissionInput, ExistingRoomUnionDocuments, RetainedRoomChannelIndexDocument,
+    RetainedRoomClosureRecoveryError, RetainedRoomClosureRecoveryInput, RetainedRoomCoreDocument,
+    RetainedRoomSegmentDocument, RoomSiblingAuthorityReferenceError, admit_existing_room_union,
+    recover_persisted_retained_room_closure, recover_retained_room_closure,
+    recover_sibling_retained_room_closure, validate_sibling_authority_reference,
 };
 pub use retention_admission::{
     AcceptedRoomRetentionEvidence, RoomRetentionAdmissionError, RoomRetentionAdmissionInput,
