@@ -19,7 +19,8 @@ use hub_store::{
     RoomGenesisFreezePublication,
 };
 use hub_viewbase::{
-    CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, validate_complete_governance,
+    CompleteGovernance, CompleteGovernanceError, ManifestCatalog, ManifestCatalogError,
+    validate_complete_governance,
 };
 
 use crate::{
@@ -139,8 +140,26 @@ impl<'app> DeviceManagementUseCases<'app> {
             .activate_local_account()?
             .ok_or(DeviceManagementError::AccountNotInitialized)?;
         let governance = load_current_governance(self.app.store(), identity.account_id())?;
-        let complete =
-            validate_complete_governance(identity.account_id(), governance.operations())?;
+        Self::list_from_complete(identity, governance.complete())
+    }
+
+    pub(crate) fn list_from_projection_source(
+        &self,
+        identity: hub_store::LocalIdentity,
+        governance_frontier: &[GovernanceOpId],
+        governance_operations: &[hub_core::governance::RootGovernanceEnvelope],
+    ) -> Result<AccountDeviceList, DeviceManagementError> {
+        let complete = validate_complete_governance(identity.account_id(), governance_operations)?;
+        if complete.reduction().governance_heads.as_slice() != governance_frontier {
+            return Err(DeviceManagementError::InvalidCurrentGovernance);
+        }
+        Self::list_from_complete(identity, &complete)
+    }
+
+    fn list_from_complete(
+        identity: hub_store::LocalIdentity,
+        complete: &CompleteGovernance,
+    ) -> Result<AccountDeviceList, DeviceManagementError> {
         let manifest = complete.authority_snapshot()?.manifest().clone();
         let devices = complete
             .reduction()

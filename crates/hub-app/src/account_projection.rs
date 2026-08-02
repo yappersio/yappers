@@ -11,7 +11,7 @@ use hub_store::{
     AccountViewCheckpointStoreError, ProfileCacheStoreError, RelationshipStoreError, StoreError,
 };
 
-use crate::{HubApp, LocalHubCardError};
+use crate::{AccountDeviceList, DeviceManagementError, HubApp, LocalHubCardError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountProjection {
@@ -19,6 +19,12 @@ pub struct AccountProjection {
     pub profile: Option<AccountProfile>,
     pub friend_code: Option<String>,
     pub contacts: Vec<AccountContact>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadyAccountProjection {
+    pub account: AccountProjection,
+    pub devices: AccountDeviceList,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +81,50 @@ impl HubApp {
             .store()
             .account_views()
             .load_current_checkpoint(account_id)?;
+        self.project_account_from_checkpoint(account_id, now_ms, checkpoint)
+    }
+
+    pub fn project_ready_account(
+        &self,
+        account_id: AccountId,
+        now_ms: u64,
+    ) -> Result<ReadyAccountProjection, AccountProjectionError> {
+        let identity = self
+            .store()
+            .local_identity()?
+            .ok_or(AccountProjectionError::LocalIdentityUnavailable)?;
+        if identity.account_id() != account_id {
+            return Err(AccountProjectionError::AccountMismatch);
+        }
+        let source = self
+            .store()
+            .account_views()
+            .load_current_projection_source(account_id)?;
+        let account =
+            self.project_account_from_checkpoint(account_id, now_ms, source.checkpoint)?;
+        let devices = self
+            .devices()
+            .list_from_projection_source(
+                identity,
+                &source.governance_frontier,
+                &source.governance_operations,
+            )
+            .map_err(|error| AccountProjectionError::Device(Box::new(error)))?;
+        if account
+            .manifest_id
+            .is_some_and(|manifest_id| manifest_id != devices.manifest_id)
+        {
+            return Err(AccountProjectionError::ProjectionSourceMismatch);
+        }
+        Ok(ReadyAccountProjection { account, devices })
+    }
+
+    fn project_account_from_checkpoint(
+        &self,
+        account_id: AccountId,
+        now_ms: u64,
+        checkpoint: Option<hub_core::account_view::AccountViewCheckpoint>,
+    ) -> Result<AccountProjection, AccountProjectionError> {
         let Some(checkpoint) = checkpoint else {
             return Ok(AccountProjection {
                 manifest_id: None,
@@ -260,6 +310,10 @@ pub enum AccountProjectionError {
     Relationship(#[from] RelationshipStoreError),
     #[error("local friend code is unavailable")]
     FriendCode(#[from] LocalHubCardError),
+    #[error("device projection is unavailable")]
+    Device(Box<DeviceManagementError>),
+    #[error("account and device projection source does not match")]
+    ProjectionSourceMismatch,
     #[error("contact state is invalid")]
     InvalidContactState,
     #[error("signed request preview is unavailable")]
