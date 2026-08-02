@@ -143,6 +143,17 @@ impl RoomGovernanceReduction {
     }
 
     #[must_use]
+    pub fn current_member_grant_operation_id(
+        &self,
+        account_id: AccountId,
+    ) -> Option<RoomOperationId> {
+        self.current_member_grants
+            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
+            .ok()
+            .map(|index| self.current_member_grants[index].1)
+    }
+
+    #[must_use]
     pub fn final_effective_member_denial_operation_id(
         &self,
         account_id: AccountId,
