@@ -70,6 +70,7 @@ pub mod room_sibling_bootstrap;
 pub mod room_sibling_completion;
 pub mod room_sibling_session;
 pub mod room_sync;
+pub mod room_terminal_governance;
 pub mod sender_authority;
 pub mod sparse_merkle;
 pub mod stream;
