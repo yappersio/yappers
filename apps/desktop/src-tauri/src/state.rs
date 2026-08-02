@@ -101,6 +101,15 @@ pub struct DesktopState {
     shutting_down: AtomicBool,
 }
 
+#[derive(Default)]
+pub(crate) struct SiblingRecoveryDiagnostic {
+    pub(crate) account_created_rooms: Option<u16>,
+    pub(crate) sources: Option<u16>,
+    pub(crate) candidates: Option<u16>,
+    pub(crate) failure: Option<&'static str>,
+    pub(crate) joined_space_states: Vec<(hub_core::ids::RoomId, &'static str)>,
+}
+
 #[derive(Clone, Debug)]
 struct EmbeddedMailboxConfig {
     data_dir: PathBuf,
@@ -368,6 +377,101 @@ pub enum DesktopOpenError {
 }
 
 impl DesktopState {
+    pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
+        self.network.lock().await.route_report()
+    }
+
+    pub async fn last_network_refresh_failure(&self) -> Option<&'static str> {
+        self.network.lock().await.last_refresh_failure()
+    }
+
+    pub fn sibling_recovery_diagnostic(&self) -> SiblingRecoveryDiagnostic {
+        let Ok(Some(identity)) = self.app.store().local_identity() else {
+            return SiblingRecoveryDiagnostic {
+                failure: Some("identity_unavailable"),
+                ..SiblingRecoveryDiagnostic::default()
+            };
+        };
+        let created_rooms = self
+            .app
+            .rebuild_account_view(identity.account_id())
+            .ok()
+            .and_then(|checkpoint| {
+                u16::try_from(checkpoint.snapshot.id_body.created_rooms.len()).ok()
+            });
+        let joined_space_states = self
+            .app
+            .room_lifecycle_runtime_projection(identity.account_id())
+            .map(|projection| {
+                projection
+                    .rooms
+                    .into_iter()
+                    .filter_map(|room| {
+                        room.joined_space_state
+                            .map(|state| (room.room_id, joined_space_state_name(state)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        match self.app.plan_room_sibling_recovery_sources(identity) {
+            Ok(plan) => SiblingRecoveryDiagnostic {
+                account_created_rooms: created_rooms,
+                sources: u16::try_from(plan.sources.len()).ok(),
+                candidates: u16::try_from(
+                    plan.sources
+                        .iter()
+                        .map(|source| source.candidates.len())
+                        .sum::<usize>(),
+                )
+                .ok(),
+                failure: None,
+                joined_space_states,
+            },
+            Err(error) => SiblingRecoveryDiagnostic {
+                account_created_rooms: created_rooms,
+                sources: None,
+                candidates: None,
+                failure: Some(classify_sibling_plan_failure(&error)),
+                joined_space_states,
+            },
+        }
+    }
+
+    pub async fn account_sync_diagnostic(&self) -> Option<hub_app::AccountSyncRuntimeSnapshot> {
+        self.network.lock().await.account_sync_snapshot()
+    }
+
+    pub async fn delivery_retry_diagnostic(&self) -> Option<hub_app::DeliveryRetryRuntimeSnapshot> {
+        self.network.lock().await.delivery_retry_snapshot()
+    }
+
+    pub async fn device_sync_diagnostics(
+        &self,
+    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
+        self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::DeviceSync)
+            .await
+    }
+
+    pub async fn room_sync_diagnostics(
+        &self,
+    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
+        self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::RoomSync)
+            .await
+    }
+
+    async fn sync_diagnostics(
+        &self,
+        protocol: hub_app::LocalDiagnosticProtocol,
+    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        self.app
+            .activity()
+            .recent_local_diagnostics_for_protocol(identity.account_id(), protocol, 8)
+            .map_err(|_| DesktopStateError::ActivityProjection)
+    }
     #[cfg(test)]
     pub fn open(data_dir: Option<&Path>) -> Result<Self, DesktopOpenError> {
         Self::open_with_network(data_dir, None)
@@ -1312,6 +1416,35 @@ impl DesktopState {
             return None;
         }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+}
+
+fn classify_sibling_plan_failure(error: &hub_app::RoomSiblingRecoveryPlanError) -> &'static str {
+    match error {
+        hub_app::RoomSiblingRecoveryPlanError::Rebuild(_) => "rebuild",
+        hub_app::RoomSiblingRecoveryPlanError::Manifest(_) => "manifest",
+        hub_app::RoomSiblingRecoveryPlanError::TransportBinding(_) => "transport_binding",
+        hub_app::RoomSiblingRecoveryPlanError::PreparedIntent(_) => "prepared_intent",
+        hub_app::RoomSiblingRecoveryPlanError::CurrentStateChanged => "current_state_changed",
+        hub_app::RoomSiblingRecoveryPlanError::LocalDeviceNotActive => "local_device_not_active",
+        hub_app::RoomSiblingRecoveryPlanError::LocalDeviceBindingMismatch => {
+            "local_device_binding_mismatch"
+        }
+        hub_app::RoomSiblingRecoveryPlanError::InvalidSelectedBinding => "invalid_selected_binding",
+        hub_app::RoomSiblingRecoveryPlanError::ProjectionOverflow => "projection_overflow",
+    }
+}
+
+const fn joined_space_state_name(state: hub_app::JoinedSpaceLifecycleState) -> &'static str {
+    match state {
+        hub_app::JoinedSpaceLifecycleState::Known => "known",
+        hub_app::JoinedSpaceLifecycleState::BootstrapPending => "bootstrap_pending",
+        hub_app::JoinedSpaceLifecycleState::LocallyVerifiedStale => "locally_verified_stale",
+        hub_app::JoinedSpaceLifecycleState::CatchingUp => "catching_up",
+        hub_app::JoinedSpaceLifecycleState::Ready => "ready",
+        hub_app::JoinedSpaceLifecycleState::Degraded => "degraded",
+        hub_app::JoinedSpaceLifecycleState::Unavailable => "unavailable",
+        hub_app::JoinedSpaceLifecycleState::Revoked => "revoked",
     }
 }
 

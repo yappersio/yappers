@@ -4,10 +4,10 @@ use hub_app::{
     AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
-    AccountPairingApprovalReport, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport,
-    FriendPacketDelivery, HubApp, RelationshipPublicationRuntime,
-    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot,
+    AccountPairingApprovalReport, AccountSyncRuntimeSnapshot, DefaultMailboxRoute,
+    DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
+    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -200,10 +200,30 @@ impl DesktopNetwork {
         ))
     }
 
-    #[cfg(test)]
     pub fn route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.route_report(),
+            _ => None,
+        }
+    }
+
+    pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.account_sync_snapshot(),
+            _ => None,
+        }
+    }
+
+    pub fn delivery_retry_snapshot(&self) -> Option<hub_app::DeliveryRetryRuntimeSnapshot> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.delivery_retry_snapshot(),
+            _ => None,
+        }
+    }
+
+    pub fn last_refresh_failure(&self) -> Option<&'static str> {
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.last_refresh_failure(),
             _ => None,
         }
     }

@@ -46,6 +46,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::get_app_snapshot,
+            commands::get_account_sync_diagnostic,
+            commands::get_space_network_diagnostic,
             commands::create_account,
             commands::resume_account_backup,
             commands::confirm_account_backup,

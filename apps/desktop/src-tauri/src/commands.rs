@@ -15,7 +15,7 @@ use crate::state::{
     SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
     SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
     SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
-    StartedJoinerPairing,
+    StartedJoinerPairing, encode_id,
 };
 
 #[derive(Debug, Serialize)]
@@ -135,6 +135,298 @@ impl From<DesktopStateError> for CommandError {
 #[tauri::command]
 pub fn get_app_snapshot(state: State<'_, DesktopState>) -> Result<AppSnapshot, CommandError> {
     state.snapshot().map_err(Into::into)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncDiagnostic {
+    trigger: &'static str,
+    report: AccountSyncDiagnosticReport,
+    routes: Option<NetworkRouteDiagnostic>,
+    device_sync: Vec<DeviceSyncDiagnostic>,
+    room_sync: Vec<DeviceSyncDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NetworkRouteDiagnostic {
+    account_sync_routes: u16,
+    unresolved_account_sync_devices: u16,
+    joined_space_peer_routes: u16,
+    unresolved_delivery_peers: u16,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceNetworkDiagnostic {
+    routes: Option<NetworkRouteDiagnostic>,
+    delivery: Option<DeliveryRetryDiagnostic>,
+    last_refresh_failure: Option<&'static str>,
+    account_created_rooms: Option<u16>,
+    sibling_recovery_sources: Option<u16>,
+    sibling_recovery_candidates: Option<u16>,
+    sibling_recovery_failure: Option<&'static str>,
+    joined_space_states: Vec<JoinedSpaceStateDiagnostic>,
+    room_sync: Vec<DeviceSyncDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeliveryRetryDiagnostic {
+    trigger: &'static str,
+    routes_considered: u32,
+    room_join_grants_planned: u32,
+    room_join_grants_ready: u32,
+    room_join_grants_terminal: u32,
+    room_join_grants_deferred: u32,
+    room_join_grants_attempted: u32,
+    room_join_grants_delivered: u32,
+    room_join_grants_failed: u32,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JoinedSpaceStateDiagnostic {
+    room_id: String,
+    state: &'static str,
+}
+
+#[tauri::command]
+pub async fn get_space_network_diagnostic(
+    state: State<'_, DesktopState>,
+) -> Result<SpaceNetworkDiagnostic, CommandError> {
+    let routes = state
+        .network_route_report()
+        .await
+        .map(|routes| NetworkRouteDiagnostic {
+            account_sync_routes: routes.account_sync_routes,
+            unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
+            joined_space_peer_routes: routes.joined_space_peer_routes,
+            unresolved_delivery_peers: routes.unresolved_delivery_peers,
+        });
+    let room_sync = state
+        .room_sync_diagnostics()
+        .await?
+        .into_iter()
+        .map(sync_diagnostic)
+        .collect();
+    let last_refresh_failure = state.last_network_refresh_failure().await;
+    let delivery = state.delivery_retry_diagnostic().await.map(|snapshot| {
+        let report = snapshot.report;
+        DeliveryRetryDiagnostic {
+            trigger: match snapshot.trigger {
+                hub_app::DeliveryRetryTrigger::Startup => "startup",
+                hub_app::DeliveryRetryTrigger::Interval => "interval",
+                hub_app::DeliveryRetryTrigger::EndpointAddressChanged => "endpoint_address_changed",
+                hub_app::DeliveryRetryTrigger::ConnectionEstablished => "connection_established",
+                hub_app::DeliveryRetryTrigger::ConnectionEventsLagged => "connection_events_lagged",
+                hub_app::DeliveryRetryTrigger::RecoveryCoalesced => "recovery_coalesced",
+                hub_app::DeliveryRetryTrigger::Manual => "manual",
+            },
+            routes_considered: report.routes_considered,
+            room_join_grants_planned: report.room_join_grants_planned,
+            room_join_grants_ready: report.room_join_grants_ready,
+            room_join_grants_terminal: report.room_join_grants_terminal,
+            room_join_grants_deferred: report.room_join_grants_deferred,
+            room_join_grants_attempted: report.room_join_grants_attempted,
+            room_join_grants_delivered: report.room_join_grants_delivered,
+            room_join_grants_failed: report.room_join_grants_failed,
+        }
+    });
+    let recovery = state.sibling_recovery_diagnostic();
+    Ok(SpaceNetworkDiagnostic {
+        routes,
+        delivery,
+        last_refresh_failure,
+        account_created_rooms: recovery.account_created_rooms,
+        sibling_recovery_sources: recovery.sources,
+        sibling_recovery_candidates: recovery.candidates,
+        sibling_recovery_failure: recovery.failure,
+        joined_space_states: recovery
+            .joined_space_states
+            .into_iter()
+            .map(|(room_id, state)| JoinedSpaceStateDiagnostic {
+                room_id: encode_id(room_id.as_bytes()),
+                state,
+            })
+            .collect(),
+        room_sync,
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceSyncDiagnostic {
+    occurred_at_ms: u64,
+    direction: &'static str,
+    outcome: &'static str,
+    failure_code: Option<u16>,
+    byte_count: u64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccountSyncDiagnosticReport {
+    routes_considered: u32,
+    succeeded: u32,
+    deferred: u32,
+    failed: u32,
+    documents_processed: u32,
+    account_core_applied_changes: u32,
+    account_core_sent_bytes: u64,
+    account_core_received_bytes: u64,
+    local_state_failures: u32,
+    route_unavailable_failures: u32,
+    peer_authority_failures: u32,
+    catalog_failures: u32,
+    peer_governance_failures: u32,
+    device_sync_failures: u32,
+    manifest_refresh_failures: u32,
+    runtime_task_failures: u32,
+    attempt_timeout_failures: u32,
+    last_catalog_failure: Option<&'static str>,
+    last_device_sync_failure: Option<&'static str>,
+}
+
+#[tauri::command]
+pub async fn get_account_sync_diagnostic(
+    state: State<'_, DesktopState>,
+) -> Result<Option<AccountSyncDiagnostic>, CommandError> {
+    let Some(snapshot) = state.account_sync_diagnostic().await else {
+        return Ok(None);
+    };
+    let device_sync = state
+        .device_sync_diagnostics()
+        .await?
+        .into_iter()
+        .map(sync_diagnostic)
+        .collect();
+    let room_sync = state
+        .room_sync_diagnostics()
+        .await?
+        .into_iter()
+        .map(sync_diagnostic)
+        .collect();
+    let report = snapshot.report;
+    let routes = state
+        .network_route_report()
+        .await
+        .map(|routes| NetworkRouteDiagnostic {
+            account_sync_routes: routes.account_sync_routes,
+            unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
+            joined_space_peer_routes: routes.joined_space_peer_routes,
+            unresolved_delivery_peers: routes.unresolved_delivery_peers,
+        });
+    Ok(Some(AccountSyncDiagnostic {
+        trigger: match snapshot.trigger {
+            hub_app::AccountSyncTrigger::Startup => "startup",
+            hub_app::AccountSyncTrigger::AccountMutation => "account_mutation",
+            hub_app::AccountSyncTrigger::Interval => "interval",
+            hub_app::AccountSyncTrigger::ConnectionEstablished => "connection_established",
+            hub_app::AccountSyncTrigger::RouteUpsert => "route_upsert",
+            hub_app::AccountSyncTrigger::RecoveryCoalesced => "recovery_coalesced",
+        },
+        room_sync,
+        routes,
+        report: AccountSyncDiagnosticReport {
+            routes_considered: report.routes_considered,
+            succeeded: report.succeeded,
+            deferred: report.deferred,
+            failed: report.failed,
+            documents_processed: report.documents_processed,
+            account_core_applied_changes: report.account_core_applied_changes,
+            account_core_sent_bytes: report.account_core_sent_bytes,
+            account_core_received_bytes: report.account_core_received_bytes,
+            local_state_failures: report.local_state_failures,
+            route_unavailable_failures: report.route_unavailable_failures,
+            peer_authority_failures: report.peer_authority_failures,
+            catalog_failures: report.catalog_failures,
+            peer_governance_failures: report.peer_governance_failures,
+            device_sync_failures: report.device_sync_failures,
+            manifest_refresh_failures: report.manifest_refresh_failures,
+            runtime_task_failures: report.runtime_task_failures,
+            attempt_timeout_failures: report.attempt_timeout_failures,
+            last_catalog_failure: report.last_catalog_failure,
+            last_device_sync_failure: report.last_device_sync_failure.map(
+                |failure| match failure {
+                    hub_app::AccountDeviceSyncFailure::Connect => "connect",
+                    hub_app::AccountDeviceSyncFailure::Stream => "stream",
+                    hub_app::AccountDeviceSyncFailure::Frame => "frame",
+                    hub_app::AccountDeviceSyncFailure::Wire => "wire",
+                    hub_app::AccountDeviceSyncFailure::Document => "document",
+                    hub_app::AccountDeviceSyncFailure::Authority => "authority",
+                    hub_app::AccountDeviceSyncFailure::CatchUp => "catch_up",
+                    hub_app::AccountDeviceSyncFailure::Session => "session",
+                    hub_app::AccountDeviceSyncFailure::RelationshipSession(detail) => {
+                        detail.relationship_diagnostic_name()
+                    }
+                    hub_app::AccountDeviceSyncFailure::RelationshipRegistry => {
+                        "relationship_registry"
+                    }
+                    hub_app::AccountDeviceSyncFailure::Store => "store",
+                    hub_app::AccountDeviceSyncFailure::AccountViewCheckpoint => {
+                        "account_view_checkpoint"
+                    }
+                    hub_app::AccountDeviceSyncFailure::Rebuild => "rebuild",
+                    hub_app::AccountDeviceSyncFailure::UnexpectedDocument => "unexpected_document",
+                    hub_app::AccountDeviceSyncFailure::InvalidTarget => "invalid_target",
+                    hub_app::AccountDeviceSyncFailure::AuthenticatedEndpointChanged => {
+                        "authenticated_endpoint_changed"
+                    }
+                    hub_app::AccountDeviceSyncFailure::UnexpectedRecordKind => {
+                        "unexpected_record_kind"
+                    }
+                    hub_app::AccountDeviceSyncFailure::RemoteInvalidOpen => "remote_invalid_open",
+                    hub_app::AccountDeviceSyncFailure::RemoteUnauthorized => "remote_unauthorized",
+                    hub_app::AccountDeviceSyncFailure::RemoteLimitExceeded => {
+                        "remote_limit_exceeded"
+                    }
+                    hub_app::AccountDeviceSyncFailure::RemoteProtocol(detail) => {
+                        detail.remote_diagnostic_name()
+                    }
+                    hub_app::AccountDeviceSyncFailure::RemoteConflict => "remote_conflict",
+                    hub_app::AccountDeviceSyncFailure::RemoteInternal => "remote_internal",
+                    hub_app::AccountDeviceSyncFailure::ConnectionTimeout => "connection_timeout",
+                },
+            ),
+        },
+        device_sync,
+    }))
+}
+
+fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnostic {
+    DeviceSyncDiagnostic {
+        occurred_at_ms: record.occurred_at_ms,
+        direction: match record.observation.direction {
+            hub_app::LocalDiagnosticDirection::Inbound => "inbound",
+            hub_app::LocalDiagnosticDirection::Outbound => "outbound",
+            hub_app::LocalDiagnosticDirection::Internal => "internal",
+        },
+        outcome: match record.observation.outcome {
+            hub_app::LocalDiagnosticOutcome::Connected => "connected",
+            hub_app::LocalDiagnosticOutcome::Accepted => "accepted",
+            hub_app::LocalDiagnosticOutcome::Rejected => "rejected",
+            hub_app::LocalDiagnosticOutcome::Malformed => "malformed",
+            hub_app::LocalDiagnosticOutcome::InvalidSignature => "invalid_signature",
+            hub_app::LocalDiagnosticOutcome::TimedOut => "timed_out",
+            hub_app::LocalDiagnosticOutcome::RateLimited => "rate_limited",
+            hub_app::LocalDiagnosticOutcome::RetryScheduled => "retry_scheduled",
+            hub_app::LocalDiagnosticOutcome::TransportError => "transport_error",
+            hub_app::LocalDiagnosticOutcome::Progress => "progress",
+            hub_app::LocalDiagnosticOutcome::Completed => "completed",
+            hub_app::LocalDiagnosticOutcome::Cancelled => "cancelled",
+            hub_app::LocalDiagnosticOutcome::AuthorityRecoveryRequired => {
+                "authority_recovery_required"
+            }
+            hub_app::LocalDiagnosticOutcome::AuthorityUnavailable => "authority_unavailable",
+            hub_app::LocalDiagnosticOutcome::AuthorityConflict => "authority_conflict",
+        },
+        failure_code: record
+            .observation
+            .room_sync_failure
+            .map(hub_app::LocalDiagnosticRoomSyncFailure::code),
+        byte_count: record.observation.byte_count,
+    }
 }
 
 #[tauri::command]

@@ -387,6 +387,7 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
                 byte_count: 99,
                 provider_detail: None,
                 stream_detail: None,
+                room_sync_failure: None,
             },
         )
         .unwrap();
@@ -409,6 +410,7 @@ async fn recent_activity_includes_only_redacted_content_provider_diagnostics() {
                     authorized_peer_account_id: None,
                 }),
                 stream_detail: None,
+                room_sync_failure: None,
             },
         )
         .unwrap();

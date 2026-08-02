@@ -306,6 +306,9 @@ impl From<LocalDiagnosticOutcome> for ContentProviderActivityOutcome {
             LocalDiagnosticOutcome::Progress => Self::Progress,
             LocalDiagnosticOutcome::Completed => Self::Completed,
             LocalDiagnosticOutcome::Cancelled => Self::Cancelled,
+            LocalDiagnosticOutcome::AuthorityRecoveryRequired
+            | LocalDiagnosticOutcome::AuthorityUnavailable
+            | LocalDiagnosticOutcome::AuthorityConflict => Self::Rejected,
         }
     }
 }
