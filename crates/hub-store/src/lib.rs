@@ -366,11 +366,15 @@ pub use room_sibling_completion::{
     RoomSiblingCompletionRepository, RoomSiblingCompletionStoreError,
 };
 pub use room_terminal_governance::{
-    IncomingRoomTerminalGovernanceNotice, MAX_ROOM_TERMINAL_GOVERNANCE_BYTES_TOTAL,
-    MAX_ROOM_TERMINAL_GOVERNANCE_RECORDS, OutgoingRoomTerminalGovernanceObligation,
+    DueRoomTerminalGovernanceAcceptanceRetryCursor, DueRoomTerminalGovernanceAcceptanceRetryPage,
+    DueRoomTerminalGovernanceAcceptanceWork, IncomingRoomTerminalGovernanceNotice,
+    MAX_ROOM_TERMINAL_GOVERNANCE_BYTES_TOTAL, MAX_ROOM_TERMINAL_GOVERNANCE_RECORDS,
+    OutgoingRoomTerminalGovernanceObligation, PendingRoomTerminalGovernanceRetryCursor,
+    PendingRoomTerminalGovernanceRetryPage, PendingRoomTerminalGovernanceRetryWork,
     PreparedIncomingRoomTerminalGovernanceAcceptance, PreparedRoomTerminalGovernanceObligations,
     RoomTerminalGovernanceAcceptanceOutbox, RoomTerminalGovernanceObligationState,
-    RoomTerminalGovernanceRepository, RoomTerminalGovernanceStoreError,
+    RoomTerminalGovernanceOutgoingRetryToken, RoomTerminalGovernanceRepository,
+    RoomTerminalGovernanceStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
