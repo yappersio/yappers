@@ -21,6 +21,7 @@ use hub_core::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, RelayUrls,
         TransportBindingUnsigned,
     },
+    room::{RoomLimitProfile, RoomVisibility},
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -567,6 +568,136 @@ async fn account_network_approves_pairing_without_changing_endpoint_identity() {
 }
 
 #[tokio::test]
+async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let approver_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+        approver
+            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[93; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let mut approver_network = AccountNetworkSupervisor::start(
+            Arc::clone(&approver),
+            EndpointMode::LocalOnly,
+            mailbox_route,
+        )
+        .await
+        .unwrap();
+
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let joiner_task = tokio::spawn(pending.complete());
+        approver_network.approve_pairing(&qr).await.unwrap();
+        let joined = joiner_task.await.unwrap().unwrap();
+        let approver_identity = approver_network.identity().unwrap();
+
+        let device = approver.unlock_local_device_windows().unwrap();
+        approver
+            .profile_authoring()
+            .set_text(
+                device.signing_device(),
+                ProfileTextUpdate {
+                    display_name: ProfileDisplayName::new("After Pairing".to_owned()).unwrap(),
+                    about: None,
+                    status: None,
+                },
+                1,
+            )
+            .unwrap();
+        let created = approver
+            .rooms()
+            .create_room(
+                device.signing_device(),
+                hub_app::RoomCreate {
+                    idempotency_key: [0x93; 32],
+                    name: "Paired recovery".to_owned(),
+                    visibility: RoomVisibility::UNLISTED,
+                    limits: RoomLimitProfile {
+                        max_channels: 8,
+                        max_categories: 8,
+                        segment_max_operations: 128,
+                        segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
+                    },
+                },
+                2,
+            )
+            .await
+            .unwrap();
+        assert!(
+            approver
+                .rebuild_account_view(joined.identity.account_id())
+                .unwrap()
+                .snapshot
+                .id_body
+                .created_rooms
+                .as_slice()
+                .iter()
+                .any(|room| room.room_id == created.room_id),
+            "room creation must durably publish creator recovery metadata"
+        );
+        let joiner_node = joiner
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let destination = joiner
+            .account_sync()
+            .destination(
+                approver_identity.device_id(),
+                approver_identity.device_generation(),
+            )
+            .unwrap();
+        joiner
+            .account_sync()
+            .sync_peer(
+                &joiner_node,
+                destination,
+                approver_identity.device_id(),
+                approver_identity.device_generation(),
+                &mut OsEntropy,
+            )
+            .await
+            .unwrap();
+        let profile = joiner
+            .rebuild_account_view(joined.identity.account_id())
+            .unwrap()
+            .snapshot
+            .id_body
+            .profile
+            .unwrap();
+        assert_eq!(profile.display_name.as_str(), "After Pairing");
+        assert!(
+            joiner
+                .rebuild_account_view(joined.identity.account_id())
+                .unwrap()
+                .snapshot
+                .id_body
+                .created_rooms
+                .as_slice()
+                .iter()
+                .any(|room| room.room_id == created.room_id),
+            "paired joiner must sync creator recovery metadata"
+        );
+
+        joiner_node.shutdown().await;
+        approver_network.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("paired joiner account pull must not hang");
+}
+
+#[tokio::test]
 async fn account_network_continuously_syncs_later_profile_changes() {
     tokio::time::timeout(Duration::from_secs(90), async {
         let approver_directory = tempfile::tempdir().unwrap();
@@ -585,6 +716,7 @@ async fn account_network_continuously_syncs_later_profile_changes() {
             account_sync: AccountSyncRuntimeConfig::new(
                 Duration::from_millis(100),
                 Duration::from_millis(50),
+                Duration::from_secs(10),
             )
             .unwrap(),
             ..AccountNetworkRuntimeConfig::default()
@@ -623,6 +755,20 @@ async fn account_network_continuously_syncs_later_profile_changes() {
             joiner_network.route_report().unwrap().account_sync_routes,
             1
         );
+        assert_eq!(
+            approver_network
+                .route_report()
+                .unwrap()
+                .joined_space_peer_routes,
+            1
+        );
+        assert_eq!(
+            joiner_network
+                .route_report()
+                .unwrap()
+                .joined_space_peer_routes,
+            1
+        );
 
         // LocalOnly intentionally has no EndpointId discovery. Exchange the latest signed
         // direct-address hints after both stable endpoint identities have rebound.
@@ -648,6 +794,34 @@ async fn account_network_continuously_syncs_later_profile_changes() {
             })
             .unwrap()
             .unwrap();
+        let approver_view_of_joiner = approver
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id,
+                device_id: joined.identity.device_id(),
+                device_generation: joined.identity.device_generation(),
+            })
+            .unwrap()
+            .unwrap();
+        let joiner_view_of_approver = joiner
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id,
+                device_id: approver_identity.device_id(),
+                device_generation: approver_identity.device_generation(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            approver_view_of_joiner, joiner_binding,
+            "approver must retain the joiner's stable signed route after pairing"
+        );
+        assert_eq!(
+            joiner_view_of_approver, approver_binding,
+            "joiner must retain the approver's stable signed route after pairing"
+        );
         approver
             .install_transport_binding(account_id, &joiner_binding)
             .unwrap();

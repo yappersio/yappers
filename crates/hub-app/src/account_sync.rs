@@ -56,6 +56,21 @@ pub struct AccountSyncReport {
     pub refreshed_peer_governance: u32,
     pub manifest_refreshed: bool,
     pub documents: Vec<AccountDocumentSyncReport>,
+    pub disposition: AccountSyncDisposition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountSyncDisposition {
+    Converged,
+    DeferredToPeer,
+    GovernanceAdvanced,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BackgroundSyncPlan {
+    Full,
+    DeferToPeer,
+    GovernanceOnly,
 }
 
 pub struct AccountSyncUseCases {
@@ -188,6 +203,45 @@ impl AccountSyncUseCases {
         peer_device_generation: u32,
         entropy: &mut E,
     ) -> Result<AccountSyncReport, AccountSyncError> {
+        self.sync_peer_inner(
+            node,
+            destination,
+            peer_device_id,
+            peer_device_generation,
+            entropy,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn sync_peer_background<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        entropy: &mut E,
+    ) -> Result<AccountSyncReport, AccountSyncError> {
+        self.sync_peer_inner(
+            node,
+            destination,
+            peer_device_id,
+            peer_device_generation,
+            entropy,
+            true,
+        )
+        .await
+    }
+
+    async fn sync_peer_inner<E: EntropySource>(
+        &self,
+        node: &LocalDeviceNode,
+        destination: IrohEndpointAddr,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        entropy: &mut E,
+        coordinate_background: bool,
+    ) -> Result<AccountSyncReport, AccountSyncError> {
         let identity = node.identity();
         if self.app.store().local_identity()? != Some(identity) {
             return Err(AccountSyncError::LocalIdentityMismatch);
@@ -203,6 +257,24 @@ impl AccountSyncUseCases {
                 entropy,
             )
             .await;
+        // A rejected/closed catalog stream can be a transient overlap with the
+        // reciprocal background preflight. Retry the authority-neutral read once
+        // before escalating to a manifest mutation protocol.
+        let initial = match initial {
+            Err(error) if error.permits_manifest_refresh_fallback() => {
+                tokio::task::yield_now().await;
+                self.fetch_catalog(
+                    node,
+                    destination.clone(),
+                    &authority,
+                    peer_device_id,
+                    peer_device_generation,
+                    entropy,
+                )
+                .await
+            }
+            result => result,
+        };
         let (fetched, manifest_refreshed) = match initial {
             Ok(fetched) => (fetched, false),
             Err(error) if error.permits_manifest_refresh_fallback() => {
@@ -234,9 +306,56 @@ impl AccountSyncUseCases {
             }
             Err(error) => return Err(error),
         };
-        let refreshed_peer_governance = self
-            .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
-            .await?;
+        let relationships_aligned = if coordinate_background {
+            let remote = fetched
+                .entries()
+                .iter()
+                .filter(|entry| entry.descriptor.relationship.is_some())
+                .map(|entry| entry.document_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            let local = self
+                .app
+                .store()
+                .documents()
+                .catalog_entries(identity.account_id())?
+                .into_iter()
+                .filter(|entry| entry.descriptor.relationship.is_some())
+                .map(|entry| entry.document_id)
+                .collect::<std::collections::BTreeSet<_>>();
+            local == remote
+        } else {
+            true
+        };
+        let background_plan = coordinate_background.then(|| {
+            background_sync_plan(
+                identity.device_id(),
+                identity.device_generation(),
+                peer_device_id,
+                peer_device_generation,
+                fetched
+                    .refresh_requirements()
+                    .iter()
+                    .any(|item| item.remote.is_none()),
+                fetched
+                    .refresh_requirements()
+                    .iter()
+                    .any(|item| item.remote.is_some()),
+            )
+        });
+        let refreshed_peer_governance = if background_plan == Some(BackgroundSyncPlan::DeferToPeer)
+        {
+            0
+        } else {
+            self.refresh_peer_governance(
+                node,
+                destination.clone(),
+                &authority,
+                &fetched,
+                entropy,
+                background_plan == Some(BackgroundSyncPlan::GovernanceOnly),
+            )
+            .await?
+        };
         let mut entries = self.union_entries(identity.account_id(), &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
@@ -259,7 +378,10 @@ impl AccountSyncUseCases {
         entries = self.union_entries(identity.account_id(), &fetched)?;
         entries.retain(|_, entry| entry_is_retained(entry, &ready));
 
-        for entry in entries.values().filter(|entry| !is_account_core(entry)) {
+        for entry in entries
+            .values()
+            .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
+        {
             let sync = self
                 .sync_entry(node, target.clone(), identity.account_id(), entry)
                 .await?;
@@ -277,6 +399,51 @@ impl AccountSyncUseCases {
             &account_documents,
             &ExternalContactEvidenceCatalog::empty(),
         )?;
+        self.app.rebuild_account_view(identity.account_id())?;
+
+        let deferred_disposition = match background_plan {
+            Some(BackgroundSyncPlan::DeferToPeer) => Some(AccountSyncDisposition::DeferredToPeer),
+            Some(BackgroundSyncPlan::GovernanceOnly) => {
+                Some(AccountSyncDisposition::GovernanceAdvanced)
+            }
+            _ if !relationships_aligned => Some(AccountSyncDisposition::DeferredToPeer),
+            _ => None,
+        };
+        if let Some(disposition) = deferred_disposition {
+            // A relationship document may be accepted only after this device has
+            // durably adopted its descriptor from signed catalog evidence. Normal
+            // account sync does not own that persistence boundary. Direction and
+            // governance coordination serialize only that authority-sensitive phase;
+            // account documents remain live in every background plan.
+            return self.finish_report(
+                identity.account_id(),
+                peer_device_id,
+                peer_device_generation,
+                &fetched,
+                manifest_refreshed,
+                refreshed_peer_governance,
+                reports,
+                disposition,
+            );
+        }
+
+        for entry in entries
+            .values()
+            .filter(|entry| entry.descriptor.relationship.is_some())
+        {
+            let sync = self
+                .sync_entry(node, target.clone(), identity.account_id(), entry)
+                .await?;
+            reports.push(AccountDocumentSyncReport {
+                document_id: entry.document_id,
+                sync,
+            });
+        }
+        if entries.values().any(|entry| {
+            entry.descriptor.account.is_none() && entry.descriptor.relationship.is_none()
+        }) {
+            return Err(AccountSyncError::InvalidCatalogEntry);
+        }
         self.app.rebuild_account_view(identity.account_id())?;
         let final_ready = self
             .app
@@ -298,6 +465,31 @@ impl AccountSyncUseCases {
             refreshed_peer_governance,
             manifest_refreshed,
             documents: reports,
+            disposition: AccountSyncDisposition::Converged,
+        })
+    }
+
+    fn finish_report(
+        &self,
+        account_id: AccountId,
+        peer_device_id: DeviceId,
+        peer_device_generation: u32,
+        fetched: &FetchedDeviceCatalog,
+        manifest_refreshed: bool,
+        refreshed_peer_governance: u32,
+        documents: Vec<AccountDocumentSyncReport>,
+        disposition: AccountSyncDisposition,
+    ) -> Result<AccountSyncReport, AccountSyncError> {
+        Ok(AccountSyncReport {
+            account_id,
+            manifest_id: self.status()?.manifest_id,
+            peer_device_id,
+            peer_device_generation,
+            catalog_id: fetched.catalog_id(),
+            refreshed_peer_governance,
+            manifest_refreshed,
+            documents,
+            disposition,
         })
     }
 
@@ -363,13 +555,16 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
+        allow_missing_remote: bool,
     ) -> Result<u32, AccountSyncError> {
         let mut refreshed = 0_u32;
         for requirement in fetched.refresh_requirements() {
-            let remote = requirement
-                .remote
-                .as_ref()
-                .ok_or(AccountSyncError::PeerGovernanceTargetUnavailable)?;
+            let Some(remote) = requirement.remote.as_ref() else {
+                if allow_missing_remote {
+                    continue;
+                }
+                return Err(AccountSyncError::PeerGovernanceTargetUnavailable);
+            };
             let target_manifest_id = remote
                 .target_manifest_id
                 .ok_or(AccountSyncError::PeerGovernanceTargetUnavailable)?;
@@ -449,6 +644,59 @@ impl AccountSyncUseCases {
                 .await?);
         }
         Err(AccountSyncError::InvalidCatalogEntry)
+    }
+}
+
+fn background_sync_plan(
+    local_device_id: DeviceId,
+    local_device_generation: u32,
+    peer_device_id: DeviceId,
+    peer_device_generation: u32,
+    remote_missing_local_governance: bool,
+    remote_governance_available: bool,
+) -> BackgroundSyncPlan {
+    let local_is_canonical =
+        (local_device_id, local_device_generation) < (peer_device_id, peer_device_generation);
+    match (remote_missing_local_governance, remote_governance_available) {
+        (true, false) => BackgroundSyncPlan::DeferToPeer,
+        (true, true) if local_is_canonical => BackgroundSyncPlan::GovernanceOnly,
+        (true, true) => BackgroundSyncPlan::DeferToPeer,
+        (false, true) => BackgroundSyncPlan::Full,
+        (false, false) if local_is_canonical => BackgroundSyncPlan::Full,
+        (false, false) => BackgroundSyncPlan::DeferToPeer,
+    }
+}
+
+#[cfg(test)]
+mod background_tests {
+    use hub_core::ids::DeviceId;
+
+    use super::{BackgroundSyncPlan, background_sync_plan};
+
+    fn plan(
+        local: u8,
+        peer: u8,
+        missing_governance: bool,
+        governance_available: bool,
+    ) -> BackgroundSyncPlan {
+        background_sync_plan(
+            DeviceId::from_bytes([local; 32]),
+            1,
+            DeviceId::from_bytes([peer; 32]),
+            1,
+            missing_governance,
+            governance_available,
+        )
+    }
+
+    #[test]
+    fn background_plan_selects_stale_pull_and_serializes_equal_or_divergent_peers() {
+        assert_eq!(plan(1, 2, false, true), BackgroundSyncPlan::Full);
+        assert_eq!(plan(2, 1, true, false), BackgroundSyncPlan::DeferToPeer);
+        assert_eq!(plan(1, 2, false, false), BackgroundSyncPlan::Full);
+        assert_eq!(plan(2, 1, false, false), BackgroundSyncPlan::DeferToPeer);
+        assert_eq!(plan(1, 2, true, true), BackgroundSyncPlan::GovernanceOnly);
+        assert_eq!(plan(2, 1, true, true), BackgroundSyncPlan::DeferToPeer);
     }
 }
 
@@ -573,7 +821,32 @@ impl AccountSyncError {
     fn permits_manifest_refresh_fallback(&self) -> bool {
         matches!(
             self,
-            Self::Catalog(error) if matches!(error.as_ref(), DeviceCatalogError::Network(_))
+            Self::Catalog(error)
+                if matches!(
+                    error.as_ref(),
+                    DeviceCatalogError::Network(
+                        hub_net::DeviceCatalogClientError::Stream(_)
+                            | hub_net::DeviceCatalogClientError::Frame(_)
+                    )
+                )
         )
+    }
+}
+
+#[cfg(test)]
+mod manifest_fallback_tests {
+    use super::*;
+
+    #[test]
+    fn only_remote_catalog_exchange_failures_escalate_to_manifest_refresh() {
+        let rejected = AccountSyncError::Catalog(Box::new(DeviceCatalogError::Network(
+            hub_net::DeviceCatalogClientError::Stream(hub_net::HubStreamError::PeerStoppedResponse),
+        )));
+        let unavailable = AccountSyncError::Catalog(Box::new(DeviceCatalogError::Network(
+            hub_net::DeviceCatalogClientError::Timeout,
+        )));
+
+        assert!(rejected.permits_manifest_refresh_fallback());
+        assert!(!unavailable.permits_manifest_refresh_fallback());
     }
 }
