@@ -44,8 +44,9 @@ pub use document::{
     SignedOpDocument,
 };
 pub use network::{
-    DeviceSyncAppliedDocument, DeviceSyncClient, DeviceSyncHandler, DeviceSyncNetworkError,
-    DeviceSyncReport, DeviceSyncRuntimeConfig, DeviceSyncTarget,
+    AccountViewPublicationErrorDetail, DeviceSyncAppliedDocument, DeviceSyncClient,
+    DeviceSyncErrorDetail, DeviceSyncHandler, DeviceSyncNetworkError, DeviceSyncReport,
+    DeviceSyncRuntimeConfig, DeviceSyncTarget,
 };
 pub use publication::{
     LocalDocumentUseCases, LocalPublishOutcome, MAX_RECOVERY_BATCH_RECORDS, PublicationError,

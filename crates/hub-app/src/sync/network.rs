@@ -7,11 +7,14 @@ use std::{
 use hub_core::{
     codec::encode_canonical_body,
     device_sync::SyncBudget,
-    device_sync::{DeviceSyncBody, DeviceSyncError, DeviceSyncRecord, SyncOpen, SyncSessionClose},
+    device_sync::{
+        DeviceSyncBody, DeviceSyncError, DeviceSyncRecord, SyncErrorDetail, SyncOpen,
+        SyncSessionClose, SyncSessionError,
+    },
     document::SyncDocumentDescriptor,
     ids::{AccountId, DeviceId},
     message::MessageType,
-    wire::{DeviceSyncRecordKind, DocumentKind, WireVersion},
+    wire::{DeviceSyncErrorCode, DeviceSyncRecordKind, DocumentKind, WireVersion},
 };
 use hub_crypto::DeviceKeyBundle;
 use hub_net::{
@@ -87,90 +90,98 @@ impl DeviceSyncHandler {
             Ok(result) => result?,
             Err(_) => return Err(DeviceSyncNetworkError::ConnectionTimeout),
         };
-        let remote_open = read_record(&mut stream, limits, report)
-            .await?
-            .decode_sync_open()?;
-        let descriptor = descriptor_from_open(&remote_open)?;
-        let invalidation = SyncInvalidationBaseline::capture(self.app.as_ref(), &descriptor)?;
-        let rebuild_retention = matches!(
-            &descriptor,
-            SelectedDocument::Account(descriptor)
-                if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
-        );
-        let account_id = descriptor.account_id();
-        let context = self.app.authorize_sync_peer(
-            descriptor.account_id(),
-            remote_open.device_id,
-            remote_open.device_generation,
-            peer.endpoint_id(),
-        )?;
-        let local_open = match &descriptor {
-            SelectedDocument::Account(descriptor) => {
-                self.app.validate_sync_open(
-                    &context,
-                    &remote_open,
-                    descriptor,
-                    self.config.budget,
-                )?;
-                self.app.build_document_sync_open(
-                    descriptor,
-                    &self.local_device,
-                    self.config.budget,
-                )?
+        let result = async {
+            let remote_open = read_record(&mut stream, limits, report)
+                .await?
+                .decode_sync_open()?;
+            let descriptor = descriptor_from_open(&remote_open)?;
+            let invalidation = SyncInvalidationBaseline::capture(self.app.as_ref(), &descriptor)?;
+            let rebuild_retention = matches!(
+                &descriptor,
+                SelectedDocument::Account(descriptor)
+                    if descriptor.body.document_kind == DocumentKind::ACCOUNT_CORE
+            );
+            let account_id = descriptor.account_id();
+            let context = self.app.authorize_sync_peer(
+                descriptor.account_id(),
+                remote_open.device_id,
+                remote_open.device_generation,
+                peer.endpoint_id(),
+            )?;
+            let local_open = match &descriptor {
+                SelectedDocument::Account(descriptor) => {
+                    self.app.validate_sync_open(
+                        &context,
+                        &remote_open,
+                        descriptor,
+                        self.config.budget,
+                    )?;
+                    self.app.build_document_sync_open(
+                        descriptor,
+                        &self.local_device,
+                        self.config.budget,
+                    )?
+                }
+                SelectedDocument::Relationship(descriptor) => {
+                    self.app.validate_relationship_sync_open(
+                        &context,
+                        &remote_open,
+                        descriptor,
+                        self.config.budget,
+                    )?;
+                    self.app.build_relationship_sync_open(
+                        descriptor,
+                        &self.local_device,
+                        self.config.budget,
+                    )?
+                }
+            };
+            write_record(
+                &mut stream,
+                &DeviceSyncRecord::from_sync_open(&local_open)?,
+                limits,
+                report,
+            )
+            .await?;
+            let mut session = match descriptor {
+                SelectedDocument::Account(descriptor) => {
+                    ActiveSyncSession::Account(self.app.open_document_sync_session(
+                        context,
+                        &remote_open,
+                        descriptor,
+                        local_actor(&self.local_device)?,
+                        self.config.document_limits,
+                        self.config.budget,
+                    )?)
+                }
+                SelectedDocument::Relationship(descriptor) => {
+                    ActiveSyncSession::Relationship(self.app.open_relationship_sync_session(
+                        context,
+                        &remote_open,
+                        descriptor,
+                        self.config.budget,
+                    )?)
+                }
+            };
+            let retention = rebuild_retention.then_some((self.app.as_ref(), account_id));
+            let result =
+                run_responder_turns(&mut stream, &mut session, limits, retention, report).await;
+            if result.is_err()
+                && rebuild_retention
+                && account_view_rebuild_needed(self.app.as_ref(), account_id, report)
+                    .unwrap_or(true)
+            {
+                let _ = self.app.rebuild_account_view(account_id);
             }
-            SelectedDocument::Relationship(descriptor) => {
-                self.app.validate_relationship_sync_open(
-                    &context,
-                    &remote_open,
-                    descriptor,
-                    self.config.budget,
-                )?;
-                self.app.build_relationship_sync_open(
-                    descriptor,
-                    &self.local_device,
-                    self.config.budget,
-                )?
+            let finalization = invalidation.finalize(self.app.as_ref(), account_id, report);
+            if result.is_ok() {
+                finalization?;
             }
-        };
-        write_record(
-            &mut stream,
-            &DeviceSyncRecord::from_sync_open(&local_open)?,
-            limits,
-            report,
-        )
-        .await?;
-        let mut session = match descriptor {
-            SelectedDocument::Account(descriptor) => {
-                ActiveSyncSession::Account(self.app.open_document_sync_session(
-                    context,
-                    &remote_open,
-                    descriptor,
-                    local_actor(&self.local_device)?,
-                    self.config.document_limits,
-                    self.config.budget,
-                )?)
-            }
-            SelectedDocument::Relationship(descriptor) => {
-                ActiveSyncSession::Relationship(self.app.open_relationship_sync_session(
-                    context,
-                    &remote_open,
-                    descriptor,
-                    self.config.budget,
-                )?)
-            }
-        };
-        let retention = rebuild_retention.then_some((self.app.as_ref(), account_id));
-        let result =
-            run_responder_turns(&mut stream, &mut session, limits, retention, report).await;
-        if result.is_err()
-            && rebuild_retention
-            && account_view_rebuild_needed(self.app.as_ref(), account_id, report).unwrap_or(true)
-        {
-            let _ = self.app.rebuild_account_view(account_id);
+            result
         }
-        let finalization = invalidation.finalize(self.app.as_ref(), account_id, report);
-        if result.is_ok() {
-            finalization?;
+        .await;
+        if let Err(error) = &result {
+            let _ = write_session_error(&mut stream, error, limits, report).await;
         }
         result
     }
@@ -643,7 +654,10 @@ async fn receive_turn(
     }
     if record.record_kind == DeviceSyncRecordKind::SESSION_ERROR {
         let error = record.decode_session_error()?;
-        return Err(DeviceSyncNetworkError::RemoteError(error.error_code));
+        return Err(DeviceSyncNetworkError::RemoteError {
+            code: error.error_code,
+            detail: DeviceSyncErrorDetail::from_wire(error.detail.as_str()),
+        });
     }
     Err(DeviceSyncNetworkError::UnexpectedRecordKind(
         record.record_kind,
@@ -688,6 +702,226 @@ async fn write_record(
     Ok(())
 }
 
+async fn write_session_error(
+    stream: &mut HubBiStream,
+    error: &DeviceSyncNetworkError,
+    limits: ProtocolLimits,
+    report: &mut DeviceSyncReport,
+) -> Result<(), DeviceSyncNetworkError> {
+    let Some((error_code, detail)) = session_error_for(error) else {
+        return Ok(());
+    };
+    let record = DeviceSyncRecord::from_session_error(&SyncSessionError {
+        version: WireVersion::new(),
+        error_code,
+        detail: SyncErrorDetail::new(detail.to_owned())
+            .expect("static device-sync error detail is bounded"),
+    })?;
+    write_record(stream, &record, limits, report).await?;
+    let _ = stream.finish_session(limits.frame_read_timeout).await;
+    Ok(())
+}
+
+fn session_error_for(
+    error: &DeviceSyncNetworkError,
+) -> Option<(DeviceSyncErrorCode, &'static str)> {
+    let error = match error {
+        DeviceSyncNetworkError::Session(error) => document_session_error(error),
+        DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_error(error),
+        DeviceSyncNetworkError::Authority(error) => authority_session_error(error),
+        DeviceSyncNetworkError::UnexpectedDocument => {
+            (DeviceSyncErrorCode::INVALID_OPEN, "invalid_open")
+        }
+        DeviceSyncNetworkError::Wire(_) | DeviceSyncNetworkError::UnexpectedRecordKind(_) => {
+            (DeviceSyncErrorCode::PROTOCOL, "protocol")
+        }
+        DeviceSyncNetworkError::Document(_) => (DeviceSyncErrorCode::PROTOCOL, "document_rejected"),
+        DeviceSyncNetworkError::CatchUp(_) => (DeviceSyncErrorCode::PROTOCOL, "catch_up_rejected"),
+        DeviceSyncNetworkError::RelationshipRegistry(error) => relationship_registry_error(error),
+        DeviceSyncNetworkError::Store(_) => (DeviceSyncErrorCode::PROTOCOL, "store_rejected"),
+        DeviceSyncNetworkError::AccountViewCheckpoint(_) => {
+            (DeviceSyncErrorCode::PROTOCOL, "account_view_rejected")
+        }
+        DeviceSyncNetworkError::Rebuild(_) => (DeviceSyncErrorCode::PROTOCOL, "rebuild_rejected"),
+        DeviceSyncNetworkError::Connect(_)
+        | DeviceSyncNetworkError::Stream(_)
+        | DeviceSyncNetworkError::Frame(_)
+        | DeviceSyncNetworkError::AuthenticatedEndpointChanged
+        | DeviceSyncNetworkError::InvalidTarget
+        | DeviceSyncNetworkError::RemoteError { .. }
+        | DeviceSyncNetworkError::ConnectionTimeout => return None,
+    };
+    Some(error)
+}
+
+fn authority_session_error(error: &SyncAuthorityStateError) -> (DeviceSyncErrorCode, &'static str) {
+    match error {
+        SyncAuthorityStateError::Authorization(
+            AuthorizedPeerError::InvalidOpen(_)
+            | AuthorizedPeerError::PeerSelectorMismatch
+            | AuthorizedPeerError::DocumentMismatch,
+        ) => (DeviceSyncErrorCode::INVALID_OPEN, "invalid_open"),
+        _ => (DeviceSyncErrorCode::UNAUTHORIZED, "unauthorized"),
+    }
+}
+
+fn document_session_error(error: &DocumentSyncSessionError) -> (DeviceSyncErrorCode, &'static str) {
+    match error {
+        DocumentSyncSessionError::PeerStateChanged { .. } => {
+            (DeviceSyncErrorCode::CONFLICT, "peer_state_changed")
+        }
+        DocumentSyncSessionError::MessageMetadataExceeded
+        | DocumentSyncSessionError::MessageBytesExceeded
+        | DocumentSyncSessionError::SessionBytesExceeded
+        | DocumentSyncSessionError::SessionChangesExceeded => {
+            (DeviceSyncErrorCode::LIMIT_EXCEEDED, "limit_exceeded")
+        }
+        DocumentSyncSessionError::Authority(_) | DocumentSyncSessionError::Document(_) => {
+            (DeviceSyncErrorCode::UNAUTHORIZED, "document_rejected")
+        }
+        DocumentSyncSessionError::InvalidAutomergeMessage
+        | DocumentSyncSessionError::UnsupportedAutomergeMessageVersion => {
+            (DeviceSyncErrorCode::PROTOCOL, "invalid_message")
+        }
+        DocumentSyncSessionError::DocumentOwnerUnavailable => {
+            (DeviceSyncErrorCode::PROTOCOL, "document_owner_unavailable")
+        }
+        DocumentSyncSessionError::InvalidPersistedPeerState => {
+            (DeviceSyncErrorCode::PROTOCOL, "invalid_peer_state")
+        }
+        DocumentSyncSessionError::SessionExpired => {
+            (DeviceSyncErrorCode::PROTOCOL, "session_expired")
+        }
+        DocumentSyncSessionError::SessionTerminated => {
+            (DeviceSyncErrorCode::PROTOCOL, "session_terminated")
+        }
+        DocumentSyncSessionError::Registry(_) => {
+            (DeviceSyncErrorCode::PROTOCOL, "registry_rejected")
+        }
+        DocumentSyncSessionError::Store(_) => (DeviceSyncErrorCode::PROTOCOL, "store_rejected"),
+    }
+}
+
+fn relationship_session_error(
+    error: &RelationshipSyncSessionError,
+) -> (DeviceSyncErrorCode, &'static str) {
+    match error {
+        RelationshipSyncSessionError::PeerStateChanged { .. } => {
+            (DeviceSyncErrorCode::CONFLICT, "peer_state_changed")
+        }
+        RelationshipSyncSessionError::MessageBytesExceeded
+        | RelationshipSyncSessionError::SessionBytesExceeded
+        | RelationshipSyncSessionError::SessionChangesExceeded => {
+            (DeviceSyncErrorCode::LIMIT_EXCEEDED, "limit_exceeded")
+        }
+        RelationshipSyncSessionError::Authority(_) | RelationshipSyncSessionError::Document(_) => {
+            (DeviceSyncErrorCode::UNAUTHORIZED, "relationship_rejected")
+        }
+        RelationshipSyncSessionError::UnsupportedAutomergeMessageVersion => {
+            (DeviceSyncErrorCode::PROTOCOL, "invalid_message")
+        }
+        RelationshipSyncSessionError::Codec(error) => document_session_error(error),
+        RelationshipSyncSessionError::DocumentOwnerUnavailable => {
+            (DeviceSyncErrorCode::PROTOCOL, "document_owner_unavailable")
+        }
+        RelationshipSyncSessionError::SessionExpired => {
+            (DeviceSyncErrorCode::PROTOCOL, "session_expired")
+        }
+        RelationshipSyncSessionError::SessionTerminated => {
+            (DeviceSyncErrorCode::PROTOCOL, "session_terminated")
+        }
+        RelationshipSyncSessionError::Registry(error) => relationship_registry_error(error),
+        RelationshipSyncSessionError::Store(_) => (DeviceSyncErrorCode::PROTOCOL, "store_rejected"),
+    }
+}
+
+fn relationship_registry_error(
+    error: &super::RelationshipDocumentRegistryError,
+) -> (DeviceSyncErrorCode, &'static str) {
+    let detail = match error {
+        super::RelationshipDocumentRegistryError::DescriptorMismatch => {
+            "registry_descriptor_mismatch"
+        }
+        super::RelationshipDocumentRegistryError::PersistedHeadsMismatch => {
+            "registry_heads_mismatch"
+        }
+        super::RelationshipDocumentRegistryError::OrphanPeerState => "registry_orphan_peer_state",
+        super::RelationshipDocumentRegistryError::Document(_) => "registry_document_rejected",
+        super::RelationshipDocumentRegistryError::Store(_) => "registry_store_rejected",
+        super::RelationshipDocumentRegistryError::RelationshipStore(_) => {
+            "registry_relationship_store_rejected"
+        }
+        super::RelationshipDocumentRegistryError::EvidenceStore(_) => {
+            "registry_evidence_store_rejected"
+        }
+        super::RelationshipDocumentRegistryError::Publication(error) => {
+            return account_view_publication_error(error);
+        }
+        super::RelationshipDocumentRegistryError::Authority(_) => {
+            return (
+                DeviceSyncErrorCode::UNAUTHORIZED,
+                "registry_authority_rejected",
+            );
+        }
+    };
+    (DeviceSyncErrorCode::PROTOCOL, detail)
+}
+
+fn account_view_publication_error(
+    error: &crate::AccountViewPublicationError,
+) -> (DeviceSyncErrorCode, &'static str) {
+    let detail = match error {
+        crate::AccountViewPublicationError::Store(_) => "publication_store_rejected",
+        crate::AccountViewPublicationError::GovernanceStore(_) => {
+            "publication_governance_store_rejected"
+        }
+        crate::AccountViewPublicationError::Governance(_) => "publication_governance_rejected",
+        crate::AccountViewPublicationError::Manifest(_) => "publication_manifest_rejected",
+        crate::AccountViewPublicationError::DocumentCatalog(_) => {
+            "publication_document_catalog_rejected"
+        }
+        crate::AccountViewPublicationError::Source(_) => "publication_source_rejected",
+        crate::AccountViewPublicationError::Account(_) => "publication_account_rejected",
+        crate::AccountViewPublicationError::Document(_) => "publication_document_rejected",
+        crate::AccountViewPublicationError::RelationshipDocument(_) => {
+            "publication_relationship_document_rejected"
+        }
+        crate::AccountViewPublicationError::View(_) => "publication_view_rejected",
+        crate::AccountViewPublicationError::Canonical(_) => "publication_canonical_rejected",
+        crate::AccountViewPublicationError::Limit(_) => "publication_limit_rejected",
+        crate::AccountViewPublicationError::PeerGovernance(_) => {
+            "publication_peer_governance_rejected"
+        }
+        crate::AccountViewPublicationError::RelationshipStoreShape(_) => {
+            "publication_relationship_store_shape_rejected"
+        }
+        crate::AccountViewPublicationError::RelationshipStoreBuild(_) => {
+            "publication_relationship_store_build_rejected"
+        }
+        crate::AccountViewPublicationError::RelationshipPolicy(_) => {
+            "publication_relationship_policy_rejected"
+        }
+        crate::AccountViewPublicationError::Lane(_) => "publication_lane_rejected",
+        crate::AccountViewPublicationError::Direction(_) => "publication_direction_rejected",
+        crate::AccountViewPublicationError::Pair(_) => "publication_pair_rejected",
+        crate::AccountViewPublicationError::Private(_) => "publication_private_rejected",
+        crate::AccountViewPublicationError::EvidenceMismatch => "publication_evidence_mismatch",
+        crate::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
+            "publication_synced_relationship_descriptor_mismatch"
+        }
+        crate::AccountViewPublicationError::SyncedRelationshipReservationMissing => {
+            "publication_synced_relationship_reservation_missing"
+        }
+        crate::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
+            "publication_synced_relationship_governance_mismatch"
+        }
+        crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing => {
+            "publication_synced_relationship_peer_authority_missing"
+        }
+    };
+    (DeviceSyncErrorCode::PROTOCOL, detail)
+}
+
 fn record_sync_diagnostic(
     app: &HubApp,
     account_id: AccountId,
@@ -706,6 +940,7 @@ fn record_sync_diagnostic(
             direction,
             protocol: LocalDiagnosticProtocol::DeviceSync,
             outcome,
+            room_sync_failure: None,
             byte_count,
             provider_detail: None,
             stream_detail: None,
@@ -758,7 +993,7 @@ fn sync_diagnostic_outcome(error: &DeviceSyncNetworkError) -> LocalDiagnosticOut
         DeviceSyncNetworkError::RelationshipSession(error) => relationship_session_outcome(error),
         DeviceSyncNetworkError::Authority(_)
         | DeviceSyncNetworkError::AuthenticatedEndpointChanged
-        | DeviceSyncNetworkError::RemoteError(_)
+        | DeviceSyncNetworkError::RemoteError { .. }
         | DeviceSyncNetworkError::Document(_)
         | DeviceSyncNetworkError::CatchUp(_)
         | DeviceSyncNetworkError::RelationshipRegistry(_)
@@ -1071,10 +1306,267 @@ pub enum DeviceSyncNetworkError {
     AuthenticatedEndpointChanged,
     #[error("unexpected device-sync record kind: {0:?}")]
     UnexpectedRecordKind(DeviceSyncRecordKind),
-    #[error("remote device-sync session failed with {0:?}")]
-    RemoteError(hub_core::wire::DeviceSyncErrorCode),
+    #[error("remote device-sync session failed with {code:?} ({detail:?})")]
+    RemoteError {
+        code: hub_core::wire::DeviceSyncErrorCode,
+        detail: DeviceSyncErrorDetail,
+    },
     #[error("device-sync connection deadline elapsed")]
     ConnectionTimeout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceSyncErrorDetail {
+    InvalidOpen,
+    Unauthorized,
+    Protocol,
+    DocumentRejected,
+    RelationshipRejected,
+    InvalidMessage,
+    PeerStateChanged,
+    LimitExceeded,
+    DocumentOwnerUnavailable,
+    InvalidPeerState,
+    SessionExpired,
+    SessionTerminated,
+    RegistryRejected,
+    RegistryDescriptorMismatch,
+    RegistryHeadsMismatch,
+    RegistryOrphanPeerState,
+    RegistryDocumentRejected,
+    RegistryStoreRejected,
+    RegistryRelationshipStoreRejected,
+    RegistryEvidenceStoreRejected,
+    RegistryPublicationRejected,
+    RegistryAuthorityRejected,
+    Publication(AccountViewPublicationErrorDetail),
+    StoreRejected,
+    CatchUpRejected,
+    AccountViewRejected,
+    RebuildRejected,
+    Unknown,
+}
+
+impl DeviceSyncErrorDetail {
+    pub(crate) fn from_relationship_session(error: &RelationshipSyncSessionError) -> Self {
+        let (_, detail) = relationship_session_error(error);
+        Self::from_wire(detail)
+    }
+
+    fn from_wire(detail: &str) -> Self {
+        match detail {
+            "invalid_open" => Self::InvalidOpen,
+            "unauthorized" => Self::Unauthorized,
+            "protocol" => Self::Protocol,
+            "document_rejected" => Self::DocumentRejected,
+            "relationship_rejected" => Self::RelationshipRejected,
+            "invalid_message" => Self::InvalidMessage,
+            "peer_state_changed" => Self::PeerStateChanged,
+            "limit_exceeded" => Self::LimitExceeded,
+            "document_owner_unavailable" => Self::DocumentOwnerUnavailable,
+            "invalid_peer_state" => Self::InvalidPeerState,
+            "session_expired" => Self::SessionExpired,
+            "session_terminated" => Self::SessionTerminated,
+            "registry_rejected" => Self::RegistryRejected,
+            "registry_descriptor_mismatch" => Self::RegistryDescriptorMismatch,
+            "registry_heads_mismatch" => Self::RegistryHeadsMismatch,
+            "registry_orphan_peer_state" => Self::RegistryOrphanPeerState,
+            "registry_document_rejected" => Self::RegistryDocumentRejected,
+            "registry_store_rejected" => Self::RegistryStoreRejected,
+            "registry_relationship_store_rejected" => Self::RegistryRelationshipStoreRejected,
+            "registry_evidence_store_rejected" => Self::RegistryEvidenceStoreRejected,
+            "registry_publication_rejected" => Self::RegistryPublicationRejected,
+            "registry_authority_rejected" => Self::RegistryAuthorityRejected,
+            "store_rejected" => Self::StoreRejected,
+            "catch_up_rejected" => Self::CatchUpRejected,
+            "account_view_rejected" => Self::AccountViewRejected,
+            "rebuild_rejected" => Self::RebuildRejected,
+            detail => AccountViewPublicationErrorDetail::from_wire(detail)
+                .map(Self::Publication)
+                .unwrap_or(Self::Unknown),
+        }
+    }
+
+    #[must_use]
+    pub const fn relationship_diagnostic_name(self) -> &'static str {
+        match self {
+            Self::InvalidOpen => "relationship_invalid_open",
+            Self::Unauthorized => "relationship_unauthorized",
+            Self::Protocol => "relationship_protocol",
+            Self::DocumentRejected => "relationship_document_rejected",
+            Self::RelationshipRejected => "relationship_rejected",
+            Self::InvalidMessage => "relationship_invalid_message",
+            Self::PeerStateChanged => "relationship_peer_state_changed",
+            Self::LimitExceeded => "relationship_limit_exceeded",
+            Self::DocumentOwnerUnavailable => "relationship_document_owner_unavailable",
+            Self::InvalidPeerState => "relationship_invalid_peer_state",
+            Self::SessionExpired => "relationship_session_expired",
+            Self::SessionTerminated => "relationship_session_terminated",
+            Self::RegistryRejected => "relationship_registry_rejected",
+            Self::RegistryDescriptorMismatch => "relationship_registry_descriptor_mismatch",
+            Self::RegistryHeadsMismatch => "relationship_registry_heads_mismatch",
+            Self::RegistryOrphanPeerState => "relationship_registry_orphan_peer_state",
+            Self::RegistryDocumentRejected => "relationship_registry_document_rejected",
+            Self::RegistryStoreRejected => "relationship_registry_store_rejected",
+            Self::RegistryRelationshipStoreRejected => {
+                "relationship_registry_relationship_store_rejected"
+            }
+            Self::RegistryEvidenceStoreRejected => "relationship_registry_evidence_store_rejected",
+            Self::RegistryPublicationRejected => "relationship_registry_publication_rejected",
+            Self::RegistryAuthorityRejected => "relationship_registry_authority_rejected",
+            Self::Publication(detail) => detail.diagnostic_name(),
+            Self::StoreRejected => "relationship_store_rejected",
+            Self::CatchUpRejected => "relationship_catch_up_rejected",
+            Self::AccountViewRejected => "relationship_account_view_rejected",
+            Self::RebuildRejected => "relationship_rebuild_rejected",
+            Self::Unknown => "relationship_unknown",
+        }
+    }
+
+    #[must_use]
+    pub const fn remote_diagnostic_name(self) -> &'static str {
+        match self {
+            Self::InvalidOpen => "remote_protocol_invalid_open",
+            Self::Unauthorized => "remote_protocol_unauthorized",
+            Self::Protocol => "remote_protocol",
+            Self::DocumentRejected => "remote_document_rejected",
+            Self::RelationshipRejected => "remote_relationship_rejected",
+            Self::InvalidMessage => "remote_invalid_message",
+            Self::PeerStateChanged => "remote_peer_state_changed",
+            Self::LimitExceeded => "remote_protocol_limit_exceeded",
+            Self::DocumentOwnerUnavailable => "remote_document_owner_unavailable",
+            Self::InvalidPeerState => "remote_invalid_peer_state",
+            Self::SessionExpired => "remote_session_expired",
+            Self::SessionTerminated => "remote_session_terminated",
+            Self::RegistryRejected => "remote_registry_rejected",
+            Self::RegistryDescriptorMismatch => "remote_registry_descriptor_mismatch",
+            Self::RegistryHeadsMismatch => "remote_registry_heads_mismatch",
+            Self::RegistryOrphanPeerState => "remote_registry_orphan_peer_state",
+            Self::RegistryDocumentRejected => "remote_registry_document_rejected",
+            Self::RegistryStoreRejected => "remote_registry_store_rejected",
+            Self::RegistryRelationshipStoreRejected => {
+                "remote_registry_relationship_store_rejected"
+            }
+            Self::RegistryEvidenceStoreRejected => "remote_registry_evidence_store_rejected",
+            Self::RegistryPublicationRejected => "remote_registry_publication_rejected",
+            Self::RegistryAuthorityRejected => "remote_registry_authority_rejected",
+            Self::Publication(detail) => detail.diagnostic_name(),
+            Self::StoreRejected => "remote_store_rejected",
+            Self::CatchUpRejected => "remote_catch_up_rejected",
+            Self::AccountViewRejected => "remote_account_view_rejected",
+            Self::RebuildRejected => "remote_rebuild_rejected",
+            Self::Unknown => "remote_protocol_unknown",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountViewPublicationErrorDetail {
+    Store,
+    GovernanceStore,
+    Governance,
+    Manifest,
+    DocumentCatalog,
+    Source,
+    Account,
+    Document,
+    RelationshipDocument,
+    View,
+    Canonical,
+    Limit,
+    PeerGovernance,
+    RelationshipStoreShape,
+    RelationshipStoreBuild,
+    RelationshipPolicy,
+    Lane,
+    Direction,
+    Pair,
+    Private,
+    EvidenceMismatch,
+    SyncedRelationshipDescriptorMismatch,
+    SyncedRelationshipReservationMissing,
+    SyncedRelationshipGovernanceMismatch,
+    SyncedRelationshipPeerAuthorityMissing,
+}
+
+impl AccountViewPublicationErrorDetail {
+    fn from_wire(detail: &str) -> Option<Self> {
+        Some(match detail {
+            "publication_store_rejected" => Self::Store,
+            "publication_governance_store_rejected" => Self::GovernanceStore,
+            "publication_governance_rejected" => Self::Governance,
+            "publication_manifest_rejected" => Self::Manifest,
+            "publication_document_catalog_rejected" => Self::DocumentCatalog,
+            "publication_source_rejected" => Self::Source,
+            "publication_account_rejected" => Self::Account,
+            "publication_document_rejected" => Self::Document,
+            "publication_relationship_document_rejected" => Self::RelationshipDocument,
+            "publication_view_rejected" => Self::View,
+            "publication_canonical_rejected" => Self::Canonical,
+            "publication_limit_rejected" => Self::Limit,
+            "publication_peer_governance_rejected" => Self::PeerGovernance,
+            "publication_relationship_store_shape_rejected" => Self::RelationshipStoreShape,
+            "publication_relationship_store_build_rejected" => Self::RelationshipStoreBuild,
+            "publication_relationship_policy_rejected" => Self::RelationshipPolicy,
+            "publication_lane_rejected" => Self::Lane,
+            "publication_direction_rejected" => Self::Direction,
+            "publication_pair_rejected" => Self::Pair,
+            "publication_private_rejected" => Self::Private,
+            "publication_evidence_mismatch" => Self::EvidenceMismatch,
+            "publication_synced_relationship_descriptor_mismatch" => {
+                Self::SyncedRelationshipDescriptorMismatch
+            }
+            "publication_synced_relationship_reservation_missing" => {
+                Self::SyncedRelationshipReservationMissing
+            }
+            "publication_synced_relationship_governance_mismatch" => {
+                Self::SyncedRelationshipGovernanceMismatch
+            }
+            "publication_synced_relationship_peer_authority_missing" => {
+                Self::SyncedRelationshipPeerAuthorityMissing
+            }
+            _ => return None,
+        })
+    }
+
+    #[must_use]
+    pub const fn diagnostic_name(self) -> &'static str {
+        match self {
+            Self::Store => "publication_store_rejected",
+            Self::GovernanceStore => "publication_governance_store_rejected",
+            Self::Governance => "publication_governance_rejected",
+            Self::Manifest => "publication_manifest_rejected",
+            Self::DocumentCatalog => "publication_document_catalog_rejected",
+            Self::Source => "publication_source_rejected",
+            Self::Account => "publication_account_rejected",
+            Self::Document => "publication_document_rejected",
+            Self::RelationshipDocument => "publication_relationship_document_rejected",
+            Self::View => "publication_view_rejected",
+            Self::Canonical => "publication_canonical_rejected",
+            Self::Limit => "publication_limit_rejected",
+            Self::PeerGovernance => "publication_peer_governance_rejected",
+            Self::RelationshipStoreShape => "publication_relationship_store_shape_rejected",
+            Self::RelationshipStoreBuild => "publication_relationship_store_build_rejected",
+            Self::RelationshipPolicy => "publication_relationship_policy_rejected",
+            Self::Lane => "publication_lane_rejected",
+            Self::Direction => "publication_direction_rejected",
+            Self::Pair => "publication_pair_rejected",
+            Self::Private => "publication_private_rejected",
+            Self::EvidenceMismatch => "publication_evidence_mismatch",
+            Self::SyncedRelationshipDescriptorMismatch => {
+                "publication_synced_relationship_descriptor_mismatch"
+            }
+            Self::SyncedRelationshipReservationMissing => {
+                "publication_synced_relationship_reservation_missing"
+            }
+            Self::SyncedRelationshipGovernanceMismatch => {
+                "publication_synced_relationship_governance_mismatch"
+            }
+            Self::SyncedRelationshipPeerAuthorityMissing => {
+                "publication_synced_relationship_peer_authority_missing"
+            }
+        }
+    }
 }
 
 impl From<DocumentSyncSessionError> for DeviceSyncNetworkError {
@@ -1157,6 +1649,18 @@ mod tests {
                 ProtocolResourceError::AuthorityTransferByteLimit
             ),)),
             LocalDiagnosticOutcome::TransportError
+        );
+    }
+
+    #[test]
+    fn remote_error_detail_accepts_only_closed_values() {
+        assert_eq!(
+            DeviceSyncErrorDetail::from_wire("registry_orphan_peer_state"),
+            DeviceSyncErrorDetail::RegistryOrphanPeerState
+        );
+        assert_eq!(
+            DeviceSyncErrorDetail::from_wire("peer supplied private detail"),
+            DeviceSyncErrorDetail::Unknown
         );
     }
 }

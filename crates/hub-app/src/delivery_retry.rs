@@ -2292,6 +2292,7 @@ impl<'app> DeliveryRetry<'app> {
                     direction: LocalDiagnosticDirection::Outbound,
                     protocol,
                     outcome,
+                    room_sync_failure: None,
                     byte_count: u64::try_from(envelope.ciphertext.len()).unwrap_or(u64::MAX),
                     provider_detail: None,
                     stream_detail: None,

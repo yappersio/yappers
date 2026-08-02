@@ -86,6 +86,7 @@ mod tests {
                         direction: LocalDiagnosticDirection::Inbound,
                         protocol: LocalDiagnosticProtocol::FriendPacket,
                         outcome: LocalDiagnosticOutcome::Rejected,
+                        room_sync_failure: None,
                         byte_count: marker,
                         provider_detail: None,
                         stream_detail: None,
@@ -120,6 +121,7 @@ mod tests {
                     direction: LocalDiagnosticDirection::Outbound,
                     protocol: LocalDiagnosticProtocol::ContentProvider,
                     outcome: LocalDiagnosticOutcome::Accepted,
+                    room_sync_failure: None,
                     byte_count: 512,
                     provider_detail: Some(LocalDiagnosticProviderDetail {
                         content_id_prefix: Some([1; 8]),
@@ -140,6 +142,7 @@ mod tests {
                         direction: LocalDiagnosticDirection::Inbound,
                         protocol: LocalDiagnosticProtocol::FriendPacket,
                         outcome: LocalDiagnosticOutcome::Accepted,
+                        room_sync_failure: None,
                         byte_count: marker,
                         provider_detail: None,
                         stream_detail: None,

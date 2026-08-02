@@ -46,7 +46,8 @@ use hub_core::{
     },
     relationship_publication::RelationshipDocumentRecord,
     wire::{
-        AccountOperationKind, DeviceOperationKind, DocumentKind, RelationshipEventKind, WireVersion,
+        AccountOperationKind, DeviceOperationKind, DeviceSyncErrorCode, DocumentKind,
+        RelationshipEventKind, WireVersion,
     },
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -883,11 +884,15 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         &DeviceSyncRecord::from_sync_open(&wrong_manifest).unwrap(),
     )
     .await;
-    assert!(
-        timeout(TEST_TIMEOUT, read_sync_record(&mut wrong_stream))
-            .await
-            .expect("wrong manifest response timeout")
-            .is_err()
+    let wrong_manifest_error = timeout(TEST_TIMEOUT, read_sync_record(&mut wrong_stream))
+        .await
+        .expect("wrong manifest response timeout")
+        .expect("wrong manifest returns a bounded session error")
+        .decode_session_error()
+        .expect("decode wrong manifest session error");
+    assert_eq!(
+        wrong_manifest_error.error_code,
+        DeviceSyncErrorCode::INVALID_OPEN
     );
     wrong_connection.close(0u8.into(), b"hostile test complete");
 
@@ -909,12 +914,13 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         .decode_sync_open()
         .expect("decode B open");
     write_sync_record(&mut second_stream, &open_record).await;
-    assert!(
-        timeout(TEST_TIMEOUT, read_sync_record(&mut second_stream))
-            .await
-            .expect("second open response timeout")
-            .is_err()
-    );
+    let second_open_error = timeout(TEST_TIMEOUT, read_sync_record(&mut second_stream))
+        .await
+        .expect("second open response timeout")
+        .expect("second open returns a bounded session error")
+        .decode_session_error()
+        .expect("decode second-open session error");
+    assert_eq!(second_open_error.error_code, DeviceSyncErrorCode::PROTOCOL);
     second_connection.close(0u8.into(), b"hostile test complete");
 
     assert_eq!(

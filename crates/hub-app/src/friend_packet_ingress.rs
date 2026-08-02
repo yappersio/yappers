@@ -493,6 +493,7 @@ impl FriendPacketIngress {
                 } else {
                     LocalDiagnosticOutcome::Rejected
                 },
+                room_sync_failure: None,
                 byte_count,
                 provider_detail: None,
                 stream_detail: None,

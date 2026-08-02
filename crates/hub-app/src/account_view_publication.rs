@@ -415,19 +415,20 @@ pub(crate) fn validate_synced_relationship_records(
     records: &[RelationshipDocumentRecord],
     evidence: &UntrustedAccountViewEvidence,
 ) -> Result<Vec<RelationshipLaneReduction>, AccountViewPublicationError> {
-    if evidence.account_id() != local_account
-        || descriptor.owner_account != local_account
-        || !evidence
-            .reservations()
-            .iter()
-            .any(|reservation| reservation.descriptor == *descriptor)
+    if evidence.account_id() != local_account || descriptor.owner_account != local_account {
+        return Err(AccountViewPublicationError::SyncedRelationshipDescriptorMismatch);
+    }
+    if !evidence
+        .reservations()
+        .iter()
+        .any(|reservation| reservation.descriptor == *descriptor)
     {
-        return Err(AccountViewPublicationError::EvidenceMismatch);
+        return Err(AccountViewPublicationError::SyncedRelationshipReservationMissing);
     }
 
     let local_governance = validate_complete_governance(local_account, evidence.governance())?;
     if local_governance.reduction().governance_heads != evidence.governance_frontier() {
-        return Err(AccountViewPublicationError::EvidenceMismatch);
+        return Err(AccountViewPublicationError::SyncedRelationshipGovernanceMismatch);
     }
     let local_manifests = build_manifest_catalog(
         local_account,
@@ -526,7 +527,7 @@ fn reduce_relationship_lanes(
                 if matches!(missing_peer_authority, MissingPeerAuthority::Buffer) {
                     continue;
                 }
-                return Err(AccountViewPublicationError::EvidenceMismatch);
+                return Err(AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing);
             };
             (&peer.governance, &peer.manifests)
         };
@@ -837,6 +838,14 @@ pub enum AccountViewPublicationError {
     Private(#[from] hub_viewbase::PrivateRelationshipPolicyReduceError),
     #[error("account-view evidence cross references mismatch")]
     EvidenceMismatch,
+    #[error("synced relationship evidence targets a different account or descriptor owner")]
+    SyncedRelationshipDescriptorMismatch,
+    #[error("synced relationship evidence has no matching local reservation")]
+    SyncedRelationshipReservationMissing,
+    #[error("synced relationship evidence governance frontier changed during validation")]
+    SyncedRelationshipGovernanceMismatch,
+    #[error("synced relationship evidence has no authority for a peer-authored lane")]
+    SyncedRelationshipPeerAuthorityMissing,
 }
 
 #[derive(Debug, thiserror::Error)]
