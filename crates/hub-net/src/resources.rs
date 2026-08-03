@@ -1728,6 +1728,11 @@ impl HubBiStream {
         self.await_response_ack(deadline).await
     }
 
+    /// Finishes a response with clean EOF without waiting for QUIC transport acknowledgement.
+    pub fn finish_response_clean_eof(&mut self) -> Result<(), HubStreamError> {
+        self.send.finish().map_err(HubStreamError::Finish)
+    }
+
     /// Requires response EOF after the request direction was half-closed.
     pub async fn require_response_end(&mut self, deadline: Duration) -> Result<(), HubStreamError> {
         timeout(deadline, self.recv.read_to_end(0))
@@ -1735,6 +1740,18 @@ impl HubBiStream {
             .map_err(|_| HubStreamError::FinishTimeout)?
             .map_err(HubStreamError::FinishRead)?;
         self.await_response_ack(deadline).await
+    }
+
+    /// Requires clean response EOF without waiting for QUIC transport acknowledgement.
+    pub async fn require_response_clean_eof(
+        &mut self,
+        deadline: Duration,
+    ) -> Result<(), HubStreamError> {
+        timeout(deadline, self.recv.read_to_end(0))
+            .await
+            .map_err(|_| HubStreamError::FinishTimeout)?
+            .map_err(HubStreamError::FinishRead)?;
+        Ok(())
     }
 
     /// Finishes the local direction and requires the peer to finish its

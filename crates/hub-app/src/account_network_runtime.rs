@@ -3,6 +3,7 @@ use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use hub_core::{
     device_sync::SyncBudget,
     ids::{AccountId, DeviceId, ManifestId},
+    manifest::{ActiveDeviceEntry, TransportBinding},
     wire::ContactState,
 };
 use hub_crypto::verify_transport_binding;
@@ -951,17 +952,22 @@ fn build_routes(
 }
 
 fn binding_destination(binding: &hub_core::manifest::TransportBinding) -> Option<IrohEndpointAddr> {
-    endpoint_addr_from_hints(
+    let destination = endpoint_addr_from_hints(
         binding.unsigned.iroh_endpoint_id,
         &binding.unsigned.direct_addresses,
         &binding.unsigned.relay_urls,
-    )
-    .or_else(|_| {
+    );
+    if destination.is_err()
+        && binding.unsigned.direct_addresses.is_empty()
+        && binding.unsigned.relay_urls.is_empty()
+    {
         IrohEndpointId::from_bytes(binding.unsigned.iroh_endpoint_id.as_bytes())
             .map(IrohEndpointAddr::new)
             .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
-    })
-    .ok()
+            .ok()
+    } else {
+        destination.ok()
+    }
 }
 
 pub(crate) async fn deliver_room_terminal_governance_once(
@@ -1092,16 +1098,15 @@ fn build_room_terminal_governance_acceptance_route(
                 && entry.device_generation == incoming.provider_device_generation
         })
         .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority)?;
-    let binding = &provider.transport_binding;
+    let binding = selected_terminal_binding(app, provider_account_id, provider)
+        .map_err(|()| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
     if binding.unsigned.account_id != provider_account_id
         || binding.unsigned.device_id != incoming.provider_device_id
         || binding.unsigned.device_generation != incoming.provider_device_generation
     {
         return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding);
     }
-    verify_transport_binding(provider.signing_public_key, binding)
-        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
-    let destination = binding_destination(binding)
+    let destination = binding_destination(&binding)
         .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint)?;
     if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint);
@@ -1173,16 +1178,15 @@ fn build_room_terminal_governance_route(
                 && target.device_generation == obligation.target_device_generation
         })
         .ok_or(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority)?;
-    let binding = &target.transport_binding;
+    let binding = selected_terminal_binding(app, target_account_id, target)
+        .map_err(|()| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
     if binding.unsigned.account_id != target_account_id
         || binding.unsigned.device_id != obligation.target_device_id
         || binding.unsigned.device_generation != obligation.target_device_generation
     {
         return Err(RoomTerminalGovernanceDeliveryError::InvalidTargetBinding);
     }
-    verify_transport_binding(target.signing_public_key, binding)
-        .map_err(|_| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
-    let destination = binding_destination(binding)
+    let destination = binding_destination(&binding)
         .ok_or(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint)?;
     if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint);
@@ -1192,6 +1196,37 @@ fn build_room_terminal_governance_route(
         target_guard,
         destination,
     })
+}
+
+fn selected_terminal_binding(
+    app: &HubApp,
+    account_id: AccountId,
+    entry: &ActiveDeviceEntry,
+) -> Result<TransportBinding, ()> {
+    let selector = TransportBindingSelector {
+        account_id,
+        device_id: entry.device_id,
+        device_generation: entry.device_generation,
+    };
+    let selected = app
+        .store()
+        .transport_bindings()
+        .get(selector)
+        .map_err(|_| ())?
+        .unwrap_or_else(|| entry.transport_binding.clone());
+    let current = &selected.unsigned;
+    let baseline = &entry.transport_binding.unsigned;
+    if current.account_id != account_id
+        || current.device_id != entry.device_id
+        || current.device_generation != entry.device_generation
+        || current.addressing_generation < baseline.addressing_generation
+        || (current.addressing_generation == baseline.addressing_generation
+            && selected != entry.transport_binding)
+    {
+        return Err(());
+    }
+    verify_transport_binding(entry.signing_public_key, &selected).map_err(|_| ())?;
+    Ok(selected)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1397,6 +1432,44 @@ mod tests {
 
         assert!(is_route_rebuild_race(&changed));
         assert!(!is_route_rebuild_race(&mismatch));
+    }
+
+    #[tokio::test]
+    async fn signed_route_hints_fail_closed_without_id_only_downgrade() {
+        let fixture = RoomNetworkFixture::new().await;
+        let mut binding = fixture
+            .app_b
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id: fixture.identity_b.account_id(),
+                device_id: fixture.identity_b.device_id(),
+                device_generation: fixture.identity_b.device_generation(),
+            })
+            .expect("read signed route")
+            .expect("signed route");
+        assert!(!binding.unsigned.direct_addresses.is_empty());
+        binding.unsigned.relay_urls = hub_core::manifest::RelayUrls::new(vec![
+            hub_core::bounded::BoundedString::new("not a relay URL".to_owned())
+                .expect("bounded malformed relay URL"),
+        ])
+        .expect("bounded relay URLs");
+        assert!(binding_destination(&binding).is_none());
+
+        binding.unsigned.direct_addresses =
+            hub_core::manifest::DirectAddresses::new(Vec::new()).expect("empty direct addresses");
+        binding.unsigned.relay_urls =
+            hub_core::manifest::RelayUrls::new(Vec::new()).expect("empty relay URLs");
+        let id_only = binding_destination(&binding).expect("empty hints allow address lookup");
+        assert_eq!(
+            id_only.id.as_bytes(),
+            binding.unsigned.iroh_endpoint_id.as_bytes()
+        );
+        assert_eq!(id_only.ip_addrs().count(), 0);
+        assert_eq!(id_only.relay_urls().count(), 0);
+
+        fixture.endpoint_b.close().await;
+        fixture.endpoint_a.close().await;
     }
 
     #[tokio::test]
