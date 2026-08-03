@@ -44,7 +44,7 @@ use hub_net::{
     FriendRequestHandler, HubProtocol, HubRouterBuilder, HubTransportDiagnosticEvents,
     IrohEndpointAddr, IrohSecretKey, MailboxClient,
 };
-use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+use hub_viewbase::{ExternalContactEvidenceCatalog, ManifestCatalog, validate_complete_governance};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -648,6 +648,11 @@ fn install_local_account(app: &HubApp, account: &AccountFixture) -> Result<()> {
     )?;
     app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)?;
     app.rebuild_account_view(account.root.account_id())?;
+    app.rebuild_account(
+        account.root.account_id(),
+        &[],
+        &ExternalContactEvidenceCatalog::empty(),
+    )?;
     Ok(())
 }
 
