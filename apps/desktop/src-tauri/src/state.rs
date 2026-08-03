@@ -12,9 +12,9 @@ use hub_app::{
     AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
     AccountInitializationOutcome, AccountPairingApprovalError, BACKUP_VERIFICATION_POSITIONS,
     BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
-    ContentResourceSignals, FriendPrivateDecisionError, HubApp, InitialVaultProtector,
-    LocalAccountActivationError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    StateInvalidation, collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
+    ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
+    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
+    collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -745,24 +745,32 @@ impl DesktopState {
     pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
         let _operation = self.operations.lock().await;
         self.require_joiner_pairing_inactive()?;
-        let (account, backup_words) = {
+        {
+            let account = self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            require_uninitialized(*account)?;
+        }
+        let outcome = self
+            .app
+            .create_account_platform_user()
+            .await
+            .map_err(map_initialization_error)?;
+        let backup_words = outcome
+            .account()
+            .backup_words()
+            .map(str::to_owned)
+            .map(Zeroizing::new)
+            .ok_or(DesktopStateError::BackupUnavailable)?;
+        let account = {
             let mut account = self
                 .account
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
             require_uninitialized(*account)?;
-            let outcome = self
-                .app
-                .create_account(InitialVaultProtector::WindowsUser)
-                .map_err(map_initialization_error)?;
-            let backup_words = outcome
-                .account()
-                .backup_words()
-                .map(str::to_owned)
-                .map(Zeroizing::new)
-                .ok_or(DesktopStateError::BackupUnavailable)?;
             *account = account_from_outcome(&outcome);
-            (*account, backup_words)
+            *account
         };
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(AccountBackupResponse {
@@ -781,7 +789,8 @@ impl DesktopState {
         require_local_account(account)?;
         let backup_words = self
             .app
-            .reveal_pending_backup_windows()
+            .reveal_pending_backup_platform_user()
+            .await
             .map_err(map_backup_resume_error)?;
         Ok(AccountBackupResponse {
             snapshot: self.build_snapshot(account, self.revision())?,
@@ -809,11 +818,12 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::StateUnavailable)?;
         require_local_account(account)?;
         self.app
-            .confirm_pending_backup_windows([
+            .confirm_pending_backup_platform_user([
                 verification_words[0].as_str(),
                 verification_words[1].as_str(),
                 verification_words[2].as_str(),
             ])
+            .await
             .map_err(map_backup_confirmation_error)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(account, revision)
@@ -826,16 +836,24 @@ impl DesktopState {
         let words = Zeroizing::new(words);
         let _operation = self.operations.lock().await;
         self.require_joiner_pairing_inactive()?;
+        {
+            let account = self
+                .account
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?;
+            require_uninitialized(*account)?;
+        }
+        let outcome = self
+            .app
+            .import_account_platform_user(words.as_str())
+            .await
+            .map_err(map_initialization_error)?;
         let account = {
             let mut account = self
                 .account
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
             require_uninitialized(*account)?;
-            let outcome = self
-                .app
-                .import_account(words.as_str(), InitialVaultProtector::WindowsUser)
-                .map_err(map_initialization_error)?;
             *account = account_from_outcome(&outcome);
             *account
         };
@@ -1157,7 +1175,8 @@ impl DesktopState {
         let _operation = self.operations.lock().await;
         let device = self
             .app
-            .unlock_local_device_windows()
+            .unlock_local_device_platform_user()
+            .await
             .map_err(|_| DesktopStateError::DeviceUnlock)?;
         let result = self.app.friend_private_decisions().ignore(
             device.signing_device(),
@@ -1180,7 +1199,8 @@ impl DesktopState {
         let _operation = self.operations.lock().await;
         let device = self
             .app
-            .unlock_local_device_windows()
+            .unlock_local_device_platform_user()
+            .await
             .map_err(|_| DesktopStateError::DeviceUnlock)?;
         let result = self.app.friend_private_decisions().block(
             device.signing_device(),

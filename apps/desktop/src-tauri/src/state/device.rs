@@ -39,7 +39,11 @@ impl DesktopState {
         let words = Zeroizing::new(words);
         let _operation = self.operations.lock().await;
         let account = self.ready_account()?;
-        match self.app.import_local_root_windows(words.as_str()) {
+        match self
+            .app
+            .import_local_root_platform_user(words.as_str())
+            .await
+        {
             Ok(()) | Err(LocalRootImportError::RootAlreadyAvailable) => {}
             Err(LocalRootImportError::Crypto(
                 CryptoError::InvalidMnemonic | CryptoError::UnsupportedMnemonicWordCount { .. },
@@ -68,7 +72,8 @@ impl DesktopState {
             .map_err(map_prepare_error)?;
         let root = self
             .app
-            .unlock_local_root_windows()
+            .unlock_local_root_platform_user()
+            .await
             .map_err(map_root_unlock_error)?;
         let report = self
             .app

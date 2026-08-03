@@ -81,7 +81,8 @@ impl DesktopState {
         };
         let device = self
             .app
-            .unlock_local_device_windows()
+            .unlock_local_device_platform_user()
+            .await
             .map_err(|_| DesktopStateError::DeviceUnlock)?;
         let page = self.app.message_history().page(
             device.signing_device(),

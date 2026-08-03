@@ -241,7 +241,7 @@ mod tests {
             .find("write_operation().await")
             .expect("physical blob write permit is acquired");
         let unlock = method
-            .find("unlock_local_device_windows()")
+            .find("unlock_local_device_platform_user()")
             .expect("device is unlocked");
         assert!(blobs < permit && permit < unlock);
     }
