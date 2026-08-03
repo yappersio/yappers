@@ -2,8 +2,7 @@ use std::io::{self, IsTerminal, Read};
 
 use clap::Subcommand;
 use hub_app::{
-    AccountInitializationOutcome, HubApp, InitialVaultProtector, InitializedAccount,
-    LocalAccountActivationError,
+    AccountInitializationOutcome, HubApp, InitializedAccount, LocalAccountActivationError,
 };
 use hub_crypto::{VaultProtectorKind, VaultRecordKind};
 use hub_store::{LocalIdentity, StoreError, VaultKey};
@@ -15,7 +14,7 @@ const MAX_MNEMONIC_INPUT_BYTES: u64 = 4 * 1024;
 
 #[derive(Debug, Subcommand)]
 pub enum AccountCommand {
-    /// Create a new account protected by the current Windows user.
+    /// Create a new account protected by the current operating-system user.
     Create,
     /// Import a 12- or 24-word mnemonic from hidden TTY input or bounded stdin.
     Import,
@@ -23,27 +22,27 @@ pub enum AccountCommand {
     Status,
 }
 
-pub fn run(command: AccountCommand, output: OutputMode) -> Result<(), AccountCommandError> {
+pub async fn run(command: AccountCommand, output: OutputMode) -> Result<(), AccountCommandError> {
     match command {
-        AccountCommand::Create => create(output),
-        AccountCommand::Import => import(output),
+        AccountCommand::Create => create(output).await,
+        AccountCommand::Import => import(output).await,
         AccountCommand::Status => status(output),
     }
 }
 
-fn create(output: OutputMode) -> Result<(), AccountCommandError> {
+async fn create(output: OutputMode) -> Result<(), AccountCommandError> {
     if output.is_json() {
         return Err(AccountCommandError::JsonCreateUnsupported);
     }
     let app = HubApp::open(None)?;
-    let outcome = app.create_account(InitialVaultProtector::WindowsUser)?;
+    let outcome = app.create_account_platform_user().await?;
     emit_initialization(&app, outcome, output, true)
 }
 
-fn import(output: OutputMode) -> Result<(), AccountCommandError> {
+async fn import(output: OutputMode) -> Result<(), AccountCommandError> {
     let words = read_mnemonic()?;
     let app = HubApp::open(None)?;
-    let outcome = app.import_account(words.trim(), InitialVaultProtector::WindowsUser)?;
+    let outcome = app.import_account_platform_user(words.trim()).await?;
     emit_initialization(&app, outcome, output, false)
 }
 
@@ -177,6 +176,7 @@ const fn protector_name(kind: VaultProtectorKind) -> &'static str {
     match kind {
         VaultProtectorKind::PasswordArgon2id => "password_argon2id",
         VaultProtectorKind::WindowsUserDpapi => "windows_user_dpapi",
+        VaultProtectorKind::LinuxSecretService => "linux_secret_service",
     }
 }
 

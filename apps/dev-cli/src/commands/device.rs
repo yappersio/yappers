@@ -69,7 +69,7 @@ pub async fn run(command: DeviceCommand, output: OutputMode) -> Result<(), Devic
         DeviceCommand::Revoke {
             device_id,
             generation,
-        } => revoke(&device_id, generation, output),
+        } => revoke(&device_id, generation, output).await,
         DeviceCommand::SyncStatus => sync_status(output),
         DeviceCommand::SyncListen { local } => {
             reject_json(output)?;
@@ -180,7 +180,11 @@ async fn sync(
     for address in direct_addresses {
         destination = destination.with_ip_addr(*address);
     }
-    let node = app.unlock_local_device_windows()?.bind(mode).await?;
+    let node = app
+        .unlock_local_device_platform_user()
+        .await?
+        .bind(mode)
+        .await?;
     node.refresh_transport_binding(&app)?;
     let report = app
         .account_sync()
@@ -279,7 +283,7 @@ fn list(output: OutputMode) -> Result<(), DeviceCommandError> {
     Ok(())
 }
 
-fn revoke(
+async fn revoke(
     encoded_device_id: &str,
     generation: u32,
     output: OutputMode,
@@ -287,7 +291,7 @@ fn revoke(
     let device_id = parse_device_id(encoded_device_id)?;
     let app = HubApp::open(None)?;
     let prepared = app.devices().prepare_revoke(device_id, generation)?;
-    let root = app.unlock_local_root_windows()?;
+    let root = app.unlock_local_root_platform_user().await?;
     let report = app.devices().commit_revoke(root, prepared)?;
     if output.is_json() {
         super::write_json(&serde_json::json!({

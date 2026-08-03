@@ -53,7 +53,7 @@ async fn publish(
 ) -> Result<(), HubKeyCommandError> {
     let route = load_mailbox_route(mailbox_config)?;
     let app = HubApp::open(None)?;
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {

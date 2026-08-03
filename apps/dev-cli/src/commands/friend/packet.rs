@@ -34,7 +34,7 @@ pub(super) async fn send(
     let content_type = ContentType::new(content_type)?;
     let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {
@@ -115,7 +115,7 @@ pub(super) async fn retry(
     let peer_account = parse_account_id(&peer_account_id)?;
     let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {

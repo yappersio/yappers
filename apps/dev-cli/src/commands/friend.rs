@@ -152,7 +152,7 @@ async fn accept(
     let request_id = parse_request_id(&request_id)?;
     let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {
@@ -180,7 +180,7 @@ async fn poll(
 ) -> Result<(), FriendCommandError> {
     let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = Arc::new(HubApp::open(None)?);
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {
@@ -310,7 +310,7 @@ async fn request(
     let display_name = FriendDisplayName::new(display_name)?;
     let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {
@@ -396,7 +396,7 @@ async fn resolve(
     let code = FriendCode::parse(&code)?;
     let route = load_mailbox_route(mailbox_config.as_deref())?;
     let app = HubApp::open(None)?;
-    let unlocked = app.unlock_local_device_windows()?;
+    let unlocked = app.unlock_local_device_platform_user().await?;
     let mode = if local_only {
         EndpointMode::LocalOnly
     } else {

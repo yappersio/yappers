@@ -393,7 +393,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
         node_a_account,
         node_b_account,
         node_b_router.endpoint().addr(),
-        node_a_proof.clone(),
     )?;
     let mut retry = DeliveryRetryRuntime::spawn_generic_only(
         Arc::clone(&node_a_app),
@@ -499,7 +498,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
         node_b_account,
         mailbox_addr.clone(),
         Arc::clone(&node_a_device),
-        node_a_proof.clone(),
     )?;
     let queued = node_a_app
         .delivery_retry()
@@ -512,7 +510,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
                 local_device: &node_a_device,
                 local_account: node_a_account,
                 peer_account: node_b_account,
-                local_manifest_proof: &node_a_proof,
             },
             now_ms(),
             10,
