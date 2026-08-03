@@ -1,3 +1,5 @@
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   assertDeclaredVisualRoute,
@@ -161,14 +163,13 @@ describe("visual baseline manifest", () => {
   });
 
   it("resolves only declared paths beneath the baseline directory", () => {
+    const visualDir = path.dirname(fileURLToPath(import.meta.url));
     expect(
       resolveDeclaredBaselinePath(
-        "C:\\repo\\apps\\desktop\\e2e\\visual",
+        visualDir,
         "baselines/home-desktop.png",
       ),
-    ).toBe(
-      "C:\\repo\\apps\\desktop\\e2e\\visual\\baselines\\home-desktop.png",
-    );
+    ).toBe(path.join(visualDir, "baselines", "home-desktop.png"));
     for (const unsafe of [
       "../secret.png",
       "home.png",
@@ -177,10 +178,7 @@ describe("visual baseline manifest", () => {
       "C:/secret.png",
     ]) {
       expect(() =>
-        resolveDeclaredBaselinePath(
-          "C:\\repo\\apps\\desktop\\e2e\\visual",
-          unsafe,
-        ),
+        resolveDeclaredBaselinePath(visualDir, unsafe),
       ).toThrow(VisualManifestError);
     }
   });
