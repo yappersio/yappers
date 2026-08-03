@@ -27,28 +27,58 @@ recorded in [STATUS.md](STATUS.md).
 
 Install the Rust toolchain pinned by `rust-toolchain.toml`, then run:
 
-```powershell
+```bash
 cargo fmt --all -- --check
 cargo check --workspace --locked
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
-powershell -ExecutionPolicy Bypass -File scripts/docs-checks.ps1
+./scripts/docs-checks.sh
 ```
 
 The aggregate local gate runs the same checks in CI-ready order:
 
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/check.ps1
+```bash
+./scripts/check.sh
 ```
+
+On Windows, use `scripts/check.ps1` and `scripts/docs-checks.ps1` from
+PowerShell.
+
+### Linux desktop
+
+Tauri requires Linux WebKitGTK and native build dependencies. On Debian or
+Ubuntu, install the current [official Tauri prerequisites](https://v2.tauri.app/start/prerequisites/):
+
+```bash
+sudo apt update
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+  libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev python3
+```
+
+Hub stores platform vault keys in the user's Secret Service keyring. Start the
+desktop from a graphical login with an available, unlocked keyring; it does not
+fall back to plaintext or password storage when Secret Service is unavailable.
+
+```bash
+export HUB_DATA_DIR="$PWD/.hub-data/linux-desktop"
+npm --prefix apps/desktop ci
+npm --prefix apps/desktop run dev
+```
+
+Tauri automatically merges `src-tauri/tauri.linux.conf.json` on Linux, as
+documented in its [platform-specific configuration guide](https://v2.tauri.app/develop/configuration-files/).
 
 For local multi-client runs, give every process a distinct data directory:
 
-```powershell
-$env:HUB_DATA_DIR = "$PWD/.hub-data/client-a"
+```bash
+export HUB_DATA_DIR="$PWD/.hub-data/client-a"
 cargo run -p dev-cli -- store status
 cargo run -p dev-cli -- account create
 cargo run -p dev-cli -- account status
 ```
+
+In PowerShell, set the same variable with
+`$env:HUB_DATA_DIR = "$PWD/.hub-data/client-a"`.
 
 `account import` reads the mnemonic from a hidden terminal prompt, or from
 bounded stdin when automated. Mnemonics are never accepted as command-line

@@ -29,6 +29,66 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  linux-compile:
+    name: Linux compile
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install Tauri Linux prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            python3
+
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal --component rustfmt
+          rustup default 1.91.0
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Check documentation
+        run: ./scripts/docs-checks.sh
+
+      - name: Install desktop dependencies
+        working-directory: apps/desktop
+        run: npm ci
+
+      - name: Check desktop types
+        working-directory: apps/desktop
+        run: npm run check
+
+      - name: Build desktop web UI
+        working-directory: apps/desktop
+        run: npm run build:web
+
+      - name: Compile Linux desktop and development CLI
+        run: cargo check --locked --all-targets -p hub-desktop -p dev-cli
+
+      - name: Test Linux vault behavior without a live keyring
+        run: cargo test --locked -p hub-crypto --lib linux_secret_service_
+
   windows-lint:
     name: Windows lint
     runs-on: windows-latest
