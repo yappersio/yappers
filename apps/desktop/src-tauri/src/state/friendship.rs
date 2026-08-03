@@ -62,6 +62,21 @@ pub(super) enum FriendDeliveryPathSnapshot {
 
 impl DesktopState {
     pub async fn prepare_friend_invite(&self) -> Result<AppSnapshot, DesktopStateError> {
+        self.prepare_friend_invite_inner(true)
+            .await?
+            .ok_or(DesktopStateError::FriendNetworkUnavailable)
+    }
+
+    pub(crate) async fn prepare_friend_invite_if_network_running(
+        &self,
+    ) -> Result<Option<AppSnapshot>, DesktopStateError> {
+        self.prepare_friend_invite_inner(false).await
+    }
+
+    async fn prepare_friend_invite_inner(
+        &self,
+        allow_network_start: bool,
+    ) -> Result<Option<AppSnapshot>, DesktopStateError> {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
@@ -73,19 +88,38 @@ impl DesktopState {
         let account = self.ready_account()?;
         let (result, network_running, network_configured) = {
             let mut network = self.network.lock().await;
-            let result = network
-                .prepare_friend_invite(Arc::clone(&self.app), now_ms()?)
-                .await;
+            let now_ms = now_ms()?;
+            let result = if allow_network_start {
+                network
+                    .prepare_friend_invite(Arc::clone(&self.app), now_ms)
+                    .await
+                    .map(Some)
+            } else {
+                network.prepare_friend_invite_if_running(now_ms).await
+            };
             (result, network.is_running(), network.is_configured())
         };
         self.set_runtime_network_status(network_configured, network_running);
-        let report = result.map_err(|error| {
+        let Some(report) = result.map_err(|error| {
             if let Ok(mut invite) = self.friend_invite.lock() {
                 *invite = None;
             }
             self.revision.fetch_add(1, Ordering::AcqRel);
             friend_invite_preparation_error(&error)
-        })?;
+        })?
+        else {
+            let cleared = self
+                .friend_invite
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)?
+                .take()
+                .is_some();
+            if cleared {
+                let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                return self.build_snapshot(account, revision).map(Some);
+            }
+            return Ok(None);
+        };
         let encoded = report
             .friend_invite
             .encode()
@@ -95,7 +129,7 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = Some(encoded);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
+        self.build_snapshot(account, revision).map(Some)
     }
 
     pub async fn request_friend(

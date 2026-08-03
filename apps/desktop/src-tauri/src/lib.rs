@@ -121,9 +121,9 @@ fn spawn_network_start(app: AppHandle) {
         if let Some(revision) = app.state::<state::DesktopState>().start_network().await {
             commands::emit_revision(&app, revision);
         }
-        if let Ok(snapshot) = app
+        if let Ok(Some(snapshot)) = app
             .state::<state::DesktopState>()
-            .prepare_friend_invite()
+            .prepare_friend_invite_if_network_running()
             .await
         {
             commands::emit_revision(&app, snapshot.revision());

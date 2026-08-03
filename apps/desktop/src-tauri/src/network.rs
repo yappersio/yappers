@@ -331,6 +331,21 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    pub async fn prepare_friend_invite_if_running(
+        &mut self,
+        now_ms: u64,
+    ) -> Result<Option<AccountFriendInviteReport>, DesktopFriendNetworkError> {
+        if !self.is_running() {
+            return Ok(None);
+        }
+        self.full_supervisor_mut()
+            .expect("running network has a full supervisor")
+            .prepare_friend_invite(now_ms)
+            .await
+            .map(Some)
+            .map_err(Into::into)
+    }
+
     pub async fn request_friend_invite(
         &mut self,
         app: Arc<HubApp>,

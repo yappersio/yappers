@@ -257,6 +257,73 @@ async fn branding_release_is_drained_before_full_network_start() {
     mailbox.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn failed_network_start_does_not_retry_for_automatic_friend_invite() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(
+        Some(account_directory.path()),
+        Some(DesktopNetworkConfig::local(route)),
+    )
+    .unwrap();
+    state.create_account().await.unwrap();
+    state.initialize_content_storage().await.unwrap();
+
+    let starts = Arc::new(AtomicUsize::new(0));
+    let hook_starts = Arc::clone(&starts);
+    let account_id = state.event_account_id().unwrap();
+    let session = *state.network_generation.borrow() + 1;
+    crate::network::set_before_full_network_start_hook(
+        account_id,
+        session,
+        Box::new(move || {
+            hook_starts.fetch_add(1, Ordering::SeqCst);
+            false
+        }),
+    );
+
+    let startup_revision = state.start_network().await.unwrap();
+    *state.friend_invite.lock().unwrap() = Some("stale-invite".to_owned());
+    let cleared = state
+        .prepare_friend_invite_if_network_running()
+        .await
+        .unwrap()
+        .expect("clearing a stale invite advances the snapshot");
+    assert!(cleared.revision() > startup_revision);
+    assert!(
+        state
+            .prepare_friend_invite_if_network_running()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+    assert_eq!(state.network.lock().await.owner_kind(), None);
+    assert!(state.friend_invite.lock().unwrap().is_none());
+
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn missing_branding_bytes_block_full_network_start() {
