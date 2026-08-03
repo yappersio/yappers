@@ -62,11 +62,22 @@ fall back to plaintext or password storage when Secret Service is unavailable.
 ```bash
 export HUB_DATA_DIR="$PWD/.hub-data/linux-desktop"
 npm --prefix apps/desktop ci
-npm --prefix apps/desktop run dev
+./scripts/dev-desktop-linux.sh
 ```
+
+The wrapper requires an absolute `HUB_DATA_DIR` so npm cannot reinterpret a
+relative client store from a different working directory.
 
 Tauri automatically merges `src-tauri/tauri.linux.conf.json` on Linux, as
 documented in its [platform-specific configuration guide](https://v2.tauri.app/develop/configuration-files/).
+
+On a tested RTX 5080 Wayland system, WebKitGTK exited with `Error 71 (Protocol
+error)` unless NVIDIA explicit synchronization was disabled. The Linux launch
+wrapper detects NVIDIA Wayland sessions and sets `__NV_DISABLE_EXPLICIT_SYNC=1`
+only when the caller has not already defined it, so an explicit caller value
+always wins. See Tauri's [official Linux graphics troubleshooting guide](https://v2.tauri.app/develop/debug/linux-graphics/).
+`WEBKIT_DISABLE_DMABUF_RENDERER=1` is an additional troubleshooting fallback,
+not a default set by the wrapper.
 
 For local multi-client runs, give every process a distinct data directory:
 
