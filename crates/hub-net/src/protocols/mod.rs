@@ -99,7 +99,8 @@ pub use room_terminal_governance::{
 };
 pub use room_terminal_governance_acceptance::{
     RoomTerminalGovernanceAcceptanceClient, RoomTerminalGovernanceAcceptanceClientError,
-    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceAcceptanceInitiatorService,
+    RoomTerminalGovernanceAcceptanceCompletionError, RoomTerminalGovernanceAcceptanceHandler,
+    RoomTerminalGovernanceAcceptanceInitiatorService,
     RoomTerminalGovernanceAcceptanceProtocolError,
     RoomTerminalGovernanceAcceptanceResponderService, RoomTerminalGovernanceAcceptanceServiceError,
     RoomTerminalGovernanceAcceptanceSession,

@@ -1485,6 +1485,11 @@ impl HubConnection {
         self.inner.remote_id()
     }
 
+    /// Waits until the authenticated Iroh connection closes.
+    pub async fn closed(&self) -> iroh::endpoint::ConnectionError {
+        self.inner.closed().await
+    }
+
     #[must_use]
     pub const fn local_id(&self) -> iroh::EndpointId {
         self.local_id
