@@ -19,10 +19,127 @@ use super::{
     },
 };
 
+#[cfg(target_os = "linux")]
+use super::linux_secret_service::{LinuxDekStore, SystemLinuxDekStore};
+
 #[cfg(test)]
 use super::payload::EncodedVaultPayload;
 
+#[must_use = "a pending platform vault record must be committed or discarded"]
+pub struct PendingPlatformVaultRecord {
+    record: VaultRecord,
+}
+
+impl PendingPlatformVaultRecord {
+    #[must_use]
+    pub fn record(&self) -> &VaultRecord {
+        &self.record
+    }
+
+    #[must_use]
+    pub fn commit(self) -> VaultRecord {
+        self.record
+    }
+
+    pub async fn discard(self) -> Result<(), VaultError> {
+        self.record.discard_external_credential().await
+    }
+}
+
 impl VaultRecord {
+    pub async fn seal_root_platform_user(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PendingPlatformVaultRecord, VaultError> {
+        #[cfg(windows)]
+        {
+            return Self::seal_root_windows(mnemonic, entropy)
+                .map(|record| PendingPlatformVaultRecord { record });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            return Self::seal_root_linux_with(mnemonic, entropy, &SystemLinuxDekStore)
+                .await
+                .map(|record| PendingPlatformVaultRecord { record });
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = (mnemonic, entropy);
+            Err(VaultError::ProtectorUnavailable)
+        }
+    }
+
+    pub async fn seal_device_platform_user(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PendingPlatformVaultRecord, VaultError> {
+        #[cfg(windows)]
+        {
+            return Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy)
+                .map(|record| PendingPlatformVaultRecord { record });
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
+            return Self::seal_linux_raw_with(
+                VaultRecordKind::Device,
+                account_id,
+                plaintext.as_ref(),
+                entropy,
+                &SystemLinuxDekStore,
+            )
+            .await
+            .map(|record| PendingPlatformVaultRecord { record });
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = (account_id, device, iroh_endpoint_secret, entropy);
+            Err(VaultError::ProtectorUnavailable)
+        }
+    }
+
+    pub async fn unlock_root_platform_user(&self) -> Result<RootVaultSession, VaultError> {
+        self.require_kind(VaultRecordKind::Root)?;
+        #[cfg(windows)]
+        {
+            return self.unlock_root_windows();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
+            decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Err(VaultError::ProtectorUnavailable)
+    }
+
+    pub async fn unlock_device_platform_user(&self) -> Result<DeviceVaultSession, VaultError> {
+        self.require_kind(VaultRecordKind::Device)?;
+        #[cfg(windows)]
+        {
+            return self.unlock_device_windows();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
+            decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
+        Err(VaultError::ProtectorUnavailable)
+    }
+
+    async fn discard_external_credential(&self) -> Result<(), VaultError> {
+        self.validate()?;
+        #[cfg(target_os = "linux")]
+        if let ProtectorRecord::LinuxSecretService { credential_id } = self.protector {
+            SystemLinuxDekStore.delete(credential_id).await?;
+            return Ok(());
+        }
+        Ok(())
+    }
+
     pub fn seal_root_password(
         mnemonic: &AccountMnemonic,
         password: &VaultPassword,
@@ -147,7 +264,8 @@ impl VaultRecord {
     pub fn password_upgrade_required(&self) -> bool {
         match &self.protector {
             ProtectorRecord::PasswordArgon2id { params, .. } => params.requires_upgrade(),
-            ProtectorRecord::WindowsUserDpapi { .. } => false,
+            ProtectorRecord::WindowsUserDpapi { .. }
+            | ProtectorRecord::LinuxSecretService { .. } => false,
         }
     }
 
@@ -294,6 +412,61 @@ impl VaultRecord {
         Ok(record)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) async fn seal_root_linux_with(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+        store: &impl LinuxDekStore,
+    ) -> Result<Self, VaultError> {
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        let plaintext = encode_root_payload(mnemonic)?;
+        Self::seal_linux_raw_with(
+            VaultRecordKind::Root,
+            root.account_id(),
+            plaintext.as_ref(),
+            entropy,
+            store,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn seal_linux_raw_with(
+        kind: VaultRecordKind,
+        account_id: AccountId,
+        plaintext: &[u8],
+        entropy: &mut impl EntropySource,
+        store: &impl LinuxDekStore,
+    ) -> Result<Self, VaultError> {
+        let mut dek = Zeroizing::new([0_u8; 32]);
+        let mut payload_nonce = [0_u8; 24];
+        let mut credential_id = [0_u8; 16];
+        entropy.fill(&mut dek[..])?;
+        entropy.fill(&mut payload_nonce)?;
+        entropy.fill(&mut credential_id)?;
+        let protector_kind = VaultProtectorKind::LinuxSecretService;
+        let payload_ciphertext = seal_payload(
+            &dek,
+            &payload_nonce,
+            plaintext,
+            &payload_aad(kind, account_id, protector_kind)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        let record = Self {
+            version: Self::VERSION,
+            kind,
+            account_id,
+            payload_nonce,
+            payload_ciphertext,
+            protector: ProtectorRecord::LinuxSecretService { credential_id },
+        };
+        record.validate()?;
+        store.store(credential_id, &dek).await?;
+        Ok(record)
+    }
+
     fn unlock_password_raw(
         &self,
         password: &VaultPassword,
@@ -353,6 +526,26 @@ impl VaultRecord {
         dek_bytes.copy_from_slice(&dek);
         open_payload(
             &dek_bytes,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| VaultError::UnlockFailed)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) async fn unlock_linux_raw_with(
+        &self,
+        store: &impl LinuxDekStore,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        self.validate()?;
+        let ProtectorRecord::LinuxSecretService { credential_id } = self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let dek = store.load(credential_id).await?;
+        open_payload(
+            &dek,
             &self.payload_nonce,
             &self.payload_ciphertext,
             &payload_aad(self.kind, self.account_id, self.protector_kind())?,

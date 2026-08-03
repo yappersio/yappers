@@ -9,6 +9,9 @@ mod payload;
 mod record;
 mod types;
 
+#[cfg(target_os = "linux")]
+mod linux_secret_service;
+
 #[cfg(test)]
 mod tests;
 
@@ -33,6 +36,7 @@ mod dpapi {
     }
 }
 
+pub use operations::PendingPlatformVaultRecord;
 pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 pub use types::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,

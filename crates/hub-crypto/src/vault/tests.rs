@@ -11,6 +11,18 @@ use super::{
 };
 use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
+#[cfg(target_os = "linux")]
+use std::{collections::HashMap, sync::Mutex};
+
+#[cfg(target_os = "linux")]
+use zeroize::Zeroizing;
+
+#[cfg(target_os = "linux")]
+use super::{
+    linux_secret_service::LinuxDekStore,
+    payload::{decode_device_session, decode_root_session},
+};
+
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const LEGACY_VAULT_FIXTURE: &str =
@@ -333,6 +345,147 @@ fn windows_user_dpapi_round_trips_without_hardware_or_biometric_claims() {
             .unwrap_err(),
         VaultError::ProtectorMismatch
     );
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Default)]
+struct MemoryLinuxDekStore {
+    values: Mutex<HashMap<[u8; 16], [u8; 32]>>,
+    store_error: Mutex<Option<VaultError>>,
+    load_error: Mutex<Option<VaultError>>,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxDekStore for MemoryLinuxDekStore {
+    async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
+        if let Some(error) = *self.store_error.lock().unwrap() {
+            return Err(error);
+        }
+        let mut values = self.values.lock().unwrap();
+        if values.insert(locator, *dek).is_some() {
+            return Err(VaultError::ProtectionFailed);
+        }
+        Ok(())
+    }
+
+    async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        if let Some(error) = *self.load_error.lock().unwrap() {
+            return Err(error);
+        }
+        self.values
+            .lock()
+            .unwrap()
+            .get(&locator)
+            .copied()
+            .map(Zeroizing::new)
+            .ok_or(VaultError::UnlockFailed)
+    }
+
+    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
+        self.values
+            .lock()
+            .unwrap()
+            .remove(&locator)
+            .map(|_| ())
+            .ok_or(VaultError::ProtectionFailed)
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_secret_service_records_are_bounded_and_fail_closed() {
+    let capabilities = vault_capabilities();
+    assert!(capabilities.linux_secret_service);
+    assert!(capabilities.password_fallback);
+    assert!(!capabilities.hardware_backed);
+    assert!(!capabilities.biometric_bound);
+
+    let store = MemoryLinuxDekStore::default();
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let mut entropy = PatternEntropy(90);
+    let root_record = VaultRecord::seal_root_linux_with(&mnemonic, &mut entropy, &store)
+        .await
+        .unwrap();
+    assert_eq!(
+        root_record.protector_kind(),
+        VaultProtectorKind::LinuxSecretService
+    );
+    let encoded = root_record.encode().unwrap();
+    assert!(
+        !encoded
+            .windows(MNEMONIC.len())
+            .any(|bytes| bytes == MNEMONIC.as_bytes())
+    );
+    let decoded = VaultRecord::decode(&encoded).unwrap();
+    let plaintext = decoded.unlock_linux_raw_with(&store).await.unwrap();
+    let root = decode_root_session(account_id, &plaintext).unwrap();
+    assert_eq!(&*root.backup_words(), MNEMONIC);
+    root.lock();
+
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let endpoint_secret = crate::IrohEndpointSecret::from_bytes([91; 32]);
+    let plaintext = super::payload::encode_device_payload(&device, &endpoint_secret).unwrap();
+    let device_record = VaultRecord::seal_linux_raw_with(
+        VaultRecordKind::Device,
+        account_id,
+        plaintext.as_ref(),
+        &mut entropy,
+        &store,
+    )
+    .await
+    .unwrap();
+    let plaintext = device_record.unlock_linux_raw_with(&store).await.unwrap();
+    let unlocked = decode_device_session(&plaintext).unwrap();
+    assert_eq!(unlocked.device().device_id(), device.device_id());
+    assert_eq!(&*unlocked.iroh_endpoint_secret().to_bytes(), &[91; 32]);
+    unlocked.lock();
+
+    let mut tampered = device_record.clone();
+    tampered.payload_ciphertext[0] ^= 1;
+    assert_eq!(
+        tampered.unlock_linux_raw_with(&store).await,
+        Err(VaultError::UnlockFailed)
+    );
+    *store.load_error.lock().unwrap() = Some(VaultError::ProtectorUnavailable);
+    assert_eq!(
+        root_record.unlock_linux_raw_with(&store).await,
+        Err(VaultError::ProtectorUnavailable)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn linux_secret_service_write_failure_returns_no_record() {
+    let store = MemoryLinuxDekStore::default();
+    *store.store_error.lock().unwrap() = Some(VaultError::ProtectionFailed);
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    assert!(matches!(
+        VaultRecord::seal_root_linux_with(&mnemonic, &mut PatternEntropy(100), &store).await,
+        Err(VaultError::ProtectionFailed)
+    ));
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires an unlocked desktop Secret Service collection"]
+async fn real_linux_secret_service_round_trip() {
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let mut entropy = crate::OsEntropy;
+    let pending = VaultRecord::seal_root_platform_user(&mnemonic, &mut entropy)
+        .await
+        .unwrap();
+    let result = pending
+        .record()
+        .unlock_root_platform_user()
+        .await
+        .map(|root| {
+            assert_eq!(&*root.backup_words(), MNEMONIC);
+            root.lock();
+        });
+    let cleanup = pending.discard().await;
+    cleanup.unwrap();
+    result.unwrap();
 }
 
 fn legacy_root_record(password: &VaultPassword, entropy: &mut impl EntropySource) -> VaultRecord {
