@@ -104,69 +104,106 @@ impl AccountProtocolServer {
         };
         run_protocol_bind_hook(&app, unlocked.identity().account_id())?;
         let node = unlocked.bind_account_runtime(&app, mode).await?;
-        node.refresh_transport_binding(&app)?;
-        let now_ms = system_now_ms()?;
+        macro_rules! try_with_node_shutdown {
+            ($result:expr) => {
+                match $result {
+                    Ok(value) => value,
+                    Err(error) => {
+                        node.shutdown().await;
+                        return Err(error.into());
+                    }
+                }
+            };
+        }
+        let now_ms = try_with_node_shutdown!(system_now_ms());
         let prepared_card = match mailbox {
-            Some(mailbox) => Some(node.prepare_local_hub_card(&app, mailbox, now_ms)?),
-            None => app.prepared_local_hub_card(now_ms)?,
+            // Card preparation installs its transport binding and route atomically.
+            Some(mailbox) => Some(try_with_node_shutdown!(
+                node.prepare_local_hub_card(&app, mailbox, now_ms)
+            )),
+            None => try_with_node_shutdown!(node.refresh_local_hub_card_transport(&app, now_ms)),
         };
         let identity = node.identity();
-        let authority = app.current_manifest_authority(identity.account_id())?;
+        let authority =
+            try_with_node_shutdown!(app.current_manifest_authority(identity.account_id()));
         let authority_manifest_id = authority.manifest().manifest_id;
         let authority_manifest = authority.manifest().clone();
         let device = node.shared_signing_device();
-        let friend_request = FriendRequestIngress::new_with_authority(
+        let friend_request = try_with_node_shutdown!(FriendRequestIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&device),
             authority.clone(),
-        )?;
-        let friend_packet = FriendPacketIngress::new_with_authority(
+        ));
+        let friend_packet = try_with_node_shutdown!(FriendPacketIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&device),
             authority,
-        )?;
-        let catalog = DeviceCatalogIngress::new_with_manifest(
+        ));
+        let catalog = try_with_node_shutdown!(DeviceCatalogIngress::new_with_manifest(
             Arc::clone(&app),
             Arc::clone(&device),
             authority_manifest.clone(),
-        )?;
-        let peer_governance = PeerGovernanceIngress::new_with_manifest(
+        ));
+        let peer_governance = try_with_node_shutdown!(PeerGovernanceIngress::new_with_manifest(
             Arc::clone(&app),
             Arc::clone(&device),
             authority_manifest,
-        )?;
-        let (_, _, endpoint) = node.into_runtime_parts();
-        let endpoint_id = endpoint.id();
+        ));
+        let endpoint_id = node.endpoint().id();
         let local_endpoint_id = IrohEndpointId::from_bytes(*endpoint_id.as_bytes());
         if local_endpoint_id != identity.iroh_endpoint_id() {
-            endpoint.close().await;
+            node.shutdown().await;
             return Err(AccountProtocolServerError::EndpointIdentityMismatch);
         }
         let pairing_recovery =
             PairingRecoveryIngress::new(Arc::clone(&app), Arc::clone(&device), local_endpoint_id);
         let room_live = RoomLiveNetworkResponder::new(
-            RoomLiveNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            try_with_node_shutdown!(RoomLiveNetworkAuth::new(
+                Arc::clone(&app),
+                identity,
+                Arc::clone(&device)
+            )),
             RoomLiveIngressHandler,
         );
         let room_sync = RoomSyncNetworkResponder::new(
-            RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            try_with_node_shutdown!(RoomSyncNetworkAuth::new(
+                Arc::clone(&app),
+                identity,
+                Arc::clone(&device)
+            )),
             RoomSyncDriverResponder,
         );
         let room_terminal_governance = RoomTerminalGovernanceNetworkResponder::new(
-            RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            try_with_node_shutdown!(RoomSyncNetworkAuth::new(
+                Arc::clone(&app),
+                identity,
+                Arc::clone(&device)
+            )),
             RoomTerminalGovernanceDriverResponder::default(),
         );
         let room_terminal_governance_acceptance =
             RoomTerminalGovernanceAcceptanceNetworkResponder::new(
-                RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+                try_with_node_shutdown!(RoomSyncNetworkAuth::new(
+                    Arc::clone(&app),
+                    identity,
+                    Arc::clone(&device)
+                )),
                 RoomTerminalGovernanceAcceptanceDriverResponder,
             );
         let room_bootstrap = RoomBootstrapNetworkResponder::new(
-            RoomSyncNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            try_with_node_shutdown!(RoomSyncNetworkAuth::new(
+                Arc::clone(&app),
+                identity,
+                Arc::clone(&device)
+            )),
             RoomBootstrapDriverResponder::default(),
         );
         let room_sibling = RoomSiblingNetworkResponder::new(
-            RoomSiblingNetworkAuth::new(Arc::clone(&app), identity, Arc::clone(&device))?,
+            try_with_node_shutdown!(RoomSiblingNetworkAuth::new(
+                Arc::clone(&app),
+                identity,
+                Arc::clone(&device)
+            )),
             RoomSiblingDriverResponder::default(),
         );
         let (audio_responder, incoming_audio) =
@@ -175,6 +212,7 @@ impl AccountProtocolServer {
                 identity.account_id(),
                 Arc::clone(&device),
             ));
+        let (_, _, endpoint) = node.into_runtime_parts();
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(
@@ -186,86 +224,108 @@ impl AccountProtocolServer {
             )
         });
         let connection_events = HubConnectionEvents::new();
-        let mut builder = HubRouterBuilder::new(endpoint)
-            .with_connection_events(connection_events.clone())
-            .accept_handler(
-                HubProtocol::Pairing,
-                PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
-            )?
-            .accept_handler(
-                HubProtocol::FriendRequest,
-                FriendRequestHandler::new(friend_request),
-            )?
-            .accept_handler(
-                HubProtocol::FriendPacket,
-                FriendPacketHandler::new(friend_packet),
-            )?
-            .accept_handler(
-                HubProtocol::DeviceCatalog,
-                DeviceCatalogHandler::new(catalog),
-            )?
-            .accept_handler(
-                HubProtocol::DeviceSync,
-                DeviceSyncHandler::new(
-                    Arc::clone(&app),
-                    Arc::clone(&device),
-                    DeviceSyncRuntimeConfig::production(),
+        let shutdown_endpoint = endpoint.clone();
+        let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
+            HubRouterBuilder::new(endpoint)
+                .with_connection_events(connection_events.clone())
+                .accept_handler(
+                    HubProtocol::Pairing,
+                    PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
+                )?
+                .accept_handler(
+                    HubProtocol::FriendRequest,
+                    FriendRequestHandler::new(friend_request),
+                )?
+                .accept_handler(
+                    HubProtocol::FriendPacket,
+                    FriendPacketHandler::new(friend_packet),
+                )?
+                .accept_handler(
+                    HubProtocol::DeviceCatalog,
+                    DeviceCatalogHandler::new(catalog),
+                )?
+                .accept_handler(
+                    HubProtocol::DeviceSync,
+                    DeviceSyncHandler::new(
+                        Arc::clone(&app),
+                        Arc::clone(&device),
+                        DeviceSyncRuntimeConfig::production(),
+                    )
+                    .with_local_diagnostics(identity.account_id()),
+                )?
+                .accept_handler(
+                    HubProtocol::PeerGovernance,
+                    PeerGovernanceHandler::new(peer_governance),
+                )?
+                .accept_handler(
+                    HubProtocol::RoomLive,
+                    RoomLiveHandler::new(identity.iroh_endpoint_id(), room_live),
+                )?
+                .accept_handler(
+                    HubProtocol::RoomSync,
+                    RoomSyncHandler::new(identity.iroh_endpoint_id(), room_sync),
+                )?
+                .accept_handler(
+                    HubProtocol::RoomTerminalGovernance,
+                    RoomTerminalGovernanceHandler::new(
+                        identity.iroh_endpoint_id(),
+                        room_terminal_governance,
+                    ),
+                )?
+                .accept_handler(
+                    HubProtocol::RoomTerminalGovernanceAcceptance,
+                    RoomTerminalGovernanceAcceptanceHandler::new(
+                        identity.iroh_endpoint_id(),
+                        room_terminal_governance_acceptance,
+                    ),
+                )?
+                .accept_handler(
+                    HubProtocol::RoomBootstrap,
+                    RoomBootstrapHandler::new(identity.iroh_endpoint_id(), room_bootstrap),
+                )?
+                .accept_handler(
+                    HubProtocol::RoomSiblingBootstrap,
+                    RoomSiblingBootstrapHandler::new(identity.iroh_endpoint_id(), room_sibling),
+                )?
+                .accept_handler(
+                    HubProtocol::LiveAudio,
+                    LiveAudioProtocolHandler::new(identity.iroh_endpoint_id(), audio_responder),
                 )
-                .with_local_diagnostics(identity.account_id()),
-            )?
-            .accept_handler(
-                HubProtocol::PeerGovernance,
-                PeerGovernanceHandler::new(peer_governance),
-            )?
-            .accept_handler(
-                HubProtocol::RoomLive,
-                RoomLiveHandler::new(identity.iroh_endpoint_id(), room_live),
-            )?
-            .accept_handler(
-                HubProtocol::RoomSync,
-                RoomSyncHandler::new(identity.iroh_endpoint_id(), room_sync),
-            )?
-            .accept_handler(
-                HubProtocol::RoomTerminalGovernance,
-                RoomTerminalGovernanceHandler::new(
-                    identity.iroh_endpoint_id(),
-                    room_terminal_governance,
-                ),
-            )?
-            .accept_handler(
-                HubProtocol::RoomTerminalGovernanceAcceptance,
-                RoomTerminalGovernanceAcceptanceHandler::new(
-                    identity.iroh_endpoint_id(),
-                    room_terminal_governance_acceptance,
-                ),
-            )?
-            .accept_handler(
-                HubProtocol::RoomBootstrap,
-                RoomBootstrapHandler::new(identity.iroh_endpoint_id(), room_bootstrap),
-            )?
-            .accept_handler(
-                HubProtocol::RoomSiblingBootstrap,
-                RoomSiblingBootstrapHandler::new(identity.iroh_endpoint_id(), room_sibling),
-            )?
-            .accept_handler(
-                HubProtocol::LiveAudio,
-                LiveAudioProtocolHandler::new(identity.iroh_endpoint_id(), audio_responder),
-            )?;
+        })();
+        let mut builder = match builder {
+            Ok(builder) => builder,
+            Err(error) => {
+                shutdown_endpoint.close().await;
+                return Err(error.into());
+            }
+        };
         if let Some(recovery) = recovery.clone() {
-            builder = builder.accept_handler(
+            builder = match builder.accept_handler(
                 HubProtocol::AccountRecovery,
                 AccountRecoveryHandler::new(Arc::clone(&app), recovery),
-            )?;
+            ) {
+                Ok(builder) => builder,
+                Err(error) => {
+                    shutdown_endpoint.close().await;
+                    return Err(error.into());
+                }
+            };
         }
         if let Some(route) = manifest_refresh_route {
-            builder = builder.accept_handler(
+            builder = match builder.accept_handler(
                 HubProtocol::ManifestRefresh,
                 ManifestRefreshHandler::new(ManifestRefreshIngress::new(
                     Arc::clone(&app),
                     Arc::clone(&device),
                     route,
                 )),
-            )?;
+            ) {
+                Ok(builder) => builder,
+                Err(error) => {
+                    shutdown_endpoint.close().await;
+                    return Err(error.into());
+                }
+            };
         }
         let content_runtime = content.map(|content| {
             ContentServePolicyRuntime::spawn(
@@ -283,6 +343,7 @@ impl AccountProtocolServer {
                     if let Some(runtime) = content_runtime {
                         runtime.shutdown().await;
                     }
+                    shutdown_endpoint.close().await;
                     return Err(error.into());
                 }
             };
@@ -293,6 +354,7 @@ impl AccountProtocolServer {
                 if let Some(runtime) = content_runtime {
                     runtime.shutdown().await;
                 }
+                shutdown_endpoint.close().await;
                 return Err(error.into());
             }
         };

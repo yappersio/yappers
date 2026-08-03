@@ -10,11 +10,12 @@ use std::{
 
 use hub_app::{
     AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
-    AccountInitializationOutcome, AccountPairingApprovalError, BACKUP_VERIFICATION_POSITIONS,
-    BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
-    ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
-    LocalDeviceUnlockError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
-    StateInvalidation, collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
+    AccountInitializationOutcome, AccountPairingApprovalError, AccountProjectionError,
+    BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError,
+    ContentPinReconciliationReport, ContentResourceSignals, FriendPrivateDecisionError, HubApp,
+    LocalAccountActivationError, LocalDeviceUnlockError, ProfileAuthoringError,
+    RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_next_content_gc,
+    reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -266,7 +267,7 @@ pub enum DesktopStateError {
     AccountInitialization,
     PlatformVaultUnavailable,
     PlatformVaultAccessFailed,
-    AccountProjection,
+    AccountProjection(Box<AccountProjectionError>),
     DeviceProjection,
     ClockUnavailable,
     InvalidAccountId,
@@ -350,6 +351,83 @@ pub enum DesktopStateError {
     SpaceMessageDeliveryFailed,
     SpaceSearchProjectionChanged,
     SpaceSearchReductionLimit,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum AccountProjectionDiagnostic {
+    LocalIdentityUnavailable,
+    AccountMismatch,
+    StoreUnavailable,
+    AccountViewUnavailable,
+    ProfileCacheUnavailable,
+    RelationshipUnavailable,
+    FriendCodeUnavailable,
+    DeviceProjectionUnavailable,
+    ProjectionSourceMismatch,
+    InvalidContactState,
+    RequestPreviewUnavailable,
+    RequestPreviewInvalid,
+}
+
+impl AccountProjectionDiagnostic {
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::LocalIdentityUnavailable => "local_identity_unavailable",
+            Self::AccountMismatch => "account_mismatch",
+            Self::StoreUnavailable => "store_unavailable",
+            Self::AccountViewUnavailable => "account_view_unavailable",
+            Self::ProfileCacheUnavailable => "profile_cache_unavailable",
+            Self::RelationshipUnavailable => "relationship_unavailable",
+            Self::FriendCodeUnavailable => "friend_code_unavailable",
+            Self::DeviceProjectionUnavailable => "device_projection_unavailable",
+            Self::ProjectionSourceMismatch => "projection_source_mismatch",
+            Self::InvalidContactState => "invalid_contact_state",
+            Self::RequestPreviewUnavailable => "request_preview_unavailable",
+            Self::RequestPreviewInvalid => "request_preview_invalid",
+        }
+    }
+}
+
+impl DesktopStateError {
+    pub(crate) fn account_projection_diagnostic(&self) -> Option<AccountProjectionDiagnostic> {
+        let Self::AccountProjection(error) = self else {
+            return None;
+        };
+        Some(match error.as_ref() {
+            AccountProjectionError::LocalIdentityUnavailable => {
+                AccountProjectionDiagnostic::LocalIdentityUnavailable
+            }
+            AccountProjectionError::AccountMismatch => AccountProjectionDiagnostic::AccountMismatch,
+            AccountProjectionError::Store(_) => AccountProjectionDiagnostic::StoreUnavailable,
+            AccountProjectionError::AccountView(_) => {
+                AccountProjectionDiagnostic::AccountViewUnavailable
+            }
+            AccountProjectionError::ProfileCache(_) => {
+                AccountProjectionDiagnostic::ProfileCacheUnavailable
+            }
+            AccountProjectionError::Relationship(_) => {
+                AccountProjectionDiagnostic::RelationshipUnavailable
+            }
+            AccountProjectionError::FriendCode(_) => {
+                AccountProjectionDiagnostic::FriendCodeUnavailable
+            }
+            AccountProjectionError::Device(_) => {
+                AccountProjectionDiagnostic::DeviceProjectionUnavailable
+            }
+            AccountProjectionError::ProjectionSourceMismatch => {
+                AccountProjectionDiagnostic::ProjectionSourceMismatch
+            }
+            AccountProjectionError::InvalidContactState => {
+                AccountProjectionDiagnostic::InvalidContactState
+            }
+            AccountProjectionError::RequestPreviewUnavailable => {
+                AccountProjectionDiagnostic::RequestPreviewUnavailable
+            }
+            AccountProjectionError::RequestPreviewInvalid => {
+                AccountProjectionDiagnostic::RequestPreviewInvalid
+            }
+        })
+    }
 }
 
 fn map_profile_authoring_error(error: ProfileAuthoringError) -> DesktopStateError {

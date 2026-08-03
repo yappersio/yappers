@@ -25,6 +25,12 @@ pub struct CommandError {
 
 impl From<DesktopStateError> for CommandError {
     fn from(error: DesktopStateError) -> Self {
+        if let Some(diagnostic) = error.account_projection_diagnostic() {
+            eprintln!(
+                "Hub desktop projection failed: code=account_projection_failed cause={}",
+                diagnostic.code()
+            );
+        }
         let code = match error {
             DesktopStateError::StateUnavailable => "state_unavailable",
             DesktopStateError::AccountExists => "account_exists",
@@ -39,7 +45,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::AccountInitialization => "account_initialization_failed",
             DesktopStateError::PlatformVaultUnavailable => "platform_vault_unavailable",
             DesktopStateError::PlatformVaultAccessFailed => "platform_vault_access_failed",
-            DesktopStateError::AccountProjection => "account_projection_failed",
+            DesktopStateError::AccountProjection(_) => "account_projection_failed",
             DesktopStateError::DeviceProjection => "device_projection_failed",
             DesktopStateError::ClockUnavailable => "clock_unavailable",
             DesktopStateError::InvalidAccountId => "invalid_account_id",
@@ -1246,6 +1252,7 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 #[cfg(test)]
 mod tests {
     use super::{CommandError, DesktopStateError};
+    use hub_app::AccountProjectionError;
 
     #[test]
     fn main_capability_keeps_minimal_runtime_permissions() {
@@ -1399,5 +1406,20 @@ mod tests {
                 serde_json::json!({ "code": code })
             );
         }
+    }
+
+    #[test]
+    fn account_projection_error_keeps_safe_cause_and_stable_public_code() {
+        let error = DesktopStateError::AccountProjection(Box::new(
+            AccountProjectionError::ProjectionSourceMismatch,
+        ));
+        assert_eq!(
+            error.account_projection_diagnostic().unwrap().code(),
+            "projection_source_mismatch"
+        );
+        assert_eq!(
+            serde_json::to_value(CommandError::from(error)).unwrap(),
+            serde_json::json!({ "code": "account_projection_failed" })
+        );
     }
 }

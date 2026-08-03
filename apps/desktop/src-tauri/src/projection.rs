@@ -95,7 +95,7 @@ pub fn ready_account_snapshot(
 ) -> Result<ReadyAccountSnapshot, DesktopStateError> {
     let projection = app
         .project_ready_account(identity.account_id(), now_ms)
-        .map_err(|_| DesktopStateError::AccountProjection)?;
+        .map_err(|error| DesktopStateError::AccountProjection(Box::new(error)))?;
     let devices = projection.devices;
     let projection = projection.account;
     let is_admin = app

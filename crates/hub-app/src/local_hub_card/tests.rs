@@ -110,20 +110,12 @@ async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
         .get(selector)
         .unwrap()
         .unwrap();
-    let old_address = selected_before.unsigned.direct_addresses.as_slice()[0]
-        .as_str()
-        .parse::<std::net::SocketAddr>()
-        .unwrap();
-    first_node.shutdown().await;
-    let reserved_old_port = std::net::UdpSocket::bind(old_address).unwrap();
-
     let second_node = app
         .unlock_local_device_password(&password, 1)
         .unwrap()
         .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    drop(reserved_old_port);
     let candidate = app
         .prepare_local_transport_binding(
             second_node.identity(),
@@ -142,6 +134,7 @@ async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
             .unwrap(),
         selected_before
     );
+    app.project_ready_account(selector.account_id, 11).unwrap();
 
     let refreshed = second_node
         .prepare_local_hub_card_with_entropy(&app, &route, 11, &mut PatternEntropy(131))
@@ -165,8 +158,30 @@ async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
     );
     assert_eq!(refreshed.friend_code(), first.friend_code());
 
+    let third_node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let restarted = third_node
+        .refresh_local_hub_card_transport(&app, 12)
+        .unwrap()
+        .unwrap();
+    app.project_ready_account(selector.account_id, 12).unwrap();
+    assert_eq!(
+        app.store()
+            .transport_bindings()
+            .get(selector)
+            .unwrap()
+            .unwrap(),
+        restarted.card().unsigned.transport_binding
+    );
+
     mailbox.close().await;
+    first_node.shutdown().await;
     second_node.shutdown().await;
+    third_node.shutdown().await;
 }
 
 #[tokio::test]

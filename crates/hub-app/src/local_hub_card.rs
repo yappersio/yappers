@@ -28,7 +28,10 @@ use hub_core::{
     wire::{FriendSubmissionSecret, MailboxOperation, MailboxOutcome, WireVersion},
 };
 use hub_crypto::{CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError};
+use hub_net::{
+    EndpointHintError, IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError,
+    endpoint_addr_from_hints,
+};
 use hub_store::{
     GovernanceStoreError, HubCardStoreError, LocalIdentity, PairingBootstrapStage,
     PairingBootstrapStoreError, PairingWriterAuthority, StoreError,
@@ -59,6 +62,20 @@ impl DefaultMailboxRoute {
             endpoint_id,
             direct_addresses,
             relay_urls,
+        })
+    }
+
+    fn from_hub_card(card: &HubCard) -> Result<Self, LocalHubCardError> {
+        let endpoint_id = card.unsigned.mailbox_service_endpoint_id;
+        Ok(Self {
+            destination: endpoint_addr_from_hints(
+                endpoint_id,
+                &card.unsigned.mailbox_service_direct_addresses,
+                &card.unsigned.mailbox_service_relay_urls,
+            )?,
+            endpoint_id,
+            direct_addresses: card.unsigned.mailbox_service_direct_addresses.clone(),
+            relay_urls: card.unsigned.mailbox_service_relay_urls.clone(),
         })
     }
 
@@ -122,6 +139,19 @@ impl HubApp {
 }
 
 impl LocalDeviceNode {
+    pub(crate) fn refresh_local_hub_card_transport(
+        &self,
+        app: &HubApp,
+        now_ms: u64,
+    ) -> Result<Option<PreparedLocalHubCard>, LocalHubCardError> {
+        let Some(card) = refreshable_local_card(app, self.identity().account_id())? else {
+            self.refresh_transport_binding(app)?;
+            return Ok(None);
+        };
+        let mailbox = DefaultMailboxRoute::from_hub_card(&card)?;
+        self.prepare_local_hub_card(app, &mailbox, now_ms).map(Some)
+    }
+
     pub fn prepare_local_hub_card(
         &self,
         app: &HubApp,
@@ -664,6 +694,8 @@ pub enum LocalHubCardError {
     Mailbox(#[from] MailboxError),
     #[error(transparent)]
     MailboxClient(#[from] MailboxClientError),
+    #[error(transparent)]
+    EndpointHint(#[from] EndpointHintError),
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
