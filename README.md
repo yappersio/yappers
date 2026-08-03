@@ -79,6 +79,20 @@ always wins. See Tauri's [official Linux graphics troubleshooting guide](https:/
 `WEBKIT_DISABLE_DMABUF_RENDERER=1` is an additional troubleshooting fallback,
 not a default set by the wrapper.
 
+On the current Wayland + Hyprland development host, run the native tray
+lifecycle smoke from the same unlocked graphical session:
+
+```bash
+./scripts/linux-tray-smoke.sh
+```
+
+The smoke owns an isolated temporary data directory, closes the native window,
+uses the StatusNotifier context menu to restore it, invokes managed `Quit`, and
+reopens the same data directory to prove clean lock release. This is
+current-host evidence, not a general Linux support claim. Tauri documents that
+[tray icon click events are unsupported on Linux while the context menu remains available](https://v2.tauri.app/learn/system-tray/),
+so the smoke exercises `Open Hub` and `Quit` through that native menu.
+
 For local multi-client runs, give every process a distinct data directory:
 
 ```bash
