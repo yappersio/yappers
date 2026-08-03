@@ -257,8 +257,11 @@ async fn branding_release_is_drained_before_full_network_start() {
     mailbox.shutdown().await.unwrap();
 }
 
+// The desktop account helper uses the real platform vault. Linux coverage belongs
+// in the native smoke harness, which snapshots and restores Secret Service.
+#[cfg(windows)]
 #[tokio::test]
-async fn failed_network_start_does_not_retry_for_automatic_friend_invite() {
+async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_down_cleanly() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
@@ -320,7 +323,36 @@ async fn failed_network_start_does_not_retry_for_automatic_friend_invite() {
     assert_eq!(state.network.lock().await.owner_kind(), None);
     assert!(state.friend_invite.lock().unwrap().is_none());
 
-    state.shutdown_network().await;
+    let retried = state.prepare_friend_invite().await.unwrap();
+    assert!(matches!(retried.backend.network, NetworkSnapshot::Ready));
+    let AccountSnapshot::Ready(account) = retried.account else {
+        panic!("explicit retry should preserve the ready account");
+    };
+    assert!(account.friend_invite.is_some());
+    let owner_generation = {
+        let network = state.network.lock().await;
+        assert_eq!(network.owner_kind(), Some("full"));
+        network.full_owner_generation().unwrap()
+    };
+
+    let republished = state.prepare_friend_invite().await.unwrap();
+    let AccountSnapshot::Ready(account) = republished.account else {
+        panic!("republishing should preserve the ready account");
+    };
+    assert!(account.friend_invite.is_some());
+    {
+        let network = state.network.lock().await;
+        assert_eq!(network.owner_kind(), Some("full"));
+        assert_eq!(network.full_owner_generation(), Some(owner_generation));
+    }
+    assert_eq!(starts.load(Ordering::SeqCst), 1);
+
+    state.shutdown_network().await.unwrap();
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Stopped
+    ));
+    assert_eq!(state.network.lock().await.owner_kind(), None);
     mailbox.shutdown().await.unwrap();
 }
 

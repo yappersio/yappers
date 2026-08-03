@@ -45,6 +45,8 @@ pub struct DesktopNetwork {
     config: Option<DesktopNetworkConfig>,
     content: Option<AccountContentRuntimeConfig>,
     owner: Option<DesktopNetworkOwner>,
+    #[cfg(all(test, windows))]
+    full_owner_generation: u64,
 }
 
 enum DesktopNetworkOwner {
@@ -61,6 +63,8 @@ impl DesktopNetwork {
             config,
             content: None,
             owner: None,
+            #[cfg(all(test, windows))]
+            full_owner_generation: 0,
         }
     }
 
@@ -200,6 +204,14 @@ impl DesktopNetwork {
         ))
     }
 
+    #[cfg(all(test, windows))]
+    pub fn full_owner_generation(&self) -> Option<u64> {
+        let DesktopNetworkOwner::Full(_) = self.owner.as_ref()? else {
+            return None;
+        };
+        Some(self.full_owner_generation)
+    }
+
     pub fn route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.route_report(),
@@ -277,6 +289,13 @@ impl DesktopNetwork {
                     content,
                 )
                 .await?;
+                #[cfg(all(test, windows))]
+                {
+                    self.full_owner_generation = self
+                        .full_owner_generation
+                        .checked_add(1)
+                        .expect("test full owner generation overflow");
+                }
                 self.owner = Some(DesktopNetworkOwner::Full(Box::new(supervisor)));
                 Ok(true)
             }
