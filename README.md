@@ -93,6 +93,19 @@ current-host evidence, not a general Linux support claim. Tauri documents that
 [tray icon click events are unsupported on Linux while the context menu remains available](https://v2.tauri.app/learn/system-tray/),
 so the smoke exercises `Open Hub` and `Quit` through that native menu.
 
+The full native onboarding smoke additionally requires Hyprland, AT-SPI,
+PyGObject bindings for AT-SPI and Secret Service, and a prebuilt
+`target/debug/dev-cli`. From the same unlocked graphical session, run:
+
+```bash
+./scripts/linux-onboarding-smoke.py
+```
+
+It drives create, backup verification, restart unlock, seed import, and imported
+account restart through the product UI. Test-owned XDG state and account stores
+stay below one temporary root; successful cleanup restores the exact Secret
+Service baseline. Its result is current-host evidence only.
+
 For local multi-client runs, give every process a distinct data directory:
 
 ```bash
