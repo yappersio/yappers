@@ -32,7 +32,7 @@ export interface ConversationEntry {
   older:
     | { status: "idle" }
     | { status: "loading"; generation: number; cursor: string }
-    | { status: "error"; cursor: string };
+    | { status: "error"; cursor: string; code: string };
   read:
     | { status: "idle" }
     | { status: "pending"; generation: number; archiveSeq: string }
@@ -68,7 +68,12 @@ interface ConversationState {
     cursor: string,
     page: ConversationPageResponse,
   ): boolean;
-  failOlder(key: string, generation: number, cursor: string): boolean;
+  failOlder(
+    key: string,
+    generation: number,
+    cursor: string,
+    code: string,
+  ): boolean;
   beginRead(key: string, archiveSeq: string): number | null;
   applyRead(
     key: string,
@@ -309,7 +314,7 @@ export function createConversationStore(): ConversationStore {
       }));
       return true;
     },
-    failOlder: (key, generation, cursor) => {
+    failOlder: (key, generation, cursor, code) => {
       const current = get().entries[key];
       if (
         current?.older.status !== "loading" ||
@@ -334,7 +339,7 @@ export function createConversationStore(): ConversationStore {
       set((state) => ({
         entries: {
           ...state.entries,
-          [key]: { ...current, older: { status: "error", cursor } },
+          [key]: { ...current, older: { status: "error", cursor, code } },
         },
       }));
       return true;

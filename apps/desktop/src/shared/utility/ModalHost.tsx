@@ -290,7 +290,7 @@ function ProfileModal({
           message:
             code === "profile_invalid"
               ? messages.profile.invalid
-              : messages.profile.saveFailed,
+              : messages.profile.saveFailed(code),
           code: classification.code,
         });
       }

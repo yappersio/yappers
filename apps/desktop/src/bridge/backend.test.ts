@@ -229,6 +229,13 @@ describe("conversation history bridge contract", () => {
       "message_history_failed",
     );
   });
+
+  it.each(["platform_vault_unavailable", "platform_vault_access_failed"])(
+    "preserves the stable platform vault error code %s",
+    (code) => {
+      expect(commandErrorCode({ code })).toBe(code);
+    },
+  );
 });
 
 describe("spaces query bridge contract", () => {

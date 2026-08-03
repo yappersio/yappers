@@ -5,7 +5,10 @@ use hub_store::{StoreError, VaultAccessError};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
-use super::{AppSnapshot, DesktopState, DesktopStateError, MAX_SEED_INPUT_BYTES, encode_id};
+use super::{
+    AppSnapshot, DesktopState, DesktopStateError, MAX_SEED_INPUT_BYTES, encode_id,
+    map_platform_vault_error,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,6 +53,11 @@ impl DesktopState {
             )) => return Err(DesktopStateError::InvalidSeedPhrase),
             Err(LocalRootImportError::AccountMismatch) => {
                 return Err(DesktopStateError::RootSeedMismatch);
+            }
+            Err(LocalRootImportError::Vault(error)) => {
+                return Err(
+                    map_platform_vault_error(error).unwrap_or(DesktopStateError::DeviceAdminImport)
+                );
             }
             Err(_) => return Err(DesktopStateError::DeviceAdminImport),
         }
@@ -110,6 +118,9 @@ pub(super) fn map_root_unlock_error(error: LocalRootUnlockError) -> DesktopState
         LocalRootUnlockError::AccountNotInitialized
         | LocalRootUnlockError::Vault(VaultAccessError::Store(StoreError::VaultNotFound)) => {
             DesktopStateError::DeviceAdminRequired
+        }
+        LocalRootUnlockError::Vault(VaultAccessError::Vault(error)) => {
+            map_platform_vault_error(error).unwrap_or(DesktopStateError::DeviceAdminUnavailable)
         }
         _ => DesktopStateError::DeviceAdminUnavailable,
     }

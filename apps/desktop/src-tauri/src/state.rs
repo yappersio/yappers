@@ -13,17 +13,17 @@ use hub_app::{
     AccountInitializationOutcome, AccountPairingApprovalError, BACKUP_VERIFICATION_POSITIONS,
     BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError, ContentPinReconciliationReport,
     ContentResourceSignals, FriendPrivateDecisionError, HubApp, LocalAccountActivationError,
-    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
-    collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
+    LocalDeviceUnlockError, ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot,
+    StateInvalidation, collect_next_content_gc, reconcile_content_pins, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
     pairing_code::decode_pairing_qr,
 };
-use hub_crypto::CryptoError;
+use hub_crypto::{CryptoError, VaultError};
 use hub_mailbox::{MailboxConfigError, MailboxService, MailboxServiceConfig, MailboxServiceError};
 use hub_net::{EndpointMode, FilesystemBlobStore};
-use hub_store::{LocalIdentity, StoreError};
+use hub_store::{LocalIdentity, StoreError, VaultAccessError};
 use serde::{Serialize, Serializer};
 use tokio::sync::Mutex as AsyncMutex;
 use zeroize::Zeroizing;
@@ -264,6 +264,8 @@ pub enum DesktopStateError {
     BackupResumeFailed,
     BackupProjection,
     AccountInitialization,
+    PlatformVaultUnavailable,
+    PlatformVaultAccessFailed,
     AccountProjection,
     DeviceProjection,
     ClockUnavailable,
@@ -1177,7 +1179,7 @@ impl DesktopState {
             .app
             .unlock_local_device_platform_user()
             .await
-            .map_err(|_| DesktopStateError::DeviceUnlock)?;
+            .map_err(map_device_unlock_error)?;
         let result = self.app.friend_private_decisions().ignore(
             device.signing_device(),
             peer_account,
@@ -1201,7 +1203,7 @@ impl DesktopState {
             .app
             .unlock_local_device_platform_user()
             .await
-            .map_err(|_| DesktopStateError::DeviceUnlock)?;
+            .map_err(map_device_unlock_error)?;
         let result = self.app.friend_private_decisions().block(
             device.signing_device(),
             peer_account,
@@ -1625,6 +1627,9 @@ fn map_initialization_error(error: AccountInitializationError) -> DesktopStateEr
         AccountInitializationError::Store(StoreError::IdentityInitConflict) => {
             DesktopStateError::AccountExists
         }
+        AccountInitializationError::Vault(error) => {
+            map_platform_vault_error(error).unwrap_or(DesktopStateError::AccountInitialization)
+        }
         _ => DesktopStateError::AccountInitialization,
     }
 }
@@ -1633,6 +1638,9 @@ fn map_backup_resume_error(error: AccountBackupError) -> DesktopStateError {
     match error {
         AccountBackupError::AccountNotInitialized | AccountBackupError::NotPending => {
             DesktopStateError::BackupNotPending
+        }
+        AccountBackupError::Vault(VaultAccessError::Vault(error)) => {
+            map_platform_vault_error(error).unwrap_or(DesktopStateError::BackupResumeFailed)
         }
         _ => DesktopStateError::BackupResumeFailed,
     }
@@ -1644,7 +1652,29 @@ fn map_backup_confirmation_error(error: AccountBackupError) -> DesktopStateError
         AccountBackupError::AccountNotInitialized | AccountBackupError::NotPending => {
             DesktopStateError::BackupNotPending
         }
+        AccountBackupError::Vault(VaultAccessError::Vault(error)) => {
+            map_platform_vault_error(error).unwrap_or(DesktopStateError::BackupResumeFailed)
+        }
         _ => DesktopStateError::BackupResumeFailed,
+    }
+}
+
+pub(super) const fn map_platform_vault_error(error: VaultError) -> Option<DesktopStateError> {
+    match error {
+        VaultError::ProtectorUnavailable => Some(DesktopStateError::PlatformVaultUnavailable),
+        VaultError::ProtectionFailed | VaultError::UnlockFailed => {
+            Some(DesktopStateError::PlatformVaultAccessFailed)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn map_device_unlock_error(error: LocalDeviceUnlockError) -> DesktopStateError {
+    match error {
+        LocalDeviceUnlockError::Vault(VaultAccessError::Vault(error)) => {
+            map_platform_vault_error(error).unwrap_or(DesktopStateError::DeviceUnlock)
+        }
+        _ => DesktopStateError::DeviceUnlock,
     }
 }
 

@@ -36,6 +36,7 @@ interface MessageTimelineProps {
   nextBeforeSeq: string | null;
   readThroughSeq: string | null;
   olderStatus: "idle" | "loading" | "error";
+  olderErrorCode: string | null;
   onLoadOlder(): Promise<unknown>;
   onVisibleIncoming(archiveSeq: string): void;
   sendResponses: Record<string, PacketDeliveryResponse>;
@@ -49,6 +50,7 @@ export function MessageTimeline({
   nextBeforeSeq,
   readThroughSeq,
   olderStatus,
+  olderErrorCode,
   onLoadOlder,
   onVisibleIncoming,
   sendResponses,
@@ -218,33 +220,40 @@ export function MessageTimeline({
         tabIndex={-1}
       >
         {nextBeforeSeq !== null && (
-          <button
-            ref={boundaryRef}
-            className="message-history-boundary"
-            type="button"
-            onClick={() => void loadOlder()}
-            disabled={olderStatus === "loading"}
-          >
-            {olderStatus === "loading" ? (
-              <>
-                <HubSkeleton width="medium" />
-                <span className="hub-visually-hidden">
-                  {messages.messages.loadingOlder}
-                </span>
-              </>
-            ) : (
-              <>
-                {olderStatus === "error" ? (
-                  <RotateCcw aria-hidden="true" size={15} />
-                ) : (
-                  <ArrowUp aria-hidden="true" size={15} />
-                )}
-                {olderStatus === "error"
-                  ? messages.messages.retryOlder
-                  : messages.messages.loadOlder}
-              </>
+          <>
+            {olderErrorCode !== null && (
+              <p role="alert">
+                {messages.messages.olderFailed(olderErrorCode)}
+              </p>
             )}
-          </button>
+            <button
+              ref={boundaryRef}
+              className="message-history-boundary"
+              type="button"
+              onClick={() => void loadOlder()}
+              disabled={olderStatus === "loading"}
+            >
+              {olderStatus === "loading" ? (
+                <>
+                  <HubSkeleton width="medium" />
+                  <span className="hub-visually-hidden">
+                    {messages.messages.loadingOlder}
+                  </span>
+                </>
+              ) : (
+                <>
+                  {olderStatus === "error" ? (
+                    <RotateCcw aria-hidden="true" size={15} />
+                  ) : (
+                    <ArrowUp aria-hidden="true" size={15} />
+                  )}
+                  {olderStatus === "error"
+                    ? messages.messages.retryOlder
+                    : messages.messages.loadOlder}
+                </>
+              )}
+            </button>
+          </>
         )}
         {chronological.length === 0 ? (
           <p className="messages-empty">{messages.messages.emptyHistory}</p>

@@ -148,7 +148,7 @@ export function SettingsProfileSection({
             code === "display_name_too_long" ||
             code === "profile_text_too_long"
               ? messages.profile.invalid
-              : messages.profile.saveFailed,
+              : messages.profile.saveFailed(code),
           code,
         });
       }

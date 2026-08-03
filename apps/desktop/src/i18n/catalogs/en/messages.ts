@@ -1,3 +1,5 @@
+import { platformVaultErrorMessage } from "./feedback";
+
 export const messagesMessages = {
   routeTitle: "Messages",
   classicTitle: "Classic",
@@ -169,9 +171,15 @@ export const messagesMessages = {
   loadingOlder: "Loading older messages",
   loadOlder: "Load older messages",
   retryOlder: "Retry older messages",
+  olderFailed: (code: string) =>
+    platformVaultErrorMessage(code) ??
+    "Older messages could not be loaded. Try again.",
   emptyHistory: "No messages in this device's history.",
-  historyFailed: "Conversation history could not be loaded on this device.",
-  historyRefreshFailed:
+  historyFailed: (code: string) =>
+    platformVaultErrorMessage(code) ??
+    "Conversation history could not be loaded on this device.",
+  historyRefreshFailed: (code: string) =>
+    platformVaultErrorMessage(code) ??
     "New history could not be refreshed. Existing messages remain available.",
   retryHistory: "Retry history",
   sentAt: (time: string) => `Sent at ${time}`,
@@ -186,6 +194,8 @@ export const messagesMessages = {
   send: "Send",
   sending: "Sending",
   sendFailed: (code: string) => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "packet_payload_too_large":
         return "Message is too large.";
@@ -239,5 +249,6 @@ export const messagesMessages = {
   confirmClearThisDevice: "Clear this device",
   blockPerson: "Block person",
   controlFailed: (code: string) =>
+    platformVaultErrorMessage(code) ??
     `Conversation action failed. Diagnostic code: ${code}`,
 } as const;

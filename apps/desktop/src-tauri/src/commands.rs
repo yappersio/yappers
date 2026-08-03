@@ -37,6 +37,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::BackupResumeFailed => "backup_resume_failed",
             DesktopStateError::BackupProjection => "backup_projection_failed",
             DesktopStateError::AccountInitialization => "account_initialization_failed",
+            DesktopStateError::PlatformVaultUnavailable => "platform_vault_unavailable",
+            DesktopStateError::PlatformVaultAccessFailed => "platform_vault_access_failed",
             DesktopStateError::AccountProjection => "account_projection_failed",
             DesktopStateError::DeviceProjection => "device_projection_failed",
             DesktopStateError::ClockUnavailable => "clock_unavailable",
@@ -1382,6 +1384,14 @@ mod tests {
                 "space_search_reduction_limit",
             ),
             (DesktopStateError::SpaceProjection, "backend_unavailable"),
+            (
+                DesktopStateError::PlatformVaultUnavailable,
+                "platform_vault_unavailable",
+            ),
+            (
+                DesktopStateError::PlatformVaultAccessFailed,
+                "platform_vault_access_failed",
+            ),
         ];
         for (error, code) in cases {
             assert_eq!(

@@ -122,8 +122,8 @@ describe("conversation query adapter", () => {
     const bridge = bridgeMock();
     bridge.getPage
       .mockResolvedValueOnce(page(["3", "2"], "2"))
-      .mockRejectedValueOnce(new Error("refresh failed"))
-      .mockRejectedValueOnce(new Error("older failed"));
+      .mockRejectedValueOnce({ code: "platform_vault_unavailable" })
+      .mockRejectedValueOnce({ code: "platform_vault_access_failed" });
     const store = createConversationStore();
     const adapter = new ConversationQueryAdapter(store, bridge);
 
@@ -136,8 +136,12 @@ describe("conversation query adapter", () => {
       "3",
       "2",
     ]);
-    expect(entry?.errorCode).toBe("message_history_failed");
-    expect(entry?.older).toEqual({ status: "error", cursor: "2" });
+    expect(entry?.errorCode).toBe("platform_vault_unavailable");
+    expect(entry?.older).toEqual({
+      status: "error",
+      cursor: "2",
+      code: "platform_vault_access_failed",
+    });
   });
 
   it("keeps archive disjoint and returns with a null-cursor replacement", async () => {
@@ -309,7 +313,9 @@ describe("conversation query adapter", () => {
       generation: second,
       cursor: "4",
     });
-    expect(store.getState().failOlder(key, first, "4")).toBe(false);
+    expect(
+      store.getState().failOlder(key, first, "4", "backend_unavailable"),
+    ).toBe(false);
     expect(
       store.getState().applyOlder(key, second, "4", page(["3"], null)),
     ).toBe(true);
@@ -323,7 +329,7 @@ describe("conversation query adapter", () => {
     const bridge = bridgeMock();
     bridge.getPage
       .mockReturnValueOnce(lateOlder.promise)
-      .mockRejectedValueOnce(new Error("replacement failed"));
+      .mockRejectedValueOnce({ code: "platform_vault_access_failed" });
     const store = createConversationStore();
     const key = conversationKey("account", "peer");
     seedArchive(store, key);
@@ -338,7 +344,7 @@ describe("conversation query adapter", () => {
     expect(store.getState().entries[key]?.window.mode).toBe("archive");
     expect(store.getState().entries[key]?.messages).toEqual(before);
     expect(store.getState().entries[key]?.errorCode).toBe(
-      "message_history_failed",
+      "platform_vault_access_failed",
     );
     expect(store.getState().entries[key]?.older.status).toBe("idle");
     expect(

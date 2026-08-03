@@ -4,7 +4,10 @@ use hub_app::{ConversationHistoryPage, ConversationMessage};
 use hub_crypto::LocalMessageDirection;
 use serde::Serialize;
 
-use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_account_id};
+use super::{
+    DesktopState, DesktopStateError, StartupAccount, encode_id, map_device_unlock_error,
+    parse_account_id,
+};
 
 const CONVERSATION_PAGE_MESSAGES: usize = 50;
 
@@ -83,7 +86,7 @@ impl DesktopState {
             .app
             .unlock_local_device_platform_user()
             .await
-            .map_err(|_| DesktopStateError::DeviceUnlock)?;
+            .map_err(map_device_unlock_error)?;
         let page = self.app.message_history().page(
             device.signing_device(),
             identity.account_id(),

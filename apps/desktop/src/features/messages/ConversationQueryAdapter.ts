@@ -1,4 +1,5 @@
 import {
+  commandErrorCode,
   getConversationPage,
   markConversationRead,
   type ConversationPageResponse,
@@ -80,10 +81,10 @@ export class ConversationQueryAdapter {
         this.staleRevision.delete(key);
       }
       return applied;
-    } catch {
+    } catch (error) {
       return this.store
         .getState()
-        .failNewest(key, generation, "message_history_failed");
+        .failNewest(key, generation, commandErrorCode(error));
     }
   }
 
@@ -180,10 +181,10 @@ export class ConversationQueryAdapter {
       return this.store
         .getState()
         .applyNewest(key, generation, page, "replace");
-    } catch {
+    } catch (error) {
       return this.store
         .getState()
-        .failNewest(key, generation, "message_history_failed");
+        .failNewest(key, generation, commandErrorCode(error));
     }
   }
 
@@ -204,8 +205,10 @@ export class ConversationQueryAdapter {
       return this.store
         .getState()
         .applyOlder(key, generation, cursor, page);
-    } catch {
-      return this.store.getState().failOlder(key, generation, cursor);
+    } catch (error) {
+      return this.store
+        .getState()
+        .failOlder(key, generation, cursor, commandErrorCode(error));
     }
   }
 

@@ -120,7 +120,11 @@ export const ConversationPanel = memo(function ConversationPanel({
   if (entry.status === "error") {
     return (
       <div className="message-history-error" role="alert">
-        <p>{messages.messages.historyFailed}</p>
+        <p>
+          {messages.messages.historyFailed(
+            entry.errorCode ?? "message_history_failed",
+          )}
+        </p>
         <button
           type="button"
           onClick={() =>
@@ -145,7 +149,7 @@ export const ConversationPanel = memo(function ConversationPanel({
     >
       {entry.errorCode !== null && (
         <div className="message-history-degraded" role="alert">
-          {messages.messages.historyRefreshFailed}
+          {messages.messages.historyRefreshFailed(entry.errorCode)}
         </div>
       )}
       {deliveryQuery.status === "degraded" && (
@@ -165,6 +169,9 @@ export const ConversationPanel = memo(function ConversationPanel({
         nextBeforeSeq={entry.nextBeforeSeq}
         readThroughSeq={entry.readThroughSeq}
         olderStatus={entry.older.status}
+        olderErrorCode={
+          entry.older.status === "error" ? entry.older.code : null
+        }
         onLoadOlder={() =>
           conversationQueryAdapter.loadOlder(accountId, contact.accountId)
         }

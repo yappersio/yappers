@@ -1,5 +1,7 @@
 import type { DeviceSnapshot } from "../../../bridge/backend";
 
+import { platformVaultErrorMessage } from "./feedback";
+
 export const deviceMessages = {
   title: "Devices",
   adminState: "Admin controls",
@@ -127,6 +129,8 @@ export const deviceMessages = {
     }
   },
   error: (code: string): string => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "invalid_pairing_code":
         return "Pairing code is invalid.";
@@ -139,7 +143,7 @@ export const deviceMessages = {
       case "device_admin_required":
         return "A device holding the seed is required.";
       case "device_admin_unavailable":
-        return "The local seed vault could not be opened. Check the data directory and Windows session.";
+        return "The local seed vault could not be opened. Check the data directory and operating-system session.";
       case "root_seed_mismatch":
         return "This seed belongs to another account.";
       case "invalid_seed_phrase":

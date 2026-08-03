@@ -1,4 +1,5 @@
 import type { ContactSnapshot } from "../../../bridge/backend";
+import { platformVaultErrorMessage } from "./feedback";
 
 export const peopleMessages = {
   title: "People",
@@ -30,7 +31,8 @@ export const peopleMessages = {
   acceptPerson: (name: string) => `Accept ${name}`,
   ignorePerson: (name: string) => `Ignore ${name}`,
   blockPerson: (name: string) => `Block ${name}`,
-  relationshipError: (code: string) => `Action failed (${code}).`,
+  relationshipError: (code: string) =>
+    platformVaultErrorMessage(code) ?? `Action failed (${code}).`,
   noPending: "No pending relationships.",
   noAccepted: "No accepted people yet.",
   noIgnored: "No ignored people.",
@@ -111,6 +113,8 @@ export const peopleMessages = {
     }
   },
   error: (code: string): string => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "invalid_friend_invite":
         return "Friend invite is invalid.";

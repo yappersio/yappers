@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn platform_vault_failures_keep_stable_redacted_classes() {
+    assert!(matches!(
+        map_initialization_error(AccountInitializationError::Vault(
+            VaultError::ProtectorUnavailable,
+        )),
+        DesktopStateError::PlatformVaultUnavailable
+    ));
+    assert!(matches!(
+        map_backup_resume_error(AccountBackupError::Vault(VaultAccessError::Vault(
+            VaultError::UnlockFailed,
+        ))),
+        DesktopStateError::PlatformVaultAccessFailed
+    ));
+    assert!(matches!(
+        device::map_root_unlock_error(hub_app::LocalRootUnlockError::Vault(
+            VaultAccessError::Vault(VaultError::ProtectionFailed),
+        )),
+        DesktopStateError::PlatformVaultAccessFailed
+    ));
+    assert!(matches!(
+        map_device_unlock_error(hub_app::LocalDeviceUnlockError::Vault(
+            VaultAccessError::Vault(VaultError::ProtectorUnavailable),
+        )),
+        DesktopStateError::PlatformVaultUnavailable
+    ));
+}
+
 #[tokio::test]
 async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
     let first_directory = tempfile::tempdir().unwrap();

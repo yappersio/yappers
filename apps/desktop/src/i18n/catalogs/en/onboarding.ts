@@ -1,4 +1,5 @@
 import type { PairingFailure } from "../../../bridge/backend";
+import { platformVaultErrorMessage } from "./feedback";
 
 export const onboardingMessages = {
   account: "Your Hub account",
@@ -143,6 +144,8 @@ export const onboardingMessages = {
     }
   },
   error: (code: string): string => {
+    const platformVaultError = platformVaultErrorMessage(code);
+    if (platformVaultError !== null) return platformVaultError;
     switch (code) {
       case "invalid_seed_phrase":
         return "Seed words are invalid.";
