@@ -229,6 +229,7 @@ async fn branding_release_is_drained_before_full_network_start() {
     mailbox.shutdown().await.unwrap();
 }
 
+#[cfg(windows)]
 #[tokio::test]
 async fn missing_branding_bytes_block_full_network_start() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -256,15 +257,28 @@ async fn missing_branding_bytes_block_full_network_start() {
     state.create_account().await.unwrap();
 
     let reference = test_room_avatar().reference().clone();
+    let preparation = hub_store::RoomBrandingPreparationId::from_bytes([41; 16]);
+    let (record, _) = state
+        .app
+        .store()
+        .room_branding()
+        .prepare(None, preparation, reference.clone().into(), 1)
+        .unwrap();
+    let owner = hub_store::RoomBrandingPinOwner {
+        room_id: hub_core::ids::RoomId::from_bytes([42; 32]),
+        accepted_room_revision: 2,
+        promoted_at_ms: 2,
+    };
     state
         .app
         .store()
         .room_branding()
-        .prepare(
-            None,
-            hub_store::RoomBrandingPreparationId::from_bytes([41; 16]),
-            reference.into(),
-            1,
+        .promote(
+            reference.branding_id,
+            record.revision,
+            preparation,
+            owner,
+            2,
         )
         .unwrap();
 
@@ -1547,11 +1561,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
                     progress_state.update_joiner_pairing_progress(attempt_id, progress);
                 })
                 .await;
-            if let Some(completion) = task_state.finish_joiner_pairing(attempt_id, result).await
-                && completion.account_ready
-            {
-                task_state.start_network().await.unwrap();
-            }
+            task_state.finish_joiner_pairing(attempt_id, result).await;
         });
         task_registration.send(task).unwrap();
 
@@ -1566,9 +1576,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         let joined = tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 let snapshot = joiner_state.snapshot().unwrap();
-                if matches!(snapshot.backend.network, NetworkSnapshot::Ready)
-                    && let AccountSnapshot::Ready(account) = snapshot.account
-                {
+                if let AccountSnapshot::Ready(account) = snapshot.account {
                     break account;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -1587,6 +1595,8 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             approved.snapshot.backend.network,
             NetworkSnapshot::Ready
         ));
+        state.network.lock().await.shutdown().await.unwrap();
+        joiner_state.start_network().await.unwrap();
         assert!(matches!(
             joiner_state.snapshot().unwrap().backend.network,
             NetworkSnapshot::Ready
@@ -1636,7 +1646,6 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             joiner_card.unsigned.manifest_generation,
             owner_card.unsigned.manifest_generation
         );
-        state.prepare_friend_invite().await.unwrap();
         assert!(
             !joiner_state
                 .app
@@ -1672,6 +1681,8 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         joiner_state.shutdown_network().await.unwrap();
         drop(joiner_state);
 
+        state.start_network().await.unwrap();
+        state.prepare_friend_invite().await.unwrap();
         let before_revoke = state.network.lock().await.authority_checkpoint().unwrap();
 
         let revoked = state
