@@ -86,9 +86,14 @@ try {
   const listener = JSON.parse(await waitForFile(grandchildPidPath));
   const grandchildPid = listener.grandchildPid;
   assert.ok(Number.isInteger(grandchildPid) && grandchildPid > 0);
-  assertLoopbackPortOwnedByJob(listener.port, owned.jobName);
+  const ownershipTarget = process.platform === "linux" ? owned.appPid : owned.jobName;
+  assertLoopbackPortOwnedByJob(listener.port, ownershipTarget);
   assert.throws(
-    () => assertLoopbackPortOwnedByJob(listener.port, "HubRuntime-not-owned"),
+    () =>
+      assertLoopbackPortOwnedByJob(
+        listener.port,
+        process.platform === "linux" ? process.pid : "HubRuntime-not-owned",
+      ),
     /ownership failed/u,
   );
   await terminateOwnedProcess(child, "ownership probe");
@@ -99,8 +104,8 @@ try {
 
   process.stdout.write("Runtime harness self-test passed\n");
 } finally {
-  if (child?.exitCode === null) {
-    child.kill();
+  if (child !== null) {
+    await terminateOwnedProcess(child, "ownership probe cleanup").catch(() => undefined);
   }
   await removeRuntimeRoot(owner);
 }

@@ -16,6 +16,10 @@ import {
   stopDesktopClient,
   writeSanitizedEvidence,
 } from "./runtime/harness.mjs";
+import {
+  captureLinuxVaultBaseline,
+  restoreLinuxVaultBaseline,
+} from "./runtime/linux-vault.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -24,7 +28,10 @@ const targetRoot = path.join(repoRoot, "target");
 const artifacts = path.join(targetRoot, "desktop-spaces-runtime-smoke");
 const evidenceFile = path.join(artifacts, "evidence.json");
 const desktopExecutable =
-  process.env.HUB_DESKTOP_EXE ?? path.join(targetRoot, "release", "hub-desktop.exe");
+  process.env.HUB_DESKTOP_EXE ??
+  (process.platform === "win32"
+    ? path.join(targetRoot, "release", "hub-desktop.exe")
+    : path.join(targetRoot, "debug", "hub-desktop"));
 const startupTimeoutMs = 60_000;
 const workflowTimeoutMs = parseWorkflowTimeout(process.env.HUB_SPACES_WORKFLOW_TIMEOUT_MS);
 const clientIds = ["owner-a1", "owner-a2", "member-b1", "member-c1", "invitee-d1"];
@@ -58,6 +65,7 @@ await access(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
 
+const linuxVaultBaseline = await captureLinuxVaultBaseline();
 const runtimeOwner = await createRuntimeRoot("hub-spaces-runtime-");
 const clients = await prepareRuntimeClients(runtimeOwner, clientIds);
 const clientById = new Map(clients.map((client) => [client.clientId, client]));
@@ -526,7 +534,7 @@ try {
   evidence.complete = true;
 } catch (error) {
   primaryFailure = error;
-  evidence.failureDiagnostics = await Promise.all(
+  const diagnosticResults = await Promise.allSettled(
     [...apps.entries()].map(async ([clientId, current]) => {
       const [accountSyncResult, networkResult] = await Promise.all([
         captureInvoke(current, "get_account_sync_diagnostic"),
@@ -540,6 +548,14 @@ try {
         })),
       };
     }),
+  );
+  evidence.failureDiagnostics = diagnosticResults.map((result, index) =>
+    result.status === "fulfilled"
+      ? result.value
+      : {
+          clientId: [...apps.keys()][index],
+          digest: digest("diagnostic-unavailable"),
+        },
   );
   evidence.steps.push({
     phase: "teardown",
@@ -573,6 +589,14 @@ try {
   await writeSanitizedEvidence(evidenceFile, evidence, {
     secretValues: secrets.values(),
   });
+} catch (error) {
+  finalizationFailures.push(error);
+}
+try {
+  await restoreLinuxVaultBaseline(
+    linuxVaultBaseline,
+    clients.map((client) => client.dataDir),
+  );
 } catch (error) {
   finalizationFailures.push(error);
 }

@@ -32,6 +32,14 @@ pub fn run() {
     }));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
+    #[cfg(all(feature = "webdriver", target_os = "linux"))]
+    let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
+        std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
+            .expect("webdriver builds require TAURI_WEBDRIVER_PORT")
+            .parse::<std::num::NonZeroU16>()
+            .expect("TAURI_WEBDRIVER_PORT must be a nonzero u16")
+            .get(),
+    ));
     let builder = avatar_protocol::register(builder);
     let app = builder
         .setup(|app| {

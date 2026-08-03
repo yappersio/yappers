@@ -14,6 +14,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
+import { existsSync, readFileSync, readdirSync, readlinkSync } from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -24,6 +25,8 @@ const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
 const MAX_EVIDENCE_BYTES = 1_048_576;
 const MAX_EVIDENCE_STRING_BYTES = 16_384;
+const WEBDRIVER_STARTUP_SCRIPT_TIMEOUT_MS = 5_000;
+const WEBDRIVER_SCRIPT_TIMEOUT_MS = 300_000;
 const RUNTIME_MARKER = ".hub-runtime-owner";
 const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "job-supervisor.ps1");
 const FORBIDDEN_EVIDENCE_KEY =
@@ -46,6 +49,7 @@ const EVIDENCE_ENUMS = Object.freeze({
 });
 const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();
+const IS_LINUX = process.platform === "linux";
 
 export async function createRuntimeRoot(prefix = "hub-desktop-runtime-") {
   assert.match(prefix, /^hub-[a-z0-9-]+-$/u, "invalid runtime root prefix");
@@ -79,15 +83,33 @@ export async function prepareRuntimeClients(owner, clientIds) {
       clientId,
       dataDir: path.join(clientRoot, "data"),
       owner,
+      runtimeDir: clientRoot,
       webviewDir: path.join(clientRoot, "webview"),
+      xdgCacheDir: path.join(clientRoot, "xdg-cache"),
+      xdgConfigDir: path.join(clientRoot, "xdg-config"),
+      xdgDataDir: path.join(clientRoot, "xdg-data"),
+      xdgStateDir: path.join(clientRoot, "xdg-state"),
       launches: 0,
     };
   });
-  assertDistinctPaths(clients.flatMap((client) => [client.dataDir, client.webviewDir]));
+  assertDistinctPaths(
+    clients.flatMap((client) => [
+      client.dataDir,
+      client.webviewDir,
+      client.xdgCacheDir,
+      client.xdgConfigDir,
+      client.xdgDataDir,
+      client.xdgStateDir,
+    ]),
+  );
   await Promise.all(
     clients.flatMap((client) => [
       mkdir(client.dataDir, { recursive: true }),
       mkdir(client.webviewDir, { recursive: true }),
+      mkdir(client.xdgCacheDir, { recursive: true }),
+      mkdir(client.xdgConfigDir, { recursive: true }),
+      mkdir(client.xdgDataDir, { recursive: true }),
+      mkdir(client.xdgStateDir, { recursive: true }),
     ]),
   );
   return clients;
@@ -118,9 +140,28 @@ export async function launchDesktopClient({
     Object.assign(env, {
       HUB_DATA_DIR: client.dataDir,
       HUB_NETWORK_LOCAL_ONLY: "1",
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
-      WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
     });
+    if (IS_LINUX) {
+      Object.assign(env, {
+        TAURI_WEBDRIVER_PORT: String(port),
+        XDG_CACHE_HOME: client.xdgCacheDir,
+        XDG_CONFIG_HOME: client.xdgConfigDir,
+        XDG_DATA_HOME: client.xdgDataDir,
+        XDG_STATE_HOME: client.xdgStateDir,
+      });
+      if (
+        env.WAYLAND_DISPLAY &&
+        existsSync("/proc/driver/nvidia/version") &&
+        env.__NV_DISABLE_EXPLICIT_SYNC === undefined
+      ) {
+        env.__NV_DISABLE_EXPLICIT_SYNC = "1";
+      }
+    } else {
+      Object.assign(env, {
+        WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+        WEBVIEW2_USER_DATA_FOLDER: client.webviewDir,
+      });
+    }
     if (mailboxPath !== null) env.HUB_DEFAULT_MAILBOX_CONFIG = mailboxPath;
     await reservation.release();
     ownedProcess = await launchOwnedProcess({
@@ -153,42 +194,70 @@ export async function launchDesktopClient({
   try {
     await waitFor(async () => {
       if (child.exitCode !== null) {
-        throw new Error(`${label} exited before WebView2 initialized`);
+        throw new Error(`${label} exited before automation initialized`);
       }
       try {
-        return (await fetch(`${endpoint}/json/version`)).ok;
+        return (
+          await fetch(IS_LINUX ? `${endpoint}/status` : `${endpoint}/json/version`, {
+            signal: AbortSignal.timeout(1_000),
+          })
+        ).ok;
       } catch {
         return false;
       }
-    }, startupTimeoutMs, `${label} WebView2 CDP endpoint did not start`);
-    assertLoopbackPortOwnedByJob(port, ownedProcess.jobName);
-    browser = await chromium.connectOverCDP(endpoint);
-    const context = browser.contexts()[0];
-    assert.ok(context, `${label} did not expose a WebView2 context`);
-    let page = null;
-    await waitFor(async () => {
-      if (child.exitCode !== null) {
-        throw new Error(`${label} exited while its page initialized`);
-      }
-      for (const candidate of context.pages()) {
-        if (candidate.isClosed()) continue;
-        try {
-          if (
-            await candidate.evaluate(
-              () => typeof window.__TAURI_INTERNALS__?.invoke === "function",
-            )
-          ) {
-            page = candidate;
-            return true;
-          }
-        } catch {
-          // WebView navigation can replace the execution context during startup.
-        }
-      }
-      return false;
-    }, startupTimeoutMs, `${label} did not expose the Tauri invoke bridge`);
+    }, startupTimeoutMs, `${label} automation endpoint did not start`);
     const pageErrors = [];
-    page.on("pageerror", (error) => pageErrors.push(String(error)));
+    assertLoopbackPortOwnedByJob(port, IS_LINUX ? appPid : ownedProcess.jobName);
+    let page;
+    if (IS_LINUX) {
+      browser = await connectLinuxWebDriver(endpoint, pageErrors);
+      page = browser.page;
+      await waitFor(
+        async () => {
+          if (child.exitCode !== null) {
+            throw new Error(`${label} exited while its page initialized`);
+          }
+          try {
+            return await page.evaluate(
+              () => typeof window.__TAURI_INTERNALS__?.invoke === "function",
+            );
+          } catch {
+            return false;
+          }
+        },
+        startupTimeoutMs,
+        `${label} did not expose the Tauri invoke bridge`,
+      );
+      await browser.setWorkflowScriptTimeout();
+      await browser.installPageErrorProbe();
+    } else {
+      browser = await chromium.connectOverCDP(endpoint);
+      const context = browser.contexts()[0];
+      assert.ok(context, `${label} did not expose a WebView2 context`);
+      page = null;
+      await waitFor(async () => {
+        if (child.exitCode !== null) {
+          throw new Error(`${label} exited while its page initialized`);
+        }
+        for (const candidate of context.pages()) {
+          if (candidate.isClosed()) continue;
+          try {
+            if (
+              await candidate.evaluate(
+                () => typeof window.__TAURI_INTERNALS__?.invoke === "function",
+              )
+            ) {
+              page = candidate;
+              return true;
+            }
+          } catch {
+            // WebView navigation can replace the execution context during startup.
+          }
+        }
+        return false;
+      }, startupTimeoutMs, `${label} did not expose the Tauri invoke bridge`);
+      page.on("pageerror", (error) => pageErrors.push(String(error)));
+    }
     return {
       browser,
       appPid,
@@ -271,6 +340,15 @@ export async function launchOwnedProcess({
   const expectedExe = path.resolve(executable);
   await access(expectedExe);
   assert.ok(Array.isArray(argv) && argv.every((value) => typeof value === "string"));
+  if (IS_LINUX) {
+    const child = spawn(expectedExe, argv, {
+      detached: true,
+      env,
+      stdio: "ignore",
+    });
+    assert.ok(Number.isInteger(child.pid) && child.pid > 0, "desktop process returned invalid pid");
+    return { appPid: child.pid, child, jobName: child.pid };
+  }
   const encodedArguments = Buffer.from(JSON.stringify(argv), "utf8").toString("base64");
   const jobName = `HubRuntime-${randomUUID()}`;
   const child = spawn(
@@ -313,6 +391,11 @@ export async function launchOwnedProcess({
 }
 
 export async function terminateOwnedProcess(child, label) {
+  if (IS_LINUX) {
+    assert.ok(Number.isInteger(child.pid) && child.pid > 0, `${label} process has no pid`);
+    await terminateLinuxProcessGroup(child, label);
+    return;
+  }
   if (child.exitCode !== null || child.signalCode !== null) return;
   assert.ok(Number.isInteger(child.pid) && child.pid > 0, `${label} process has no pid`);
   assert.equal(child.kill(), true, `${label} supervisor handle could not be terminated`);
@@ -320,6 +403,26 @@ export async function terminateOwnedProcess(child, label) {
 }
 
 export function assertLoopbackPortOwnedByJob(port, jobName) {
+  if (IS_LINUX) {
+    assert.ok(Number.isInteger(jobName) && jobName > 0, "Linux app pid is invalid");
+    const inode = findLoopbackListenerInode(port);
+    const sockets = new Set(
+      readdirSync(`/proc/${jobName}/fd`).map((entry) => {
+        try {
+          return readlinkSync(`/proc/${jobName}/fd/${entry}`);
+        } catch (error) {
+          if (error?.code === "ENOENT") return "";
+          throw error;
+        }
+      }),
+    );
+    assert.equal(
+      sockets.has(`socket:[${inode}]`),
+      true,
+      "runtime WebDriver listener ownership failed: listener is outside owned app process",
+    );
+    return;
+  }
   const source = [
     "using System;",
     "using System.ComponentModel;",
@@ -350,6 +453,183 @@ export function assertLoopbackPortOwnedByJob(port, jobName) {
     0,
     `runtime CDP listener ownership failed: ${(result.stderr || result.stdout || "").trim()}`,
   );
+}
+
+async function connectLinuxWebDriver(endpoint, pageErrors) {
+  const session = await webdriverRequest(endpoint, "POST", "/session", {
+    capabilities: {},
+  });
+  const sessionId = session?.sessionId;
+  assert.match(sessionId ?? "", /^[0-9a-f-]{36}$/iu, "WebDriver returned invalid session id");
+  await webdriverRequest(
+    endpoint,
+    "POST",
+    `/session/${encodeURIComponent(sessionId)}/timeouts`,
+    { script: WEBDRIVER_STARTUP_SCRIPT_TIMEOUT_MS },
+  );
+  let closed = false;
+  let observedPageErrors = 0;
+  let scriptTransportTimeoutMs = WEBDRIVER_STARTUP_SCRIPT_TIMEOUT_MS + 5_000;
+  const execute = async (script, args = []) =>
+    webdriverRequest(
+      endpoint,
+      "POST",
+      `/session/${encodeURIComponent(sessionId)}/execute/sync`,
+      { script, args },
+      scriptTransportTimeoutMs,
+    );
+  const collectPageErrors = async () => {
+    const count = await execute(
+      "return Number(window.__hubRuntimeAutomationErrors || 0);",
+    );
+    assert.ok(Number.isSafeInteger(count) && count >= observedPageErrors);
+    while (observedPageErrors < count) {
+      pageErrors.push("webview runtime error");
+      observedPageErrors += 1;
+    }
+  };
+  const page = {
+    async evaluate(fn, arg) {
+      assert.equal(typeof fn, "function", "WebDriver page.evaluate requires a function");
+      try {
+        return await execute(`return (${fn.toString()}).apply(null, arguments);`, arguments.length > 1 ? [arg] : []);
+      } finally {
+        await collectPageErrors().catch(() => undefined);
+      }
+    },
+    async waitForTimeout(timeoutMs) {
+      assert.ok(
+        Number.isSafeInteger(timeoutMs) && timeoutMs >= 0 && timeoutMs <= 5_000,
+        "WebDriver page delay must be a bounded integer",
+      );
+      await delay(timeoutMs);
+      await collectPageErrors();
+    },
+  };
+  return {
+    page,
+    async setWorkflowScriptTimeout() {
+      await webdriverRequest(
+        endpoint,
+        "POST",
+        `/session/${encodeURIComponent(sessionId)}/timeouts`,
+        { script: WEBDRIVER_SCRIPT_TIMEOUT_MS },
+      );
+      scriptTransportTimeoutMs = WEBDRIVER_SCRIPT_TIMEOUT_MS + 5_000;
+    },
+    async installPageErrorProbe() {
+      await page.evaluate(() => {
+        if (window.__hubRuntimeAutomationErrorProbeInstalled) return;
+        window.__hubRuntimeAutomationErrorProbeInstalled = true;
+        window.__hubRuntimeAutomationErrors = 0;
+        const record = () => {
+          window.__hubRuntimeAutomationErrors += 1;
+        };
+        window.addEventListener("error", record);
+        window.addEventListener("unhandledrejection", record);
+      });
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      await webdriverRequest(
+        endpoint,
+        "DELETE",
+        `/session/${encodeURIComponent(sessionId)}`,
+        undefined,
+        10_000,
+      );
+    },
+  };
+}
+
+async function webdriverRequest(endpoint, method, pathname, body = undefined, timeoutMs = 10_000) {
+  assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0 && timeoutMs <= 305_000);
+  const response = await fetch(`${endpoint}${pathname}`, {
+    method,
+    headers: body === undefined ? undefined : { "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const payload = await response.json().catch(() => null);
+  if (payload === null || typeof payload !== "object") {
+    throw new Error(`WebDriver ${method} ${pathname} failed with HTTP ${response.status}`);
+  }
+  if (!response.ok) {
+    const webdriverError = payload.value?.error;
+    if (typeof webdriverError === "string" && webdriverError.length > 0) {
+      throw new Error(`WebDriver ${method} ${pathname} returned ${webdriverError}`);
+    }
+    throw new Error(`WebDriver ${method} ${pathname} failed with HTTP ${response.status}`);
+  }
+  return payload.value;
+}
+
+function findLoopbackListenerInode(port) {
+  assert.ok(Number.isInteger(port) && port > 0 && port <= 65_535, "invalid loopback port");
+  const encodedPort = port.toString(16).padStart(4, "0").toUpperCase();
+  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    for (const line of readFileSync(table, "utf8").trim().split("\n").slice(1)) {
+      const fields = line.trim().split(/\s+/u);
+      const [address, localPort] = fields[1]?.split(":") ?? [];
+      if (
+        localPort === encodedPort &&
+        fields[3] === "0A" &&
+        (address === "0100007F" || address === "00000000000000000000000001000000")
+      ) {
+        assert.match(fields[9] ?? "", /^\d+$/u, "loopback listener inode is invalid");
+        return fields[9];
+      }
+    }
+  }
+  assert.fail("runtime WebDriver listener ownership failed: loopback listener is missing");
+}
+
+async function terminateLinuxProcessGroup(child, label) {
+  const groupPid = child.pid;
+  const signalGroup = (signal) => {
+    try {
+      process.kill(-groupPid, signal);
+      return true;
+    } catch (error) {
+      if (error?.code === "ESRCH") return false;
+      throw error;
+    }
+  };
+  const sentTerm = signalGroup("SIGTERM");
+  if (sentTerm) {
+    try {
+      await waitFor(
+        () => !linuxProcessGroupAlive(groupPid),
+        5_000,
+        `${label} process group did not exit after SIGTERM`,
+      );
+      await waitForExit(child, 5_000, `${label} process group supervisor did not exit`);
+      return;
+    } catch {
+      signalGroup("SIGKILL");
+    }
+  }
+  await waitFor(
+    () => !linuxProcessGroupAlive(groupPid),
+    5_000,
+    `${label} process group did not exit`,
+  );
+  await waitForExit(child, 5_000, `${label} process group supervisor did not exit`);
+}
+
+function linuxProcessGroupAlive(groupPid) {
+  for (const entry of readdirSync("/proc")) {
+    if (!/^\d+$/u.test(entry)) continue;
+    try {
+      const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+      const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(/\s+/u);
+      if (fields[0] !== "Z" && Number(fields[2]) === groupPid) return true;
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
+  }
+  return false;
 }
 
 export async function writeSanitizedEvidence(file, evidence, { secretValues } = {}) {
@@ -560,15 +840,23 @@ function validateEvidence(value, location) {
 }
 
 async function reserveLoopbackPort() {
-  const server = net.createServer();
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert.ok(address !== null && typeof address === "object");
-  const port = address.port;
-  assert.equal(reservedCdpPorts.has(port), false, "runtime CDP port was reused");
+  let server;
+  let port;
+  do {
+    server = net.createServer();
+    await new Promise((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    assert.ok(address !== null && typeof address === "object");
+    port = address.port;
+    if (reservedCdpPorts.has(port)) {
+      await new Promise((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
+  } while (reservedCdpPorts.has(port));
   reservedCdpPorts.add(port);
   let released = false;
   return {
@@ -620,7 +908,7 @@ async function readSupervisorReady(child, timeoutMs) {
 }
 
 async function waitForExit(child, timeoutMs, message) {
-  if (child.exitCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   await Promise.race([
     new Promise((resolve) => child.once("exit", resolve)),
     new Promise((_, reject) => setTimeout(() => reject(new Error(message)), timeoutMs)),
