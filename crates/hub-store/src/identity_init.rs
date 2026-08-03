@@ -102,6 +102,29 @@ impl Store {
     pub fn local_identity(&self) -> StoreResult<Option<LocalIdentity>> {
         marker::load_and_audit(self)
     }
+
+    pub fn owns_initial_identity_vaults(&self, identity: &InitialIdentity) -> StoreResult<bool> {
+        if let Some(encoded) = read_optional(&self.data_dir().join(JOURNAL_FILE))? {
+            let staged = decode_journal(&encoded)?;
+            return Ok(same_initial_vaults(&staged, identity));
+        }
+        Ok(self.vault().contains_exact(&identity.root_vault)?
+            || self.vault().contains_exact(&identity.device_vault)?)
+    }
+}
+
+fn same_initial_vaults(left: &InitialIdentity, right: &InitialIdentity) -> bool {
+    match (
+        left.root_vault.encode(),
+        right.root_vault.encode(),
+        left.device_vault.encode(),
+        right.device_vault.encode(),
+    ) {
+        (Ok(left_root), Ok(right_root), Ok(left_device), Ok(right_device)) => {
+            left_root == right_root && left_device == right_device
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {

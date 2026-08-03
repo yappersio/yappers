@@ -142,6 +142,16 @@ impl<'store> VaultRepository<'store> {
         load_bundle(&self.path(key), key)
     }
 
+    pub fn contains_exact(&self, record: &VaultRecord) -> StoreResult<bool> {
+        let key = VaultKey::new(record.account_id(), record.kind());
+        match self.load(key) {
+            Ok(snapshot) => Ok(snapshot.record.encode().map_err(StoreError::VaultCodec)?
+                == record.encode().map_err(StoreError::VaultCodec)?),
+            Err(StoreError::VaultNotFound) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     pub fn unlock_root_password(
         &self,
         key: VaultKey,
@@ -184,6 +194,24 @@ impl<'store> VaultRepository<'store> {
         result.map_err(VaultAccessError::Vault)
     }
 
+    pub async fn unlock_root_platform_user(
+        &self,
+        key: VaultKey,
+    ) -> Result<RootVaultSession, VaultAccessError> {
+        let record = {
+            let _guard = self
+                .store
+                .vault_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            load_bundle(&self.path(key), key)?.record
+        };
+        record
+            .unlock_root_platform_user()
+            .await
+            .map_err(VaultAccessError::Vault)
+    }
+
     pub fn unlock_root_windows(&self, key: VaultKey) -> Result<RootVaultSession, VaultAccessError> {
         let _guard = self
             .store
@@ -193,6 +221,24 @@ impl<'store> VaultRepository<'store> {
         load_bundle(&self.path(key), key)?
             .record
             .unlock_root_windows()
+            .map_err(VaultAccessError::Vault)
+    }
+
+    pub async fn unlock_device_platform_user(
+        &self,
+        key: VaultKey,
+    ) -> Result<DeviceVaultSession, VaultAccessError> {
+        let record = {
+            let _guard = self
+                .store
+                .vault_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            load_bundle(&self.path(key), key)?.record
+        };
+        record
+            .unlock_device_platform_user()
+            .await
             .map_err(VaultAccessError::Vault)
     }
 
@@ -228,6 +274,30 @@ impl<'store> VaultRepository<'store> {
         current
             .record
             .unlock_device_windows()
+            .map(Some)
+            .map_err(VaultAccessError::Vault)
+    }
+
+    pub(crate) async fn unlock_exact_device_platform_user(
+        &self,
+        key: VaultKey,
+        expected: &VaultRecord,
+    ) -> Result<Option<DeviceVaultSession>, VaultAccessError> {
+        let record = {
+            let _guard = self
+                .store
+                .vault_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = load_bundle(&self.path(key), key)?;
+            if current.record.encode()? != expected.encode()? {
+                return Ok(None);
+            }
+            current.record
+        };
+        record
+            .unlock_device_platform_user()
+            .await
             .map(Some)
             .map_err(VaultAccessError::Vault)
     }

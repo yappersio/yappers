@@ -8,7 +8,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
-    VaultError, VaultPassword, VaultRecord,
+    PendingPlatformVaultRecord, VaultError, VaultPassword, VaultRecord,
 };
 use hub_store::{InitialIdentity, LocalIdentity, StoreError};
 use hub_viewbase::ExternalContactEvidenceCatalog;
@@ -96,6 +96,36 @@ impl AccountInitializationOutcome {
 }
 
 impl HubApp {
+    pub async fn create_account_platform_user(
+        &self,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let mut entropy = OsEntropy;
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let mnemonic = AccountMnemonic::generate(&mut entropy)?;
+        let account_id = mnemonic.derive_root_signing_key()?.account_id();
+        {
+            let _backup_operation = self
+                .account_backup_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.store().account_backup().begin(account_id)?;
+        }
+        self.initialize_account_platform_user(mnemonic, true, true, &mut entropy)
+            .await
+    }
+
+    pub async fn import_account_platform_user(
+        &self,
+        words: &str,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        let mnemonic = AccountMnemonic::import(words)?;
+        let mut entropy = OsEntropy;
+        self.initialize_account_platform_user(mnemonic, false, false, &mut entropy)
+            .await
+    }
+
     pub fn create_account(
         &self,
         protector: InitialVaultProtector<'_>,
@@ -170,54 +200,140 @@ impl HubApp {
         if self.store().local_identity()?.is_some() {
             return Err(StoreError::IdentityInitConflict.into());
         }
-        let root = mnemonic.derive_root_signing_key()?;
-        let recovery = mnemonic.derive_recovery_material()?;
-        let account_id = root.account_id();
-        let device = DeviceKeyBundle::generate(1, entropy)?;
-        let endpoint_secret = IrohEndpointSecret::generate(entropy)?;
-        let endpoint_id = endpoint_id(&endpoint_secret);
-        let binding = device.sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new())
-                .expect("an empty direct-address list is bounded"),
-            relay_urls: RelayUrls::new(Vec::new()).expect("an empty relay list is bounded"),
-        })?;
-        let authorization = root.authorize_device(
-            &device,
-            binding,
-            recovery.mailbox_inbox_id(),
-            GovernanceRefs::new(Vec::new()).expect("an empty governance frontier is bounded"),
-            0,
-        )?;
+        let material = prepare_account_material(&mnemonic, entropy)?;
         let (root_vault, device_vault) = seal_vaults(
             &mnemonic,
-            account_id,
-            &device,
-            &endpoint_secret,
+            material.account_id,
+            &material.device,
+            &material.endpoint_secret,
             protector,
             entropy,
         )?;
         let backup_words = reveal_backup.then(|| mnemonic.expose_words());
-        let identity = InitialIdentity::new(root_vault, device_vault, authorization)?;
+        let identity =
+            InitialIdentity::new(root_vault, device_vault, material.authorization.clone())?;
+        self.install_and_activate_account(identity, &material, backup_words, backup_pending)
+    }
+
+    async fn initialize_account_platform_user(
+        &self,
+        mnemonic: AccountMnemonic,
+        reveal_backup: bool,
+        backup_pending: bool,
+        entropy: &mut impl EntropySource,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        if self.store().local_identity()?.is_some() {
+            return Err(StoreError::IdentityInitConflict.into());
+        }
+        let material = prepare_account_material(&mnemonic, entropy)?;
+        let root_vault = VaultRecord::seal_root_platform_user(&mnemonic, entropy).await?;
+        let device_vault = match VaultRecord::seal_device_platform_user(
+            material.account_id,
+            &material.device,
+            &material.endpoint_secret,
+            entropy,
+        )
+        .await
+        {
+            Ok(record) => record,
+            Err(error) => {
+                let _ = root_vault.discard().await;
+                return Err(error.into());
+            }
+        };
+        let backup_words = reveal_backup.then(|| mnemonic.expose_words());
+        let identity = match InitialIdentity::new(
+            root_vault.record().clone(),
+            device_vault.record().clone(),
+            material.authorization.clone(),
+        ) {
+            Ok(identity) => identity,
+            Err(error) => {
+                discard_pending_vaults(root_vault, device_vault).await;
+                return Err(error.into());
+            }
+        };
+
+        let (install_result, installation_started) = {
+            let _backup_operation = self
+                .account_backup_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match self.store().local_identity() {
+                Ok(None) => (
+                    self.install_initial_account(&identity, backup_pending),
+                    true,
+                ),
+                Ok(Some(_)) => (Err(StoreError::IdentityInitConflict.into()), false),
+                Err(error) => (Err(error.into()), false),
+            }
+        };
+        if !installation_started {
+            discard_pending_vaults(root_vault, device_vault).await;
+            return match install_result {
+                Err(error) => Err(error),
+                Ok(()) => unreachable!("installation did not start"),
+            };
+        }
+
+        // Once installation starts, its journal may durably own both credentials
+        // even when recovery reports an error. Retain only when durable state owns them.
+        if let Err(error) = install_result {
+            if self
+                .store()
+                .owns_initial_identity_vaults(&identity)
+                .unwrap_or(true)
+            {
+                let _committed_root = root_vault.commit();
+                let _committed_device = device_vault.commit();
+            } else {
+                discard_pending_vaults(root_vault, device_vault).await;
+            }
+            return Err(error);
+        }
+        let _committed_root = root_vault.commit();
+        let _committed_device = device_vault.commit();
+        self.finish_account_activation(&material, backup_words)
+    }
+
+    fn install_and_activate_account(
+        &self,
+        identity: InitialIdentity,
+        material: &InitialAccountMaterial,
+        backup_words: Option<Zeroizing<String>>,
+        backup_pending: bool,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
+        self.install_initial_account(&identity, backup_pending)?;
+        self.finish_account_activation(material, backup_words)
+    }
+
+    fn install_initial_account(
+        &self,
+        identity: &InitialIdentity,
+        backup_pending: bool,
+    ) -> Result<(), AccountInitializationError> {
         if backup_pending {
             self.store()
-                .install_initial_identity_with_backup(&identity)?;
+                .install_initial_identity_with_backup(identity)?;
         } else {
-            self.store().install_initial_identity(&identity)?;
+            self.store().install_initial_identity(identity)?;
         }
+        Ok(())
+    }
+
+    fn finish_account_activation(
+        &self,
+        material: &InitialAccountMaterial,
+        backup_words: Option<Zeroizing<String>>,
+    ) -> Result<AccountInitializationOutcome, AccountInitializationError> {
         let identity = self
             .store()
             .local_identity()?
             .ok_or(AccountInitializationError::IdentityMarkerMissing)?;
-        if identity.account_id() != account_id
-            || identity.device_id() != device.device_id()
-            || identity.device_generation() != device.generation()
-            || identity.iroh_endpoint_id() != endpoint_id
+        if identity.account_id() != material.account_id
+            || identity.device_id() != material.device.device_id()
+            || identity.device_generation() != material.device.generation()
+            || identity.iroh_endpoint_id() != material.endpoint_id
         {
             return Err(AccountInitializationError::IdentityMarkerMismatch);
         }
@@ -225,7 +341,7 @@ impl HubApp {
             identity,
             backup_words,
         };
-        Ok(match self.activate_account(account_id) {
+        Ok(match self.activate_account(material.account_id) {
             Ok(()) => AccountInitializationOutcome::Ready(account),
             Err(error) => AccountInitializationOutcome::RecoveryRequired { account, error },
         })
@@ -251,6 +367,59 @@ impl HubApp {
             .map_err(|_| crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable)?;
         Ok(())
     }
+}
+
+struct InitialAccountMaterial {
+    account_id: AccountId,
+    device: DeviceKeyBundle,
+    endpoint_secret: IrohEndpointSecret,
+    endpoint_id: IrohEndpointId,
+    authorization: hub_core::governance::RootGovernanceEnvelope,
+}
+
+fn prepare_account_material(
+    mnemonic: &AccountMnemonic,
+    entropy: &mut impl EntropySource,
+) -> Result<InitialAccountMaterial, AccountInitializationError> {
+    let root = mnemonic.derive_root_signing_key()?;
+    let recovery = mnemonic.derive_recovery_material()?;
+    let account_id = root.account_id();
+    let device = DeviceKeyBundle::generate(1, entropy)?;
+    let endpoint_secret = IrohEndpointSecret::generate(entropy)?;
+    let endpoint_id = endpoint_id(&endpoint_secret);
+    let binding = device.sign_transport_binding(TransportBindingUnsigned {
+        version: WireVersion::new(),
+        account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        iroh_endpoint_id: endpoint_id,
+        addressing_generation: 1,
+        direct_addresses: DirectAddresses::new(Vec::new())
+            .expect("an empty direct-address list is bounded"),
+        relay_urls: RelayUrls::new(Vec::new()).expect("an empty relay list is bounded"),
+    })?;
+    let authorization = root.authorize_device(
+        &device,
+        binding,
+        recovery.mailbox_inbox_id(),
+        GovernanceRefs::new(Vec::new()).expect("an empty governance frontier is bounded"),
+        0,
+    )?;
+    Ok(InitialAccountMaterial {
+        account_id,
+        device,
+        endpoint_secret,
+        endpoint_id,
+        authorization,
+    })
+}
+
+async fn discard_pending_vaults(
+    root: PendingPlatformVaultRecord,
+    device: PendingPlatformVaultRecord,
+) {
+    let _ = root.discard().await;
+    let _ = device.discard().await;
 }
 
 #[cfg(test)]

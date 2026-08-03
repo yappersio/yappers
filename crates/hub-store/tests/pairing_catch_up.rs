@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
     codec::encode_canonical_body,

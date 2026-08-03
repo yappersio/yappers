@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use hub_core::{
     account_view::{
         AccountDocumentFrontier, AccountDocumentFrontiers, AccountEvidenceFrontier,

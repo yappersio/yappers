@@ -237,6 +237,79 @@ impl<'store> PairingBootstrapRepository<'store> {
         )
     }
 
+    pub async fn install_opened_for_pending_identity_platform_user(
+        &self,
+        opened: &OpenedPairingBootstrap,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
+        self.install_opened_for_pending_identity_ref_platform_user(
+            OpenedBootstrapRef::initial(opened)?,
+            governance,
+        )
+        .await
+    }
+
+    pub async fn install_opened_recovery_for_pending_identity_platform_user(
+        &self,
+        opened: &OpenedPairingRecoveryBootstrap,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
+        self.install_opened_for_pending_identity_ref_platform_user(
+            OpenedBootstrapRef::recovery(opened)?,
+            governance,
+        )
+        .await
+    }
+
+    async fn install_opened_for_pending_identity_ref_platform_user(
+        &self,
+        opened: OpenedBootstrapRef<'_>,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<PairingBootstrapInstallOutcome, PairingBootstrapStoreError> {
+        let bundle = opened.bundle;
+        let pending = {
+            let _identity_guard = self
+                .store
+                .account_backup_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.store
+                .pending_paired_identity()?
+                .ok_or(PairingBootstrapStoreError::PendingIdentityMissing)?
+        };
+        validate_pending_bundle(&pending, bundle)?;
+        let key = crate::VaultKey::new(pending.account_id(), hub_crypto::VaultRecordKind::Device);
+        let vault = match self
+            .store
+            .vault()
+            .unlock_exact_device_platform_user(key, pending.device_vault())
+            .await
+        {
+            Ok(Some(vault)) => vault,
+            Ok(None) | Err(crate::VaultAccessError::Store(StoreError::VaultNotFound)) => {
+                return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let prepared = PreparedBootstrap::new(&opened, governance)?;
+        let _identity_guard = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = self
+            .store
+            .pending_paired_identity()?
+            .ok_or(PairingBootstrapStoreError::PendingIdentityMissing)?;
+        if !same_pending_identity(&current, &pending) {
+            vault.lock();
+            return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+        }
+        pending::validate(&current, &vault, bundle, &prepared)?;
+        vault.lock();
+        self.install_prepared(bundle, &prepared)
+    }
+
     fn install_opened_for_pending_identity_ref(
         &self,
         opened: OpenedBootstrapRef<'_>,
@@ -252,19 +325,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             .store
             .pending_paired_identity()?
             .ok_or(PairingBootstrapStoreError::PendingIdentityMissing)?;
-        let source = &bundle.source_transport_binding.unsigned;
-        bundle
-            .validate_for_recovery(
-                pending.transcript(),
-                pending.proposal(),
-                PairingRecoveryDeviceSelector {
-                    account_id: source.account_id,
-                    device_id: source.device_id,
-                    device_generation: source.device_generation,
-                },
-                source.iroh_endpoint_id,
-            )
-            .map_err(|_| PairingBootstrapStoreError::PendingIdentityMismatch)?;
+        validate_pending_bundle(&pending, bundle)?;
         let key = crate::VaultKey::new(pending.account_id(), hub_crypto::VaultRecordKind::Device);
         let vault = match self
             .store
@@ -343,6 +404,34 @@ impl<'store> PairingBootstrapRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(PairingBootstrapInstallOutcome::Installed)
     }
+}
+
+fn validate_pending_bundle(
+    pending: &crate::PairedIdentity,
+    bundle: &PairingBootstrapBundle,
+) -> Result<(), PairingBootstrapStoreError> {
+    let source = &bundle.source_transport_binding.unsigned;
+    bundle
+        .validate_for_recovery(
+            pending.transcript(),
+            pending.proposal(),
+            PairingRecoveryDeviceSelector {
+                account_id: source.account_id,
+                device_id: source.device_id,
+                device_generation: source.device_generation,
+            },
+            source.iroh_endpoint_id,
+        )
+        .map_err(|_| PairingBootstrapStoreError::PendingIdentityMismatch)
+}
+
+fn same_pending_identity(left: &crate::PairedIdentity, right: &crate::PairedIdentity) -> bool {
+    left.matches_authorization(right.transcript(), right.proposal())
+        && left.verified_approver_manifest() == right.verified_approver_manifest()
+        && matches!(
+            (left.device_vault().encode(), right.device_vault().encode()),
+            (Ok(left), Ok(right)) if left == right
+        )
 }
 
 #[derive(Clone, Copy, Debug, Default)]

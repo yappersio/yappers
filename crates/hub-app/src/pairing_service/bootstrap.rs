@@ -133,11 +133,12 @@ where
             .map_err(|_| PairingServiceError::Rejected)
     }
 
-    fn install_bootstrap(
+    async fn install_bootstrap(
         &self,
         pending: &mut Self::BootstrapPending,
     ) -> Result<(), PairingServiceError> {
         self.install_verified_bootstrap(pending)
+            .await
             .map_err(|_| PairingServiceError::Rejected)
     }
 
@@ -365,7 +366,7 @@ where
         .map_err(PairingConfirmationServiceError::Crypto)
     }
 
-    fn install_verified_bootstrap(
+    async fn install_verified_bootstrap(
         &self,
         pending: &mut PendingPairingBootstrap,
     ) -> Result<(), PairingConfirmationServiceError> {
@@ -386,7 +387,8 @@ where
             .ok_or(PairingConfirmationServiceError::InvalidBootstrapState)?;
         let install_outcome = store
             .pairing_bootstraps()
-            .install_opened_for_pending_identity(opened, authority.operations())?;
+            .install_opened_for_pending_identity_platform_user(opened, authority.operations())
+            .await?;
         pending.installed = true;
         if install_outcome == hub_store::PairingBootstrapInstallOutcome::Installed {
             pending

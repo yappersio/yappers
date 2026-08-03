@@ -73,7 +73,7 @@ impl AccountNetworkSupervisor {
             .request_authorization(&endpoint, destination.clone(), transcript)
             .await?;
         let prepared_authorization = approval.prepare_root_authorization(received)?;
-        let root = app.unlock_local_root_windows()?;
+        let root = app.unlock_local_root_platform_user().await?;
         let authorized = match approval.authorize_with_root(root, prepared_authorization) {
             Ok(authorized) => authorized,
             Err(error) => {

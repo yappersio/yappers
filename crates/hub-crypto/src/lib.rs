@@ -150,9 +150,9 @@ pub use stream_session::{
     create_stream_session_proof, stream_session_exporter_context, verify_stream_session_proof,
 };
 pub use vault::{
-    DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,
-    VaultError, VaultPassword, VaultProtectorKind, VaultRecord, VaultRecordKind,
-    vault_capabilities,
+    DeviceVaultSession, PasswordKdfParams, PendingPlatformVaultRecord, RootVaultSession,
+    UnlockThrottle, VaultCapabilities, VaultError, VaultPassword, VaultProtectorKind, VaultRecord,
+    VaultRecordKind, vault_capabilities,
 };
 
 pub const CRATE_ROLE: &str = "keys, signatures, encryption, and vault boundary";

@@ -238,7 +238,7 @@ impl PairingBootstrapService for BootstrapService {
         Ok(confirmation)
     }
 
-    fn install_bootstrap(
+    async fn install_bootstrap(
         &self,
         _pending: &mut Self::BootstrapPending,
     ) -> Result<(), PairingServiceError> {

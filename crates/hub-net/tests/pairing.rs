@@ -205,7 +205,7 @@ impl PairingBootstrapService for ConfirmService {
         Err(PairingServiceError::Rejected)
     }
 
-    fn install_bootstrap(
+    async fn install_bootstrap(
         &self,
         _pending: &mut Self::BootstrapPending,
     ) -> Result<(), PairingServiceError> {

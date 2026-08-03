@@ -25,6 +25,37 @@ impl HubApp {
         Ok(words)
     }
 
+    pub async fn reveal_pending_backup_platform_user(
+        &self,
+    ) -> Result<Zeroizing<String>, AccountBackupError> {
+        let account_id = {
+            let _backup_operation = self
+                .account_backup_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.pending_backup_account_id()?
+        };
+        let root = self.unlock_backup_root_platform_user(account_id).await?;
+        let _backup_operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.pending_backup_account_id() {
+            Ok(current) if current == account_id => {}
+            Ok(_) => {
+                root.lock();
+                return Err(AccountBackupError::NotPending);
+            }
+            Err(error) => {
+                root.lock();
+                return Err(error);
+            }
+        }
+        let words = root.backup_words();
+        root.lock();
+        Ok(words)
+    }
+
     pub fn reveal_pending_backup_password(
         &self,
         password: &VaultPassword,
@@ -51,6 +82,36 @@ impl HubApp {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let account_id = self.pending_backup_account_id()?;
         let root = self.unlock_backup_root_windows(account_id)?;
+        self.confirm_unlocked_pending_backup(account_id, root, verification_words)
+    }
+
+    pub async fn confirm_pending_backup_platform_user(
+        &self,
+        verification_words: [&str; BACKUP_VERIFICATION_WORDS],
+    ) -> Result<(), AccountBackupError> {
+        let account_id = {
+            let _backup_operation = self
+                .account_backup_operations
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.pending_backup_account_id()?
+        };
+        let root = self.unlock_backup_root_platform_user(account_id).await?;
+        let _backup_operation = self
+            .account_backup_operations
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match self.pending_backup_account_id() {
+            Ok(current) if current == account_id => {}
+            Ok(_) => {
+                root.lock();
+                return Err(AccountBackupError::NotPending);
+            }
+            Err(error) => {
+                root.lock();
+                return Err(error);
+            }
+        }
         self.confirm_unlocked_pending_backup(account_id, root, verification_words)
     }
 
@@ -117,6 +178,22 @@ impl HubApp {
             .store()
             .vault()
             .unlock_root_windows(VaultKey::new(account_id, VaultRecordKind::Root))?;
+        if root.root().account_id() != account_id {
+            root.lock();
+            return Err(AccountBackupError::RootIdentityMismatch);
+        }
+        Ok(root)
+    }
+
+    async fn unlock_backup_root_platform_user(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_crypto::RootVaultSession, AccountBackupError> {
+        let root = self
+            .store()
+            .vault()
+            .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
+            .await?;
         if root.root().account_id() != account_id {
             root.lock();
             return Err(AccountBackupError::RootIdentityMismatch);

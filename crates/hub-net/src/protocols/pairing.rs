@@ -120,7 +120,7 @@ pub trait PairingBootstrapService: PairingService {
     fn install_bootstrap(
         &self,
         pending: &mut Self::BootstrapPending,
-    ) -> Result<(), PairingServiceError>;
+    ) -> impl Future<Output = Result<(), PairingServiceError>> + Send;
 
     /// Seals reverse confirmation only after durable installation succeeds.
     fn prepare_bootstrap_confirmation(
@@ -425,7 +425,7 @@ async fn handle_bootstrap_reconnect<S: PairingBootstrapService>(
     service
         .verify_bootstrap_pages(pending.get_mut(), pages)
         .await?;
-    service.install_bootstrap(pending.get_mut())?;
+    service.install_bootstrap(pending.get_mut()).await?;
     pending.mark_installed();
     let confirmation = service
         .prepare_bootstrap_confirmation(pending.get_mut())

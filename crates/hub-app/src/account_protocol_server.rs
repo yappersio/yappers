@@ -83,7 +83,7 @@ impl AccountProtocolServer {
         mailbox: Option<&DefaultMailboxRoute>,
         content: Option<&AccountContentRuntimeConfig>,
     ) -> Result<(Self, Option<ContentServePolicyRuntime>), AccountProtocolServerError> {
-        let unlocked = app.unlock_local_device_windows()?;
+        let unlocked = app.unlock_local_device_platform_user().await?;
         let recovery = if mode != EndpointMode::LocalOnly
             && app.has_local_root(unlocked.identity().account_id())?
         {
@@ -91,7 +91,8 @@ impl AccountProtocolServer {
             let root = app
                 .store()
                 .vault()
-                .unlock_root_windows(VaultKey::new(account_id, VaultRecordKind::Root))?;
+                .unlock_root_platform_user(VaultKey::new(account_id, VaultRecordKind::Root))
+                .await?;
             if root.root().account_id() != account_id {
                 return Err(AccountProtocolServerError::RecoveryRootMismatch);
             }

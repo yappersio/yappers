@@ -91,7 +91,7 @@ impl PairedIdentity {
         self.device_vault.account_id()
     }
 
-    pub(crate) const fn device_vault(&self) -> &VaultRecord {
+    pub const fn device_vault(&self) -> &VaultRecord {
         &self.device_vault
     }
 

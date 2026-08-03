@@ -1,3 +1,5 @@
+#![cfg(windows)]
+
 use hub_app::{HubApp, SyncAuthorityStateError, sync::AuthorizedPeerError};
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},

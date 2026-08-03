@@ -326,7 +326,7 @@ impl<E, C> PairingConfirmationService<E, C> {
             .map(|handoff| handoff.claim.clone()))
     }
 
-    pub fn authorization_proposal(
+    pub async fn authorization_proposal(
         &self,
         peer: AuthenticatedTransportPeer,
         request: &PairingAuthorizationRequest,
@@ -362,11 +362,13 @@ impl<E, C> PairingConfirmationService<E, C> {
             INITIAL_ADDRESSING_GENERATION,
         )
         .map_err(PairingConfirmationServiceError::Crypto)?;
-        let staged = self.stage_authorization_identity(
-            authenticated.transcript(),
-            &proposal,
-            &verified_approver_manifest,
-        )?;
+        let staged = self
+            .stage_authorization_identity(
+                authenticated.transcript(),
+                &proposal,
+                &verified_approver_manifest,
+            )
+            .await?;
         if staged && self.renew_authenticated_for_bootstrap(&authenticated)? {
             let _ = self.authorization_staged.send(PairingAuthorizationStaged {
                 session_id: request.session_id,
@@ -375,7 +377,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         Ok(proposal)
     }
 
-    fn stage_authorization_identity(
+    async fn stage_authorization_identity(
         &self,
         transcript: &PairingPreAuthorizationTranscript,
         proposal: &PairingAuthorizationProposal,
@@ -405,19 +407,49 @@ impl<E, C> PairingConfirmationService<E, C> {
                 return Err(PairingConfirmationServiceError::IdentityStagingConflict);
             }
         } else {
-            let device_vault = VaultRecord::seal_device_windows(
+            let device_vault = VaultRecord::seal_device_platform_user(
                 proposal.requested_account_id,
                 &self.initiator,
                 endpoint_secret,
                 &mut OsEntropy,
-            )?;
-            let pending = PairedIdentity::new_with_verified_approver_manifest(
-                device_vault,
+            )
+            .await?;
+            let pending_identity = PairedIdentity::new_with_verified_approver_manifest(
+                device_vault.record().clone(),
                 transcript.clone(),
                 proposal.clone(),
                 verified_approver_manifest.clone(),
-            )?;
-            store.stage_paired_identity(&pending)?;
+            );
+            let pending_identity = match pending_identity {
+                Ok(identity) => identity,
+                Err(error) => {
+                    let _ = device_vault.discard().await;
+                    return Err(error.into());
+                }
+            };
+            if let Err(error) = store.stage_paired_identity(&pending_identity) {
+                let retained =
+                    store
+                        .pending_paired_identity()
+                        .ok()
+                        .flatten()
+                        .is_some_and(|staged| {
+                            matches!(
+                                (
+                                    staged.device_vault().encode(),
+                                    device_vault.record().encode()
+                                ),
+                                (Ok(staged), Ok(pending)) if staged == pending
+                            )
+                        });
+                if retained {
+                    let _record = device_vault.commit();
+                } else {
+                    let _ = device_vault.discard().await;
+                }
+                return Err(error.into());
+            }
+            let _record = device_vault.commit();
         }
 
         let pending = store
@@ -428,10 +460,13 @@ impl<E, C> PairingConfirmationService<E, C> {
         {
             return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
-        let vault = store.vault().unlock_device_windows(VaultKey::new(
-            proposal.requested_account_id,
-            VaultRecordKind::Device,
-        ))?;
+        let vault = store
+            .vault()
+            .unlock_device_platform_user(VaultKey::new(
+                proposal.requested_account_id,
+                VaultRecordKind::Device,
+            ))
+            .await?;
         let device = vault.device();
         let reopened_endpoint_id = hub_core::ids::IrohEndpointId::from_bytes(
             *IrohSecretKey::from_bytes(&vault.iroh_endpoint_secret().to_bytes())
@@ -573,6 +608,7 @@ where
         request: PairingAuthorizationRequest,
     ) -> Result<PairingAuthorizationProposal, PairingServiceError> {
         PairingConfirmationService::authorization_proposal(self, peer, &request)
+            .await
             .map_err(|_| PairingServiceError::Rejected)
     }
 }

@@ -322,6 +322,52 @@ impl HubApp {
         }
     }
 
+    pub async fn import_local_root_platform_user(
+        &self,
+        words: &str,
+    ) -> Result<(), LocalRootImportError> {
+        let identity = self
+            .activate_local_account()?
+            .ok_or(LocalRootImportError::AccountNotInitialized)?;
+        if self.has_local_root(identity.account_id())? {
+            return Err(LocalRootImportError::RootAlreadyAvailable);
+        }
+
+        let mnemonic = AccountMnemonic::import(words)?;
+        if mnemonic.derive_root_signing_key()?.account_id() != identity.account_id() {
+            return Err(LocalRootImportError::AccountMismatch);
+        }
+        let pending = VaultRecord::seal_root_platform_user(&mnemonic, &mut OsEntropy).await?;
+        let result = self
+            .store()
+            .vault()
+            .create(pending.record(), UnlockThrottle::default());
+        match result {
+            Ok(_) => {
+                let _record = pending.commit();
+                Ok(())
+            }
+            Err(error) => {
+                let retained = self
+                    .store()
+                    .vault()
+                    .contains_exact(pending.record())
+                    .unwrap_or(true);
+                if retained {
+                    let _record = pending.commit();
+                } else {
+                    let _ = pending.discard().await;
+                }
+                match error {
+                    StoreError::VaultAlreadyExists => {
+                        Err(LocalRootImportError::RootAlreadyAvailable)
+                    }
+                    error => Err(error.into()),
+                }
+            }
+        }
+    }
+
     pub fn unlock_local_root_windows(&self) -> Result<RootVaultSession, LocalRootUnlockError> {
         let identity = self
             .activate_local_account()?
@@ -337,6 +383,24 @@ impl HubApp {
         Ok(root)
     }
 
+    pub async fn unlock_local_root_platform_user(
+        &self,
+    ) -> Result<RootVaultSession, LocalRootUnlockError> {
+        let identity = self
+            .activate_local_account()?
+            .ok_or(LocalRootUnlockError::AccountNotInitialized)?;
+        let root = self
+            .store()
+            .vault()
+            .unlock_root_platform_user(VaultKey::new(identity.account_id(), VaultRecordKind::Root))
+            .await?;
+        if root.root().account_id() != identity.account_id() {
+            root.lock();
+            return Err(LocalRootUnlockError::RootIdentityMismatch);
+        }
+        Ok(root)
+    }
+
     pub fn unlock_local_device_windows(
         &self,
     ) -> Result<UnlockedLocalDevice, LocalDeviceUnlockError> {
@@ -345,6 +409,24 @@ impl HubApp {
             identity.account_id(),
             VaultRecordKind::Device,
         ))?;
+        let unlocked = validate_unlocked(identity, vault)?;
+        self.rooms()
+            .repair_local_creator_intents(unlocked.signing_device());
+        Ok(unlocked)
+    }
+
+    pub async fn unlock_local_device_platform_user(
+        &self,
+    ) -> Result<UnlockedLocalDevice, LocalDeviceUnlockError> {
+        let identity = self.local_identity()?;
+        let vault = self
+            .store()
+            .vault()
+            .unlock_device_platform_user(VaultKey::new(
+                identity.account_id(),
+                VaultRecordKind::Device,
+            ))
+            .await?;
         let unlocked = validate_unlocked(identity, vault)?;
         self.rooms()
             .repair_local_creator_intents(unlocked.signing_device());

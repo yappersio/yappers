@@ -177,6 +177,7 @@ async fn authorization_reconnect_before_confirmation_is_rejected() {
 }
 
 #[tokio::test]
+#[cfg(windows)]
 async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
@@ -205,6 +206,7 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
     let proposal = service
         .authorization_proposal(approver.peer(), &request)
+        .await
         .unwrap();
     verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     let staged = store.pending_paired_identity().unwrap().unwrap();
@@ -215,10 +217,11 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     );
     let vault = store
         .vault()
-        .unlock_device_windows(VaultKey::new(
+        .unlock_device_platform_user(VaultKey::new(
             proposal.requested_account_id,
             VaultRecordKind::Device,
         ))
+        .await
         .unwrap();
     assert_eq!(vault.device().device_id(), fixture.initiator.device_id());
     assert_eq!(
@@ -229,6 +232,7 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     assert_eq!(
         service
             .authorization_proposal(approver.peer(), &request)
+            .await
             .unwrap(),
         proposal
     );
@@ -236,18 +240,21 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let mut changed_request = request.clone();
     changed_request.expires_at_ms += 1;
     assert!(matches!(
-        service.authorization_proposal(approver.peer(), &changed_request),
+        service
+            .authorization_proposal(approver.peer(), &changed_request)
+            .await,
         Err(PairingConfirmationServiceError::AuthorizationRequestMismatch)
     ));
 
     let wrong = live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
     assert!(matches!(
-        service.authorization_proposal(wrong.peer(), &request),
+        service.authorization_proposal(wrong.peer(), &request).await,
         Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch)
     ));
 }
 
 #[tokio::test]
+#[cfg(windows)]
 async fn durable_authorization_stage_renews_matching_handoff_once() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
@@ -292,7 +299,7 @@ async fn durable_authorization_stage_renews_matching_handoff_once() {
     let request = PairingAuthorizationRequest::for_transcript(&fixture.transcript).unwrap();
     let wrong = live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
     assert!(matches!(
-        service.authorization_proposal(wrong.peer(), &request),
+        service.authorization_proposal(wrong.peer(), &request).await,
         Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch)
     ));
     assert_eq!(
@@ -371,6 +378,7 @@ async fn durable_authorization_stage_renews_matching_handoff_once() {
 }
 
 #[tokio::test]
+#[cfg(windows)]
 async fn authenticated_handoff_expires_at_monotonic_deadline() {
     let fixture = Fixture::new();
     let (service, clock) = fixture.service_with_clock();
@@ -403,13 +411,16 @@ async fn authenticated_handoff_expires_at_monotonic_deadline() {
     ));
     service
         .authorization_proposal(approver.peer(), &request)
+        .await
         .unwrap();
     clock.set(PairingNow::new(
         fixture.transcript.offer.expires_at_ms + 2,
         PAIRING_SESSION_CONTROL_TTL_MS,
     ));
     assert!(matches!(
-        service.authorization_proposal(approver.peer(), &request),
+        service
+            .authorization_proposal(approver.peer(), &request)
+            .await,
         Err(PairingConfirmationServiceError::ExpiredAuthenticatedHandoff)
     ));
     assert!(

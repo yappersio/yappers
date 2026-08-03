@@ -60,7 +60,8 @@ impl PendingPairingRecovery {
         let vault = app
             .store()
             .vault()
-            .unlock_device_windows(VaultKey::new(account_id, VaultRecordKind::Device))?;
+            .unlock_device_platform_user(VaultKey::new(account_id, VaultRecordKind::Device))
+            .await?;
         let staged_binding = paired.transport_binding();
         if staged_binding.unsigned.account_id != account_id
             || staged_binding.unsigned.device_id != paired.device_id()
@@ -326,7 +327,11 @@ impl PendingPairingRecovery {
                 .app
                 .store()
                 .pairing_bootstraps()
-                .install_opened_recovery_for_pending_identity(session.opened(), &governance)?;
+                .install_opened_recovery_for_pending_identity_platform_user(
+                    session.opened(),
+                    &governance,
+                )
+                .await?;
             match outcome {
                 PairingBootstrapInstallOutcome::Installed
                 | PairingBootstrapInstallOutcome::AlreadyInstalled => {

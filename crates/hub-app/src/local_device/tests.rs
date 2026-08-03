@@ -160,6 +160,43 @@ async fn windows_device_unlock_reuses_endpoint_across_restart() {
     node.shutdown().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "requires an unlocked desktop Secret Service collection"]
+async fn linux_secret_service_device_vault_survives_store_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let device = hub_crypto::DeviceKeyBundle::generate(1, &mut OsEntropy).unwrap();
+    let endpoint_secret = hub_crypto::IrohEndpointSecret::generate(&mut OsEntropy).unwrap();
+    let endpoint_id = endpoint_secret.endpoint_id();
+    let pending = VaultRecord::seal_device_platform_user(
+        account_id,
+        &device,
+        &endpoint_secret,
+        &mut OsEntropy,
+    )
+    .await
+    .unwrap();
+    {
+        let store = hub_store::Store::open(Some(directory.path())).unwrap();
+        store
+            .vault()
+            .create(pending.record(), UnlockThrottle::default())
+            .unwrap();
+    }
+    let reopened = hub_store::Store::open(Some(directory.path())).unwrap();
+    let unlocked = reopened
+        .vault()
+        .unlock_device_platform_user(VaultKey::new(account_id, VaultRecordKind::Device))
+        .await
+        .unwrap();
+    assert_eq!(unlocked.device().device_id(), device.device_id());
+    assert_eq!(unlocked.iroh_endpoint_secret().endpoint_id(), endpoint_id);
+    unlocked.lock();
+    pending.discard().await.unwrap();
+}
+
 #[cfg(windows)]
 #[test]
 fn windows_root_unlock_matches_the_durable_account_and_relocks_explicitly() {

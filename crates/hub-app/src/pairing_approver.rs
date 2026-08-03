@@ -34,7 +34,11 @@ impl PairingApproverServer {
         qr: &PairingQrPayload,
         mode: EndpointMode,
     ) -> Result<Self, PairingApproverError> {
-        let node = app.unlock_local_device_windows()?.bind(mode).await?;
+        let node = app
+            .unlock_local_device_platform_user()
+            .await?
+            .bind(mode)
+            .await?;
         let now_ms = wall_time_ms()?;
         let preparing_app = Arc::clone(&app);
         let preparing_identity = node.identity();
@@ -79,12 +83,14 @@ impl PairingApproverServer {
             .pairing_approval()
             .request_authorization(node.endpoint(), destination.clone(), transcript)
             .await?;
+        let prepared_authorization = app
+            .pairing_approval()
+            .prepare_root_authorization(received)?;
+        let root = app.unlock_local_root_platform_user().await?;
         let authorizing_app = Arc::clone(&app);
         let approver_device = node.shared_signing_device();
         let (authorized, prepared_bootstrap) = tokio::task::spawn_blocking(move || {
             let approval = authorizing_app.pairing_approval();
-            let prepared_authorization = approval.prepare_root_authorization(received)?;
-            let root = authorizing_app.unlock_local_root_windows()?;
             let authorized = approval.authorize_with_root(root, prepared_authorization)?;
             authorizing_app
                 .activate_local_account()?
