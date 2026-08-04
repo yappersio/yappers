@@ -27,6 +27,12 @@ mod governance_dag;
 mod governance_dag_tests;
 #[cfg(test)]
 mod governance_tests;
+mod lifecycle_directory;
+#[cfg(test)]
+mod lifecycle_directory_tests;
+mod lifecycle_scheduler;
+#[cfg(test)]
+mod lifecycle_scheduler_tests;
 mod message_reducer;
 mod provider;
 #[cfg(test)]
@@ -115,6 +121,17 @@ pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,
     RoomGovernanceDagBufferReason, RoomGovernanceDagInput, RoomGovernanceDagReduceError,
     RoomGovernanceDagReduction, RoomGovernanceDagRejectionReason, reduce_room_governance_dag,
+};
+pub use lifecycle_directory::{
+    MAX_ROOM_LIFECYCLE_DIRECTORY_INPUTS, RoomLifecycleDirectoryCandidate,
+    RoomLifecycleDirectoryError, RoomLifecycleDirectoryInput, RoomLifecycleDirectoryPeer,
+    admit_room_lifecycle_authority_candidate, admit_room_lifecycle_provider_candidate,
+    select_room_lifecycle_peers,
+};
+pub use lifecycle_scheduler::{
+    RoomSyncDeferred, RoomSyncDeferredReason, RoomSyncDispatch, RoomSyncDispatchLease,
+    RoomSyncProviderKey, RoomSyncScheduler, RoomSyncSchedulerError, RoomSyncSchedulerSnapshot,
+    RoomSyncSchedulerStep, RoomSyncWork, RoomSyncWorkId, RoomSyncWorkKind, RoomSyncWorkOutcome,
 };
 pub use message_reducer::{
     MAX_REDUCED_MESSAGE_OPERATIONS, RejectedRoomMessageOperation, RoomMessageReactionView,
