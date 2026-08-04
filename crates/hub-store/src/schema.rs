@@ -221,6 +221,12 @@ pub(crate) const MESSAGE_ARCHIVE_READ_CURSORS: TableDefinition<&[u8], u64> =
     TableDefinition::new("message_archive_read_cursors");
 pub(crate) const SPACE_READ_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_read_markers");
+pub(crate) const SPACE_ATTACHMENT_RECORDS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_attachment_records");
+pub(crate) const SPACE_ATTACHMENT_HASH_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_attachment_hash_index");
+pub(crate) const SPACE_ATTACHMENT_MESSAGE_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_attachment_message_index");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     MANIFEST_STATE,
@@ -259,7 +265,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 118] = [
+pub(crate) const TABLE_NAMES: [&str; 121] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -378,6 +384,9 @@ pub(crate) const TABLE_NAMES: [&str; 118] = [
     "message_archive_conversation_usage",
     "message_archive_read_cursors",
     "space_read_markers",
+    "space_attachment_records",
+    "space_attachment_hash_index",
+    "space_attachment_message_index",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

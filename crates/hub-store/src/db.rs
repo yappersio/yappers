@@ -147,6 +147,11 @@ impl Store {
         crate::message_archive::audit(&store.database)?;
         crate::space_read_marker::audit_structure(&store.database)
             .map_err(|_| StoreError::Corrupt("Space read-marker structural audit failed"))?;
+        match crate::space_attachment::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::SpaceAttachmentStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("Space attachment audit failed")),
+        }
         Ok(store)
     }
 
@@ -295,6 +300,11 @@ impl Store {
     #[must_use]
     pub fn space_read_markers(&self) -> crate::SpaceReadMarkerRepository<'_> {
         crate::SpaceReadMarkerRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn space_attachments(&self) -> crate::SpaceAttachmentRepository<'_> {
+        crate::SpaceAttachmentRepository::new(self)
     }
 
     #[must_use]

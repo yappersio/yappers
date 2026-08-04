@@ -68,6 +68,7 @@ mod room_terminal_governance;
 mod schema;
 mod schema_init;
 mod source_log;
+mod space_attachment;
 mod space_read_marker;
 mod stream_resume;
 mod stream_resume_ticket;
@@ -389,6 +390,12 @@ pub use source_log::{
     MAX_SOURCE_PAGE_BYTES, MAX_SOURCE_SELECTORS_PER_ACCOUNT, SourceAppendOutcome,
     SourceCatalogEntry, SourceCatalogPage, SourceDocumentAppend, SourceHead, SourcePage,
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
+};
+pub use space_attachment::{
+    MAX_SPACE_ATTACHMENT_METADATA_BYTES_TOTAL, MAX_SPACE_ATTACHMENT_PAGE,
+    MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS, SpaceAttachmentAcceptance,
+    SpaceAttachmentCursor, SpaceAttachmentPage, SpaceAttachmentRecord, SpaceAttachmentRepository,
+    SpaceAttachmentState, SpaceAttachmentStoreError,
 };
 pub use space_read_marker::{
     MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,

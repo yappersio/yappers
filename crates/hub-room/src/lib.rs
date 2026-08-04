@@ -141,9 +141,10 @@ pub use lifecycle_sync_planner::{
     RoomSyncPlanInput, RoomSyncPlannerError, RoomSyncTargetInput, plan_room_sync_work,
 };
 pub use message_reducer::{
-    MAX_REDUCED_MESSAGE_OPERATIONS, RejectedRoomMessageOperation, RoomMessageReactionView,
-    RoomMessageReduceError, RoomMessageReduceInput, RoomMessageReduction,
-    RoomMessageRejectionReason, RoomMessageView, reduce_room_messages,
+    AdmittedRoomMessageOperationsInput, MAX_REDUCED_MESSAGE_OPERATIONS,
+    RejectedRoomMessageOperation, RoomMessageReactionView, RoomMessageReduceError,
+    RoomMessageReduceInput, RoomMessageReduction, RoomMessageRejectionReason, RoomMessageView,
+    reduce_admitted_room_message_operations, reduce_room_messages,
 };
 pub use provider::{
     MAX_ROOM_PROVIDER_CANDIDATES, RoomProviderAdmissionInput, RoomProviderApply, RoomProviderBook,
