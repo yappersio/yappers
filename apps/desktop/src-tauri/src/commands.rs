@@ -175,6 +175,7 @@ pub struct SpaceNetworkDiagnostic {
     sibling_recovery_candidates: Option<u16>,
     sibling_recovery_failure: Option<&'static str>,
     joined_space_states: Vec<JoinedSpaceStateDiagnostic>,
+    sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
     room_sync: Vec<DeviceSyncDiagnostic>,
 }
 
@@ -197,6 +198,7 @@ pub struct DeliveryRetryDiagnostic {
 pub struct JoinedSpaceStateDiagnostic {
     room_id: String,
     state: &'static str,
+    authority: &'static str,
 }
 
 #[tauri::command]
@@ -218,6 +220,12 @@ pub async fn get_space_network_diagnostic(
         .into_iter()
         .map(sync_diagnostic)
         .collect();
+    let sibling_bootstrap = state
+        .room_sibling_bootstrap_diagnostics()
+        .await?
+        .into_iter()
+        .map(sync_diagnostic)
+        .collect();
     let last_refresh_failure = state.last_network_refresh_failure().await;
     let delivery = state.delivery_retry_diagnostic().await.map(|snapshot| {
         let report = snapshot.report;
@@ -226,8 +234,6 @@ pub async fn get_space_network_diagnostic(
                 hub_app::DeliveryRetryTrigger::Startup => "startup",
                 hub_app::DeliveryRetryTrigger::Interval => "interval",
                 hub_app::DeliveryRetryTrigger::EndpointAddressChanged => "endpoint_address_changed",
-                hub_app::DeliveryRetryTrigger::ConnectionEstablished => "connection_established",
-                hub_app::DeliveryRetryTrigger::ConnectionEventsLagged => "connection_events_lagged",
                 hub_app::DeliveryRetryTrigger::RecoveryCoalesced => "recovery_coalesced",
                 hub_app::DeliveryRetryTrigger::Manual => "manual",
             },
@@ -253,11 +259,13 @@ pub async fn get_space_network_diagnostic(
         joined_space_states: recovery
             .joined_space_states
             .into_iter()
-            .map(|(room_id, state)| JoinedSpaceStateDiagnostic {
+            .map(|(room_id, state, authority)| JoinedSpaceStateDiagnostic {
                 room_id: encode_id(room_id.as_bytes()),
                 state,
+                authority,
             })
             .collect(),
+        sibling_bootstrap,
         room_sync,
     })
 }
@@ -330,7 +338,6 @@ pub async fn get_account_sync_diagnostic(
             hub_app::AccountSyncTrigger::Startup => "startup",
             hub_app::AccountSyncTrigger::AccountMutation => "account_mutation",
             hub_app::AccountSyncTrigger::Interval => "interval",
-            hub_app::AccountSyncTrigger::ConnectionEstablished => "connection_established",
             hub_app::AccountSyncTrigger::RouteUpsert => "route_upsert",
             hub_app::AccountSyncTrigger::RecoveryCoalesced => "recovery_coalesced",
         },

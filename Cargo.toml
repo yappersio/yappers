@@ -36,7 +36,7 @@ ed25519-dalek = { version = "=3.0.0-rc.0", default-features = false, features = 
 getrandom = { version = "=0.4.3", default-features = false }
 hkdf = { version = "=0.13.0", default-features = false }
 hpke = { version = "=0.14.0", default-features = false, features = ["alloc", "chacha", "x25519"] }
-iroh = "=1.0.2"
+iroh = "=1.0.3"
 iroh-blobs = { version = "=0.103.0", default-features = false, features = ["fs-store"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 libc = "=0.2.186"
@@ -76,7 +76,7 @@ hub-store = { path = "crates/hub-store" }
 hub-viewbase = { path = "crates/hub-viewbase" }
 
 [patch.crates-io]
-# Iroh 1.0.2 pins curve25519-dalek 5.0.0-rc.0 while hpke 0.14.0 requires
+# Iroh 1.0.3 pins curve25519-dalek 5.0.0-rc.0 while hpke 0.14.0 requires
 # x25519-dalek 3.0.0 and stable curve25519-dalek 5.0.0. The compatibility
 # package exposes the stable API over the source-identical RC crypto code.
 x25519-dalek = { path = "vendor/x25519-dalek-compat" }

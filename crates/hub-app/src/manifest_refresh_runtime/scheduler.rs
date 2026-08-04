@@ -1,12 +1,12 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Weak},
 };
 
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
-use hub_net::{HubConnectionEvent, IrohEndpoint};
+use hub_net::IrohEndpoint;
 use tokio::{
-    sync::{broadcast, mpsc, oneshot, watch},
+    sync::{mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
 };
 
@@ -27,7 +27,6 @@ pub(super) fn spawn_runtime(
     local_device: Arc<DeviceKeyBundle>,
     initial_routes: Vec<ManifestRefreshRetryRoute>,
     config: ManifestRefreshRetryRuntimeConfig,
-    connection_rx: broadcast::Receiver<HubConnectionEvent>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<ManifestRefreshRetrySnapshot>>,
     startup_reply: oneshot::Sender<
@@ -42,7 +41,6 @@ pub(super) fn spawn_runtime(
         RuntimeInputs {
             routes,
             config,
-            connection_rx,
             command_rx,
             snapshots,
             startup_reply,
@@ -65,44 +63,9 @@ fn initial_route_map(
     Ok(indexed)
 }
 
-#[derive(Default)]
-struct PendingTriggers {
-    recovery: VecDeque<RouteKey>,
-    membership: BTreeSet<RouteKey>,
-    interval: bool,
-}
-
-impl PendingTriggers {
-    fn queue_recovery(&mut self, keys: impl IntoIterator<Item = RouteKey>) {
-        for key in keys {
-            if self.membership.insert(key) {
-                self.recovery.push_back(key);
-            }
-        }
-    }
-
-    fn take_recovery(
-        &mut self,
-        routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
-    ) -> Vec<ManifestRefreshRetryRoute> {
-        let mut selected = Vec::with_capacity(MAX_ROUTES_PER_TRIGGER);
-        while selected.len() < MAX_ROUTES_PER_TRIGGER {
-            let Some(key) = self.recovery.pop_front() else {
-                break;
-            };
-            self.membership.remove(&key);
-            if let Some(route) = routes.get(&key) {
-                selected.push(route.clone());
-            }
-        }
-        selected
-    }
-}
-
 struct RuntimeInputs {
     routes: BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
     config: ManifestRefreshRetryRuntimeConfig,
-    connection_rx: broadcast::Receiver<HubConnectionEvent>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<ManifestRefreshRetrySnapshot>>,
     startup_reply:
@@ -118,7 +81,6 @@ async fn run_runtime(
     let RuntimeInputs {
         mut routes,
         config,
-        mut connection_rx,
         mut command_rx,
         snapshots,
         startup_reply,
@@ -130,7 +92,7 @@ async fn run_runtime(
     let mut cursor = 0_usize;
     let mut refreshes = JoinSet::<RefreshCompletion>::new();
     let mut active_accounts = BTreeSet::new();
-    let mut pending = PendingTriggers::default();
+    let mut interval_pending = false;
     let mut interval = tokio::time::interval_at(
         tokio::time::Instant::now() + config.interval,
         config.interval,
@@ -214,43 +176,8 @@ async fn run_runtime(
                 }
                 None => return,
             },
-            event = connection_rx.recv() => match event {
-                Ok(HubConnectionEvent::ConnectionEstablished { remote_id, .. }) => {
-                    pending.queue_recovery(routes.iter().filter_map(|(key, route)| {
-                        (route.destination.id == remote_id).then_some(*key)
-                    }));
-                    spawn_pending_if_idle(
-                        &mut refreshes,
-                        &mut active_accounts,
-                        &app,
-                        &endpoint,
-                        &local_device,
-                        &routes,
-                        &account_revisions,
-                        &mut cursor,
-                        &mut pending,
-                        ManifestRefreshRetryTrigger::ConnectionEstablished,
-                    );
-                }
-                Err(broadcast::error::RecvError::Lagged(_)) => {
-                    pending.queue_recovery(routes.keys().copied());
-                    spawn_pending_if_idle(
-                        &mut refreshes,
-                        &mut active_accounts,
-                        &app,
-                        &endpoint,
-                        &local_device,
-                        &routes,
-                        &account_revisions,
-                        &mut cursor,
-                        &mut pending,
-                        ManifestRefreshRetryTrigger::ConnectionEventsLagged,
-                    );
-                }
-                Err(broadcast::error::RecvError::Closed) => return,
-            },
             _ = interval.tick() => {
-                pending.interval = true;
+                interval_pending = true;
                 spawn_pending_if_idle(
                     &mut refreshes,
                     &mut active_accounts,
@@ -260,8 +187,7 @@ async fn run_runtime(
                     &routes,
                     &account_revisions,
                     &mut cursor,
-                    &mut pending,
-                    ManifestRefreshRetryTrigger::RecoveryCoalesced,
+                    &mut interval_pending,
                 );
             },
             completion = refreshes.join_next(), if !refreshes.is_empty() => {
@@ -283,8 +209,7 @@ async fn run_runtime(
                     &routes,
                     &account_revisions,
                     &mut cursor,
-                    &mut pending,
-                    ManifestRefreshRetryTrigger::RecoveryCoalesced,
+                    &mut interval_pending,
                 );
             },
         }
@@ -323,26 +248,12 @@ fn spawn_pending_if_idle(
     routes: &BTreeMap<RouteKey, ManifestRefreshRetryRoute>,
     account_revisions: &BTreeMap<hub_core::ids::AccountId, u64>,
     cursor: &mut usize,
-    pending: &mut PendingTriggers,
-    recovery_trigger: ManifestRefreshRetryTrigger,
+    interval_pending: &mut bool,
 ) {
     if !refreshes.is_empty() {
         return;
     }
-    let recovery = pending.take_recovery(routes);
-    if !recovery.is_empty() {
-        spawn_refresh(
-            refreshes,
-            active_accounts,
-            app.clone(),
-            endpoint.clone(),
-            Arc::clone(local_device),
-            recovery,
-            account_revisions,
-            recovery_trigger,
-            None,
-        );
-    } else if std::mem::take(&mut pending.interval) {
+    if std::mem::take(interval_pending) {
         let interval_routes = select_routes(routes, cursor);
         if !interval_routes.is_empty() {
             spawn_refresh(

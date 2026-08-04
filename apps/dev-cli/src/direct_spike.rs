@@ -11,8 +11,7 @@ use std::{
 use hub_app::{
     DeliveryMailboxTarget, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
     DeliveryRetryTarget, FriendPacketIngress, FriendRequestIngress, HubApp, LocalDiagnosticRuntime,
-    MailboxInbox, MailboxPollReport, MailboxPollRuntime, MailboxPollRuntimeConfig,
-    MailboxPollRuntimeOutcome, MailboxPollTrigger, RetryPolicy,
+    MailboxInbox, MailboxPollRuntime, MailboxPollRuntimeConfig, RetryPolicy,
 };
 use hub_core::{
     bounded::BoundedString,
@@ -22,8 +21,8 @@ use hub_core::{
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     mailbox::{
-        MailboxAuthorizedRequest, MailboxDeviceCommandUnsigned, MailboxResolveRequest,
-        MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
+        MailboxAuthorizedRequest, MailboxDeviceCommandUnsigned, MailboxResolverUpdateIntent,
+        derive_mailbox_payload_hash,
     },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
@@ -545,24 +544,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         "recipient mailbox runtime did not durably admit and acknowledge packet",
     )?;
 
-    let mut node_a_poll_completions = node_a_poll.subscribe_completions();
-    let reconnect_probe = MailboxClient::with_connection_events(node_a_poll.connection_events());
-    reconnect_probe
-        .resolve(
-            node_a_router.endpoint(),
-            mailbox_addr.clone(),
-            hub_core::ids::MailboxRequestId::from_bytes([43; 16]),
-            &MailboxResolveRequest {
-                version: WireVersion::new(),
-                friend_submission_secret: node_a_card.unsigned.friend_submission_secret,
-            },
-        )
-        .await?;
-    let receipt_received = wait_for_poll(
-        &mut node_a_poll_completions,
-        MailboxPollTrigger::ConnectionEstablished,
-    )
-    .await?;
+    let receipt_received = node_a_poll.poll_now().await?;
     node_a_poll.shutdown().await?;
     require(
         receipt_received.fetched == 1
@@ -611,31 +593,6 @@ pub async fn run(data_root: &Path) -> Result<()> {
     println!("node_b_pending_outbox=0");
     println!("routers_shutdown=true");
     Ok(())
-}
-
-async fn wait_for_poll(
-    completions: &mut tokio::sync::broadcast::Receiver<hub_app::MailboxPollRuntimeSnapshot>,
-    trigger: MailboxPollTrigger,
-) -> Result<MailboxPollReport> {
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let snapshot = completions
-                .recv()
-                .await
-                .map_err(|_| io::Error::other("mailbox poll completion stream closed"))?;
-            if snapshot.trigger == trigger {
-                match snapshot.outcome {
-                    MailboxPollRuntimeOutcome::Completed(report) => return Ok(report),
-                    MailboxPollRuntimeOutcome::Failed(_) => {
-                        return Err(io::Error::other("mailbox triggered poll failed").into());
-                    }
-                    MailboxPollRuntimeOutcome::Running => {}
-                }
-            }
-        }
-    })
-    .await
-    .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "mailbox triggered poll timed out"))?
 }
 
 fn install_local_account(app: &HubApp, account: &AccountFixture) -> Result<()> {

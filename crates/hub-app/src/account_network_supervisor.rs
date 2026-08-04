@@ -8,6 +8,7 @@ use crate::{
     AccountContentRuntimeConfig, AccountNetworkReconcileReport, AccountNetworkRouteReport,
     AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
     AccountSyncRuntimeSnapshot, DefaultMailboxRoute, HubApp, IncomingAudioSessions,
+    LocalHubCardError,
 };
 
 const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
@@ -26,7 +27,7 @@ pub enum AccountNetworkRefresh {
 pub struct AccountNetworkSupervisor {
     app: Arc<HubApp>,
     mode: EndpointMode,
-    mailbox: DefaultMailboxRoute,
+    mailbox_fallback: DefaultMailboxRoute,
     config: AccountNetworkRuntimeConfig,
     content: Option<AccountContentRuntimeConfig>,
     runtime: Option<AccountNetworkRuntime>,
@@ -85,7 +86,7 @@ impl AccountNetworkSupervisor {
         let mut supervisor = Self {
             app,
             mode,
-            mailbox,
+            mailbox_fallback: mailbox,
             config,
             content,
             runtime: None,
@@ -151,8 +152,12 @@ impl AccountNetworkSupervisor {
         Arc::clone(&self.app)
     }
 
-    pub(crate) fn mailbox_route(&self) -> DefaultMailboxRoute {
-        self.mailbox.clone()
+    pub(crate) fn mailbox_route(
+        &self,
+    ) -> Result<DefaultMailboxRoute, AccountNetworkSupervisorError> {
+        self.app
+            .preferred_local_mailbox_route(&self.mailbox_fallback)
+            .map_err(AccountNetworkSupervisorError::MailboxRoute)
     }
 
     pub(crate) fn active_runtime(
@@ -259,12 +264,13 @@ impl AccountNetworkSupervisor {
         &self,
     ) -> Result<AccountNetworkRuntime, AccountNetworkSupervisorError> {
         for _ in 0..MAX_AUTHORITY_RESTART_ATTEMPTS {
+            let mailbox = self.mailbox_route()?;
             let started = match &self.content {
                 Some(content) => {
                     AccountNetworkRuntime::start_with_content(
                         Arc::clone(&self.app),
                         self.mode,
-                        &self.mailbox,
+                        &mailbox,
                         self.config,
                         content.clone(),
                     )
@@ -274,7 +280,7 @@ impl AccountNetworkSupervisor {
                     AccountNetworkRuntime::start_with_config(
                         Arc::clone(&self.app),
                         self.mode,
-                        &self.mailbox,
+                        &mailbox,
                         self.config,
                     )
                     .await
@@ -413,6 +419,8 @@ pub enum AccountNetworkSupervisorError {
     RestartCounterExhausted,
     #[error("account network authority did not stabilize during bounded restart")]
     AuthorityUnstable,
+    #[error("preferred local mailbox route is unavailable: {0}")]
+    MailboxRoute(LocalHubCardError),
     #[error("incoming live-audio session receiver is unavailable: {0}")]
     IncomingAudio(Box<AccountNetworkRuntimeError>),
     #[error("account network route refresh failed and networking was stopped: {0}")]

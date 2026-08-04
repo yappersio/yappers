@@ -715,7 +715,6 @@ async fn account_network_continuously_syncs_later_profile_changes() {
         let config = AccountNetworkRuntimeConfig {
             account_sync: AccountSyncRuntimeConfig::new(
                 Duration::from_millis(100),
-                Duration::from_millis(50),
                 Duration::from_secs(10),
             )
             .unwrap(),
@@ -739,14 +738,44 @@ async fn account_network_continuously_syncs_later_profile_changes() {
         approver_network.approve_pairing(&qr).await.unwrap();
         let joined = joiner_task.await.unwrap().unwrap();
 
+        let joiner_mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[94; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+        let joiner_mailbox_fallback =
+            DefaultMailboxRoute::from_endpoint_addr(joiner_mailbox.addr()).unwrap();
+
         let mut joiner_network = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&joiner),
             EndpointMode::LocalOnly,
-            mailbox_route,
+            joiner_mailbox_fallback,
             config,
         )
         .await
         .unwrap();
+        let account_id = joined.identity.account_id();
+        let approver_route = approver
+            .store()
+            .hub_cards()
+            .local_route_card(account_id)
+            .unwrap()
+            .unwrap();
+        let joiner_route = joiner
+            .store()
+            .hub_cards()
+            .local_route_card(account_id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            joiner_route.unsigned.rotation_epoch,
+            approver_route.unsigned.rotation_epoch
+        );
+        assert_eq!(
+            joiner_route.unsigned.mailbox_service_endpoint_id,
+            approver_route.unsigned.mailbox_service_endpoint_id,
+            "paired device fallback must not rotate the account mailbox route"
+        );
         assert_eq!(
             approver_network.route_report().unwrap().account_sync_routes,
             1
@@ -772,7 +801,6 @@ async fn account_network_continuously_syncs_later_profile_changes() {
 
         // LocalOnly intentionally has no EndpointId discovery. Exchange the latest signed
         // direct-address hints after both stable endpoint identities have rebound.
-        let account_id = joined.identity.account_id();
         let approver_identity = approver_network.identity().unwrap();
         let approver_binding = approver
             .store()
@@ -883,6 +911,7 @@ async fn account_network_continuously_syncs_later_profile_changes() {
 
         joiner_network.shutdown().await.unwrap();
         approver_network.shutdown().await.unwrap();
+        joiner_mailbox.close().await;
         mailbox.close().await;
     })
     .await

@@ -6,7 +6,7 @@ use std::{
 };
 
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
-use hub_net::{HubConnectionEvent, HubProtocol, IrohEndpoint};
+use hub_net::IrohEndpoint;
 use hub_store::LocalIdentity;
 use tokio::{
     sync::{broadcast, mpsc, watch},
@@ -32,7 +32,6 @@ pub(super) fn spawn_runtime(
     local_device: Arc<DeviceKeyBundle>,
     initial_routes: Vec<AccountSyncRoute>,
     config: AccountSyncRuntimeConfig,
-    connection_rx: broadcast::Receiver<HubConnectionEvent>,
     state_rx: broadcast::Receiver<StateInvalidation>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
@@ -46,7 +45,6 @@ pub(super) fn spawn_runtime(
         RuntimeInputs {
             routes,
             config,
-            connection_rx,
             state_rx,
             command_rx,
             snapshots,
@@ -108,7 +106,6 @@ impl PendingRoutes {
 struct RuntimeInputs {
     routes: BTreeMap<RouteKey, AccountSyncRoute>,
     config: AccountSyncRuntimeConfig,
-    connection_rx: broadcast::Receiver<HubConnectionEvent>,
     state_rx: broadcast::Receiver<StateInvalidation>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<AccountSyncRuntimeSnapshot>>,
@@ -124,7 +121,6 @@ async fn run_runtime(
     let RuntimeInputs {
         mut routes,
         config,
-        mut connection_rx,
         mut state_rx,
         mut command_rx,
         snapshots,
@@ -132,7 +128,6 @@ async fn run_runtime(
     let mut syncs = JoinSet::<SyncCompletion>::new();
     let mut pending = PendingRoutes::default();
     let mut active_routes = BTreeSet::new();
-    let mut last_attempt = BTreeMap::<RouteKey, Instant>::new();
     let mut active_trigger = AccountSyncTrigger::Startup;
     let mut interval = tokio::time::interval_at(Instant::now() + config.interval, config.interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -146,7 +141,6 @@ async fn run_runtime(
         &routes,
         &mut pending,
         &mut active_routes,
-        &mut last_attempt,
         &mut active_trigger,
         config.attempt_timeout,
         AccountSyncTrigger::Startup,
@@ -173,7 +167,6 @@ async fn run_runtime(
                             &routes,
                             &mut pending,
                             &mut active_routes,
-                            &mut last_attempt,
                             &mut active_trigger,
                             config.attempt_timeout,
                             AccountSyncTrigger::RouteUpsert,
@@ -184,7 +177,6 @@ async fn run_runtime(
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     pending.remove(key);
-                    last_attempt.remove(&key);
                     let _ = reply.send(routes.remove(&key).is_some());
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
@@ -194,37 +186,6 @@ async fn run_runtime(
                     return;
                 }
                 None => return,
-            },
-            event = connection_rx.recv() => match event {
-                Ok(HubConnectionEvent::ConnectionEstablished { remote_id, protocol })
-                    if connection_triggers_account_sync(protocol) => {
-                    let now = Instant::now();
-                    pending.queue(routes.iter().filter_map(|(key, route)| {
-                        let cooled_down = last_attempt
-                            .get(key)
-                            .is_none_or(|attempt| now.duration_since(*attempt) >= config.connection_cooldown);
-                        (route.destination.id == remote_id
-                            && !active_routes.contains(key)
-                            && cooled_down)
-                            .then_some(*key)
-                    }));
-                    spawn_pending_if_idle(
-                        &mut syncs,
-                        &app,
-                        &endpoint,
-                        identity,
-                        &local_device,
-                        &routes,
-                        &mut pending,
-                        &mut active_routes,
-                        &mut last_attempt,
-                        &mut active_trigger,
-                        config.attempt_timeout,
-                        AccountSyncTrigger::ConnectionEstablished,
-                    );
-                }
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => return,
             },
             invalidation = state_rx.recv() => match invalidation {
                 Ok(invalidation)
@@ -246,7 +207,6 @@ async fn run_runtime(
                         &routes,
                         &mut pending,
                         &mut active_routes,
-                        &mut last_attempt,
                         &mut active_trigger,
                         config.attempt_timeout,
                         AccountSyncTrigger::AccountMutation,
@@ -264,7 +224,6 @@ async fn run_runtime(
                         &routes,
                         &mut pending,
                         &mut active_routes,
-                        &mut last_attempt,
                         &mut active_trigger,
                         config.attempt_timeout,
                         AccountSyncTrigger::AccountMutation,
@@ -283,7 +242,6 @@ async fn run_runtime(
                     &routes,
                     &mut pending,
                     &mut active_routes,
-                    &mut last_attempt,
                     &mut active_trigger,
                     config.attempt_timeout,
                     AccountSyncTrigger::Interval,
@@ -292,10 +250,8 @@ async fn run_runtime(
             completion = syncs.join_next(), if !syncs.is_empty() => {
                 match completion {
                     Some(Ok(completion)) => {
-                        let completed_at = Instant::now();
                         for key in completion.route_keys {
                             active_routes.remove(&key);
-                            last_attempt.insert(key, completed_at);
                         }
                         snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                             trigger: completion.trigger,
@@ -321,7 +277,6 @@ async fn run_runtime(
                     &routes,
                     &mut pending,
                     &mut active_routes,
-                    &mut last_attempt,
                     &mut active_trigger,
                     config.attempt_timeout,
                     AccountSyncTrigger::RecoveryCoalesced,
@@ -329,10 +284,6 @@ async fn run_runtime(
             },
         }
     }
-}
-
-const fn connection_triggers_account_sync(protocol: HubProtocol) -> bool {
-    matches!(protocol, HubProtocol::ManifestRefresh)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -345,7 +296,6 @@ fn spawn_pending_if_idle(
     routes: &BTreeMap<RouteKey, AccountSyncRoute>,
     pending: &mut PendingRoutes,
     active_routes: &mut BTreeSet<RouteKey>,
-    last_attempt: &mut BTreeMap<RouteKey, Instant>,
     active_trigger: &mut AccountSyncTrigger,
     attempt_timeout: Duration,
     trigger: AccountSyncTrigger,
@@ -357,7 +307,6 @@ fn spawn_pending_if_idle(
     if selected.is_empty() {
         return;
     }
-    let now = Instant::now();
     let route_keys = selected
         .iter()
         .map(AccountSyncRoute::key)
@@ -365,7 +314,6 @@ fn spawn_pending_if_idle(
     for route in &selected {
         let key = route.key();
         active_routes.insert(key);
-        last_attempt.insert(key, now);
     }
     *active_trigger = trigger;
     let app = app.clone();

@@ -88,7 +88,6 @@ try {
   assert.ok(ownedPids.every((pid) => Number.isInteger(pid) && pid > 0));
   assert.equal(new Set(ownedPids).size, ownedPids.length, "owned process ids are not unique");
   evidence.processes = { count: ownedPids.length, digest: digest([...ownedPids].sort((a, b) => a - b)) };
-
   const created = await Promise.all([
     createReadyAccount(app("owner-a1"), "Owner A", secrets),
     createReadyAccount(app("member-b1"), "Member B", secrets),
@@ -407,13 +406,15 @@ try {
     account("invitee-d1"),
     spaceId,
   );
-  const beforeRevoke = await spaceDetail(app("owner-a1"), spaceId);
-  const revokedInvite = await invoke(app("owner-a1"), "revoke_space_invite", {
-    spaceId,
-    targetAccountId: account("invitee-d1").accountId,
-    expectedRoomRevision: beforeRevoke.space.revision,
-  });
-  assertMutationWrite(revokedInvite, "inserted", beforeRevoke.space.revision);
+  const { response: revokedInvite, roomRevision: beforeRevokeRevision } =
+    await invokeFreshRoomMutation(
+      app("owner-a1"),
+      spaceId,
+      "Space invite revoke",
+      "revoke_space_invite",
+      { targetAccountId: account("invitee-d1").accountId },
+    );
+  assertMutationWrite(revokedInvite, "inserted", beforeRevokeRevision);
   await waitForOutgoingInvite(
     app("owner-a1"),
     spaceId,
@@ -429,15 +430,28 @@ try {
       ["inserted", "already_accepted"].includes(staleAcceptance.value.write),
       "stale invite acceptance returned unexpected write",
     );
-    await poll("revoked invite join request did not settle", async () => {
-      const incoming = await findIncomingInvite(
-        app("invitee-d1"),
-        spaceId,
-        account("owner-a1").accountId,
+    let lastJoinDeliveryState = null;
+    try {
+      await poll("revoked invite join request did not settle", async () => {
+        const incoming = await findIncomingInvite(
+          app("invitee-d1"),
+          spaceId,
+          account("owner-a1").accountId,
+        );
+        lastJoinDeliveryState = incoming?.joinDeliveryState ?? null;
+        return ["received", "retired"].includes(lastJoinDeliveryState) ? incoming : null;
+      });
+    } catch (error) {
+      const network = await captureInvoke(app("invitee-d1"), "get_space_network_diagnostic");
+      throw new Error(
+        `revoked invite join request did not settle; state=${lastJoinDeliveryState}; delivery=${JSON.stringify(diagnosticValue(network)?.delivery ?? null)}; ${String(error)}`,
       );
-      return ["received", "retired"].includes(incoming?.joinDeliveryState) ? incoming : null;
-    });
-    const authority = await spaceDetail(app("owner-a1"), spaceId);
+    }
+    const authority = await waitForReadableSpaceDetail(
+      app("owner-a1"),
+      spaceId,
+      "Revoked invite authority check",
+    );
     await expectCommandErrorOneOf(app("owner-a1"), "approve_space_join_request", {
       spaceId,
       requesterAccountId: account("invitee-d1").accountId,
@@ -724,13 +738,14 @@ async function assertNetworkStable(current, label) {
 }
 
 async function inviteMember(owner, target, ownerAccount, targetAccount, spaceId) {
-  const detail = await waitForReadableSpaceDetail(owner, spaceId, "Space invite");
-  const invited = await invoke(owner, "invite_space_member", {
+  const { response: invited, roomRevision } = await invokeFreshRoomMutation(
+    owner,
     spaceId,
-    targetAccountId: targetAccount.accountId,
-    expectedRoomRevision: detail.space.revision,
-  });
-  assertMutationWrite(invited, "inserted", detail.space.revision);
+    "Space invite",
+    "invite_space_member",
+    { targetAccountId: targetAccount.accountId },
+  );
+  assertMutationWrite(invited, "inserted", roomRevision);
   const incoming = await waitForAcceptableIncomingInvite(
     target,
     spaceId,
@@ -749,25 +764,13 @@ async function joinSpace({ owner, target, ownerAccount, targetAccount, spaceId }
   });
   assert.ok(["inserted", "already_accepted"].includes(accepted.write));
   step("online", "accept", "passed", { roomId: spaceId, accountId: targetAccount.accountId });
-  const joinRequest = await poll("owner did not receive Space join request", async () => {
-    const page = await invoke(owner, "get_space_join_requests", {
-      spaceId,
-      cursor: null,
-      limit: 32,
-    });
-    const request = page.records.find(
-      (record) => record.requesterAccountId === targetAccount.accountId && record.state === "pending",
-    );
-    return request ? { request, roomRevision: page.spaceRevision } : null;
-  });
-  const approved = await invoke(owner, "approve_space_join_request", {
+  const { approved, roomRevision } = await approvePendingJoinRequest(
+    owner,
     spaceId,
-    requesterAccountId: targetAccount.accountId,
-    requestNonce: joinRequest.request.requestNonce,
-    expectedRoomRevision: joinRequest.roomRevision,
-  });
+    targetAccount.accountId,
+  );
   assert.ok(["inserted", "already_approved"].includes(approved.write));
-  assertRevisionAdvanced(approved.roomRevision, joinRequest.roomRevision);
+  assertRevisionAdvanced(approved.roomRevision, roomRevision);
   try {
     await waitForJoinedMembership(target, spaceId, target.client.clientId);
   } catch (error) {
@@ -818,6 +821,35 @@ async function joinSpace({ owner, target, ownerAccount, targetAccount, spaceId }
       })}`,
     );
   }
+}
+
+async function approvePendingJoinRequest(owner, spaceId, requesterAccountId) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const joinRequest = await poll("owner did not receive Space join request", async () => {
+      const page = await invoke(owner, "get_space_join_requests", {
+        spaceId,
+        cursor: null,
+        limit: 32,
+      });
+      const request = page.records.find(
+        (record) => record.requesterAccountId === requesterAccountId && record.state === "pending",
+      );
+      return request ? { request, roomRevision: page.spaceRevision } : null;
+    });
+    const result = await captureInvoke(owner, "approve_space_join_request", {
+      spaceId,
+      requesterAccountId,
+      requestNonce: joinRequest.request.requestNonce,
+      expectedRoomRevision: joinRequest.roomRevision,
+    });
+    if (result.ok) return { approved: result.value, roomRevision: joinRequest.roomRevision };
+    if (errorCode(result.error) !== "space_stale_revision") {
+      throw new Error(
+        `approve_space_join_request failed with backend code ${errorCode(result.error)}`,
+      );
+    }
+  }
+  throw new Error("approve_space_join_request exhausted bounded stale-revision retries");
 }
 
 function diagnosticValue(result) {
@@ -883,27 +915,33 @@ async function waitForOutgoingInvite(current, spaceId, targetAccountId, state) {
 }
 
 async function sendMessage(current, spaceId, channelId, text) {
-  const response = await invoke(current, "send_space_message", {
+  const result = await captureInvoke(current, "send_space_message", {
     spaceId,
     channelId,
     text,
     mentionedAccountIds: [],
   });
+  if (!result.ok) {
+    const network = await captureInvoke(current, "get_space_network_diagnostic");
+    throw new Error(
+      `send_space_message failed with backend code ${errorCode(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
+    );
+  }
+  const response = result.value;
   assertMutationWrite(response, "inserted");
   assert.equal(response.outboxWrite, "enqueued", "message did not enqueue durable outbox work");
   return response;
 }
 
 async function applyAction(current, spaceId, channelId, messageId, action) {
-  const detail = await spaceDetail(current, spaceId);
-  const response = await invoke(current, "apply_space_message_action", {
+  const { response, roomRevision } = await invokeFreshRoomMutation(
+    current,
     spaceId,
-    channelId,
-    messageId,
-    expectedRoomRevision: detail.space.revision,
-    action,
-  });
-  assertMutationWrite(response, "inserted", detail.space.revision);
+    "Space message action",
+    "apply_space_message_action",
+    { channelId, messageId, action },
+  );
+  assertMutationWrite(response, "inserted", roomRevision);
   assert.equal(response.outboxWrite, "enqueued", "message action did not enqueue durable outbox work");
   return response;
 }
@@ -930,14 +968,34 @@ function findMessage(state, messageId) {
 }
 
 async function changeGovernance(current, spaceId, change) {
-  const detail = await spaceDetail(current, spaceId);
-  const response = await invoke(current, "change_space_governance", {
+  const { response, roomRevision } = await invokeFreshRoomMutation(
+    current,
     spaceId,
-    expectedRoomRevision: detail.space.revision,
-    change,
-  });
-  assertMutationWrite(response, "inserted", detail.space.revision);
+    "Space governance change",
+    "change_space_governance",
+    { change },
+  );
+  assertMutationWrite(response, "inserted", roomRevision);
   return response;
+}
+
+async function invokeFreshRoomMutation(current, spaceId, label, command, args) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const detail = await waitForReadableSpaceDetail(current, spaceId, label);
+    const result = await captureInvoke(current, command, {
+      spaceId,
+      expectedRoomRevision: detail.space.revision,
+      ...args,
+    });
+    if (result.ok) return { response: result.value, roomRevision: detail.space.revision };
+    if (errorCode(result.error) !== "space_stale_revision") {
+      const network = await captureInvoke(current, "get_space_network_diagnostic");
+      throw new Error(
+        `${command} failed with backend code ${errorCode(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
+      );
+    }
+  }
+  throw new Error(`${command} exhausted bounded stale-revision retries`);
 }
 
 async function waitForConvergence(participants, spaceId, channelId, label) {
@@ -962,14 +1020,17 @@ async function waitForConvergence(participants, spaceId, channelId, label) {
         } catch (error) {
           const diagnostics = await Promise.all(
             participants.map(async (participant) => {
-              const [detail, sync] = await Promise.all([
-                spaceDetail(participant, spaceId),
-                invoke(participant, "get_space_network_diagnostic"),
+              const [detailResult, syncResult] = await Promise.all([
+                captureInvoke(participant, "get_space_detail", { spaceId }),
+                captureInvoke(participant, "get_space_network_diagnostic"),
               ]);
+              const detail = diagnosticValue(detailResult);
+              const sync = diagnosticValue(syncResult);
               return {
                 clientId: participant.client.clientId,
-                revision: detail.space.revision,
-                syncState: detail.space.syncState,
+                detailError: detailResult.ok ? null : errorCode(detailResult.error),
+                revision: detailResult.ok ? detail.space.revision : null,
+                syncState: detailResult.ok ? detail.space.syncState : null,
                 routes: sync?.routes ?? null,
                 lastRefreshFailure: sync?.lastRefreshFailure ?? null,
                 accountCreatedRooms: sync?.accountCreatedRooms ?? null,
@@ -977,6 +1038,7 @@ async function waitForConvergence(participants, spaceId, channelId, label) {
                 siblingRecoveryCandidates: sync?.siblingRecoveryCandidates ?? null,
                 siblingRecoveryFailure: sync?.siblingRecoveryFailure ?? null,
                 joinedSpaceStates: sync?.joinedSpaceStates ?? [],
+                siblingBootstrap: sync?.siblingBootstrap ?? [],
                 roomSync: sync?.roomSync ?? [],
                 delivery: sync?.delivery ?? null,
               };

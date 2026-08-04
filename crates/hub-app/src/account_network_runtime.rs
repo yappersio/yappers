@@ -388,49 +388,43 @@ impl AccountNetworkRuntime {
         let room_live_peer_routes = routes.room_live_peer_routes.clone();
         let manifest_devices = routes.manifest_devices.clone();
         let endpoint = server.endpoint().clone();
-        let inbound_events = server.connection_events();
         let room_invite_driver = Arc::new(ProductionRoomInviteRetryDriver::new(Arc::clone(&app)));
         let room_join_request_driver =
             Arc::new(ProductionRoomJoinRequestRetryDriver::new(Arc::clone(&app)));
         let room_join_grant_driver =
             Arc::new(ProductionRoomJoinGrantRetryDriver::new(Arc::clone(&app)));
-        let delivery_retry =
-            DeliveryRetryRuntime::spawn_with_connection_events_and_room_control_drivers(
-                Arc::clone(&app),
-                endpoint.clone(),
-                routes.delivery,
-                config.delivery_retry,
-                inbound_events.clone(),
-                RoomControlRetryDrivers::production(
-                    room_invite_driver,
-                    room_join_request_driver,
-                    room_join_grant_driver,
-                ),
-            )?;
+        let delivery_retry = DeliveryRetryRuntime::spawn_with_room_control_drivers(
+            Arc::clone(&app),
+            endpoint.clone(),
+            routes.delivery,
+            config.delivery_retry,
+            RoomControlRetryDrivers::production(
+                room_invite_driver,
+                room_join_request_driver,
+                room_join_grant_driver,
+            ),
+        )?;
         let room_join_bootstrap = RoomJoinBootstrapRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity.account_id(),
             routes.room_join_bootstrap,
             config.room_join_bootstrap,
-            inbound_events.clone(),
         )?;
-        let manifest_refresh = ManifestRefreshRetryRuntime::spawn_with_connection_events(
+        let manifest_refresh = ManifestRefreshRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             Arc::clone(&device),
             routes.manifest_refresh,
             config.manifest_refresh,
-            inbound_events.clone(),
         )?;
-        let account_sync = AccountSyncRuntime::spawn_with_connection_events(
+        let account_sync = AccountSyncRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity,
             Arc::clone(&device),
             routes.account_sync,
             config.account_sync,
-            inbound_events.clone(),
         )?;
         let room_live_delivery = RoomLiveDeliveryRuntime::spawn(
             Arc::clone(&app),
@@ -438,7 +432,6 @@ impl AccountNetworkRuntime {
             identity,
             Arc::clone(&device),
             room_live_peer_routes,
-            inbound_events.clone(),
         )
         .map_err(|error| AccountNetworkRuntimeError::RoomLive(Box::new(error)))?;
         let joined_space_lifecycle = JoinedSpaceLifecycleRuntime::spawn(
@@ -447,7 +440,6 @@ impl AccountNetworkRuntime {
             identity,
             Arc::clone(&device),
             joined_space_peer_routes,
-            inbound_events,
         )?;
         let room_terminal_governance_retry = RoomTerminalGovernanceRetryRuntime::spawn(
             Arc::clone(&app),

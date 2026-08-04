@@ -1,7 +1,13 @@
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
 use hub_crypto::VaultPassword;
 use hub_net::EndpointMode;
 
 use super::*;
+use crate::account_initialization::set_after_relationship_publication_preflight_hook;
 use crate::{AccountInitializationOutcome, InitialVaultProtector};
 
 const MNEMONIC: &str =
@@ -130,6 +136,33 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
         2
     );
     restarted.shutdown().await;
+}
+
+#[test]
+fn device_unlock_does_not_repeat_account_activation() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("steady-state-device-unlock");
+    let initialized = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let identity = initialized.account().identity();
+    let activation_count = Arc::new(AtomicUsize::new(0));
+    let hook_count = Arc::clone(&activation_count);
+    set_after_relationship_publication_preflight_hook(
+        identity.account_id(),
+        Box::new(move |_| {
+            hook_count.fetch_add(1, Ordering::SeqCst);
+        }),
+    );
+
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    assert_eq!(unlocked.identity(), identity);
+    unlocked.lock();
+    assert_eq!(activation_count.load(Ordering::SeqCst), 0);
+
+    assert_eq!(app.activate_local_account().unwrap(), Some(identity));
+    assert_eq!(activation_count.load(Ordering::SeqCst), 1);
 }
 
 #[cfg(windows)]

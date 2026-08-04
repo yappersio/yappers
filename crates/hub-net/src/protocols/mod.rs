@@ -80,7 +80,8 @@ pub use room_live::{
 };
 pub use room_live_io::{RoomLiveIoError, RoomLiveSessionIo};
 pub use room_sibling_bootstrap::{
-    RoomSiblingBootstrapClient, RoomSiblingBootstrapClientError, RoomSiblingBootstrapHandler,
+    RoomSiblingBootstrapClient, RoomSiblingBootstrapClientError,
+    RoomSiblingBootstrapClientServiceStage, RoomSiblingBootstrapHandler,
     RoomSiblingBootstrapInitiatorService, RoomSiblingBootstrapProtocolError,
     RoomSiblingBootstrapResponderService, RoomSiblingBootstrapServiceError,
     RoomSiblingBootstrapSession,

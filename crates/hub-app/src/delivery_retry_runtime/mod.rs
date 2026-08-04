@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use hub_core::ids::AccountId;
-use hub_net::{HubConnectionEvents, IrohEndpoint, IrohEndpointAddr};
+use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -286,8 +286,6 @@ pub enum DeliveryRetryTrigger {
     Startup,
     Interval,
     EndpointAddressChanged,
-    ConnectionEstablished,
-    ConnectionEventsLagged,
     RecoveryCoalesced,
     Manual,
 }
@@ -306,7 +304,6 @@ pub struct DeliveryRetryRuntimeSnapshot {
 
 pub struct DeliveryRetryRuntime {
     commands: mpsc::Sender<RuntimeCommand>,
-    connection_events: HubConnectionEvents,
     snapshots: watch::Receiver<Option<DeliveryRetryRuntimeSnapshot>>,
     startup:
         Option<oneshot::Receiver<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
@@ -354,45 +351,25 @@ impl DeliveryRetryRuntime {
         initial_routes: Vec<DeliveryRetryRoute>,
         config: DeliveryRetryRuntimeConfig,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
-        Self::spawn_with_connection_events_and_room_control_drivers(
+        Self::spawn_with_room_control_drivers(
             app,
             endpoint,
             initial_routes,
             config,
-            HubConnectionEvents::new(),
-            RoomControlRetryDrivers::default(),
-        )
-    }
-
-    pub(crate) fn spawn_with_connection_events(
-        app: Arc<HubApp>,
-        endpoint: IrohEndpoint,
-        initial_routes: Vec<DeliveryRetryRoute>,
-        config: DeliveryRetryRuntimeConfig,
-        connection_events: HubConnectionEvents,
-    ) -> Result<Self, DeliveryRetryRuntimeError> {
-        Self::spawn_with_connection_events_and_room_control_drivers(
-            app,
-            endpoint,
-            initial_routes,
-            config,
-            connection_events,
             RoomControlRetryDrivers::default(),
         )
     }
 
     /// Runs generic delivery retry plus independently authorized room-control
     /// supervisors. Routes prove transport eligibility only.
-    pub(crate) fn spawn_with_connection_events_and_room_control_drivers(
+    pub(crate) fn spawn_with_room_control_drivers(
         app: Arc<HubApp>,
         endpoint: IrohEndpoint,
         initial_routes: Vec<DeliveryRetryRoute>,
         config: DeliveryRetryRuntimeConfig,
-        connection_events: HubConnectionEvents,
         room_control_drivers: RoomControlRetryDrivers,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         DeliveryRetryRuntimeConfig::new(config.interval, config.batch_limit, config.policy)?;
-        let connection_rx = connection_events.subscribe();
         let wake_rx = app.delivery_retry_wakes.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
@@ -402,7 +379,6 @@ impl DeliveryRetryRuntime {
             endpoint,
             initial_routes,
             config,
-            connection_rx,
             wake_rx,
             command_rx,
             snapshot_tx,
@@ -411,16 +387,10 @@ impl DeliveryRetryRuntime {
         )?;
         Ok(Self {
             commands,
-            connection_events,
             snapshots,
             startup: Some(startup),
             join: Some(join),
         })
-    }
-
-    #[must_use]
-    pub fn connection_events(&self) -> HubConnectionEvents {
-        self.connection_events.clone()
     }
 
     #[must_use]

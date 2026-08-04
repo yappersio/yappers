@@ -24,7 +24,7 @@ use hub_core::{
 };
 use hub_crypto::verify_hub_card_governance_bootstrap_evidence;
 use hub_net::{
-    EndpointConfig, EndpointMode, HubDialer, HubProtocol, HubRouterBuilder, IrohSecretKey,
+    EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder, IrohSecretKey,
     ManifestRefreshClient, ManifestRefreshHandler,
 };
 use hub_viewbase::{ManifestCatalog, validate_hub_card_governance_bootstrap};
@@ -622,31 +622,11 @@ async fn stale_device_fetches_and_adopts_current_manifest_over_iroh() {
     .unwrap();
     let startup = retry_runtime.wait_startup().await.unwrap();
     assert_eq!(startup.routes_considered, 0);
-    let mut retry_status = retry_runtime.subscribe();
     retry_runtime.upsert_route(retry_route).await.unwrap();
-    let probe = HubDialer::new(HubProtocol::ManifestRefresh)
-        .with_connection_events(retry_runtime.connection_events())
-        .connect(&client, router.endpoint().addr())
-        .await
-        .unwrap();
-    probe.close(0u8.into(), b"connection-trigger probe");
-    let connection_refresh = tokio::time::timeout(NETWORK_TRIGGER_TIMEOUT, async {
-        loop {
-            retry_status.changed().await.unwrap();
-            let Some(snapshot) = *retry_status.borrow() else {
-                continue;
-            };
-            if snapshot.trigger == ManifestRefreshRetryTrigger::ConnectionEstablished {
-                break snapshot.report;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(connection_refresh.succeeded, 1);
+    let manual_refresh = retry_runtime.refresh_now().await.unwrap();
+    assert_eq!(manual_refresh.succeeded, 1);
     retry_runtime.shutdown().await.unwrap();
-    assert_eq!(Arc::strong_count(&requester_app), 1, "connection runtime");
-    drop(retry_status);
+    assert_eq!(Arc::strong_count(&requester_app), 1, "manual runtime");
 
     client.close().await;
     router.shutdown().await.unwrap();

@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::ids::{AccountId, DeviceId, ManifestId};
 use hub_crypto::DeviceKeyBundle;
-use hub_net::{HubConnectionEvents, IrohEndpoint, IrohEndpointAddr};
+use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     task::JoinHandle,
@@ -84,9 +84,6 @@ pub struct ManifestRefreshRetryReport {
 pub enum ManifestRefreshRetryTrigger {
     Startup,
     Interval,
-    ConnectionEstablished,
-    ConnectionEventsLagged,
-    RecoveryCoalesced,
     Manual,
 }
 
@@ -98,7 +95,6 @@ pub struct ManifestRefreshRetrySnapshot {
 
 pub struct ManifestRefreshRetryRuntime {
     commands: mpsc::Sender<RuntimeCommand>,
-    connection_events: HubConnectionEvents,
     snapshots: watch::Receiver<Option<ManifestRefreshRetrySnapshot>>,
     startup: Option<
         oneshot::Receiver<Result<ManifestRefreshRetryReport, ManifestRefreshRetryRuntimeError>>,
@@ -114,26 +110,7 @@ impl ManifestRefreshRetryRuntime {
         initial_routes: Vec<ManifestRefreshRetryRoute>,
         config: ManifestRefreshRetryRuntimeConfig,
     ) -> Result<Self, ManifestRefreshRetryRuntimeError> {
-        Self::spawn_with_connection_events(
-            app,
-            endpoint,
-            local_device,
-            initial_routes,
-            config,
-            HubConnectionEvents::new(),
-        )
-    }
-
-    pub(crate) fn spawn_with_connection_events(
-        app: Arc<HubApp>,
-        endpoint: IrohEndpoint,
-        local_device: Arc<DeviceKeyBundle>,
-        initial_routes: Vec<ManifestRefreshRetryRoute>,
-        config: ManifestRefreshRetryRuntimeConfig,
-        connection_events: HubConnectionEvents,
-    ) -> Result<Self, ManifestRefreshRetryRuntimeError> {
         ManifestRefreshRetryRuntimeConfig::new(config.interval)?;
-        let connection_rx = connection_events.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (startup_reply, startup) = oneshot::channel();
@@ -143,23 +120,16 @@ impl ManifestRefreshRetryRuntime {
             local_device,
             initial_routes,
             config,
-            connection_rx,
             command_rx,
             snapshot_tx,
             startup_reply,
         )?;
         Ok(Self {
             commands,
-            connection_events,
             snapshots,
             startup: Some(startup),
             join: Some(join),
         })
-    }
-
-    #[must_use]
-    pub fn connection_events(&self) -> HubConnectionEvents {
-        self.connection_events.clone()
     }
 
     #[must_use]

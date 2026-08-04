@@ -2,7 +2,7 @@ use std::{sync::Arc, time::Duration};
 
 use hub_core::ids::{AccountId, DeviceId};
 use hub_crypto::DeviceKeyBundle;
-use hub_net::{HubConnectionEvents, IrohEndpoint, IrohEndpointAddr};
+use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use hub_store::LocalIdentity;
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -54,22 +54,19 @@ impl AccountSyncRoute {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountSyncRuntimeConfig {
     pub interval: Duration,
-    pub connection_cooldown: Duration,
     pub attempt_timeout: Duration,
 }
 
 impl AccountSyncRuntimeConfig {
     pub fn new(
         interval: Duration,
-        connection_cooldown: Duration,
         attempt_timeout: Duration,
     ) -> Result<Self, AccountSyncRuntimeError> {
-        if interval.is_zero() || connection_cooldown.is_zero() || attempt_timeout.is_zero() {
+        if interval.is_zero() || attempt_timeout.is_zero() {
             return Err(AccountSyncRuntimeError::InvalidConfig);
         }
         Ok(Self {
             interval,
-            connection_cooldown,
             attempt_timeout,
         })
     }
@@ -79,7 +76,6 @@ impl Default for AccountSyncRuntimeConfig {
     fn default() -> Self {
         Self {
             interval: Duration::from_secs(30),
-            connection_cooldown: Duration::from_secs(30),
             attempt_timeout: Duration::from_secs(45),
         }
     }
@@ -176,7 +172,6 @@ pub enum AccountSyncTrigger {
     Startup,
     AccountMutation,
     Interval,
-    ConnectionEstablished,
     RouteUpsert,
     RecoveryCoalesced,
 }
@@ -194,21 +189,15 @@ pub struct AccountSyncRuntime {
 }
 
 impl AccountSyncRuntime {
-    pub(crate) fn spawn_with_connection_events(
+    pub(crate) fn spawn(
         app: Arc<HubApp>,
         endpoint: IrohEndpoint,
         identity: LocalIdentity,
         local_device: Arc<DeviceKeyBundle>,
         initial_routes: Vec<AccountSyncRoute>,
         config: AccountSyncRuntimeConfig,
-        connection_events: HubConnectionEvents,
     ) -> Result<Self, AccountSyncRuntimeError> {
-        AccountSyncRuntimeConfig::new(
-            config.interval,
-            config.connection_cooldown,
-            config.attempt_timeout,
-        )?;
-        let connection_rx = connection_events.subscribe();
+        AccountSyncRuntimeConfig::new(config.interval, config.attempt_timeout)?;
         let state_rx = app.subscribe_state_invalidations();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
@@ -219,7 +208,6 @@ impl AccountSyncRuntime {
             local_device,
             initial_routes,
             config,
-            connection_rx,
             state_rx,
             command_rx,
             snapshot_tx,

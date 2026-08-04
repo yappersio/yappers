@@ -10,12 +10,11 @@ use std::collections::BTreeMap;
 use hub_core::ids::{AccountId, IrohEndpointId, ManifestId};
 use hub_crypto::VaultRecordKind;
 use hub_net::{
-    DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler,
-    HubConnectionEvents, HubProtocol, HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr,
-    ManifestRefreshHandler, PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler,
-    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
-    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceHandler,
-    live_audio::LiveAudioProtocolHandler,
+    DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
+    HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, ManifestRefreshHandler,
+    PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler, RoomLiveHandler,
+    RoomSiblingBootstrapHandler, RoomSyncHandler, RoomTerminalGovernanceAcceptanceHandler,
+    RoomTerminalGovernanceHandler, live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
 
@@ -45,7 +44,6 @@ pub struct AccountProtocolServer {
     identity: LocalIdentity,
     authority_manifest_id: ManifestId,
     device: Arc<hub_crypto::DeviceKeyBundle>,
-    connection_events: HubConnectionEvents,
     incoming_audio: Mutex<Option<IncomingAudioSessions>>,
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
@@ -223,11 +221,9 @@ impl AccountProtocolServer {
                 card.unsigned.friend_submission_secret,
             )
         });
-        let connection_events = HubConnectionEvents::new();
         let shutdown_endpoint = endpoint.clone();
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
             HubRouterBuilder::new(endpoint)
-                .with_connection_events(connection_events.clone())
                 .accept_handler(
                     HubProtocol::Pairing,
                     PairingRecoveryHandler::new(endpoint_id, pairing_recovery),
@@ -363,7 +359,6 @@ impl AccountProtocolServer {
                 identity,
                 authority_manifest_id,
                 device,
-                connection_events,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
                 router,
                 recovery,
@@ -385,11 +380,6 @@ impl AccountProtocolServer {
     #[must_use]
     pub fn endpoint_addr(&self) -> IrohEndpointAddr {
         self.router.endpoint().addr()
-    }
-
-    #[must_use]
-    pub(crate) fn connection_events(&self) -> HubConnectionEvents {
-        self.connection_events.clone()
     }
 
     pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {

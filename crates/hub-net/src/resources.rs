@@ -263,7 +263,8 @@ impl AuthorityExchangeDeadline {
     }
 }
 
-/// One successful outbound Hub protocol connection.
+/// One successful Hub protocol connection observed by an opted-in process.
+/// Routers emit inbound accepts; clients may also emit outbound dials.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubConnectionEvent {
     ConnectionEstablished {
@@ -286,7 +287,7 @@ pub struct HubTransportObservation {
     pub direct_ip: Option<IpAddr>,
 }
 
-/// Bounded process-local notifications for successful outbound connections.
+/// Bounded process-local observations for opted-in successful connections.
 #[derive(Clone, Debug)]
 pub struct HubConnectionEvents {
     sender: broadcast::Sender<HubConnectionEvent>,

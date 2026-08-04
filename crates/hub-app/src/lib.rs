@@ -381,33 +381,33 @@ pub use rooms::{
     OutgoingRoomInvitePlanPage, OutgoingRoomInvitePlanStatus, OutgoingRoomInviteQueryCursor,
     OutgoingRoomInviteQueryPage, OutgoingRoomInviteQueryRecord, OutgoingRoomInviteTargetPlanPage,
     OutgoingRoomJoinGrantPlan, OutgoingRoomJoinGrantPlanStatus,
-    OutgoingRoomJoinGrantTargetPlanPage, RoomBanRecord, RoomCapability, RoomCategoryAction,
-    RoomCategoryCreate, RoomCategorySummary, RoomCategoryUpdate, RoomCategoryWrite,
-    RoomCategoryWriteOutcome, RoomChannelAction, RoomChannelAuthoringError,
-    RoomChannelCategoryAssignment, RoomChannelCreate, RoomChannelHistory, RoomChannelSummary,
-    RoomChannelTopicChange, RoomChannelUnread, RoomChannelUpdate, RoomChannelWrite,
-    RoomChannelWriteOutcome, RoomControlDeliveryState, RoomCreate, RoomCreateOutcome,
-    RoomCreateWrite, RoomCreationError, RoomDeliveryError, RoomDeliveryRetryReport,
-    RoomDeliveryUseCases, RoomDetail, RoomDetailCategory, RoomDetailChannel, RoomDisplayNameUpdate,
-    RoomGovernanceAuthoringError, RoomGovernanceChange, RoomGovernanceUpdate, RoomGovernanceWrite,
-    RoomGovernanceWriteOutcome, RoomHistoryCursor, RoomInviteAuthorityState,
-    RoomInvitePlanningError, RoomJoinAcceptanceDeliveryState, RoomJoinAcceptanceError,
-    RoomJoinAcceptanceOutcome, RoomJoinAcceptanceWrite, RoomJoinApprovalError,
-    RoomJoinApprovalOutcome, RoomJoinApprovalWrite, RoomJoinGrantPlanningError,
-    RoomJoinRequestAction, RoomJoinRequestQueryCursor, RoomJoinRequestQueryPage,
-    RoomJoinRequestQueryRecord, RoomJoinRequestQueryState, RoomLifecycleQueryError, RoomList,
-    RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole, RoomMemberAction, RoomMemberCursor,
-    RoomMemberPage, RoomMemberProfile, RoomMemberProfileError, RoomMemberRecord, RoomMemberRole,
-    RoomMembershipState, RoomMessageActionOutcome, RoomMessageActionRequest,
-    RoomMessageActionUpdate, RoomMessageActionWrite, RoomMessageAllowedAction,
-    RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord, RoomMessageSearchCursor,
-    RoomMessageSearchError, RoomMessageSearchPage, RoomMessageWrite, RoomMessageWriteOutcome,
-    RoomMetadataAuthoringError, RoomMetadataAvatarUpdate, RoomMetadataNameUpdate,
-    RoomMetadataUpdate, RoomMetadataWrite, RoomMetadataWriteOutcome, RoomQueryError,
-    RoomReadMarkOutcome, RoomReadStateError, RoomRetentionOutcome, RoomRetentionWrite,
-    RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite, RoomSegmentRotateOutcome,
-    RoomSegmentRotateWrite, RoomSummary, RoomUnreadReason, RoomUnreadState, RoomUnreadSummary,
-    RoomUseCases, RoomWriteOperation,
+    OutgoingRoomJoinGrantTargetPlanPage, RoomActivationRecoveryError, RoomBanRecord,
+    RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
+    RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome, RoomChannelAction,
+    RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
+    RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
+    RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState,
+    RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
+    RoomDeliveryRetryReport, RoomDeliveryUseCases, RoomDetail, RoomDetailCategory,
+    RoomDetailChannel, RoomDisplayNameUpdate, RoomGovernanceAuthoringError, RoomGovernanceChange,
+    RoomGovernanceUpdate, RoomGovernanceWrite, RoomGovernanceWriteOutcome, RoomHistoryCursor,
+    RoomInviteAuthorityState, RoomInvitePlanningError, RoomJoinAcceptanceDeliveryState,
+    RoomJoinAcceptanceError, RoomJoinAcceptanceOutcome, RoomJoinAcceptanceWrite,
+    RoomJoinApprovalError, RoomJoinApprovalOutcome, RoomJoinApprovalWrite,
+    RoomJoinGrantPlanningError, RoomJoinRequestAction, RoomJoinRequestQueryCursor,
+    RoomJoinRequestQueryPage, RoomJoinRequestQueryRecord, RoomJoinRequestQueryState,
+    RoomLifecycleQueryError, RoomList, RoomListCursor, RoomListEntry, RoomListPage, RoomLocalRole,
+    RoomMemberAction, RoomMemberCursor, RoomMemberPage, RoomMemberProfile, RoomMemberProfileError,
+    RoomMemberRecord, RoomMemberRole, RoomMembershipState, RoomMessageActionOutcome,
+    RoomMessageActionRequest, RoomMessageActionUpdate, RoomMessageActionWrite,
+    RoomMessageAllowedAction, RoomMessageAuthoringError, RoomMessageCreate, RoomMessageQueryRecord,
+    RoomMessageSearchCursor, RoomMessageSearchError, RoomMessageSearchPage, RoomMessageWrite,
+    RoomMessageWriteOutcome, RoomMetadataAuthoringError, RoomMetadataAvatarUpdate,
+    RoomMetadataNameUpdate, RoomMetadataUpdate, RoomMetadataWrite, RoomMetadataWriteOutcome,
+    RoomQueryError, RoomReadMarkOutcome, RoomReadStateError, RoomRetentionOutcome,
+    RoomRetentionWrite, RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite,
+    RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary, RoomUnreadReason,
+    RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use state_invalidation::{
@@ -624,11 +624,29 @@ pub(crate) enum RoomInvalidation {
     Room {
         room_id: hub_core::ids::RoomId,
     },
+    AntiEntropy {
+        room_id: hub_core::ids::RoomId,
+    },
     Core {
         room_id: hub_core::ids::RoomId,
         lifecycle: bool,
     },
+    Authority {
+        room_id: hub_core::ids::RoomId,
+    },
     Channel {
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+    },
+    AuthorityChannel {
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+    },
+    LiveOutbox {
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+    },
+    LiveChannel {
         room_id: hub_core::ids::RoomId,
         channel_id: hub_core::ids::RoomChannelId,
     },
@@ -739,6 +757,14 @@ impl HubApp {
         self.state_invalidations.publish(account_id, scopes)
     }
 
+    pub(crate) fn current_room_authority_generation(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<u64, StateInvalidationPublishError> {
+        self.state_invalidations
+            .current_room_authority_generation(room_id)
+    }
+
     #[must_use]
     pub fn subscribe_account_state_changes(
         &self,
@@ -775,8 +801,13 @@ impl HubApp {
     ) {
         let invalidated_room_id = match effect {
             RoomInvalidation::Room { room_id }
+            | RoomInvalidation::AntiEntropy { room_id }
             | RoomInvalidation::Core { room_id, .. }
+            | RoomInvalidation::Authority { room_id }
             | RoomInvalidation::Channel { room_id, .. }
+            | RoomInvalidation::AuthorityChannel { room_id, .. }
+            | RoomInvalidation::LiveOutbox { room_id, .. }
+            | RoomInvalidation::LiveChannel { room_id, .. }
             | RoomInvalidation::Lifecycle { room_id }
             | RoomInvalidation::LifecycleDelivery { room_id } => room_id,
         };
@@ -785,16 +816,25 @@ impl HubApp {
             RoomInvalidation::Room { room_id } => {
                 vec![StateInvalidationScope::Space { room_id }]
             }
+            RoomInvalidation::AntiEntropy { room_id } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceAntiEntropy { room_id },
+            ],
             RoomInvalidation::Core { room_id, lifecycle } => {
                 let mut scopes = vec![
                     StateInvalidationScope::SpaceList,
                     StateInvalidationScope::Space { room_id },
+                    StateInvalidationScope::SpaceAuthority { room_id },
                 ];
                 if lifecycle {
                     scopes.push(StateInvalidationScope::SpaceLifecycle { room_id });
                 }
                 scopes
             }
+            RoomInvalidation::Authority { room_id } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceAuthority { room_id },
+            ],
             RoomInvalidation::Channel {
                 room_id,
                 channel_id,
@@ -804,6 +844,40 @@ impl HubApp {
                     room_id,
                     channel_id,
                 },
+            ],
+            RoomInvalidation::AuthorityChannel {
+                room_id,
+                channel_id,
+            } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+                StateInvalidationScope::SpaceAuthority { room_id },
+            ],
+            RoomInvalidation::LiveOutbox {
+                room_id,
+                channel_id,
+            } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+                StateInvalidationScope::SpaceLiveOutbox { room_id },
+            ],
+            RoomInvalidation::LiveChannel {
+                room_id,
+                channel_id,
+            } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+                StateInvalidationScope::SpaceAuthority { room_id },
+                StateInvalidationScope::SpaceLiveOutbox { room_id },
             ],
             RoomInvalidation::Lifecycle { room_id } => vec![
                 StateInvalidationScope::Space { room_id },
@@ -842,8 +916,11 @@ impl HubApp {
             }
             return;
         }
-        for (index, chunk) in channel_ids.chunks(13).enumerate() {
-            let mut scopes = vec![StateInvalidationScope::Space { room_id }];
+        for (index, chunk) in channel_ids.chunks(12).enumerate() {
+            let mut scopes = vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceAuthority { room_id },
+            ];
             if core_changed && index == 0 {
                 scopes.push(StateInvalidationScope::SpaceList);
             }
@@ -1185,24 +1262,6 @@ impl HubApp {
             .map_err(Into::into)
     }
 
-    pub(crate) fn install_recovered_room(
-        &self,
-        recovery: hub_room::AcceptedRoomRecovery,
-        channel_indexes: Vec<hub_room::AcceptedRoomChannelIndexCandidate>,
-        segments: Vec<hub_room::AcceptedRoomSegmentCandidate>,
-    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
-        let room_id = recovery.room_core().room_id();
-        let owner = self
-            .room_owners
-            .owner(room_id)
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let _guard = owner
-            .lock()
-            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        self.room_authority
-            .install_recovered(self.store(), recovery, channel_indexes, segments)
-    }
-
     pub(crate) fn install_joined_room(
         &self,
         admitted: sync::AdmittedJoinedRoomClosure,
@@ -1315,10 +1374,16 @@ impl HubApp {
             .room_owners
             .owner(room_id)
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        let _guard = owner
+        let guard = owner
             .lock()
             .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
-        sync::rebind_local_room_authority(self, identity.account_id(), room_id)
+        let revision = sync::rebind_local_room_authority(self, identity.account_id(), room_id)?;
+        drop(guard);
+        self.publish_room_invalidation(
+            identity.account_id(),
+            RoomInvalidation::Authority { room_id },
+        );
+        Ok(revision)
     }
 
     pub fn current_room_authority(

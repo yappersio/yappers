@@ -108,7 +108,7 @@ pub(crate) struct SiblingRecoveryDiagnostic {
     pub(crate) sources: Option<u16>,
     pub(crate) candidates: Option<u16>,
     pub(crate) failure: Option<&'static str>,
-    pub(crate) joined_space_states: Vec<(hub_core::ids::RoomId, &'static str)>,
+    pub(crate) joined_space_states: Vec<(hub_core::ids::RoomId, &'static str, &'static str)>,
 }
 
 #[derive(Clone, Debug)]
@@ -487,8 +487,13 @@ impl DesktopState {
                     .rooms
                     .into_iter()
                     .filter_map(|room| {
-                        room.joined_space_state
-                            .map(|state| (room.room_id, joined_space_state_name(state)))
+                        room.joined_space_state.map(|state| {
+                            (
+                                room.room_id,
+                                joined_space_state_name(state),
+                                room_authority_state(&self.app, room.room_id),
+                            )
+                        })
                     })
                     .collect()
             })
@@ -536,6 +541,13 @@ impl DesktopState {
         &self,
     ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
         self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::RoomSync)
+            .await
+    }
+
+    pub async fn room_sibling_bootstrap_diagnostics(
+        &self,
+    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
+        self.sync_diagnostics(hub_app::LocalDiagnosticProtocol::RoomSiblingBootstrap)
             .await
     }
 
@@ -1516,6 +1528,19 @@ impl DesktopState {
             return None;
         }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+}
+
+fn room_authority_state(app: &hub_app::HubApp, room_id: hub_core::ids::RoomId) -> &'static str {
+    use hub_app::sync::RoomAuthorityRegistryError as Error;
+    match app.current_room_authority(room_id) {
+        Ok(_) => "current",
+        Err(Error::StaleAccountAuthority) => "stale_account_authority",
+        Err(Error::MissingRoom) => "missing_room",
+        Err(Error::RoomInstalling) => "installing",
+        Err(Error::RoomQuarantined) => "quarantined",
+        Err(Error::RevisionChanged { .. }) => "revision_changed",
+        Err(_) => "unavailable",
     }
 }
 

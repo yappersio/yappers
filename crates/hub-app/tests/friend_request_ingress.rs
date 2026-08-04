@@ -10,11 +10,11 @@ use std::{
 use hub_app::{
     ContentDownloadError, ContentPinReconciliationError, ContentPreparationRequest,
     ContentStoragePolicy, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
-    DeliveryRetryTrigger, FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress,
-    FriendPacketIngressError, FriendPrivateDecisionWrite, FriendRequestIngress, HubApp,
-    LocalDiagnosticDirection, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
-    RetryPolicy, RoomCreate, RoomJoinApprovalError, RoomJoinApprovalWrite, RoomJoinRequestAction,
+    FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
+    FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
+    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy, RoomCreate,
+    RoomJoinApprovalError, RoomJoinApprovalWrite, RoomJoinRequestAction,
     RoomJoinRequestQueryCursor, RoomJoinRequestQueryState, StateInvalidationScope,
     prepare_content_download, prepare_outgoing_content, reconcile_content_pins,
 };
@@ -3641,31 +3641,9 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         )
         .await
         .unwrap();
-    let mut runtime_status = runtime.subscribe();
-    FriendRequestClient::with_connection_events(runtime.connection_events())
-        .send(
-            sender_router.endpoint(),
-            receiver_router.endpoint().addr(),
-            &request_body,
-        )
-        .await
-        .unwrap();
-    let connection_flush = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            runtime_status.changed().await.unwrap();
-            let Some(snapshot) = *runtime_status.borrow() else {
-                continue;
-            };
-            if snapshot.trigger == DeliveryRetryTrigger::ConnectionEstablished
-                && snapshot.report.attempted == 1
-            {
-                break snapshot.report;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(connection_flush.deferred, 1);
+    let manual_flush = runtime.flush_now(ACTIVITY_BASE_MS + 3_200).await.unwrap();
+    assert_eq!(manual_flush.attempted, 1);
+    assert_eq!(manual_flush.deferred, 1);
     let deferred = sender_app
         .store()
         .outbox()
@@ -3689,29 +3667,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             .len(),
         1
     );
-    FriendRequestClient::with_connection_events(runtime.connection_events())
-        .send(
-            sender_router.endpoint(),
-            receiver_router.endpoint().addr(),
-            &request_body,
-        )
-        .await
-        .unwrap();
-    let recovery_flush = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            runtime_status.changed().await.unwrap();
-            let Some(snapshot) = *runtime_status.borrow() else {
-                continue;
-            };
-            if snapshot.trigger == DeliveryRetryTrigger::ConnectionEstablished
-                && snapshot.report.delivered == 1
-            {
-                break snapshot.report;
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let recovery_flush = runtime.flush_now(ACTIVITY_BASE_MS + 3_201).await.unwrap();
     assert_eq!(recovery_flush.attempted, 1);
     let stored_receipt = receiver_app
         .store()

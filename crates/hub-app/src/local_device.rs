@@ -451,7 +451,8 @@ impl HubApp {
     }
 
     fn local_identity(&self) -> Result<LocalIdentity, LocalDeviceUnlockError> {
-        self.activate_local_account()?
+        self.store()
+            .local_identity()?
             .ok_or(LocalDeviceUnlockError::AccountNotInitialized)
     }
 }
@@ -543,8 +544,6 @@ pub enum LocalDeviceUnlockError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Vault(#[from] VaultAccessError),
-    #[error(transparent)]
-    Activation(#[from] LocalAccountActivationError),
 }
 
 #[derive(Debug, thiserror::Error)]

@@ -2,13 +2,11 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use hub_core::ids::{AccountId, DeviceId};
 use hub_crypto::VaultPassword;
-use hub_net::HubProtocol;
 use iroh::{EndpointAddr, SecretKey};
 
 use super::{
-    AccountSyncFailureClass, PendingRoutes, classify_sync_failure,
-    connection_triggers_account_sync, initial_route_map, run_with_attempt_timeout,
-    runtime_task_failure_report,
+    AccountSyncFailureClass, PendingRoutes, classify_sync_failure, initial_route_map,
+    run_with_attempt_timeout, runtime_task_failure_report,
 };
 use crate::{
     AccountSyncError, AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig,
@@ -79,20 +77,6 @@ fn pending_routes_retain_one_rerun_queued_during_an_active_attempt() {
 
     assert_eq!(pending.take(&routes), vec![route(1)]);
     assert!(pending.take(&routes).is_empty());
-}
-
-#[test]
-fn account_sync_connections_cannot_retrigger_account_sync() {
-    assert!(connection_triggers_account_sync(
-        HubProtocol::ManifestRefresh
-    ));
-    for protocol in [
-        HubProtocol::DeviceCatalog,
-        HubProtocol::DeviceSync,
-        HubProtocol::PeerGovernance,
-    ] {
-        assert!(!connection_triggers_account_sync(protocol));
-    }
 }
 
 #[test]
@@ -168,8 +152,7 @@ async fn shutdown_cancels_an_unreachable_in_flight_sync() {
     let endpoint = node.endpoint().clone();
     let unreachable = EndpointAddr::new(SecretKey::from_bytes(&[99; 32]).public())
         .with_ip_addr("127.0.0.1:9".parse::<SocketAddr>().unwrap());
-    let connection_events = hub_net::HubConnectionEvents::new();
-    let runtime = AccountSyncRuntime::spawn_with_connection_events(
+    let runtime = AccountSyncRuntime::spawn(
         Arc::clone(&app),
         endpoint.clone(),
         identity,
@@ -180,13 +163,7 @@ async fn shutdown_cancels_an_unreachable_in_flight_sync() {
             1,
             unreachable,
         )],
-        AccountSyncRuntimeConfig::new(
-            Duration::from_secs(60),
-            Duration::from_secs(60),
-            Duration::from_secs(60),
-        )
-        .unwrap(),
-        connection_events.clone(),
+        AccountSyncRuntimeConfig::new(Duration::from_secs(60), Duration::from_secs(60)).unwrap(),
     )
     .unwrap();
     tokio::task::yield_now().await;

@@ -86,6 +86,11 @@ pub enum LocalDiagnosticRoomSyncFailure {
     ConnectionServiceRejected = 2,
     ConnectionServiceUnavailable = 3,
     ConnectionTransport = 4,
+    ConnectionConnect = 5,
+    ConnectionStream = 6,
+    ConnectionFrame = 7,
+    ConnectionProtocol = 8,
+    ConnectionIo = 9,
     SessionInvalidBudget = 10,
     SessionInvalidSelection = 11,
     SessionInventoryRevisionChanged = 12,
@@ -177,6 +182,49 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionIoMemberProfileAccountView = 110,
     SessionIoMemberProfileCache = 111,
     SessionIoNetworkTerminalScopeViolation = 112,
+    ConnectionSigning = 113,
+    SiblingPrepareAuthority = 120,
+    SiblingEstablishAuthority = 121,
+    SiblingEstablishConnect = 122,
+    SiblingEstablishStream = 123,
+    SiblingEstablishFrame = 124,
+    SiblingEstablishService = 125,
+    SiblingEstablishProtocol = 126,
+    SiblingEstablishIo = 127,
+    SiblingEstablishUnavailable = 128,
+    SiblingAttemptTimedOut = 129,
+    SiblingReceiverInvalidBudget = 130,
+    SiblingReceiverInvalidPlan = 131,
+    SiblingReceiverUnexpectedRecord = 132,
+    SiblingReceiverInvalidClosure = 133,
+    SiblingReceiverAuthorityRecordLimit = 134,
+    SiblingReceiverAuthorityTransfer = 135,
+    SiblingReceiverHeadMismatch = 136,
+    SiblingReceiverInstalledMismatch = 137,
+    SiblingReceiverChangeBudgetExceeded = 138,
+    SiblingReceiverInvalidAutomergeMessage = 139,
+    SiblingReceiverIoAuthority = 140,
+    SiblingReceiverIoProtocol = 141,
+    SiblingReceiverAuthorization = 142,
+    SiblingReceiverRecord = 143,
+    SiblingReceiverShape = 144,
+    SiblingReceiverCanonical = 145,
+    SiblingReceiverLimit = 146,
+    SiblingReceiverDocument = 147,
+    SiblingReceiverAdmission = 148,
+    SiblingReceiverRegistry = 149,
+    SiblingReceiverNetwork = 150,
+    SiblingEstablishServiceAuthorityPages = 151,
+    SiblingEstablishServiceVerifyProvider = 152,
+    SiblingEstablishServiceAuthorizeProvider = 153,
+    SiblingEstablishServiceRevalidate = 154,
+    SiblingEstablishServiceSignReceiver = 155,
+}
+
+impl LocalDiagnosticRoomSyncFailure {
+    const fn is_sibling(self) -> bool {
+        (self as u16) >= 120
+    }
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -745,7 +793,10 @@ fn decode_details(
             "diagnostic provider flags are inconsistent",
         ));
     }
-    if protocol != LocalDiagnosticProtocol::RoomSync && body[14..16] != [0; 2]
+    if !matches!(
+        protocol,
+        LocalDiagnosticProtocol::RoomSync | LocalDiagnosticProtocol::RoomSiblingBootstrap
+    ) && body[14..16] != [0; 2]
         || !content_present && body[24..32] != [0; PROVIDER_PREFIX_BYTES]
         || !detail_present && body[32..40] != [0; PROVIDER_PREFIX_BYTES]
         || !endpoint_present && body[40..48] != [0; PROVIDER_PREFIX_BYTES]
@@ -788,8 +839,17 @@ fn validate_observation(
         || observation.stream_detail.is_some()
             && observation.protocol != LocalDiagnosticProtocol::ByteStream
         || observation.provider_detail.is_some() && observation.stream_detail.is_some()
-        || observation.room_sync_failure.is_some()
-            && observation.protocol != LocalDiagnosticProtocol::RoomSync
+        || observation.room_sync_failure.is_some_and(|failure| {
+            matches!(
+                observation.protocol,
+                LocalDiagnosticProtocol::RoomSiblingBootstrap
+            ) != failure.is_sibling()
+                || !matches!(
+                    observation.protocol,
+                    LocalDiagnosticProtocol::RoomSync
+                        | LocalDiagnosticProtocol::RoomSiblingBootstrap
+                )
+        })
     {
         return Err(LocalDiagnosticStoreError::InvalidObservation);
     }
@@ -811,7 +871,10 @@ fn decode_room_sync_failure(
     bytes: [u8; 2],
 ) -> Result<Option<LocalDiagnosticRoomSyncFailure>, LocalDiagnosticStoreError> {
     let tag = u16::from_be_bytes(bytes);
-    if protocol != LocalDiagnosticProtocol::RoomSync {
+    if !matches!(
+        protocol,
+        LocalDiagnosticProtocol::RoomSync | LocalDiagnosticProtocol::RoomSiblingBootstrap
+    ) {
         return Ok(None);
     }
     let failure = match tag {
@@ -820,6 +883,11 @@ fn decode_room_sync_failure(
         2 => LocalDiagnosticRoomSyncFailure::ConnectionServiceRejected,
         3 => LocalDiagnosticRoomSyncFailure::ConnectionServiceUnavailable,
         4 => LocalDiagnosticRoomSyncFailure::ConnectionTransport,
+        5 => LocalDiagnosticRoomSyncFailure::ConnectionConnect,
+        6 => LocalDiagnosticRoomSyncFailure::ConnectionStream,
+        7 => LocalDiagnosticRoomSyncFailure::ConnectionFrame,
+        8 => LocalDiagnosticRoomSyncFailure::ConnectionProtocol,
+        9 => LocalDiagnosticRoomSyncFailure::ConnectionIo,
         10 => LocalDiagnosticRoomSyncFailure::SessionInvalidBudget,
         11 => LocalDiagnosticRoomSyncFailure::SessionInvalidSelection,
         12 => LocalDiagnosticRoomSyncFailure::SessionInventoryRevisionChanged,
@@ -911,6 +979,43 @@ fn decode_room_sync_failure(
         110 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileAccountView,
         111 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileCache,
         112 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation,
+        113 => LocalDiagnosticRoomSyncFailure::ConnectionSigning,
+        120 => LocalDiagnosticRoomSyncFailure::SiblingPrepareAuthority,
+        121 => LocalDiagnosticRoomSyncFailure::SiblingEstablishAuthority,
+        122 => LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect,
+        123 => LocalDiagnosticRoomSyncFailure::SiblingEstablishStream,
+        124 => LocalDiagnosticRoomSyncFailure::SiblingEstablishFrame,
+        125 => LocalDiagnosticRoomSyncFailure::SiblingEstablishService,
+        126 => LocalDiagnosticRoomSyncFailure::SiblingEstablishProtocol,
+        127 => LocalDiagnosticRoomSyncFailure::SiblingEstablishIo,
+        128 => LocalDiagnosticRoomSyncFailure::SiblingEstablishUnavailable,
+        129 => LocalDiagnosticRoomSyncFailure::SiblingAttemptTimedOut,
+        130 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidBudget,
+        131 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidPlan,
+        132 => LocalDiagnosticRoomSyncFailure::SiblingReceiverUnexpectedRecord,
+        133 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidClosure,
+        134 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAuthorityRecordLimit,
+        135 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAuthorityTransfer,
+        136 => LocalDiagnosticRoomSyncFailure::SiblingReceiverHeadMismatch,
+        137 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInstalledMismatch,
+        138 => LocalDiagnosticRoomSyncFailure::SiblingReceiverChangeBudgetExceeded,
+        139 => LocalDiagnosticRoomSyncFailure::SiblingReceiverInvalidAutomergeMessage,
+        140 => LocalDiagnosticRoomSyncFailure::SiblingReceiverIoAuthority,
+        141 => LocalDiagnosticRoomSyncFailure::SiblingReceiverIoProtocol,
+        142 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAuthorization,
+        143 => LocalDiagnosticRoomSyncFailure::SiblingReceiverRecord,
+        144 => LocalDiagnosticRoomSyncFailure::SiblingReceiverShape,
+        145 => LocalDiagnosticRoomSyncFailure::SiblingReceiverCanonical,
+        146 => LocalDiagnosticRoomSyncFailure::SiblingReceiverLimit,
+        147 => LocalDiagnosticRoomSyncFailure::SiblingReceiverDocument,
+        148 => LocalDiagnosticRoomSyncFailure::SiblingReceiverAdmission,
+        149 => LocalDiagnosticRoomSyncFailure::SiblingReceiverRegistry,
+        150 => LocalDiagnosticRoomSyncFailure::SiblingReceiverNetwork,
+        151 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceAuthorityPages,
+        152 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceVerifyProvider,
+        153 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceAuthorizeProvider,
+        154 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceRevalidate,
+        155 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceSignReceiver,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1135,7 +1240,46 @@ mod tests {
             observation
         );
 
+        observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionProtocol);
+        let encoded = encode_record(11, observation);
+        assert_eq!(&encoded[14..16], &8_u16.to_be_bytes());
+        assert_eq!(
+            decode_record(account_id, &diagnostic_key(account_id, 3), &encoded)
+                .unwrap()
+                .observation,
+            observation
+        );
+
         observation.protocol = LocalDiagnosticProtocol::FriendPacket;
+        assert!(matches!(
+            validate_observation(observation),
+            Err(LocalDiagnosticStoreError::InvalidObservation)
+        ));
+
+        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
+        observation.room_sync_failure =
+            Some(LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect);
+        let encoded = encode_record(12, observation);
+        assert_eq!(&encoded[14..16], &122_u16.to_be_bytes());
+        assert_eq!(
+            decode_record(account_id, &diagnostic_key(account_id, 4), &encoded)
+                .unwrap()
+                .observation,
+            observation
+        );
+
+        observation.room_sync_failure =
+            Some(LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceVerifyProvider);
+        let encoded = encode_record(13, observation);
+        assert_eq!(&encoded[14..16], &152_u16.to_be_bytes());
+        assert_eq!(
+            decode_record(account_id, &diagnostic_key(account_id, 5), &encoded)
+                .unwrap()
+                .observation,
+            observation
+        );
+
+        observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionTransport);
         assert!(matches!(
             validate_observation(observation),
             Err(LocalDiagnosticStoreError::InvalidObservation)

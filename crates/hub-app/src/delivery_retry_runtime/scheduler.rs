@@ -5,7 +5,7 @@ use std::{
 };
 
 use hub_core::ids::AccountId;
-use hub_net::{HubConnectionEvent, IrohEndpoint, wait_for_endpoint_addr_change};
+use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use hub_store::{
     AcceptedIncomingRoomInviteTargetCursor, OutgoingRoomInviteTargetCursor,
     OutgoingRoomJoinGrantTargetCursor,
@@ -42,7 +42,6 @@ pub(super) fn spawn_runtime(
     endpoint: IrohEndpoint,
     initial_routes: Vec<DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
-    connection_rx: broadcast::Receiver<HubConnectionEvent>,
     wake_rx: broadcast::Receiver<DeliveryRetryWake>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
@@ -56,7 +55,6 @@ pub(super) fn spawn_runtime(
         RuntimeInputs {
             routes,
             config,
-            connection_rx,
             wake_rx,
             command_rx,
             snapshots,
@@ -157,7 +155,6 @@ impl PendingTriggers {
 struct RuntimeInputs {
     routes: BTreeMap<(AccountId, AccountId), DeliveryRetryRoute>,
     config: DeliveryRetryRuntimeConfig,
-    connection_rx: tokio::sync::broadcast::Receiver<HubConnectionEvent>,
     wake_rx: broadcast::Receiver<DeliveryRetryWake>,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
@@ -169,7 +166,6 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let RuntimeInputs {
         mut routes,
         config,
-        mut connection_rx,
         mut wake_rx,
         mut command_rx,
         snapshots,
@@ -285,45 +281,24 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 }
                 None => return,
             },
-            event = connection_rx.recv() => match event {
-                Ok(HubConnectionEvent::ConnectionEstablished { remote_id, .. }) => {
-                    pending.queue_recovery(routes.iter().filter_map(|(key, route)| {
-                        (route.destination.id == remote_id).then_some(*key)
-                    }));
-                    spawn_pending_if_idle(
-                        &mut flushes,
-                        &app,
-                        &endpoint,
-                        &routes,
-                        &mut route_cursor,
-                        &mut pending,
-                        config,
-                        &snapshots,
-                        DeliveryRetryTrigger::ConnectionEstablished,
-                        room_control.clone(),
-                    );
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    pending.queue_recovery(routes.keys().copied());
-                    spawn_pending_if_idle(
-                        &mut flushes,
-                        &app,
-                        &endpoint,
-                        &routes,
-                        &mut route_cursor,
-                        &mut pending,
-                        config,
-                        &snapshots,
-                        DeliveryRetryTrigger::ConnectionEventsLagged,
-                        room_control.clone(),
-                    );
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-            },
             wake = wake_rx.recv() => match wake {
                 Ok(wake) => {
                     let key = (wake.local_account, wake.peer_account);
                     if routes.contains_key(&key) {
+                        {
+                            let mut invite_cursors = room_control.invite_cursors.lock().await;
+                            reset_cursor(&mut *invite_cursors, &key);
+                        }
+                        {
+                            let mut join_request_cursors =
+                                room_control.join_request_cursors.lock().await;
+                            reset_cursor(&mut *join_request_cursors, &key);
+                        }
+                        {
+                            let mut join_grant_cursors =
+                                room_control.join_grant_cursors.lock().await;
+                            reset_cursor(&mut *join_grant_cursors, &key);
+                        }
                         pending.queue_recovery([key]);
                     }
                     spawn_pending_if_idle(
@@ -412,6 +387,12 @@ fn ensure_cursor<K: Ord, V>(cursors: &mut BTreeMap<K, Option<V>>, key: K) {
 
 fn remove_cursor<K: Ord, V>(cursors: &mut BTreeMap<K, Option<V>>, key: &K) {
     cursors.remove(key);
+}
+
+fn reset_cursor<K: Ord, V>(cursors: &mut BTreeMap<K, Option<V>>, key: &K) {
+    if let Some(cursor) = cursors.get_mut(key) {
+        *cursor = None;
+    }
 }
 
 fn select_interval_routes(

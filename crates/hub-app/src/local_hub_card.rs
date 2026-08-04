@@ -79,6 +79,22 @@ impl DefaultMailboxRoute {
         })
     }
 
+    fn from_pairing_account_route(
+        route: &PairingBootstrapAccountRoute,
+    ) -> Result<Self, LocalHubCardError> {
+        let endpoint_id = route.mailbox_service_endpoint_id;
+        Ok(Self {
+            destination: endpoint_addr_from_hints(
+                endpoint_id,
+                &route.mailbox_service_direct_addresses,
+                &route.mailbox_service_relay_urls,
+            )?,
+            endpoint_id,
+            direct_addresses: route.mailbox_service_direct_addresses.clone(),
+            relay_urls: route.mailbox_service_relay_urls.clone(),
+        })
+    }
+
     #[must_use]
     pub fn destination(&self) -> IrohEndpointAddr {
         self.destination.clone()
@@ -127,6 +143,36 @@ impl PublishedLocalHubCard {
 }
 
 impl HubApp {
+    pub(crate) fn preferred_local_mailbox_route(
+        &self,
+        fallback: &DefaultMailboxRoute,
+    ) -> Result<DefaultMailboxRoute, LocalHubCardError> {
+        let Some(identity) = self.store().local_identity()? else {
+            return Ok(fallback.clone());
+        };
+        match self
+            .store()
+            .hub_cards()
+            .local_route_card(identity.account_id())
+        {
+            Ok(Some(card)) => {
+                return preferred_mailbox_route(Some(&card), None, fallback);
+            }
+            Ok(None) | Err(HubCardStoreError::AuthorityMismatch) => {}
+            Err(error) => return Err(error.into()),
+        }
+
+        let loaded = load_governance(self.store(), identity.account_id())?;
+        let governance = validate_complete_governance(identity.account_id(), &loaded.operations)?;
+        if governance.reduction().governance_heads != loaded.frontier {
+            return Err(LocalHubCardError::GovernanceFrontierMismatch);
+        }
+        let manifest = governance.authority_snapshot()?.manifest().clone();
+        let route = inherited_pairing_account_route(self, identity, manifest.manifest_id)?
+            .filter(|route| route.mailbox_inbox_id == manifest.id_body.mailbox_inbox_id);
+        preferred_mailbox_route(None, route.as_ref(), fallback)
+    }
+
     pub fn prepared_local_hub_card(
         &self,
         now_ms: u64,
@@ -136,6 +182,20 @@ impl HubApp {
         };
         Ok(current_local_card(self, identity.account_id(), now_ms)?.map(prepared))
     }
+}
+
+fn preferred_mailbox_route(
+    current: Option<&HubCard>,
+    pairing: Option<&PairingBootstrapAccountRoute>,
+    fallback: &DefaultMailboxRoute,
+) -> Result<DefaultMailboxRoute, LocalHubCardError> {
+    if let Some(card) = current {
+        return DefaultMailboxRoute::from_hub_card(card);
+    }
+    if let Some(route) = pairing {
+        return DefaultMailboxRoute::from_pairing_account_route(route);
+    }
+    Ok(fallback.clone())
 }
 
 impl LocalDeviceNode {

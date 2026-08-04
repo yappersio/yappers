@@ -41,7 +41,7 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendInviteReport, AccountFriendControlError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route();
+        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -91,7 +91,7 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route();
+        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -146,7 +146,7 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendCodeReport, AccountFriendControlError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route();
+        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -186,7 +186,7 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route();
+        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (
@@ -247,7 +247,7 @@ impl AccountNetworkSupervisor {
         now_ms: u64,
     ) -> Result<AccountFriendControlReport, AccountFriendControlError> {
         let app = self.shared_app();
-        let mailbox = self.mailbox_route();
+        let mailbox = self.mailbox_route()?;
         let (identity, endpoint, device) = {
             let runtime = self.active_runtime()?;
             (

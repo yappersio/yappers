@@ -5,10 +5,7 @@ use std::{
 
 use hub_core::{ids::MailboxRequestId, mailbox::MAX_MAILBOX_FETCH_ITEMS};
 use hub_crypto::{EntropySource, OsEntropy};
-use hub_net::{
-    HubConnectionEvent, HubConnectionEvents, IrohEndpoint, IrohEndpointAddr,
-    wait_for_endpoint_addr_change,
-};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, wait_for_endpoint_addr_change};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
     task::JoinHandle,
@@ -86,8 +83,6 @@ pub enum MailboxPollTrigger {
     Interval,
     EndpointAddressChanged,
     DestinationsChanged,
-    ConnectionEstablished,
-    ConnectionEventsLagged,
     Manual,
 }
 
@@ -106,7 +101,6 @@ pub struct MailboxPollRuntimeSnapshot {
 
 pub struct MailboxPollRuntime {
     commands: mpsc::Sender<RuntimeCommand>,
-    connection_events: HubConnectionEvents,
     snapshots: watch::Receiver<Option<MailboxPollRuntimeSnapshot>>,
     completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
     startup: Option<oneshot::Receiver<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
@@ -135,8 +129,6 @@ impl MailboxPollRuntime {
         config: MailboxPollRuntimeConfig,
     ) -> Result<Self, MailboxPollRuntimeError> {
         MailboxPollRuntimeConfig::new(config.interval, config.max_items)?;
-        let connection_events = HubConnectionEvents::new();
-        let connection_rx = connection_events.subscribe();
         let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (snapshot_tx, snapshots) = watch::channel(None);
         let (completions, _) = broadcast::channel(COMPLETION_EVENT_CAPACITY);
@@ -147,24 +139,17 @@ impl MailboxPollRuntime {
             destinations,
             config,
             startup_reply,
-            connection_rx,
             command_rx,
             snapshot_tx,
             completions.clone(),
         ));
         Ok(Self {
             commands,
-            connection_events,
             snapshots,
             completions,
             startup: Some(startup),
             join: Some(join),
         })
-    }
-
-    #[must_use]
-    pub fn connection_events(&self) -> HubConnectionEvents {
-        self.connection_events.clone()
     }
 
     #[must_use]
@@ -264,7 +249,6 @@ async fn run_runtime(
     mut destinations: MailboxPollDestinations,
     config: MailboxPollRuntimeConfig,
     startup_reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
-    mut connection_rx: tokio::sync::broadcast::Receiver<HubConnectionEvent>,
     mut command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
     completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
@@ -337,37 +321,6 @@ async fn run_runtime(
                     return;
                 }
                 None => return,
-            },
-            event = connection_rx.recv() => match event {
-                Ok(HubConnectionEvent::ConnectionEstablished { .. }) => {
-                    start_automatic_poll(
-                        &mut active,
-                        &mut pending_trigger,
-                        &mut entropy,
-                        Arc::clone(&inbox),
-                        endpoint.clone(),
-                        destinations.clone(),
-                        config.max_items,
-                        MailboxPollTrigger::ConnectionEstablished,
-                        &snapshots,
-                        &completions,
-                    );
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    start_automatic_poll(
-                        &mut active,
-                        &mut pending_trigger,
-                        &mut entropy,
-                        Arc::clone(&inbox),
-                        endpoint.clone(),
-                        destinations.clone(),
-                        config.max_items,
-                        MailboxPollTrigger::ConnectionEventsLagged,
-                        &snapshots,
-                        &completions,
-                    );
-                }
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             },
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };

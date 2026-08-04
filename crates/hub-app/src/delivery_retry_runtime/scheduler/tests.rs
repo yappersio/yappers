@@ -4,7 +4,7 @@ use super::super::{DeliveryRetryRuntimeReport, DeliveryRetryTrigger};
 use super::{
     PendingTriggerSelection, PendingTriggers, RetryRouteKey, ensure_cursor,
     join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
-    merge_room_join_request_report, remove_cursor,
+    merge_room_join_request_report, remove_cursor, reset_cursor,
 };
 
 #[test]
@@ -28,6 +28,30 @@ fn cursor_upsert_preserves_existing_cursor_and_initializes_new_route() {
     remove_cursor(&mut cursors, &existing);
     assert!(!cursors.contains_key(&existing));
     assert_eq!(cursors.get(&new), Some(&None));
+}
+
+#[test]
+fn exact_wake_resets_only_the_target_route_cursor() {
+    let target = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let other = (
+        AccountId::from_bytes([3; 32]),
+        AccountId::from_bytes([4; 32]),
+    );
+    let missing = (
+        AccountId::from_bytes([5; 32]),
+        AccountId::from_bytes([6; 32]),
+    );
+    let mut cursors = std::collections::BTreeMap::from([(target, Some(7_u8)), (other, Some(8_u8))]);
+
+    reset_cursor(&mut cursors, &target);
+    reset_cursor(&mut cursors, &missing);
+
+    assert_eq!(cursors.get(&target), Some(&None));
+    assert_eq!(cursors.get(&other), Some(&Some(8)));
+    assert!(!cursors.contains_key(&missing));
 }
 
 #[test]
@@ -275,8 +299,6 @@ fn interval_keeps_backoff_while_recovery_triggers_reset_it() {
     for trigger in [
         DeliveryRetryTrigger::Startup,
         DeliveryRetryTrigger::EndpointAddressChanged,
-        DeliveryRetryTrigger::ConnectionEstablished,
-        DeliveryRetryTrigger::ConnectionEventsLagged,
         DeliveryRetryTrigger::RecoveryCoalesced,
         DeliveryRetryTrigger::Manual,
     ] {

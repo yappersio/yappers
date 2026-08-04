@@ -1,9 +1,7 @@
 use hub_core::ids::{AccountId, DeviceId};
 use iroh::{EndpointAddr, SecretKey};
 
-use super::{
-    PendingTriggers, RefreshCompletion, finish_completion, initial_route_map, select_routes,
-};
+use super::{RefreshCompletion, finish_completion, initial_route_map, select_routes};
 use crate::{
     MAX_MANIFEST_REFRESH_RETRY_ROUTES, ManifestRefreshRetryReport, ManifestRefreshRetryRoute,
     ManifestRefreshRetryRuntimeError, ManifestRefreshRetryTrigger,
@@ -41,20 +39,6 @@ fn route_bounds_duplicates_and_round_robin_are_deterministic() {
     assert_eq!(second.len(), 4);
     assert_eq!(first[0], second[2]);
     assert_eq!(first[1], second[3]);
-}
-
-#[test]
-fn recovery_events_coalesce_and_skip_removed_routes() {
-    let routes = initial_route_map(vec![route(1), route(2)]).unwrap();
-    let first = route(1).key();
-    let second = route(2).key();
-    let missing = route(3).key();
-    let mut pending = PendingTriggers::default();
-    pending.queue_recovery([first, first, missing, second]);
-
-    assert_eq!(pending.take_recovery(&routes), vec![route(1), route(2)]);
-    assert!(pending.recovery.is_empty());
-    assert!(pending.membership.is_empty());
 }
 
 #[test]

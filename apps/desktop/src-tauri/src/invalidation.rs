@@ -223,6 +223,15 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
             space_id: encode_id(room_id.as_bytes()),
             channel_id: encode_id(channel_id.as_bytes()),
         },
+        StateInvalidationScope::SpaceAuthority { room_id } => InvalidationScope::Space {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceAntiEntropy { room_id } => InvalidationScope::Space {
+            space_id: encode_id(room_id.as_bytes()),
+        },
+        StateInvalidationScope::SpaceLiveOutbox { room_id } => InvalidationScope::Space {
+            space_id: encode_id(room_id.as_bytes()),
+        },
         StateInvalidationScope::SpaceLifecycle { room_id } => InvalidationScope::SpaceLifecycle {
             space_id: encode_id(room_id.as_bytes()),
         },
