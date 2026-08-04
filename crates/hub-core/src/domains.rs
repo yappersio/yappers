@@ -61,6 +61,7 @@ pub enum SignatureDomain {
     AudioSessionProof,
     ManifestAuthorityBinding,
     SenderAuthorityBinding,
+    SpaceAttachmentKeyGrant,
 }
 
 impl SignatureDomain {
@@ -121,6 +122,7 @@ impl SignatureDomain {
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
             Self::SenderAuthorityBinding => b"hub.sender-authority-binding.v1",
+            Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
         }
     }
 
@@ -167,6 +169,7 @@ impl SignatureDomain {
             Self::ManifestAuthorityBinding | Self::SenderAuthorityBinding => {
                 MessageType::ManifestAuthority
             }
+            Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
         }
     }
 }
@@ -180,6 +183,7 @@ pub enum AadDomain {
     ContentChunk,
     ContentMetadata,
     ContentKeySlot,
+    SpaceAttachmentKeyGrant,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -287,6 +291,7 @@ impl AadDomain {
             Self::ContentChunk => b"hub.content-chunk-aad.v1",
             Self::ContentMetadata => b"hub.content-metadata-aad.v1",
             Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
+            Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-aad.v1",
         }
     }
 
@@ -299,6 +304,7 @@ impl AadDomain {
             | Self::ContentChunk
             | Self::ContentMetadata
             | Self::ContentKeySlot => MessageType::Content,
+            Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
         }
     }
 }

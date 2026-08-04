@@ -65,6 +65,7 @@ use hub_core::{
     sender_authority::{
         SenderAuthorityBinding, SenderAuthorityBindingUnsigned, derive_sender_authority_binding_id,
     },
+    space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -406,6 +407,44 @@ pub(crate) fn sign_content_provider_claim(
         unsigned,
         device_signature,
     })
+}
+
+pub(crate) fn sign_space_attachment_key_grant(
+    signing_key: &SigningSecret,
+    unsigned: SpaceAttachmentKeyGrantUnsigned,
+) -> Result<SpaceAttachmentKeyGrant, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::SpaceAttachmentKeyGrant,
+        &unsigned,
+    )?;
+    Ok(SpaceAttachmentKeyGrant {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies grant shape and signature against one supplied grantor device key.
+///
+/// Current manifest, membership, delegation, replay, descriptor, and retention
+/// authority remain separate admission checks.
+pub fn verify_space_attachment_key_grant_signature(
+    signing_public_key: Ed25519PublicKey,
+    grant: &SpaceAttachmentKeyGrant,
+) -> Result<(), CryptoError> {
+    grant
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::SpaceAttachmentKeyGrant,
+        &grant.unsigned,
+        grant.device_signature,
+    )
 }
 
 /// Verifies claim and nested route signatures against one supplied device key.

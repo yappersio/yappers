@@ -35,6 +35,7 @@ use hub_core::{
         RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
     },
     sender_authority::{SenderAuthorityBinding, SenderAuthorityBindingUnsigned},
+    space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
@@ -56,8 +57,8 @@ use crate::{
         sign_room_member_profile_card, sign_room_metadata_acceptance_receipt, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
         sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
-        sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
-        verify_device_operation, verify_transport_binding,
+        sign_space_attachment_key_grant, sign_stream_resume_capability, sign_stream_session_proof,
+        sign_transport_binding, verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -328,6 +329,18 @@ impl DeviceKeyBundle {
         }
         verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
         sign_content_provider_claim(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_space_attachment_key_grant(
+        &self,
+        unsigned: SpaceAttachmentKeyGrantUnsigned,
+    ) -> Result<SpaceAttachmentKeyGrant, CryptoError> {
+        if unsigned.aad.grantor_device_id != self.device_id
+            || unsigned.aad.grantor_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_space_attachment_key_grant(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_room_durability_claim(

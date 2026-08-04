@@ -310,6 +310,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.sender-authority-binding.v1".as_slice(),
             MessageType::ManifestAuthority,
         ),
+        (
+            SignatureDomain::SpaceAttachmentKeyGrant,
+            b"hub.space-attachment-key-grant-signature.v1".as_slice(),
+            MessageType::RoomSync,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {
@@ -366,6 +371,10 @@ fn aad_domains_are_closed_transcripts() {
         MessageType::Content
     );
     assert_eq!(
+        AadDomain::SpaceAttachmentKeyGrant.message_type(),
+        MessageType::RoomSync
+    );
+    assert_eq!(
         AadDomain::ContentManifest.as_bytes(),
         b"hub.content-manifest-aad.v1"
     );
@@ -380,6 +389,10 @@ fn aad_domains_are_closed_transcripts() {
     assert_eq!(
         AadDomain::ContentKeySlot.as_bytes(),
         b"hub.content-key-slot-aad.v1"
+    );
+    assert_eq!(
+        AadDomain::SpaceAttachmentKeyGrant.as_bytes(),
+        b"hub.space-attachment-key-grant-aad.v1"
     );
     assert!(
         transcript
