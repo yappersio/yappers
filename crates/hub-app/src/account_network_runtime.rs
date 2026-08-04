@@ -4,6 +4,7 @@ use hub_core::{
     device_sync::SyncBudget,
     ids::{AccountId, DeviceId, ManifestId},
     manifest::{ActiveDeviceEntry, TransportBinding},
+    room_lifecycle::RoomScaleLimitProfile,
     wire::ContactState,
 };
 use hub_crypto::verify_transport_binding;
@@ -835,11 +836,24 @@ fn build_routes(
                     JoinedSpacePeerRoute::new(contact.peer_account, destination)
                 }),
             );
-            room_live_peer_routes.extend(
-                destinations
-                    .into_iter()
-                    .map(|destination| RoomLivePeerRoute::new(contact.peer_account, destination)),
-            );
+            let mut live_bindings = snapshot.transport_bindings().to_vec();
+            live_bindings.sort_unstable_by_key(|binding| {
+                (
+                    binding.unsigned.device_id,
+                    binding.unsigned.device_generation,
+                    binding.unsigned.iroh_endpoint_id,
+                    binding.unsigned.addressing_generation,
+                )
+            });
+            live_bindings.dedup_by_key(|binding| binding.unsigned.iroh_endpoint_id);
+            live_bindings.truncate(usize::from(
+                RoomScaleLimitProfile::v1()
+                    .config()
+                    .active_candidates_per_account,
+            ));
+            room_live_peer_routes.extend(live_bindings.into_iter().map(|binding| {
+                RoomLivePeerRoute::from_transport_binding(contact.peer_account, binding)
+            }));
             room_join_bootstrap.push(RoomJoinBootstrapRoute::new(
                 Arc::clone(&device),
                 identity.account_id(),
@@ -904,9 +918,9 @@ fn build_routes(
             identity.account_id(),
             destination.clone(),
         ));
-        room_live_peer_routes.push(RoomLivePeerRoute::new(
+        room_live_peer_routes.push(RoomLivePeerRoute::from_transport_binding(
             identity.account_id(),
-            destination.clone(),
+            binding.clone(),
         ));
         manifest_refresh.push(ManifestRefreshRetryRoute::new(
             identity.account_id(),
