@@ -86,6 +86,7 @@ impl Store {
             Err(crate::RoomProviderStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("room provider audit failed")),
         }
+        crate::room_lifecycle_health::audit(&store.database)?;
         match crate::room_durability_store::audit(&store.database) {
             Ok(()) => {}
             Err(crate::RoomDurabilityStoreError::Store(error)) => return Err(error),
@@ -374,6 +375,11 @@ impl Store {
     #[must_use]
     pub fn room_providers(&self) -> crate::RoomProviderRepository<'_> {
         crate::RoomProviderRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_lifecycle_health(&self) -> crate::RoomLifecycleHealthRepository<'_> {
+        crate::RoomLifecycleHealthRepository::new(self)
     }
 
     #[must_use]

@@ -52,6 +52,7 @@ mod room_invite_delivery;
 mod room_join_grant;
 mod room_join_request;
 mod room_joined_closure;
+mod room_lifecycle_health;
 mod room_member_profile_cache;
 mod room_outbox_store;
 mod room_peer_sync_state;
@@ -321,6 +322,11 @@ pub use room_join_request::{
 pub use room_joined_closure::{
     InstalledJoinedRoomClosure, InstalledSiblingRoomClosure, RoomJoinedClosureRepository,
     RoomJoinedClosureStoreError, RoomRetentionTransitionState,
+};
+pub use room_lifecycle_health::{
+    MAX_ROOM_LIFECYCLE_HEALTH_BYTES_TOTAL, MAX_ROOM_LIFECYCLE_HEALTH_RECORD_BYTES,
+    RoomLifecycleHealthAuthority, RoomLifecycleHealthRepository, RoomLifecycleHealthSnapshot,
+    RoomLifecycleHealthStoreError, RoomLifecycleHealthSweep, RoomLifecycleHealthUpdate,
 };
 pub use room_member_profile_cache::{
     MAX_ROOM_MEMBER_PROFILE_CACHE_ENTRIES_PER_ROOM, MAX_ROOM_MEMBER_PROFILE_CACHE_ENTRIES_TOTAL,
