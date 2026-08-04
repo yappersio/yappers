@@ -15,7 +15,7 @@ const FRIEND_INVITE_CHECKSUM_CONTEXT: &str = "hub.friend-invite-checksum.v2";
 const FRIEND_INVITE_BINARY_BYTES: usize =
     1 + QR_HUB_CARD_PAYLOAD_BYTES + FRIEND_INVITE_CHECKSUM_BYTES;
 pub const FRIEND_INVITE_VISIBLE_CHARS: usize =
-    FRIEND_INVITE_PREFIX.len() + (FRIEND_INVITE_BINARY_BYTES * 4 + 2) / 3;
+    FRIEND_INVITE_PREFIX.len() + (FRIEND_INVITE_BINARY_BYTES * 4).div_ceil(3);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FriendInvite {

@@ -365,7 +365,7 @@ fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
         FriendDecisionBody::MAX_BODY_BYTES,
         FRIEND_DECISION_BODY_BYTES
     );
-    assert!(FRIEND_DECISION_BODY_BYTES <= ABSOLUTE_FRAME_BODY_BYTES);
+    const { assert!(FRIEND_DECISION_BODY_BYTES <= ABSOLUTE_FRAME_BODY_BYTES) };
     assert_eq!(
         hub_core::limits::max_body_bytes(MessageType::FriendDecision),
         FRIEND_DECISION_BODY_BYTES
