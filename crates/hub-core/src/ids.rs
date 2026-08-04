@@ -310,6 +310,21 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated identity of one immutable Space message attachment.
+    RoomAttachmentId,
+    32
+);
+fixed_id!(
+    /// Domain-separated commitment to one canonical Space attachment descriptor.
+    RoomAttachmentDescriptorCommitment,
+    32
+);
+fixed_id!(
+    /// Domain-separated context binding one Space attachment's device key grants.
+    RoomAttachmentKeyGrantContextId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed same-account governance page.
     AccountGovernancePageId,
     32

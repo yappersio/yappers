@@ -101,6 +101,7 @@ pub const ROOM_MESSAGE_ID_BODY_BYTES: usize = 128;
 pub const ROOM_MESSAGE_TEXT_BYTES: usize = 16_384;
 pub const ROOM_MESSAGE_MENTION_ACCOUNT_IDS: usize = 32;
 pub const ROOM_ATTACHMENT_REF_BYTES: usize = 1_024;
+pub const ROOM_ATTACHMENT_REFERENCE_BODY_BYTES: usize = 512;
 pub const ROOM_ATTACHMENT_REFS: usize = 8;
 pub const ROOM_REACTION_BYTES: usize = 128;
 pub const ROOM_MESSAGE_ACTION_BYTES: usize = 32_768;

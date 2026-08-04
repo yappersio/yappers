@@ -49,6 +49,7 @@ pub mod relationship_publication;
 pub mod relationship_smt;
 pub mod relationship_store;
 pub mod room;
+pub mod room_attachment;
 pub mod room_bootstrap;
 pub mod room_category;
 pub mod room_channel;

@@ -216,6 +216,9 @@ pub enum IdentifierDomain {
     RoomCheckpoint,
     RoomDocument,
     RoomMessage,
+    RoomAttachment,
+    RoomAttachmentDescriptorCommitment,
+    RoomAttachmentKeyGrantContext,
     RoomLaneMapKey,
     RoomLaneMapValue,
     RoomGenesisMapKey,
@@ -260,6 +263,11 @@ impl IdentifierDomain {
             Self::RoomCheckpoint => "hub.room-checkpoint-id.v1",
             Self::RoomDocument => "hub.room-document-id.v1",
             Self::RoomMessage => "hub.room-message-id.v1",
+            Self::RoomAttachment => "hub.room-attachment-id.v1",
+            Self::RoomAttachmentDescriptorCommitment => {
+                "hub.space-attachment-descriptor-commitment.v1"
+            }
+            Self::RoomAttachmentKeyGrantContext => "hub.space-attachment-key-grant-context-id.v1",
             Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",
             Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
             Self::RoomGenesisMapKey => "hub.room-genesis-map-key.v1",
