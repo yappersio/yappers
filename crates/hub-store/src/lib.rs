@@ -336,8 +336,9 @@ pub use room_member_profile_cache::{
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,
-    MAX_ROOM_OUTBOX_RECORDS, RoomOutboxEnqueueOutcome, RoomOutboxRecord, RoomOutboxRepository,
-    RoomOutboxState, RoomOutboxStoreError,
+    MAX_ROOM_OUTBOX_RECORDS, RoomOutboxEnqueueOutcome, RoomOutboxReconciliationCursor,
+    RoomOutboxReconciliationPage, RoomOutboxRecord, RoomOutboxRepository, RoomOutboxState,
+    RoomOutboxStoreError,
 };
 pub use room_peer_sync_state::{
     MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,
