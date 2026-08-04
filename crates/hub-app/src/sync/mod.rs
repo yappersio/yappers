@@ -68,7 +68,9 @@ pub use room_admission::{AdmittedRoomDocument, RoomDocumentAdmissionError};
 pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
-pub(crate) use room_authority::{CurrentRoomChannelHistory, RoomAuthorityRegistry};
+pub(crate) use room_authority::{
+    CurrentRoomChannelHistory, CurrentRoomSyncTarget, RoomAuthorityRegistry,
+};
 pub use room_content_provider::RoomContentProviderError;
 pub(crate) use room_content_provider::{
     apply_room_content_provider_claim, author_room_content_provider_claim,

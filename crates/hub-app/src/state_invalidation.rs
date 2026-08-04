@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
-use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomId};
+use hub_core::ids::{AccountId, DeliveryId, RoomChannelId, RoomDocumentId, RoomId};
 use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
@@ -31,6 +31,10 @@ pub enum StateInvalidationScope {
     },
     SpaceAntiEntropy {
         room_id: RoomId,
+    },
+    SpaceDocumentAntiEntropy {
+        room_id: RoomId,
+        document_id: RoomDocumentId,
     },
     SpaceLiveOutbox {
         room_id: RoomId,

@@ -1432,6 +1432,16 @@ impl HubApp {
         Ok(document)
     }
 
+    pub(crate) fn current_room_sync_target(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        document_id: hub_core::ids::RoomDocumentId,
+        expected_revision: u64,
+    ) -> Result<Option<sync::CurrentRoomSyncTarget>, sync::RoomAuthorityRegistryError> {
+        self.room_authority
+            .current_sync_target(room_id, document_id, expected_revision)
+    }
+
     #[must_use]
     pub const fn rooms(&self) -> RoomUseCases<'_> {
         RoomUseCases::new(self)
