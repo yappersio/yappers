@@ -172,6 +172,9 @@ fn store_tag(pin: PhysicalBlobPin) -> PhysicalBlobTag {
     match pin {
         PhysicalBlobPin::Content(content_id) => PhysicalBlobTag::Content(content_id),
         PhysicalBlobPin::RoomBranding(branding_id) => PhysicalBlobTag::Branding(branding_id),
+        PhysicalBlobPin::SpaceAttachment(attachment_id) => {
+            PhysicalBlobTag::SpaceAttachment(attachment_id)
+        }
     }
 }
 
@@ -179,6 +182,9 @@ fn net_pin(tag: PhysicalBlobTag) -> PhysicalBlobPin {
     match tag {
         PhysicalBlobTag::Content(content_id) => PhysicalBlobPin::Content(content_id),
         PhysicalBlobTag::Branding(branding_id) => PhysicalBlobPin::RoomBranding(branding_id),
+        PhysicalBlobTag::SpaceAttachment(attachment_id) => {
+            PhysicalBlobPin::SpaceAttachment(attachment_id)
+        }
     }
 }
 
