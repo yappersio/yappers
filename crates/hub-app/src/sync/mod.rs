@@ -114,7 +114,8 @@ pub(crate) use room_network::{
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub(crate) use room_provider::{
-    apply_room_provider_hint, author_room_provider_hint, room_provider_routes,
+    apply_room_provider_hint, author_room_provider_hint, revalidate_room_provider_route,
+    room_provider_routes,
 };
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
