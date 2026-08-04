@@ -1,6 +1,9 @@
 use core::fmt;
 
-use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
+use hub_core::ids::{
+    CiphertextBlobHash, ContentId, RoomAttachmentDescriptorCommitment, RoomAttachmentId,
+    RoomBrandingId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{RoomBrandingPreparationId, StoreError};
@@ -13,7 +16,7 @@ pub const MAX_PHYSICAL_BLOB_BYTES_TOTAL: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_PHYSICAL_BLOB_LEASE_TTL_MS: u64 = 5 * 60 * 1_000;
 pub const PHYSICAL_BLOB_GC_GRACE_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MAX_PHYSICAL_BLOB_GC_CANDIDATES: usize = 256;
-pub const MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM: usize = 20_256;
+pub const MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM: usize = 30_256;
 pub const MAX_PHYSICAL_BLOB_TAGS_TOTAL: usize = MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -63,6 +66,7 @@ macro_rules! local_id {
 }
 local_id!(PhysicalBlobLeaseToken);
 local_id!(PhysicalBlobGcClaimToken);
+local_id!(SpaceAttachmentPreparationId);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PhysicalBlobOwnerKind {
@@ -77,6 +81,23 @@ pub enum PhysicalBlobOwnerKind {
         accepted_room_revision: u64,
         promoted_at_ms: u64,
     },
+    SpaceAttachmentPreparation {
+        attachment_id: RoomAttachmentId,
+        descriptor_commitment: RoomAttachmentDescriptorCommitment,
+        preparation_id: SpaceAttachmentPreparationId,
+    },
+    SpaceAttachmentPin {
+        accepted_message_operation_id: RoomOperationId,
+        attachment_id: RoomAttachmentId,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        message_id: RoomMessageId,
+        descriptor_commitment: RoomAttachmentDescriptorCommitment,
+        content_id: ContentId,
+        ciphertext_blob_hash: CiphertextBlobHash,
+        ciphertext_bytes: u64,
+        promoted_at_ms: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -88,6 +109,7 @@ pub struct PhysicalBlobOwner {
 pub enum PhysicalBlobLeaseScope {
     Content(ContentId),
     Branding(RoomBrandingId),
+    SpaceAttachment(RoomAttachmentId),
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhysicalBlobLeaseKind {
@@ -131,6 +153,7 @@ pub struct PhysicalBlobGcClaim {
 pub enum PhysicalBlobTag {
     Content(ContentId),
     Branding(RoomBrandingId),
+    SpaceAttachment(RoomAttachmentId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

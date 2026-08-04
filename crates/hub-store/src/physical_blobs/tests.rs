@@ -2,11 +2,14 @@ use super::{
     GC_CLAIMS, LEASES, MAX_PHYSICAL_BLOB_RECORDS, MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, OWNERS,
     PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaimToken, PhysicalBlobKey,
     PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
-    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS, gc,
-    transaction,
+    PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord, PhysicalBlobTag, RECORDS,
+    SpaceAttachmentPreparationId, gc, transaction,
 };
 use crate::RoomBrandingPreparationId;
-use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
+use hub_core::ids::{
+    CiphertextBlobHash, ContentId, RoomAttachmentDescriptorCommitment, RoomAttachmentId,
+    RoomBrandingId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
+};
 use redb::{ReadableDatabase, ReadableTableMetadata};
 
 fn setup() -> (tempfile::TempDir, redb::Database) {
@@ -53,6 +56,31 @@ fn pin(branding: u8, room: u8) -> PhysicalBlobOwner {
         },
     }
 }
+fn space_preparation(byte: u8) -> PhysicalBlobOwner {
+    PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
+            attachment_id: RoomAttachmentId::from_bytes([byte; 32]),
+            descriptor_commitment: RoomAttachmentDescriptorCommitment::from_bytes([byte + 1; 32]),
+            preparation_id: SpaceAttachmentPreparationId::from_bytes([byte; 16]),
+        },
+    }
+}
+fn space_pin(byte: u8) -> PhysicalBlobOwner {
+    PhysicalBlobOwner {
+        kind: PhysicalBlobOwnerKind::SpaceAttachmentPin {
+            accepted_message_operation_id: RoomOperationId::from_bytes([byte + 1; 32]),
+            attachment_id: RoomAttachmentId::from_bytes([byte; 32]),
+            room_id: RoomId::from_bytes([byte + 2; 32]),
+            channel_id: RoomChannelId::from_bytes([byte + 3; 32]),
+            message_id: RoomMessageId::from_bytes([byte + 4; 32]),
+            descriptor_commitment: RoomAttachmentDescriptorCommitment::from_bytes([byte + 5; 32]),
+            content_id: ContentId::from_bytes([byte + 6; 32]),
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([1; 32]),
+            ciphertext_bytes: 100,
+            promoted_at_ms: 1,
+        },
+    }
+}
 
 #[test]
 fn claim_listing_accepts_the_full_physical_record_bound() {
@@ -70,18 +98,53 @@ fn claim_listing_accepts_the_full_physical_record_bound() {
 }
 
 #[test]
-fn two_classes_share_one_physical_record_and_charge() {
+fn preparations_share_custody_but_space_and_non_space_serve_classes_conflict() {
     let (_directory, database) = setup();
     let write = database.begin_write().unwrap();
     transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
     transaction::add_owner_in_write(&write, key(1), 100, preparation(3), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, space_preparation(4), 1).unwrap();
+    assert!(matches!(
+        transaction::add_owner_in_write(&write, key(1), 100, space_pin(5), 1),
+        Err(super::PhysicalBlobStoreError::OwnerConflict)
+    ));
     write.commit().unwrap();
     let read = database.begin_read().unwrap();
     assert_eq!(read.open_table(RECORDS).unwrap().len().unwrap(), 1);
     assert_eq!(
-        transaction::owners_in_read(&read, key(1), 2).unwrap().len(),
-        2
+        transaction::owners_in_read(&read, key(1), 3).unwrap().len(),
+        3
     );
+}
+
+#[test]
+fn adding_non_space_serve_owner_to_space_hash_conflicts() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, space_pin(5), 1).unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, space_pin(6), 1).unwrap();
+    assert!(matches!(
+        transaction::add_owner_in_write(&write, key(1), 100, content(2), 1),
+        Err(super::PhysicalBlobStoreError::OwnerConflict)
+    ));
+    assert!(matches!(
+        transaction::add_owner_in_write(&write, key(1), 100, pin(2, 3), 1),
+        Err(super::PhysicalBlobStoreError::OwnerConflict)
+    ));
+}
+
+#[test]
+fn space_pin_requires_exact_embedded_hash_and_size() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    assert!(matches!(
+        transaction::add_owner_in_write(&write, key(2), 100, space_pin(5), 1),
+        Err(super::PhysicalBlobStoreError::InvalidBinding)
+    ));
+    assert!(matches!(
+        transaction::add_owner_in_write(&write, key(1), 101, space_pin(5), 1),
+        Err(super::PhysicalBlobStoreError::InvalidBinding)
+    ));
 }
 
 #[test]
@@ -248,6 +311,7 @@ fn claim_tag_snapshot_is_canonical_immutable_and_restart_safe() {
     let token = PhysicalBlobGcClaimToken::from_bytes([4; 16]);
     let content_tag = PhysicalBlobTag::Content(ContentId::from_bytes([7; 32]));
     let branding_tag = PhysicalBlobTag::Branding(RoomBrandingId::from_bytes([8; 32]));
+    let space_tag = PhysicalBlobTag::SpaceAttachment(RoomAttachmentId::from_bytes([9; 32]));
     let write = database.begin_write().unwrap();
     transaction::add_owner_in_write(&write, key(1), 100, owner.clone(), 1).unwrap();
     let (record, _) =
@@ -259,20 +323,23 @@ fn claim_tag_snapshot_is_canonical_immutable_and_restart_safe() {
         100,
         record.revision,
         token,
-        vec![branding_tag, content_tag],
+        vec![space_tag, branding_tag, content_tag],
         eligible,
         2,
     )
     .unwrap();
     assert_eq!(apply, PhysicalBlobApply::Inserted);
-    assert_eq!(claim.expected_tags, vec![content_tag, branding_tag]);
+    assert_eq!(
+        claim.expected_tags,
+        vec![content_tag, branding_tag, space_tag]
+    );
     let (retry, apply) = transaction::claim_in_write(
         &write,
         key(1),
         100,
         record.revision,
         token,
-        vec![branding_tag, content_tag],
+        vec![space_tag, branding_tag, content_tag],
         eligible + 1,
         2,
     )
@@ -459,6 +526,7 @@ fn physical_lease_exclusivity_is_exactly_scoped() {
     for scope in [
         PhysicalBlobLeaseScope::Content(ContentId::from_bytes([0; 32])),
         PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([0; 32])),
+        PhysicalBlobLeaseScope::SpaceAttachment(RoomAttachmentId::from_bytes([0; 32])),
     ] {
         assert!(matches!(
             transaction::acquire_lease_in_write(

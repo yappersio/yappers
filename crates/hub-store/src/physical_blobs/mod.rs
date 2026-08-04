@@ -25,7 +25,7 @@ pub use model::{
     PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
     PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
     PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
-    PhysicalBlobStoreError, PhysicalBlobTag,
+    PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
 };
 pub use repository::PhysicalBlobRepository;
 

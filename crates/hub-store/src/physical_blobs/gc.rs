@@ -19,7 +19,7 @@ use super::{
     transaction::{
         active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count,
         physical_lease_set_is_compatible, read_record, validate_binding, validate_lease,
-        validate_owner, validate_record, validate_time,
+        validate_owner_binding, validate_record, validate_time,
     },
 };
 use crate::StoreError;
@@ -333,6 +333,7 @@ fn canonicalize_expected_tags(
     if tags.iter().any(|tag| match tag {
         PhysicalBlobTag::Content(content_id) => content_id.as_bytes() == &[0; 32],
         PhysicalBlobTag::Branding(branding_id) => branding_id.as_bytes() == &[0; 32],
+        PhysicalBlobTag::SpaceAttachment(attachment_id) => attachment_id.as_bytes() == &[0; 32],
     }) {
         return Err(PhysicalBlobStoreError::InvalidTag);
     }
@@ -536,11 +537,11 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         let (k, v) = row.map_err(StoreError::from)?;
         let (blob, locator) = decode_owner_key(k.value())?;
         let owner = decode_owner(blob, v.value())?;
-        validate_owner(&owner)?;
-        if !known.contains_key(&blob)
-            || owner_key(blob, &owner)? != k.value()
-            || !ids.insert(locator)
-        {
+        let record = known
+            .get(&blob)
+            .ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+        validate_owner_binding(blob, record.exact_bytes, &owner)?;
+        if owner_key(blob, &owner)? != k.value() || !ids.insert(locator) {
             return Err(PhysicalBlobStoreError::InvalidRecord);
         }
         let count = owner_counts.entry(blob).or_default();

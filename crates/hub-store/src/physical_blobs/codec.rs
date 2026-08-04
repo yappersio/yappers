@@ -1,21 +1,26 @@
-use hub_core::ids::{ContentId, RoomBrandingId, RoomId};
+use hub_core::ids::{
+    CiphertextBlobHash, ContentId, RoomAttachmentDescriptorCommitment, RoomAttachmentId,
+    RoomBrandingId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
+};
 use serde::{Deserialize, Serialize};
 
 use super::model::{
     MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
     PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
     PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
-    PhysicalBlobStoreError, PhysicalBlobTag,
+    PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
 };
 use crate::RoomBrandingPreparationId;
 
 const VERSION: u16 = 1;
-const CLAIM_VERSION: u16 = 2;
+const OWNER_VERSION: u16 = 2;
+const LEASE_VERSION: u16 = 2;
+const CLAIM_VERSION: u16 = 3;
 const CHECKSUM_BYTES: usize = 32;
 const MAX_RECORD_BYTES: usize = 256;
-const MAX_OWNER_BYTES: usize = 256;
+const MAX_OWNER_BYTES: usize = 512;
 const MAX_LEASE_BYTES: usize = 192;
-const MAX_CLAIM_BYTES: usize = CHECKSUM_BYTES + 128 + 35 * MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM;
+const MAX_CLAIM_BYTES: usize = CHECKSUM_BYTES + 128 + 36 * MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM;
 
 #[derive(Serialize, Deserialize)]
 struct StoredRecord {
@@ -35,7 +40,15 @@ struct StoredOwner {
     content_id: Option<ContentId>,
     branding_id: Option<RoomBrandingId>,
     preparation_id: Option<RoomBrandingPreparationId>,
+    attachment_id: Option<RoomAttachmentId>,
+    attachment_preparation_id: Option<SpaceAttachmentPreparationId>,
+    accepted_message_operation_id: Option<RoomOperationId>,
     room_id: Option<RoomId>,
+    channel_id: Option<RoomChannelId>,
+    message_id: Option<RoomMessageId>,
+    descriptor_commitment: Option<RoomAttachmentDescriptorCommitment>,
+    ciphertext_blob_hash: Option<CiphertextBlobHash>,
+    ciphertext_bytes: Option<u64>,
     accepted_room_revision: Option<u64>,
     promoted_at_ms: Option<u64>,
 }
@@ -48,6 +61,7 @@ struct StoredLease {
     scope_kind: u8,
     content_id: Option<ContentId>,
     branding_id: Option<RoomBrandingId>,
+    attachment_id: Option<RoomAttachmentId>,
     kind: u8,
     acquired_at_ms: u64,
     expires_at_ms: u64,
@@ -67,6 +81,7 @@ struct StoredTag {
     kind: u8,
     content_id: Option<ContentId>,
     branding_id: Option<RoomBrandingId>,
+    attachment_id: Option<RoomAttachmentId>,
 }
 
 fn encode<T: Serialize>(
@@ -140,6 +155,14 @@ pub(super) fn owner_key(
             out.push(3);
             out.extend_from_slice(room_id.as_bytes())
         }
+        PhysicalBlobOwnerKind::SpaceAttachmentPreparation { preparation_id, .. } => {
+            out.push(4);
+            out.extend_from_slice(preparation_id.as_bytes())
+        }
+        PhysicalBlobOwnerKind::SpaceAttachmentPin { attachment_id, .. } => {
+            out.push(5);
+            out.extend_from_slice(attachment_id.as_bytes())
+        }
     }
     Ok(out)
 }
@@ -156,7 +179,9 @@ pub(super) fn decode_owner_key(
     let key = decode_record_key(&bytes[..32])?;
     let locator = bytes[32..].to_vec();
     match (locator.first().copied(), locator.len()) {
-        (Some(1), 33) | (Some(2), 17) | (Some(3), 33) => Ok((key, locator)),
+        (Some(1), 33) | (Some(2), 17) | (Some(3), 33) | (Some(4), 17) | (Some(5), 33) => {
+            Ok((key, locator))
+        }
         _ => Err(PhysicalBlobStoreError::InvalidRecord),
     }
 }
@@ -215,99 +240,227 @@ pub(super) fn encode_owner(
     key: PhysicalBlobKey,
     value: &PhysicalBlobOwner,
 ) -> Result<Vec<u8>, PhysicalBlobStoreError> {
-    let (
-        kind,
-        content_id,
-        branding_id,
-        preparation_id,
-        room_id,
-        accepted_room_revision,
-        promoted_at_ms,
-    ) = match &value.kind {
-        PhysicalBlobOwnerKind::Content(id) => (1, Some(*id), None, None, None, None, None),
+    let mut stored = StoredOwner {
+        version: OWNER_VERSION,
+        hash: *key.as_bytes(),
+        kind: 0,
+        content_id: None,
+        branding_id: None,
+        preparation_id: None,
+        attachment_id: None,
+        attachment_preparation_id: None,
+        accepted_message_operation_id: None,
+        room_id: None,
+        channel_id: None,
+        message_id: None,
+        descriptor_commitment: None,
+        ciphertext_blob_hash: None,
+        ciphertext_bytes: None,
+        accepted_room_revision: None,
+        promoted_at_ms: None,
+    };
+    match &value.kind {
+        PhysicalBlobOwnerKind::Content(id) => {
+            stored.kind = 1;
+            stored.content_id = Some(*id);
+        }
         PhysicalBlobOwnerKind::BrandingPreparation {
             branding_id,
             preparation_id,
-        } => (
-            2,
-            None,
-            Some(*branding_id),
-            Some(*preparation_id),
-            None,
-            None,
-            None,
-        ),
+        } => {
+            stored.kind = 2;
+            stored.branding_id = Some(*branding_id);
+            stored.preparation_id = Some(*preparation_id);
+        }
         PhysicalBlobOwnerKind::BrandingPin {
             branding_id,
             room_id,
             accepted_room_revision,
             promoted_at_ms,
-        } => (
-            3,
-            None,
-            Some(*branding_id),
-            None,
-            Some(*room_id),
-            Some(*accepted_room_revision),
-            Some(*promoted_at_ms),
-        ),
-    };
-    encode(
-        &StoredOwner {
-            version: VERSION,
-            hash: *key.as_bytes(),
-            kind,
-            content_id,
-            branding_id,
+        } => {
+            stored.kind = 3;
+            stored.branding_id = Some(*branding_id);
+            stored.room_id = Some(*room_id);
+            stored.accepted_room_revision = Some(*accepted_room_revision);
+            stored.promoted_at_ms = Some(*promoted_at_ms);
+        }
+        PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
+            attachment_id,
+            descriptor_commitment,
             preparation_id,
+        } => {
+            stored.kind = 4;
+            stored.attachment_id = Some(*attachment_id);
+            stored.descriptor_commitment = Some(*descriptor_commitment);
+            stored.attachment_preparation_id = Some(*preparation_id);
+        }
+        PhysicalBlobOwnerKind::SpaceAttachmentPin {
+            accepted_message_operation_id,
+            attachment_id,
             room_id,
-            accepted_room_revision,
+            channel_id,
+            message_id,
+            descriptor_commitment,
+            content_id,
+            ciphertext_blob_hash,
+            ciphertext_bytes,
             promoted_at_ms,
-        },
-        "hub.physical-blob-owner.v1",
-        MAX_OWNER_BYTES,
-    )
+        } => {
+            stored.kind = 5;
+            stored.accepted_message_operation_id = Some(*accepted_message_operation_id);
+            stored.attachment_id = Some(*attachment_id);
+            stored.room_id = Some(*room_id);
+            stored.channel_id = Some(*channel_id);
+            stored.message_id = Some(*message_id);
+            stored.descriptor_commitment = Some(*descriptor_commitment);
+            stored.content_id = Some(*content_id);
+            stored.ciphertext_blob_hash = Some(*ciphertext_blob_hash);
+            stored.ciphertext_bytes = Some(*ciphertext_bytes);
+            stored.promoted_at_ms = Some(*promoted_at_ms);
+        }
+    }
+    encode(&stored, "hub.physical-blob-owner.v2", MAX_OWNER_BYTES)
 }
 pub(super) fn decode_owner(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobOwner, PhysicalBlobStoreError> {
-    let value: StoredOwner = decode(bytes, "hub.physical-blob-owner.v1", MAX_OWNER_BYTES)?;
-    if value.version != VERSION || value.hash != *key.as_bytes() {
+    let value: StoredOwner = decode(bytes, "hub.physical-blob-owner.v2", MAX_OWNER_BYTES)?;
+    if value.version != OWNER_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     }
-    let kind = match (
-        value.version,
-        value.kind,
-        value.content_id,
-        value.branding_id,
-        value.preparation_id,
-        value.room_id,
-        value.accepted_room_revision,
-        value.promoted_at_ms,
-    ) {
-        (VERSION, 1, Some(id), None, None, None, None, None) => PhysicalBlobOwnerKind::Content(id),
-        (VERSION, 2, None, Some(branding_id), Some(preparation_id), None, None, None) => {
+    let no_branding = value.branding_id.is_none() && value.preparation_id.is_none();
+    let no_attachment = value.attachment_id.is_none()
+        && value.attachment_preparation_id.is_none()
+        && value.accepted_message_operation_id.is_none()
+        && value.channel_id.is_none()
+        && value.message_id.is_none()
+        && value.descriptor_commitment.is_none()
+        && value.ciphertext_blob_hash.is_none()
+        && value.ciphertext_bytes.is_none();
+    let kind = match value.kind {
+        1 if value.content_id.is_some()
+            && no_branding
+            && no_attachment
+            && value.room_id.is_none()
+            && value.accepted_room_revision.is_none()
+            && value.promoted_at_ms.is_none() =>
+        {
+            PhysicalBlobOwnerKind::Content(
+                value
+                    .content_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+            )
+        }
+        2 if value.content_id.is_none()
+            && value.branding_id.is_some()
+            && value.preparation_id.is_some()
+            && no_attachment
+            && value.room_id.is_none()
+            && value.accepted_room_revision.is_none()
+            && value.promoted_at_ms.is_none() =>
+        {
             PhysicalBlobOwnerKind::BrandingPreparation {
-                branding_id,
-                preparation_id,
+                branding_id: value
+                    .branding_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                preparation_id: value
+                    .preparation_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
             }
         }
-        (
-            VERSION,
-            3,
-            None,
-            Some(branding_id),
-            None,
-            Some(room_id),
-            Some(accepted_room_revision),
-            Some(promoted_at_ms),
-        ) => PhysicalBlobOwnerKind::BrandingPin {
-            branding_id,
-            room_id,
-            accepted_room_revision,
-            promoted_at_ms,
-        },
+        3 if value.content_id.is_none()
+            && value.branding_id.is_some()
+            && value.preparation_id.is_none()
+            && no_attachment
+            && value.room_id.is_some()
+            && value.accepted_room_revision.is_some()
+            && value.promoted_at_ms.is_some() =>
+        {
+            PhysicalBlobOwnerKind::BrandingPin {
+                branding_id: value
+                    .branding_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                room_id: value.room_id.ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                accepted_room_revision: value
+                    .accepted_room_revision
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                promoted_at_ms: value
+                    .promoted_at_ms
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+            }
+        }
+        4 if value.content_id.is_none()
+            && no_branding
+            && value.attachment_id.is_some()
+            && value.attachment_preparation_id.is_some()
+            && value.descriptor_commitment.is_some()
+            && value.accepted_message_operation_id.is_none()
+            && value.room_id.is_none()
+            && value.channel_id.is_none()
+            && value.message_id.is_none()
+            && value.ciphertext_blob_hash.is_none()
+            && value.ciphertext_bytes.is_none()
+            && value.accepted_room_revision.is_none()
+            && value.promoted_at_ms.is_none() =>
+        {
+            PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
+                attachment_id: value
+                    .attachment_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                descriptor_commitment: value
+                    .descriptor_commitment
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                preparation_id: value
+                    .attachment_preparation_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+            }
+        }
+        5 if value.content_id.is_some()
+            && no_branding
+            && value.attachment_id.is_some()
+            && value.attachment_preparation_id.is_none()
+            && value.accepted_message_operation_id.is_some()
+            && value.room_id.is_some()
+            && value.channel_id.is_some()
+            && value.message_id.is_some()
+            && value.descriptor_commitment.is_some()
+            && value.ciphertext_blob_hash.is_some()
+            && value.ciphertext_bytes.is_some()
+            && value.accepted_room_revision.is_none()
+            && value.promoted_at_ms.is_some() =>
+        {
+            PhysicalBlobOwnerKind::SpaceAttachmentPin {
+                accepted_message_operation_id: value
+                    .accepted_message_operation_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                attachment_id: value
+                    .attachment_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                room_id: value.room_id.ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                channel_id: value
+                    .channel_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                message_id: value
+                    .message_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                descriptor_commitment: value
+                    .descriptor_commitment
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                content_id: value
+                    .content_id
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                ciphertext_blob_hash: value
+                    .ciphertext_blob_hash
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                ciphertext_bytes: value
+                    .ciphertext_bytes
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+                promoted_at_ms: value
+                    .promoted_at_ms
+                    .ok_or(PhysicalBlobStoreError::InvalidRecord)?,
+            }
+        }
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
     Ok(PhysicalBlobOwner { kind })
@@ -315,21 +468,28 @@ pub(super) fn decode_owner(
 pub(super) fn encode_lease(value: &PhysicalBlobLease) -> Result<Vec<u8>, PhysicalBlobStoreError> {
     encode(
         &StoredLease {
-            version: VERSION,
+            version: LEASE_VERSION,
             token: value.token,
             hash: *value.key.as_bytes(),
             exact_bytes: value.exact_bytes,
             scope_kind: match value.scope {
                 PhysicalBlobLeaseScope::Content(_) => 1,
                 PhysicalBlobLeaseScope::Branding(_) => 2,
+                PhysicalBlobLeaseScope::SpaceAttachment(_) => 3,
             },
             content_id: match value.scope {
                 PhysicalBlobLeaseScope::Content(content_id) => Some(content_id),
                 PhysicalBlobLeaseScope::Branding(_) => None,
+                PhysicalBlobLeaseScope::SpaceAttachment(_) => None,
             },
             branding_id: match value.scope {
                 PhysicalBlobLeaseScope::Content(_) => None,
                 PhysicalBlobLeaseScope::Branding(branding_id) => Some(branding_id),
+                PhysicalBlobLeaseScope::SpaceAttachment(_) => None,
+            },
+            attachment_id: match value.scope {
+                PhysicalBlobLeaseScope::SpaceAttachment(attachment_id) => Some(attachment_id),
+                PhysicalBlobLeaseScope::Content(_) | PhysicalBlobLeaseScope::Branding(_) => None,
             },
             kind: match value.kind {
                 PhysicalBlobLeaseKind::Import => 1,
@@ -339,7 +499,7 @@ pub(super) fn encode_lease(value: &PhysicalBlobLease) -> Result<Vec<u8>, Physica
             acquired_at_ms: value.acquired_at_ms,
             expires_at_ms: value.expires_at_ms,
         },
-        "hub.physical-blob-lease.v1",
+        "hub.physical-blob-lease.v2",
         MAX_LEASE_BYTES,
     )
 }
@@ -347,13 +507,21 @@ pub(super) fn decode_lease(
     token: PhysicalBlobLeaseToken,
     bytes: &[u8],
 ) -> Result<PhysicalBlobLease, PhysicalBlobStoreError> {
-    let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v1", MAX_LEASE_BYTES)?;
-    let scope = match (value.scope_kind, value.content_id, value.branding_id) {
-        (1, Some(content_id), None) if content_id.as_bytes() != &[0; 32] => {
+    let value: StoredLease = decode(bytes, "hub.physical-blob-lease.v2", MAX_LEASE_BYTES)?;
+    let scope = match (
+        value.scope_kind,
+        value.content_id,
+        value.branding_id,
+        value.attachment_id,
+    ) {
+        (1, Some(content_id), None, None) if content_id.as_bytes() != &[0; 32] => {
             PhysicalBlobLeaseScope::Content(content_id)
         }
-        (2, None, Some(branding_id)) if branding_id.as_bytes() != &[0; 32] => {
+        (2, None, Some(branding_id), None) if branding_id.as_bytes() != &[0; 32] => {
             PhysicalBlobLeaseScope::Branding(branding_id)
+        }
+        (3, None, None, Some(attachment_id)) if attachment_id.as_bytes() != &[0; 32] => {
+            PhysicalBlobLeaseScope::SpaceAttachment(attachment_id)
         }
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
@@ -363,7 +531,7 @@ pub(super) fn decode_lease(
         3 => PhysicalBlobLeaseKind::Serve,
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     };
-    if value.version != VERSION || value.token != token {
+    if value.version != LEASE_VERSION || value.token != token {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
     Ok(PhysicalBlobLease {
@@ -394,16 +562,24 @@ pub(super) fn encode_claim(value: &PhysicalBlobGcClaim) -> Result<Vec<u8>, Physi
                         kind: 1,
                         content_id: Some(*content_id),
                         branding_id: None,
+                        attachment_id: None,
                     },
                     PhysicalBlobTag::Branding(branding_id) => StoredTag {
                         kind: 2,
                         content_id: None,
                         branding_id: Some(*branding_id),
+                        attachment_id: None,
+                    },
+                    PhysicalBlobTag::SpaceAttachment(attachment_id) => StoredTag {
+                        kind: 3,
+                        content_id: None,
+                        branding_id: None,
+                        attachment_id: Some(*attachment_id),
                     },
                 })
                 .collect(),
         },
-        "hub.physical-blob-gc-claim.v2",
+        "hub.physical-blob-gc-claim.v3",
         MAX_CLAIM_BYTES,
     )
 }
@@ -411,18 +587,23 @@ pub(super) fn decode_claim(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobGcClaim, PhysicalBlobStoreError> {
-    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v2", MAX_CLAIM_BYTES)?;
+    let value: StoredClaim = decode(bytes, "hub.physical-blob-gc-claim.v3", MAX_CLAIM_BYTES)?;
     if value.version != CLAIM_VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
     let expected_tags = value
         .expected_tags
         .into_iter()
-        .map(|tag| match (tag.kind, tag.content_id, tag.branding_id) {
-            (1, Some(content_id), None) => Ok(PhysicalBlobTag::Content(content_id)),
-            (2, None, Some(branding_id)) => Ok(PhysicalBlobTag::Branding(branding_id)),
-            _ => Err(PhysicalBlobStoreError::InvalidRecord),
-        })
+        .map(
+            |tag| match (tag.kind, tag.content_id, tag.branding_id, tag.attachment_id) {
+                (1, Some(content_id), None, None) => Ok(PhysicalBlobTag::Content(content_id)),
+                (2, None, Some(branding_id), None) => Ok(PhysicalBlobTag::Branding(branding_id)),
+                (3, None, None, Some(attachment_id)) => {
+                    Ok(PhysicalBlobTag::SpaceAttachment(attachment_id))
+                }
+                _ => Err(PhysicalBlobStoreError::InvalidRecord),
+            },
+        )
         .collect::<Result<Vec<_>, _>>()?;
     validate_expected_tags(&expected_tags)?;
     Ok(PhysicalBlobGcClaim {
@@ -443,6 +624,7 @@ pub(super) fn validate_expected_tags(
         || tags.iter().any(|tag| match tag {
             PhysicalBlobTag::Content(content_id) => content_id.as_bytes() == &[0; 32],
             PhysicalBlobTag::Branding(branding_id) => branding_id.as_bytes() == &[0; 32],
+            PhysicalBlobTag::SpaceAttachment(attachment_id) => attachment_id.as_bytes() == &[0; 32],
         })
     {
         return Err(PhysicalBlobStoreError::InvalidRecord);
@@ -517,6 +699,7 @@ mod tests {
         for scope in [
             PhysicalBlobLeaseScope::Content(ContentId::from_bytes([2; 32])),
             PhysicalBlobLeaseScope::Branding(RoomBrandingId::from_bytes([3; 32])),
+            PhysicalBlobLeaseScope::SpaceAttachment(RoomAttachmentId::from_bytes([4; 32])),
         ] {
             let lease = PhysicalBlobLease {
                 token,
@@ -535,43 +718,46 @@ mod tests {
 
         for stored in [
             StoredLease {
-                version: VERSION,
+                version: LEASE_VERSION,
                 token,
                 hash: *key.as_bytes(),
                 exact_bytes: 10,
                 scope_kind: 1,
                 content_id: Some(ContentId::from_bytes([2; 32])),
                 branding_id: Some(RoomBrandingId::from_bytes([3; 32])),
+                attachment_id: None,
                 kind: 3,
                 acquired_at_ms: 1,
                 expires_at_ms: 2,
             },
             StoredLease {
-                version: VERSION,
+                version: LEASE_VERSION,
                 token,
                 hash: *key.as_bytes(),
                 exact_bytes: 10,
                 scope_kind: 2,
                 content_id: None,
                 branding_id: None,
+                attachment_id: None,
                 kind: 3,
                 acquired_at_ms: 1,
                 expires_at_ms: 2,
             },
             StoredLease {
-                version: VERSION,
+                version: LEASE_VERSION,
                 token,
                 hash: *key.as_bytes(),
                 exact_bytes: 10,
                 scope_kind: 1,
                 content_id: Some(ContentId::from_bytes([0; 32])),
                 branding_id: None,
+                attachment_id: None,
                 kind: 3,
                 acquired_at_ms: 1,
                 expires_at_ms: 2,
             },
         ] {
-            let bytes = encode(&stored, "hub.physical-blob-lease.v1", MAX_LEASE_BYTES).unwrap();
+            let bytes = encode(&stored, "hub.physical-blob-lease.v2", MAX_LEASE_BYTES).unwrap();
             assert!(matches!(
                 decode_lease(token, &bytes),
                 Err(PhysicalBlobStoreError::InvalidRecord)
@@ -628,10 +814,11 @@ mod tests {
                 kind: 1,
                 content_id: Some(ContentId::from_bytes([3; 32])),
                 branding_id: Some(RoomBrandingId::from_bytes([4; 32])),
+                attachment_id: None,
             }],
         };
         let ambiguous =
-            encode(&ambiguous, "hub.physical-blob-gc-claim.v2", MAX_CLAIM_BYTES).unwrap();
+            encode(&ambiguous, "hub.physical-blob-gc-claim.v3", MAX_CLAIM_BYTES).unwrap();
         assert!(matches!(
             decode_claim(key, &ambiguous),
             Err(PhysicalBlobStoreError::InvalidRecord)

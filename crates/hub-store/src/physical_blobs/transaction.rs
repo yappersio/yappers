@@ -172,7 +172,7 @@ pub(crate) fn add_owner_in_write(
     now_ms: u64,
 ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
     validate_binding(key, exact_bytes)?;
-    validate_owner(&owner)?;
+    validate_owner_binding(key, exact_bytes, &owner)?;
     validate_time(now_ms)?;
     let records = write.open_table(RECORDS).map_err(StoreError::from)?;
     let current = read_record(&records, key)?;
@@ -189,6 +189,7 @@ pub(crate) fn add_owner_in_write(
         return Err(PhysicalBlobStoreError::ClaimConflict);
     }
     let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    ensure_serve_class_compatible(&owners, key, &owner)?;
     let exact_owner_key = owner_key(key, &owner)?;
     if let Some(value) = owners
         .get(exact_owner_key.as_slice())
@@ -254,6 +255,42 @@ pub(crate) fn add_owner_in_write(
             PhysicalBlobApply::Inserted
         },
     ))
+}
+
+fn ensure_serve_class_compatible(
+    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: PhysicalBlobKey,
+    candidate: &PhysicalBlobOwner,
+) -> Result<(), PhysicalBlobStoreError> {
+    let Some(candidate_is_space) = serve_class(candidate) else {
+        return Ok(());
+    };
+    for row in owners.iter().map_err(StoreError::from)? {
+        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let (existing_key, _) = decode_owner_key(stored_key.value())?;
+        if existing_key != key {
+            continue;
+        }
+        let existing = decode_owner(existing_key, value.value())?;
+        if owner_key(existing_key, &existing)? != stored_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        if serve_class(&existing).is_some_and(|is_space| is_space != candidate_is_space) {
+            return Err(PhysicalBlobStoreError::OwnerConflict);
+        }
+    }
+    Ok(())
+}
+
+fn serve_class(owner: &PhysicalBlobOwner) -> Option<bool> {
+    match &owner.kind {
+        PhysicalBlobOwnerKind::Content(_) | PhysicalBlobOwnerKind::BrandingPin { .. } => {
+            Some(false)
+        }
+        PhysicalBlobOwnerKind::SpaceAttachmentPin { .. } => Some(true),
+        PhysicalBlobOwnerKind::BrandingPreparation { .. }
+        | PhysicalBlobOwnerKind::SpaceAttachmentPreparation { .. } => None,
+    }
 }
 
 pub(crate) fn remove_owner_in_write(
@@ -339,7 +376,7 @@ pub(crate) fn remove_owner_with_floor_in_write(
     eligible_not_before_ms: u64,
 ) -> Result<(PhysicalBlobRecord, PhysicalBlobApply), PhysicalBlobStoreError> {
     validate_binding(key, exact_bytes)?;
-    validate_owner(owner)?;
+    validate_owner_binding(key, exact_bytes, owner)?;
     validate_time(now_ms)?;
     let records = write.open_table(RECORDS).map_err(StoreError::from)?;
     let current = read_record(&records, key)?.ok_or(PhysicalBlobStoreError::RecordMissing)?;
@@ -784,8 +821,59 @@ pub(super) fn validate_owner(owner: &PhysicalBlobOwner) -> Result<(), PhysicalBl
         {
             Ok(())
         }
+        PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
+            attachment_id,
+            descriptor_commitment,
+            preparation_id,
+        } if attachment_id.as_bytes() != &[0; 32]
+            && descriptor_commitment.as_bytes() != &[0; 32]
+            && preparation_id.as_bytes() != &[0; 16] =>
+        {
+            Ok(())
+        }
+        PhysicalBlobOwnerKind::SpaceAttachmentPin {
+            accepted_message_operation_id,
+            attachment_id,
+            room_id,
+            channel_id,
+            message_id,
+            descriptor_commitment,
+            content_id,
+            ciphertext_blob_hash,
+            ciphertext_bytes,
+            promoted_at_ms,
+        } if accepted_message_operation_id.as_bytes() != &[0; 32]
+            && attachment_id.as_bytes() != &[0; 32]
+            && room_id.as_bytes() != &[0; 32]
+            && channel_id.as_bytes() != &[0; 32]
+            && message_id.as_bytes() != &[0; 32]
+            && descriptor_commitment.as_bytes() != &[0; 32]
+            && content_id.as_bytes() != &[0; 32]
+            && ciphertext_blob_hash.as_bytes() != &[0; 32]
+            && *ciphertext_bytes != 0
+            && *promoted_at_ms != 0 =>
+        {
+            Ok(())
+        }
         _ => Err(PhysicalBlobStoreError::InvalidRecord),
     }
+}
+pub(super) fn validate_owner_binding(
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+    owner: &PhysicalBlobOwner,
+) -> Result<(), PhysicalBlobStoreError> {
+    validate_owner(owner)?;
+    if let PhysicalBlobOwnerKind::SpaceAttachmentPin {
+        ciphertext_blob_hash,
+        ciphertext_bytes,
+        ..
+    } = &owner.kind
+        && (ciphertext_blob_hash.as_bytes() != key.as_bytes() || *ciphertext_bytes != exact_bytes)
+    {
+        return Err(PhysicalBlobStoreError::InvalidBinding);
+    }
+    Ok(())
 }
 pub(super) fn validate_record(record: &PhysicalBlobRecord) -> Result<(), PhysicalBlobStoreError> {
     validate_binding(record.key, record.exact_bytes)?;
@@ -805,6 +893,8 @@ pub(super) fn validate_lease(lease: &PhysicalBlobLease) -> Result<(), PhysicalBl
     match lease.scope {
         PhysicalBlobLeaseScope::Content(content_id) if content_id.as_bytes() != &[0; 32] => {}
         PhysicalBlobLeaseScope::Branding(branding_id) if branding_id.as_bytes() != &[0; 32] => {}
+        PhysicalBlobLeaseScope::SpaceAttachment(attachment_id)
+            if attachment_id.as_bytes() != &[0; 32] => {}
         _ => return Err(PhysicalBlobStoreError::InvalidRecord),
     }
     if lease.expires_at_ms <= lease.acquired_at_ms
