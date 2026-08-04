@@ -392,9 +392,12 @@ pub use source_log::{
     SourceSelector, SourceStoreError, SourceUsageSnapshot,
 };
 pub use space_attachment::{
-    MAX_SPACE_ATTACHMENT_METADATA_BYTES_TOTAL, MAX_SPACE_ATTACHMENT_PAGE,
-    MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS, SpaceAttachmentAcceptance,
-    SpaceAttachmentCursor, SpaceAttachmentPage, SpaceAttachmentRecord, SpaceAttachmentRepository,
+    AcceptedSpaceAttachmentInitialGrant, MAX_SPACE_ATTACHMENT_GRANT_BYTES_TOTAL,
+    MAX_SPACE_ATTACHMENT_GRANT_RECORDS, MAX_SPACE_ATTACHMENT_METADATA_BYTES_TOTAL,
+    MAX_SPACE_ATTACHMENT_PAGE, MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS,
+    SpaceAttachmentCursor, SpaceAttachmentPage, SpaceAttachmentPreparation,
+    SpaceAttachmentPreparationApply, SpaceAttachmentPreparationInput,
+    SpaceAttachmentPreparationState, SpaceAttachmentRecord, SpaceAttachmentRepository,
     SpaceAttachmentState, SpaceAttachmentStoreError,
 };
 pub use space_read_marker::{

@@ -304,6 +304,54 @@ pub(crate) fn remove_owner_in_write(
     remove_owner_with_floor_in_write(write, key, exact_bytes, owner, now_ms, lease_now_ms, now_ms)
 }
 
+pub(crate) fn replace_exact_owner_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    exact_bytes: u64,
+    old_owner: &PhysicalBlobOwner,
+    new_owner: PhysicalBlobOwner,
+    now_ms: u64,
+    lease_now_ms: u64,
+) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
+    if old_owner == &new_owner || !has_exact_owner_in_write(write, key, old_owner)? {
+        return Err(PhysicalBlobStoreError::OwnerConflict);
+    }
+    remove_owner_in_write(write, key, exact_bytes, old_owner, now_ms, lease_now_ms)?;
+    let (record, _) = add_owner_in_write(write, key, exact_bytes, new_owner, now_ms)?;
+    Ok(record)
+}
+
+pub(crate) fn space_attachment_owner_bindings_in_write(
+    write: &redb::WriteTransaction,
+    limit: usize,
+) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError> {
+    validate_owner_list_limit(limit)?;
+    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    let mut bindings = Vec::new();
+    for row in owners.iter().map_err(StoreError::from)? {
+        let (stored_key, value) = row.map_err(StoreError::from)?;
+        let (key, _) = decode_owner_key(stored_key.value())?;
+        let owner = decode_owner(key, value.value())?;
+        if owner_key(key, &owner)? != stored_key.value() {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+        if matches!(
+            owner.kind,
+            PhysicalBlobOwnerKind::SpaceAttachmentPreparation { .. }
+                | PhysicalBlobOwnerKind::SpaceAttachmentPin { .. }
+        ) {
+            if bindings.len() >= limit {
+                return Err(PhysicalBlobStoreError::OwnerQuota);
+            }
+            let record =
+                read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+            bindings.push((key, record.exact_bytes, owner));
+        }
+    }
+    Ok(bindings)
+}
+
 pub(crate) fn admit_unowned_in_write(
     write: &redb::WriteTransaction,
     key: PhysicalBlobKey,
