@@ -11,16 +11,16 @@ use super::{
 };
 use crate::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
-#[cfg(target_os = "linux")]
 use std::{collections::HashMap, sync::Mutex};
 
-#[cfg(target_os = "linux")]
 use zeroize::Zeroizing;
 
 #[cfg(target_os = "linux")]
+use super::linux_secret_service::LinuxDekStore;
 use super::{
-    linux_secret_service::LinuxDekStore,
+    macos_keychain::MacOsDekStore,
     payload::{decode_device_session, decode_root_session},
+    record::ProtectorRecord,
 };
 
 const MNEMONIC: &str =
@@ -310,6 +310,7 @@ fn throttle_is_exponential_capped_and_entropy_failures_propagate() {
 fn windows_user_dpapi_round_trips_without_hardware_or_biometric_claims() {
     let capabilities = vault_capabilities();
     assert!(capabilities.windows_user_dpapi);
+    assert!(!capabilities.macos_user_keychain);
     assert!(capabilities.password_fallback);
     assert!(!capabilities.hardware_backed);
     assert!(!capabilities.biometric_bound);
@@ -396,6 +397,7 @@ impl LinuxDekStore for MemoryLinuxDekStore {
 async fn linux_secret_service_records_are_bounded_and_fail_closed() {
     let capabilities = vault_capabilities();
     assert!(capabilities.linux_secret_service);
+    assert!(!capabilities.macos_user_keychain);
     assert!(capabilities.password_fallback);
     assert!(!capabilities.hardware_backed);
     assert!(!capabilities.biometric_bound);
@@ -466,6 +468,143 @@ async fn linux_secret_service_write_failure_returns_no_record() {
     ));
 }
 
+#[derive(Default)]
+struct MemoryMacOsDekStore {
+    values: Mutex<HashMap<[u8; 16], [u8; 32]>>,
+    store_error: Mutex<Option<VaultError>>,
+    load_error: Mutex<Option<VaultError>>,
+}
+
+impl MacOsDekStore for MemoryMacOsDekStore {
+    async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
+        if let Some(error) = *self.store_error.lock().unwrap() {
+            return Err(error);
+        }
+        let mut values = self.values.lock().unwrap();
+        if values.insert(locator, *dek).is_some() {
+            return Err(VaultError::ProtectionFailed);
+        }
+        Ok(())
+    }
+
+    async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        if let Some(error) = *self.load_error.lock().unwrap() {
+            return Err(error);
+        }
+        self.values
+            .lock()
+            .unwrap()
+            .get(&locator)
+            .copied()
+            .map(Zeroizing::new)
+            .ok_or(VaultError::UnlockFailed)
+    }
+
+    async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
+        self.values
+            .lock()
+            .unwrap()
+            .remove(&locator)
+            .map(|_| ())
+            .ok_or(VaultError::ProtectionFailed)
+    }
+}
+
+#[tokio::test]
+async fn macos_keychain_records_are_bounded_fail_closed_and_discardable() {
+    let store = MemoryMacOsDekStore::default();
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account_id = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let mut entropy = PatternEntropy(110);
+    let root_record = VaultRecord::seal_root_macos_with(&mnemonic, &mut entropy, &store)
+        .await
+        .unwrap();
+    assert_eq!(
+        root_record.protector_kind(),
+        VaultProtectorKind::MacOsUserKeychain
+    );
+    let encoded = root_record.encode().unwrap();
+    assert!(
+        !encoded
+            .windows(MNEMONIC.len())
+            .any(|bytes| bytes == MNEMONIC.as_bytes())
+    );
+    let decoded = VaultRecord::decode(&encoded).unwrap();
+    let plaintext = decoded.unlock_macos_raw_with(&store).await.unwrap();
+    let root = decode_root_session(account_id, &plaintext).unwrap();
+    assert_eq!(&*root.backup_words(), MNEMONIC);
+    root.lock();
+
+    let ProtectorRecord::MacOsUserKeychain { credential_id } = root_record.protector else {
+        panic!("expected macOS Keychain protector");
+    };
+    let original_dek = store.values.lock().unwrap()[&credential_id];
+    store
+        .values
+        .lock()
+        .unwrap()
+        .insert(credential_id, [0xff; 32]);
+    assert_eq!(
+        root_record.unlock_macos_raw_with(&store).await,
+        Err(VaultError::UnlockFailed)
+    );
+    store
+        .values
+        .lock()
+        .unwrap()
+        .insert(credential_id, original_dek);
+
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let endpoint_secret = crate::IrohEndpointSecret::from_bytes([111; 32]);
+    let plaintext = super::payload::encode_device_payload(&device, &endpoint_secret).unwrap();
+    let device_record = VaultRecord::seal_macos_raw_with(
+        VaultRecordKind::Device,
+        account_id,
+        plaintext.as_ref(),
+        &mut entropy,
+        &store,
+    )
+    .await
+    .unwrap();
+    let plaintext = device_record.unlock_macos_raw_with(&store).await.unwrap();
+    let unlocked = decode_device_session(&plaintext).unwrap();
+    assert_eq!(unlocked.device().device_id(), device.device_id());
+    assert_eq!(&*unlocked.iroh_endpoint_secret().to_bytes(), &[111; 32]);
+    unlocked.lock();
+
+    *store.load_error.lock().unwrap() = Some(VaultError::ProtectorUnavailable);
+    assert_eq!(
+        root_record.unlock_macos_raw_with(&store).await,
+        Err(VaultError::ProtectorUnavailable)
+    );
+    *store.load_error.lock().unwrap() = None;
+    root_record
+        .discard_macos_credential_with(&store)
+        .await
+        .unwrap();
+    assert_eq!(
+        root_record.unlock_macos_raw_with(&store).await,
+        Err(VaultError::UnlockFailed)
+    );
+    device_record
+        .discard_macos_credential_with(&store)
+        .await
+        .unwrap();
+    assert!(store.values.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn macos_keychain_write_failure_returns_no_record() {
+    let store = MemoryMacOsDekStore::default();
+    *store.store_error.lock().unwrap() = Some(VaultError::ProtectionFailed);
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    assert!(matches!(
+        VaultRecord::seal_root_macos_with(&mnemonic, &mut PatternEntropy(112), &store).await,
+        Err(VaultError::ProtectionFailed)
+    ));
+    assert!(store.values.lock().unwrap().is_empty());
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 #[ignore = "requires an unlocked desktop Secret Service collection"]
@@ -485,6 +624,35 @@ async fn real_linux_secret_service_round_trip() {
         });
     let cleanup = pending.discard().await;
     cleanup.unwrap();
+    result.unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires an unlocked interactive macOS login Keychain"]
+async fn real_macos_keychain_round_trip() {
+    let capabilities = vault_capabilities();
+    assert!(capabilities.macos_user_keychain);
+    assert!(!capabilities.windows_user_dpapi);
+    assert!(!capabilities.linux_secret_service);
+    assert!(capabilities.password_fallback);
+    assert!(!capabilities.hardware_backed);
+    assert!(!capabilities.biometric_bound);
+
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let mut entropy = crate::OsEntropy;
+    let pending = VaultRecord::seal_root_platform_user(&mnemonic, &mut entropy)
+        .await
+        .unwrap();
+    let result = pending
+        .record()
+        .unlock_root_platform_user()
+        .await
+        .map(|root| {
+            assert_eq!(&*root.backup_words(), MNEMONIC);
+            root.lock();
+        });
+    pending.discard().await.unwrap();
     result.unwrap();
 }
 

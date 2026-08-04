@@ -214,6 +214,7 @@ impl From<UnlockThrottleWire> for UnlockThrottle {
 pub struct VaultCapabilities {
     pub windows_user_dpapi: bool,
     pub linux_secret_service: bool,
+    pub macos_user_keychain: bool,
     pub password_fallback: bool,
     pub hardware_backed: bool,
     pub biometric_bound: bool,
@@ -224,6 +225,7 @@ pub const fn vault_capabilities() -> VaultCapabilities {
     VaultCapabilities {
         windows_user_dpapi: cfg!(windows),
         linux_secret_service: cfg!(target_os = "linux"),
+        macos_user_keychain: cfg!(target_os = "macos"),
         password_fallback: true,
         hardware_backed: false,
         biometric_bound: false,

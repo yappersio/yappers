@@ -21,6 +21,7 @@ pub enum VaultProtectorKind {
     WindowsUserDpapi,
     PasswordArgon2id,
     LinuxSecretService,
+    MacOsUserKeychain,
 }
 
 #[derive(Clone)]
@@ -55,6 +56,9 @@ pub(super) enum ProtectorRecord {
         wrapped_dek: Vec<u8>,
     },
     LinuxSecretService {
+        credential_id: [u8; 16],
+    },
+    MacOsUserKeychain {
         credential_id: [u8; 16],
     },
 }
@@ -135,7 +139,8 @@ impl VaultRecord {
                     return Err(VaultError::InvalidRecord);
                 }
             }
-            ProtectorRecord::LinuxSecretService { .. } => {}
+            ProtectorRecord::LinuxSecretService { .. }
+            | ProtectorRecord::MacOsUserKeychain { .. } => {}
         }
         Ok(())
     }
@@ -173,6 +178,7 @@ impl ProtectorRecord {
             Self::WindowsUserDpapi { .. } => VaultProtectorKind::WindowsUserDpapi,
             Self::PasswordArgon2id { .. } => VaultProtectorKind::PasswordArgon2id,
             Self::LinuxSecretService { .. } => VaultProtectorKind::LinuxSecretService,
+            Self::MacOsUserKeychain { .. } => VaultProtectorKind::MacOsUserKeychain,
         }
     }
 }

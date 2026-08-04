@@ -19,6 +19,11 @@ use super::{
     },
 };
 
+#[cfg(any(test, target_os = "macos"))]
+use super::macos_keychain::MacOsDekStore;
+#[cfg(target_os = "macos")]
+use super::macos_keychain::SystemMacOsDekStore;
+
 #[cfg(target_os = "linux")]
 use super::linux_secret_service::{LinuxDekStore, SystemLinuxDekStore};
 
@@ -62,7 +67,13 @@ impl VaultRecord {
                 .await
                 .map(|record| PendingPlatformVaultRecord { record });
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            return Self::seal_root_macos_with(mnemonic, entropy, &SystemMacOsDekStore)
+                .await
+                .map(|record| PendingPlatformVaultRecord { record });
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = (mnemonic, entropy);
             Err(VaultError::ProtectorUnavailable)
@@ -93,7 +104,20 @@ impl VaultRecord {
             .await
             .map(|record| PendingPlatformVaultRecord { record });
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
+            return Self::seal_macos_raw_with(
+                VaultRecordKind::Device,
+                account_id,
+                plaintext.as_ref(),
+                entropy,
+                &SystemMacOsDekStore,
+            )
+            .await
+            .map(|record| PendingPlatformVaultRecord { record });
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = (account_id, device, iroh_endpoint_secret, entropy);
             Err(VaultError::ProtectorUnavailable)
@@ -111,7 +135,13 @@ impl VaultRecord {
             let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
             decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
+            return decode_root_session(self.account_id, &plaintext)
+                .map_err(|_| VaultError::UnlockFailed);
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(VaultError::ProtectorUnavailable)
     }
 
@@ -126,7 +156,12 @@ impl VaultRecord {
             let plaintext = self.unlock_linux_raw_with(&SystemLinuxDekStore).await?;
             decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
+        {
+            let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
+            return decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed);
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(VaultError::ProtectorUnavailable)
     }
 
@@ -135,6 +170,11 @@ impl VaultRecord {
         #[cfg(target_os = "linux")]
         if let ProtectorRecord::LinuxSecretService { credential_id } = self.protector {
             SystemLinuxDekStore.delete(credential_id).await?;
+            return Ok(());
+        }
+        #[cfg(target_os = "macos")]
+        if let ProtectorRecord::MacOsUserKeychain { credential_id } = self.protector {
+            SystemMacOsDekStore.delete(credential_id).await?;
             return Ok(());
         }
         Ok(())
@@ -265,7 +305,8 @@ impl VaultRecord {
         match &self.protector {
             ProtectorRecord::PasswordArgon2id { params, .. } => params.requires_upgrade(),
             ProtectorRecord::WindowsUserDpapi { .. }
-            | ProtectorRecord::LinuxSecretService { .. } => false,
+            | ProtectorRecord::LinuxSecretService { .. }
+            | ProtectorRecord::MacOsUserKeychain { .. } => false,
         }
     }
 
@@ -467,6 +508,61 @@ impl VaultRecord {
         Ok(record)
     }
 
+    #[cfg(any(test, target_os = "macos"))]
+    pub(super) async fn seal_root_macos_with(
+        mnemonic: &AccountMnemonic,
+        entropy: &mut impl EntropySource,
+        store: &impl MacOsDekStore,
+    ) -> Result<Self, VaultError> {
+        let root = mnemonic
+            .derive_root_signing_key()
+            .map_err(|_| VaultError::InvalidPayload)?;
+        let plaintext = encode_root_payload(mnemonic)?;
+        Self::seal_macos_raw_with(
+            VaultRecordKind::Root,
+            root.account_id(),
+            plaintext.as_ref(),
+            entropy,
+            store,
+        )
+        .await
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(super) async fn seal_macos_raw_with(
+        kind: VaultRecordKind,
+        account_id: AccountId,
+        plaintext: &[u8],
+        entropy: &mut impl EntropySource,
+        store: &impl MacOsDekStore,
+    ) -> Result<Self, VaultError> {
+        let mut dek = Zeroizing::new([0_u8; 32]);
+        let mut payload_nonce = [0_u8; 24];
+        let mut credential_id = [0_u8; 16];
+        entropy.fill(&mut dek[..])?;
+        entropy.fill(&mut payload_nonce)?;
+        entropy.fill(&mut credential_id)?;
+        let protector_kind = VaultProtectorKind::MacOsUserKeychain;
+        let payload_ciphertext = seal_payload(
+            &dek,
+            &payload_nonce,
+            plaintext,
+            &payload_aad(kind, account_id, protector_kind)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        let record = Self {
+            version: Self::VERSION,
+            kind,
+            account_id,
+            payload_nonce,
+            payload_ciphertext,
+            protector: ProtectorRecord::MacOsUserKeychain { credential_id },
+        };
+        record.validate()?;
+        store.store(credential_id, &dek).await?;
+        Ok(record)
+    }
+
     fn unlock_password_raw(
         &self,
         password: &VaultPassword,
@@ -552,5 +648,37 @@ impl VaultRecord {
         )
         .map(Zeroizing::new)
         .map_err(|_| VaultError::UnlockFailed)
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(super) async fn unlock_macos_raw_with(
+        &self,
+        store: &impl MacOsDekStore,
+    ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+        self.validate()?;
+        let ProtectorRecord::MacOsUserKeychain { credential_id } = self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let dek = store.load(credential_id).await?;
+        open_payload(
+            &dek,
+            &self.payload_nonce,
+            &self.payload_ciphertext,
+            &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| VaultError::UnlockFailed)
+    }
+
+    #[cfg(test)]
+    pub(super) async fn discard_macos_credential_with(
+        &self,
+        store: &impl MacOsDekStore,
+    ) -> Result<(), VaultError> {
+        self.validate()?;
+        let ProtectorRecord::MacOsUserKeychain { credential_id } = self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        store.delete(credential_id).await
     }
 }

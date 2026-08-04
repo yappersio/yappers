@@ -3,6 +3,8 @@
 //! Persistence is owned by `hub-store`; this module owns record validation,
 //! protection, unlock throttling state, and secret lifetimes.
 
+#[cfg(any(test, target_os = "macos"))]
+mod macos_keychain;
 mod operations;
 mod password;
 mod payload;

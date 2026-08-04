@@ -65,7 +65,15 @@ fn platform_default() -> PathBuf {
         return PathBuf::from(base).join("IrohHub");
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    if let Some(home) = env::var_os("HOME") {
+        return PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("IrohHub");
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
     if let Some(base) = env::var_os("XDG_DATA_HOME") {
         return PathBuf::from(base).join("iroh-hub");
     }
@@ -73,4 +81,21 @@ fn platform_default() -> PathBuf {
     env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join(".hub-data")
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn macos_default_uses_user_application_support() {
+        let home = env::var_os("HOME").expect("macOS user has HOME");
+        assert_eq!(
+            platform_default(),
+            PathBuf::from(home)
+                .join("Library")
+                .join("Application Support")
+                .join("IrohHub")
+        );
+    }
 }

@@ -89,6 +89,26 @@ jobs:
       - name: Test Linux vault behavior without a live keyring
         run: cargo test --locked -p hub-crypto --lib linux_secret_service_
 
+  macos-vault:
+    name: macOS vault
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.91.0
+        run: |
+          rustup toolchain install 1.91.0 --profile minimal
+          rustup default 1.91.0
+
+      - name: Compile macOS vault provider
+        run: cargo check --locked -p hub-crypto
+
+      - name: Test macOS vault behavior without Keychain access
+        run: cargo test --locked -p hub-crypto --lib macos_keychain_
+
   windows-lint:
     name: Windows lint
     runs-on: windows-latest

@@ -50,6 +50,7 @@ ropus = "=0.12.18"
 rubato = { version = "=4.0.0", default-features = false }
 secrecy = { version = "=0.10.3", default-features = false }
 secret-service = { version = "=5.1.0", default-features = false, features = ["rt-tokio-crypto-rust"] }
+security-framework = "=3.7.0"
 serde = { version = "=1.0.228", default-features = false, features = ["alloc", "derive"] }
 serde_json = "=1.0.150"
 sha2 = { version = "=0.11.0", default-features = false, features = ["zeroize"] }
