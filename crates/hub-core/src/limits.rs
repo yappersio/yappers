@@ -113,6 +113,7 @@ const ROOM_SESSION_DIRECT_ADDRESS_BYTES: usize = ENDPOINT_DIRECT_ADDRESSES
 const ROOM_SESSION_RELAY_URL_BYTES: usize = RELAY_URLS
     .checked_mul(RELAY_URL_BYTES)
     .expect("room session relay-url byte budget overflowed");
+pub const ROOM_SYNC_INVENTORY_SCOPE_BYTES: usize = 256;
 pub const ROOM_SESSION_AUTHORITY_SUBJECT_BYTES: usize = ROOM_SESSION_HEADS_BYTES
     .checked_add(ROOM_JOIN_CONTROL_BYTES)
     .expect("room session subject/scope byte budget overflowed")
@@ -120,6 +121,8 @@ pub const ROOM_SESSION_AUTHORITY_SUBJECT_BYTES: usize = ROOM_SESSION_HEADS_BYTES
     .expect("room session subject/scope byte budget overflowed")
     .checked_add(ROOM_SESSION_RELAY_URL_BYTES)
     .expect("room session subject/scope byte budget overflowed")
+    .checked_add(ROOM_SYNC_INVENTORY_SCOPE_BYTES)
+    .expect("room session inventory-scope byte budget overflowed")
     .checked_add(512)
     .expect("room session subject/scope byte budget overflowed");
 pub const ROOM_SESSION_HELLO_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES

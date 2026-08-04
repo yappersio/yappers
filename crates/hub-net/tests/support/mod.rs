@@ -579,6 +579,7 @@ fn session_hello(
         expires_at_ms: now + 30_000,
         room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
         room_sync_inventory_cursor: None,
+        room_sync_inventory_scope: None,
         bootstrap_grant,
     };
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
@@ -613,6 +614,7 @@ fn session_hello(
         expires_at_ms: subject.expires_at_ms,
         room_core_heads: subject.room_core_heads,
         room_sync_inventory_cursor: subject.room_sync_inventory_cursor,
+        room_sync_inventory_scope: subject.room_sync_inventory_scope,
         bootstrap_grant: subject.bootstrap_grant,
         manifest_authority: ManifestAuthorityCarrier {
             version: WireVersion::new(),
