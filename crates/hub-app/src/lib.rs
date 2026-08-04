@@ -76,6 +76,7 @@ mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
 mod room_avatar_asset;
+mod room_durability_repair_runtime;
 mod room_join_bootstrap_runtime;
 mod room_live_delivery_runtime;
 mod room_membership_authoring;
@@ -351,6 +352,11 @@ pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveU
 pub use room_avatar_asset::{
     ResolvedRoomAvatarAsset, RoomAvatarAssetMediaType, RoomAvatarAssetToken,
     RoomAvatarAssetUnavailable,
+};
+pub use room_durability_repair_runtime::{
+    RoomDurabilityRepairRuntimeError, RoomDurabilityRepairRuntimeFailure,
+    RoomDurabilityRepairRuntimeOutcome, RoomDurabilityRepairRuntimeReport,
+    RoomDurabilityRepairRuntimeSnapshot, RoomDurabilityRepairRuntimeTrigger,
 };
 pub use room_join_bootstrap_runtime::{
     RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,

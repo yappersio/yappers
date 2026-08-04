@@ -24,6 +24,10 @@ use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
 use crate::joined_space_lifecycle_runtime::{
     JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError, JoinedSpacePeerRoute,
 };
+use crate::room_durability_repair_runtime::{
+    RoomDurabilityRepairRuntime, RoomDurabilityRepairRuntimeConfig,
+    RoomDurabilityRepairRuntimeError,
+};
 use crate::room_live_delivery_runtime::{RoomLiveDeliveryRuntime, RoomLivePeerRoute};
 use crate::sync::{
     RoomSyncNetworkAuth, RoomTerminalGovernanceAcceptanceDriverError,
@@ -133,6 +137,7 @@ pub struct AccountNetworkRuntime {
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
+    room_durability_repair: RoomDurabilityRepairRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
@@ -314,7 +319,7 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
-        match Self::start_backgrounds(Arc::clone(&app), &server, mode, config) {
+        match Self::start_backgrounds(Arc::clone(&app), &server, mode, config).await {
             Ok(backgrounds) => Ok(Self {
                 app,
                 authority_manifest_id: backgrounds.authority_manifest_id,
@@ -328,6 +333,7 @@ impl AccountNetworkRuntime {
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
                 room_live_delivery: backgrounds.room_live_delivery,
+                room_durability_repair: backgrounds.room_durability_repair,
                 joined_space_lifecycle: backgrounds.joined_space_lifecycle,
                 room_terminal_governance_retry: backgrounds.room_terminal_governance_retry,
                 recovery_discovery: backgrounds.recovery_discovery,
@@ -366,7 +372,7 @@ impl AccountNetworkRuntime {
         }
     }
 
-    fn start_backgrounds(
+    async fn start_backgrounds(
         app: Arc<HubApp>,
         server: &AccountProtocolServer,
         mode: EndpointMode,
@@ -435,6 +441,12 @@ impl AccountNetworkRuntime {
             room_live_peer_routes,
         )
         .map_err(|error| AccountNetworkRuntimeError::RoomLive(Box::new(error)))?;
+        let mut room_durability_repair = RoomDurabilityRepairRuntime::spawn(
+            Arc::clone(&app),
+            identity,
+            RoomDurabilityRepairRuntimeConfig::default(),
+        )?;
+        room_durability_repair.wait_startup().await?;
         let joined_space_lifecycle = JoinedSpaceLifecycleRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
@@ -483,6 +495,7 @@ impl AccountNetworkRuntime {
             manifest_refresh,
             account_sync,
             room_live_delivery,
+            room_durability_repair,
             joined_space_lifecycle,
             room_terminal_governance_retry,
             recovery_discovery,
@@ -535,6 +548,20 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn delivery_retry_snapshot(&self) -> Option<crate::DeliveryRetryRuntimeSnapshot> {
         *self.delivery_retry.subscribe().borrow()
+    }
+
+    #[must_use]
+    pub fn room_durability_repair_snapshot(
+        &self,
+    ) -> Option<crate::RoomDurabilityRepairRuntimeSnapshot> {
+        *self.room_durability_repair.subscribe().borrow()
+    }
+
+    #[must_use]
+    pub fn subscribe_room_durability_repair(
+        &self,
+    ) -> tokio::sync::watch::Receiver<Option<crate::RoomDurabilityRepairRuntimeSnapshot>> {
+        self.room_durability_repair.subscribe()
     }
 
     #[must_use]
@@ -629,6 +656,7 @@ impl AccountNetworkRuntime {
         self.room_join_bootstrap_peers = routes.room_join_bootstrap_peers;
         self.manifest_devices = routes.manifest_devices;
         self.joined_space_lifecycle.wake().await?;
+        self.room_durability_repair.wake().await?;
         self.room_terminal_governance_retry.wake().await?;
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
@@ -652,6 +680,7 @@ impl AccountNetworkRuntime {
             manifest_refresh,
             account_sync,
             room_live_delivery,
+            room_durability_repair,
             joined_space_lifecycle,
             relationship_publication,
             room_terminal_governance_retry,
@@ -665,6 +694,7 @@ impl AccountNetworkRuntime {
             failed |= recovery_discovery.shutdown().await.is_err();
         }
         let joined_space_lifecycle_error = joined_space_lifecycle.shutdown().await.err();
+        failed |= room_durability_repair.shutdown().await.is_err();
         failed |= room_live_delivery.shutdown().await.is_err();
         failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
@@ -744,6 +774,7 @@ struct AccountNetworkBackgrounds {
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
+    room_durability_repair: RoomDurabilityRepairRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
@@ -1352,6 +1383,8 @@ pub enum AccountNetworkRuntimeError {
     AccountSync(#[from] AccountSyncRuntimeError),
     #[error(transparent)]
     JoinedSpaceLifecycle(#[from] JoinedSpaceLifecycleRuntimeError),
+    #[error(transparent)]
+    RoomDurabilityRepair(#[from] RoomDurabilityRepairRuntimeError),
     #[error("account recovery discovery could not start: {0}")]
     AccountRecoveryDiscovery(#[from] std::io::Error),
     #[error(transparent)]

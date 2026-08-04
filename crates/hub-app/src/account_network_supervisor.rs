@@ -371,6 +371,7 @@ fn classify_refresh_failure(error: &AccountNetworkRuntimeError) -> &'static str 
             crate::JoinedSpaceLifecycleRuntimeError::RuntimeClosed,
         ) => "joined_space_lifecycle_runtime_closed",
         AccountNetworkRuntimeError::JoinedSpaceLifecycle(_) => "joined_space_lifecycle",
+        AccountNetworkRuntimeError::RoomDurabilityRepair(_) => "room_durability_repair",
         AccountNetworkRuntimeError::AccountRecoveryDiscovery(_) => "account_recovery_discovery",
         AccountNetworkRuntimeError::RelationshipPublication(_) => "relationship_publication",
         AccountNetworkRuntimeError::RoomTerminalGovernanceRetry(_) => {

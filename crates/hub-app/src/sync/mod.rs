@@ -79,6 +79,7 @@ pub(crate) use room_content_provider::{
 pub use room_durability::RoomDurabilityAdmissionError;
 pub(crate) use room_durability::{
     apply_room_durability_claim, author_room_durability_claim, reconcile_room_durability_outbox,
+    reconcile_room_durability_outbox_page,
 };
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveIngressHandler,
