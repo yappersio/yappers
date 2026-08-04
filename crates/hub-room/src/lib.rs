@@ -33,6 +33,9 @@ mod lifecycle_directory_tests;
 mod lifecycle_scheduler;
 #[cfg(test)]
 mod lifecycle_scheduler_tests;
+mod lifecycle_sync_planner;
+#[cfg(test)]
+mod lifecycle_sync_planner_tests;
 mod message_reducer;
 mod provider;
 #[cfg(test)]
@@ -129,9 +132,13 @@ pub use lifecycle_directory::{
     select_room_lifecycle_peers,
 };
 pub use lifecycle_scheduler::{
-    RoomSyncDeferred, RoomSyncDeferredReason, RoomSyncDispatch, RoomSyncDispatchLease,
-    RoomSyncProviderKey, RoomSyncScheduler, RoomSyncSchedulerError, RoomSyncSchedulerSnapshot,
-    RoomSyncSchedulerStep, RoomSyncWork, RoomSyncWorkId, RoomSyncWorkKind, RoomSyncWorkOutcome,
+    RoomSyncAuthorityProvenance, RoomSyncDeferred, RoomSyncDeferredReason, RoomSyncDispatch,
+    RoomSyncDispatchLease, RoomSyncProviderKey, RoomSyncScheduler, RoomSyncSchedulerError,
+    RoomSyncSchedulerSnapshot, RoomSyncSchedulerStep, RoomSyncWork, RoomSyncWorkId,
+    RoomSyncWorkKind, RoomSyncWorkOutcome, RoomSyncWorkScope,
+};
+pub use lifecycle_sync_planner::{
+    RoomSyncPlanInput, RoomSyncPlannerError, RoomSyncTargetInput, plan_room_sync_work,
 };
 pub use message_reducer::{
     MAX_REDUCED_MESSAGE_OPERATIONS, RejectedRoomMessageOperation, RoomMessageReactionView,
