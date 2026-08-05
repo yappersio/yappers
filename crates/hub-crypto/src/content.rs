@@ -28,8 +28,8 @@ mod offer;
 mod source;
 
 pub use offer::{
-    ContentOfferError, ContentOfferParameters, OpenedContentOffer, open_content_offer,
-    reseal_content_offer, seal_content_metadata, seal_content_offer,
+    ContentOfferError, ContentOfferParameters, OpenedContentOffer, open_content_metadata,
+    open_content_offer, reseal_content_offer, seal_content_metadata, seal_content_offer,
 };
 pub use source::{
     MAX_SEALED_CONTENT_SOURCE_BYTES, SealedContentSource, SealedContentSourceError,
