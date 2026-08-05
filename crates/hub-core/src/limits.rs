@@ -155,6 +155,7 @@ pub const SPACE_BLOB_PREFLIGHT_TRANSCRIPT_BYTES: usize = SPACE_BLOB_PREFLIGHT_HE
     .expect("Space Blob preflight transcript byte budget overflowed");
 pub const SPACE_BLOB_PREFLIGHT_PROOF_BYTES: usize = 192;
 pub const SPACE_BLOB_PREFLIGHT_CONTROL_TTL_MS: u64 = 15_000;
+pub const SPACE_BLOB_PREFLIGHT_CLOCK_SKEW_MS: u64 = 5_000;
 pub const ROOM_LIVE_PAYLOAD_BYTES: usize = 24 * 1_024;
 pub const ROOM_LIVE_BODY_BYTES: usize = ROOM_LIVE_PAYLOAD_BYTES + 64;
 pub const ROOM_LIVE_HEADS: usize = 64;

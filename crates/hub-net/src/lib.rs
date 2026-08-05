@@ -24,7 +24,7 @@ use hub_core::{
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
     ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
-    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, MVP_ALPNS,
+    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT, MVP_ALPNS,
 };
 
 pub type IrohEndpoint = iroh::Endpoint;
@@ -103,7 +103,10 @@ pub use protocols::{
     RoomTerminalGovernanceInitiatorService, RoomTerminalGovernanceIoError,
     RoomTerminalGovernanceProtocolError, RoomTerminalGovernanceResponderService,
     RoomTerminalGovernanceServiceError, RoomTerminalGovernanceSession,
-    RoomTerminalGovernanceSessionIo, UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    RoomTerminalGovernanceSessionIo, SpaceBlobPreflightClient, SpaceBlobPreflightClientError,
+    SpaceBlobPreflightHandler, SpaceBlobPreflightInitiatorService, SpaceBlobPreflightProtocolError,
+    SpaceBlobPreflightResponderService, SpaceBlobPreflightServiceError, SpaceBlobPreflightSession,
+    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
     reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
     reserve_fetch_response_components,
 };
@@ -155,6 +158,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_ROOM_SYNC => Some("room-sync"),
         ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
         ALPN_ROOM_SIBLING_BOOTSTRAP => Some("room-sibling-bootstrap"),
+        ALPN_SPACE_BLOB_PREFLIGHT => Some("space-blob-preflight"),
         ALPN_ROOM_TERMINAL_GOVERNANCE => Some("room-terminal-governance"),
         ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE => Some("room-terminal-governance-acceptance"),
         ALPN_BYTE_STREAM => Some("byte-stream"),

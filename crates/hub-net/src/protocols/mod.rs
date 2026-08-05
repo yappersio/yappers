@@ -24,6 +24,7 @@ mod room_terminal_governance;
 mod room_terminal_governance_acceptance;
 mod room_terminal_governance_acceptance_io;
 mod room_terminal_governance_io;
+mod space_blob_preflight;
 
 pub use device_catalog::{
     DeviceCatalogClient, DeviceCatalogClientError, DeviceCatalogHandler, DeviceCatalogService,
@@ -111,4 +112,9 @@ pub use room_terminal_governance_acceptance_io::{
 };
 pub use room_terminal_governance_io::{
     RoomTerminalGovernanceIoError, RoomTerminalGovernanceSessionIo,
+};
+pub use space_blob_preflight::{
+    SpaceBlobPreflightClient, SpaceBlobPreflightClientError, SpaceBlobPreflightHandler,
+    SpaceBlobPreflightInitiatorService, SpaceBlobPreflightProtocolError,
+    SpaceBlobPreflightResponderService, SpaceBlobPreflightServiceError, SpaceBlobPreflightSession,
 };

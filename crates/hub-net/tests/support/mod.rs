@@ -97,6 +97,19 @@ pub fn manifest_authority(marker: u8) -> hub_core::manifest_authority::ManifestA
     }
 }
 
+pub fn single_device_identity(
+    marker: u8,
+    endpoint_id: IrohEndpointId,
+) -> (Arc<DeviceKeyBundle>, ManifestGovernanceProof) {
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let device = Arc::new(DeviceKeyBundle::generate(1, &mut MarkerEntropy(marker)).unwrap());
+    let proof = single_device_manifest_proof(&root, &device, endpoint_id);
+    (device, proof)
+}
+
 pub fn room_authority_transfer_plan(
     room_id: RoomId,
     marker: u8,

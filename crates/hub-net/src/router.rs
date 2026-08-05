@@ -10,7 +10,7 @@ use hub_core::{
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
     ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
-    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE,
+    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT,
 };
 use iroh::{
     Endpoint,
@@ -49,6 +49,7 @@ pub enum HubProtocol {
     RoomSync,
     RoomBootstrap,
     RoomSiblingBootstrap,
+    SpaceBlobPreflight,
     RoomTerminalGovernance,
     RoomTerminalGovernanceAcceptance,
     ByteStream,
@@ -72,6 +73,7 @@ impl HubProtocol {
             Self::RoomSync => ALPN_ROOM_SYNC,
             Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
             Self::RoomSiblingBootstrap => ALPN_ROOM_SIBLING_BOOTSTRAP,
+            Self::SpaceBlobPreflight => ALPN_SPACE_BLOB_PREFLIGHT,
             Self::RoomTerminalGovernance => ALPN_ROOM_TERMINAL_GOVERNANCE,
             Self::RoomTerminalGovernanceAcceptance => ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE,
             Self::ByteStream => ALPN_BYTE_STREAM,
@@ -95,6 +97,7 @@ impl HubProtocol {
             Self::RoomSync => "room-sync",
             Self::RoomBootstrap => "room-bootstrap",
             Self::RoomSiblingBootstrap => "room-sibling-bootstrap",
+            Self::SpaceBlobPreflight => "space-blob-preflight",
             Self::RoomTerminalGovernance => "room-terminal-governance",
             Self::RoomTerminalGovernanceAcceptance => "room-terminal-governance-acceptance",
             Self::ByteStream => "byte-stream",
