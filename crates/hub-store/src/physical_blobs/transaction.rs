@@ -365,6 +365,28 @@ pub(crate) fn space_attachment_owner_bindings_in_write(
     validate_owner_list_limit(limit)?;
     let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
     let records = write.open_table(RECORDS).map_err(StoreError::from)?;
+    space_attachment_owner_bindings(&owners, &records, limit)
+}
+
+pub(crate) fn space_attachment_owner_bindings_in_read(
+    read: &redb::ReadTransaction,
+    limit: usize,
+) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError> {
+    validate_owner_list_limit(limit)?;
+    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
+    let records = read.open_table(RECORDS).map_err(StoreError::from)?;
+    space_attachment_owner_bindings(&owners, &records, limit)
+}
+
+fn space_attachment_owner_bindings<T, U>(
+    owners: &T,
+    records: &U,
+    limit: usize,
+) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+    U: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let mut bindings = Vec::new();
     for row in owners.iter().map_err(StoreError::from)? {
         let (stored_key, value) = row.map_err(StoreError::from)?;
@@ -381,8 +403,7 @@ pub(crate) fn space_attachment_owner_bindings_in_write(
             if bindings.len() >= limit {
                 return Err(PhysicalBlobStoreError::OwnerQuota);
             }
-            let record =
-                read_record(&records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
+            let record = read_record(records, key)?.ok_or(PhysicalBlobStoreError::InvalidRecord)?;
             bindings.push((key, record.exact_bytes, owner));
         }
     }

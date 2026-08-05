@@ -42,6 +42,17 @@ impl<'store> PhysicalBlobRepository<'store> {
             .map_err(StoreError::from)?;
         transaction::owners_in_read(&read, key, limit)
     }
+    pub fn space_attachment_owner_bindings(
+        &self,
+        limit: usize,
+    ) -> Result<Vec<(PhysicalBlobKey, u64, PhysicalBlobOwner)>, PhysicalBlobStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        transaction::space_attachment_owner_bindings_in_read(&read, limit)
+    }
     pub fn leases(
         &self,
         key: PhysicalBlobKey,
@@ -272,5 +283,77 @@ impl<'store> PhysicalBlobRepository<'store> {
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::ids::{
+        CiphertextBlobHash, ContentId, RoomAttachmentDescriptorCommitment, RoomAttachmentId,
+        RoomBrandingId, RoomChannelId, RoomId, RoomMessageId, RoomOperationId,
+    };
+
+    use super::*;
+    use crate::{
+        PhysicalBlobOwnerKind, RoomBrandingPreparationId, SpaceAttachmentPreparationId, Store,
+    };
+
+    fn key(byte: u8) -> PhysicalBlobKey {
+        PhysicalBlobKey::from_bytes([byte; 32])
+    }
+
+    #[test]
+    fn space_attachment_owner_bindings_are_exact_filtered_and_bounded() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let repository = store.physical_blobs();
+        let preparation = PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
+                attachment_id: RoomAttachmentId::from_bytes([2; 32]),
+                descriptor_commitment: RoomAttachmentDescriptorCommitment::from_bytes([3; 32]),
+                preparation_id: SpaceAttachmentPreparationId::from_bytes([4; 16]),
+            },
+        };
+        let accepted = PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::SpaceAttachmentPin {
+                accepted_message_operation_id: RoomOperationId::from_bytes([5; 32]),
+                attachment_id: RoomAttachmentId::from_bytes([6; 32]),
+                room_id: RoomId::from_bytes([7; 32]),
+                channel_id: RoomChannelId::from_bytes([8; 32]),
+                message_id: RoomMessageId::from_bytes([9; 32]),
+                descriptor_commitment: RoomAttachmentDescriptorCommitment::from_bytes([10; 32]),
+                content_id: ContentId::from_bytes([11; 32]),
+                ciphertext_blob_hash: CiphertextBlobHash::from_bytes([1; 32]),
+                ciphertext_bytes: 100,
+                promoted_at_ms: 1,
+            },
+        };
+        let branding = PhysicalBlobOwner {
+            kind: PhysicalBlobOwnerKind::BrandingPreparation {
+                branding_id: RoomBrandingId::from_bytes([12; 32]),
+                preparation_id: RoomBrandingPreparationId::from_bytes([13; 16]),
+            },
+        };
+
+        repository
+            .add_owner(key(2), 200, preparation.clone(), 1)
+            .unwrap();
+        repository
+            .add_owner(key(1), 100, accepted.clone(), 1)
+            .unwrap();
+        repository.add_owner(key(3), 300, branding, 1).unwrap();
+
+        let bindings = repository.space_attachment_owner_bindings(2).unwrap();
+        assert_eq!(bindings.len(), 2);
+        assert!(bindings.contains(&(key(2), 200, preparation)));
+        assert!(bindings.contains(&(key(1), 100, accepted)));
+        assert!(matches!(
+            repository.space_attachment_owner_bindings(1),
+            Err(PhysicalBlobStoreError::OwnerQuota)
+        ));
+        assert!(matches!(
+            repository.space_attachment_owner_bindings(0),
+            Err(PhysicalBlobStoreError::InvalidLimit)
+        ));
     }
 }
