@@ -485,6 +485,11 @@ export type SpaceMessageAllowedAction =
   | "pin"
   | "unpin";
 
+export interface SpaceMessageAttachment {
+  attachmentId: string;
+  ciphertextBytes: string;
+}
+
 export interface SpaceMessage {
   messageId: string;
   authorAccountId: string;
@@ -493,7 +498,7 @@ export interface SpaceMessage {
   text: string | null;
   mentionedAccountIds: string[];
   attentionMentionedAccountIds: string[];
-  attachmentRefsBase64: string[];
+  attachments: SpaceMessageAttachment[];
   edited: boolean;
   deleted: boolean;
   pinned: boolean;

@@ -325,7 +325,12 @@ describe("spaces query bridge contract", () => {
         text: "hello",
         mentionedAccountIds: ["1".repeat(64)],
         attentionMentionedAccountIds: ["2".repeat(64)],
-        attachmentRefsBase64: ["YXR0YWNobWVudA=="],
+        attachments: [
+          {
+            attachmentId: "3".repeat(64),
+            ciphertextBytes: "9007199254740993",
+          },
+        ],
         edited: false,
         deleted: false,
         pinned: false,
