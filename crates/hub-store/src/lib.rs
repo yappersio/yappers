@@ -394,11 +394,18 @@ pub use source_log::{
 pub use space_attachment::{
     AcceptedSpaceAttachmentInitialGrant, MAX_SPACE_ATTACHMENT_GRANT_BYTES_TOTAL,
     MAX_SPACE_ATTACHMENT_GRANT_RECORDS, MAX_SPACE_ATTACHMENT_METADATA_BYTES_TOTAL,
-    MAX_SPACE_ATTACHMENT_PAGE, MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS,
-    SpaceAttachmentCursor, SpaceAttachmentPage, SpaceAttachmentPreparation,
-    SpaceAttachmentPreparationApply, SpaceAttachmentPreparationInput,
-    SpaceAttachmentPreparationState, SpaceAttachmentRecord, SpaceAttachmentRepository,
-    SpaceAttachmentState, SpaceAttachmentStoreError,
+    MAX_SPACE_ATTACHMENT_PAGE, MAX_SPACE_ATTACHMENT_PUBLICATION_GROUP_BYTES_TOTAL,
+    MAX_SPACE_ATTACHMENT_PUBLICATION_GROUP_RECORD_BYTES, MAX_SPACE_ATTACHMENT_PUBLICATION_GROUPS,
+    MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS,
+    MAX_SPACE_ATTACHMENT_RECOVERY_PAGE, SpaceAttachmentCursor, SpaceAttachmentPage,
+    SpaceAttachmentPreparation, SpaceAttachmentPreparationApply, SpaceAttachmentPreparationInput,
+    SpaceAttachmentPreparationState, SpaceAttachmentPublicationAttemptClaim,
+    SpaceAttachmentPublicationGroup, SpaceAttachmentPublicationGroupApply,
+    SpaceAttachmentPublicationGroupInput, SpaceAttachmentPublicationGroupState,
+    SpaceAttachmentPublicationTerminalReason, SpaceAttachmentRecord,
+    SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage, SpaceAttachmentRecoveryRecord,
+    SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository, SpaceAttachmentState,
+    SpaceAttachmentStoreError, SpaceAttachmentTagRelease,
 };
 pub use space_read_marker::{
     MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,

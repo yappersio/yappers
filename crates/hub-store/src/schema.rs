@@ -231,6 +231,12 @@ pub(crate) const SPACE_ATTACHMENT_PREPARATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_preparations");
 pub(crate) const SPACE_ATTACHMENT_ACCEPTED_GRANTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_accepted_grants");
+pub(crate) const SPACE_ATTACHMENT_PUBLICATION_GROUPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_attachment_publication_groups");
+pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_attachment_publication_preparations");
+pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("space_attachment_recovery_cursors");
 
 pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     MANIFEST_STATE,
@@ -269,7 +275,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 123] = [
+pub(crate) const TABLE_NAMES: [&str; 126] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -393,6 +399,9 @@ pub(crate) const TABLE_NAMES: [&str; 123] = [
     "space_attachment_message_index",
     "space_attachment_preparations",
     "space_attachment_accepted_grants",
+    "space_attachment_publication_groups",
+    "space_attachment_publication_preparations",
+    "space_attachment_recovery_cursors",
 ];
 
 pub(crate) const SCHEMA_VERSION_KEY: &str = "schema_version";

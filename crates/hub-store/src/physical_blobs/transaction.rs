@@ -321,6 +321,43 @@ pub(crate) fn replace_exact_owner_in_write(
     Ok(record)
 }
 
+pub(crate) fn require_no_active_leases_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    now_ms: u64,
+) -> Result<(), PhysicalBlobStoreError> {
+    validate_time(now_ms)?;
+    let leases = write.open_table(LEASES).map_err(StoreError::from)?;
+    if active_lease_count(&leases, key, now_ms)? != 0 {
+        return Err(PhysicalBlobStoreError::LeaseConflict);
+    }
+    Ok(())
+}
+
+pub(crate) fn space_attachment_tag_is_unowned_in_write(
+    write: &redb::WriteTransaction,
+    attachment_id: hub_core::ids::RoomAttachmentId,
+) -> Result<bool, PhysicalBlobStoreError> {
+    for (_, _, owner) in space_attachment_owner_bindings_in_write(write, MAX_PHYSICAL_BLOB_OWNERS)?
+    {
+        let matches_attachment = match owner.kind {
+            PhysicalBlobOwnerKind::SpaceAttachmentPreparation {
+                attachment_id: existing,
+                ..
+            }
+            | PhysicalBlobOwnerKind::SpaceAttachmentPin {
+                attachment_id: existing,
+                ..
+            } => existing == attachment_id,
+            _ => false,
+        };
+        if matches_attachment {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 pub(crate) fn space_attachment_owner_bindings_in_write(
     write: &redb::WriteTransaction,
     limit: usize,
