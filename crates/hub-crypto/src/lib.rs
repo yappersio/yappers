@@ -34,6 +34,7 @@ pub mod root;
 pub mod seed;
 pub mod signing;
 pub mod space_attachment_grant;
+pub mod space_blob_preflight;
 pub mod stream_resume;
 pub mod stream_session;
 pub mod vault;
@@ -141,10 +142,16 @@ pub use signing::{
     verify_room_terminal_governance_acceptance_receipt_for_manifest,
     verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
     verify_sender_authority_binding_signature, verify_space_attachment_key_grant_signature,
-    verify_stream_session_proof_signature, verify_transport_binding,
+    verify_space_blob_preflight_proof_signature, verify_stream_session_proof_signature,
+    verify_transport_binding,
 };
 pub use space_attachment_grant::{
     open_space_attachment_key_grant, seal_space_attachment_key_grant,
+};
+pub use space_blob_preflight::{
+    SPACE_BLOB_PREFLIGHT_EXPORTER_LABEL, SpaceBlobPreflightExporterSecret,
+    create_space_blob_preflight_proof, space_blob_preflight_exporter_context,
+    verify_space_blob_preflight_proof_signature_only,
 };
 pub use stream_resume::{
     CryptographicallyVerifiedStreamResumeCapability, verify_stream_resume_capability,

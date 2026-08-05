@@ -66,6 +66,10 @@ use hub_core::{
         SenderAuthorityBinding, SenderAuthorityBindingUnsigned, derive_sender_authority_binding_id,
     },
     space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
+    space_blob_preflight::{
+        SPACE_BLOB_PREFLIGHT_PROTOCOL_DISCRIMINATOR, SignedSpaceBlobPreflightProof,
+        SpaceBlobPreflightProofUnsigned, SpaceBlobPreflightRole,
+    },
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
@@ -704,6 +708,48 @@ pub fn verify_room_sibling_proof_signature(
         SignatureDomain::RoomSiblingBootstrapInitiatorProof
     } else {
         SignatureDomain::RoomSiblingBootstrapResponderProof
+    };
+    verify_canonical(
+        signing_public_key,
+        domain,
+        &proof.unsigned,
+        proof.device_signature,
+    )
+}
+
+pub(crate) fn sign_space_blob_preflight_proof(
+    signing_key: &SigningSecret,
+    unsigned: SpaceBlobPreflightProofUnsigned,
+) -> Result<SignedSpaceBlobPreflightProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if unsigned.role == SpaceBlobPreflightRole::REQUESTER {
+        SignatureDomain::SpaceBlobPreflightRequesterProof
+    } else {
+        SignatureDomain::SpaceBlobPreflightProviderProof
+    };
+    let device_signature = sign_canonical(signing_key, domain, &unsigned)?;
+    Ok(SignedSpaceBlobPreflightProof {
+        version: WireVersion::new(),
+        protocol_discriminator: SPACE_BLOB_PREFLIGHT_PROTOCOL_DISCRIMINATOR,
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies one Space Blob preflight proof against a supplied device key only.
+pub fn verify_space_blob_preflight_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedSpaceBlobPreflightProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if proof.unsigned.role == SpaceBlobPreflightRole::REQUESTER {
+        SignatureDomain::SpaceBlobPreflightRequesterProof
+    } else {
+        SignatureDomain::SpaceBlobPreflightProviderProof
     };
     verify_canonical(
         signing_public_key,

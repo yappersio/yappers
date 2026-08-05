@@ -36,6 +36,7 @@ use hub_core::{
     },
     sender_authority::{SenderAuthorityBinding, SenderAuthorityBindingUnsigned},
     space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
+    space_blob_preflight::{SignedSpaceBlobPreflightProof, SpaceBlobPreflightProofUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, X25519PublicKey, derive_encryption_key_id},
@@ -57,8 +58,9 @@ use crate::{
         sign_room_member_profile_card, sign_room_metadata_acceptance_receipt, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
         sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
-        sign_space_attachment_key_grant, sign_stream_resume_capability, sign_stream_session_proof,
-        sign_transport_binding, verify_device_operation, verify_transport_binding,
+        sign_space_attachment_key_grant, sign_space_blob_preflight_proof,
+        sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
+        verify_device_operation, verify_transport_binding,
     },
 };
 
@@ -400,6 +402,13 @@ impl DeviceKeyBundle {
         unsigned: RoomSiblingProofUnsigned,
     ) -> Result<SignedRoomSiblingProof, CryptoError> {
         sign_room_sibling_proof(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_space_blob_preflight_proof(
+        &self,
+        unsigned: SpaceBlobPreflightProofUnsigned,
+    ) -> Result<SignedSpaceBlobPreflightProof, CryptoError> {
+        sign_space_blob_preflight_proof(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_stream_session_proof(
