@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+blake3.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 image.workspace = true

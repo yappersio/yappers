@@ -375,6 +375,12 @@ async fn space_attachment_import_requires_exact_hash_and_size() {
         .await
         .unwrap();
     let attachment_id = RoomAttachmentId::from_bytes([44; 32]);
+    let source_file = std::fs::File::open(&source).unwrap();
+    let preflight = store
+        .hash_space_attachment_ciphertext_file(source_file)
+        .await
+        .unwrap();
+    assert_eq!(preflight.ciphertext_size, 64);
     let imported = store
         .inner
         .blobs()
@@ -383,6 +389,7 @@ async fn space_attachment_import_requires_exact_hash_and_size() {
         .await
         .unwrap();
     let expected_hash = CiphertextBlobHash::from_bytes(*imported.hash().as_bytes());
+    assert_eq!(preflight.hash, expected_hash);
 
     let stored = store
         .import_pinned_space_attachment_ciphertext(&source, attachment_id, expected_hash, 64)

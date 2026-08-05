@@ -2,9 +2,16 @@
 
 pub mod providers;
 
-use std::{collections::HashSet, ops::Deref, path::Path, sync::Arc};
+use std::{
+    collections::HashSet,
+    io::{Read, Seek},
+    ops::Deref,
+    path::Path,
+    sync::Arc,
+};
 
 use hub_core::{
+    content::CONTENT_MAX_CIPHERTEXT_BYTES,
     ids::{CiphertextBlobHash, ContentId, RoomAttachmentId, RoomBrandingBlobHash, RoomBrandingId},
     room_metadata::{
         RoomAvatarContentRef, derive_room_branding_blob_hash, derive_room_branding_id,
@@ -154,6 +161,50 @@ impl FilesystemBlobStore {
             hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
             ciphertext_size,
         })
+    }
+
+    pub async fn hash_space_attachment_ciphertext_file(
+        &self,
+        mut file: std::fs::File,
+    ) -> Result<StoredCiphertextBlob, BlobStoreError> {
+        tokio::task::spawn_blocking(move || {
+            let metadata = file
+                .metadata()
+                .map_err(|error| BlobStoreError::upstream("read ciphertext metadata", error))?;
+            if !metadata.file_type().is_file() {
+                return Err(BlobStoreError::upstream(
+                    "validate ciphertext source",
+                    "ciphertext source is not a regular file",
+                ));
+            }
+            let ciphertext_size = metadata.len();
+            if ciphertext_size == 0 || ciphertext_size > CONTENT_MAX_CIPHERTEXT_BYTES {
+                return Err(BlobStoreError::upstream(
+                    "validate ciphertext size",
+                    "ciphertext size is outside protocol bounds",
+                ));
+            }
+            file.rewind()
+                .map_err(|error| BlobStoreError::upstream("rewind ciphertext", error))?;
+            let mut hasher = blake3::Hasher::new();
+            let hashed_bytes = std::io::copy(
+                &mut file.take(ciphertext_size.saturating_add(1)),
+                &mut hasher,
+            )
+            .map_err(|error| BlobStoreError::upstream("hash ciphertext", error))?;
+            if hashed_bytes != ciphertext_size {
+                return Err(BlobStoreError::upstream(
+                    "hash ciphertext",
+                    "ciphertext size changed while hashing",
+                ));
+            }
+            Ok(StoredCiphertextBlob {
+                hash: CiphertextBlobHash::from_bytes(*hasher.finalize().as_bytes()),
+                ciphertext_size,
+            })
+        })
+        .await
+        .map_err(|error| BlobStoreError::upstream("join ciphertext hash task", error))?
     }
 
     pub async fn download_ciphertext(
