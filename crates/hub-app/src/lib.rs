@@ -87,6 +87,9 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod search;
+mod space_attachment_fetch;
+#[cfg(test)]
+mod space_attachment_fetch_tests;
 mod space_attachment_reconcile;
 #[cfg(test)]
 mod space_attachment_reconcile_tests;
@@ -421,6 +424,9 @@ pub use rooms::{
     RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use space_attachment_fetch::{
+    SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
+};
 pub use space_attachment_reconcile::{
     SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
     reconcile_space_attachment_storage,

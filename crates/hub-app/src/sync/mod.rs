@@ -14,7 +14,7 @@ mod room_authority;
 mod room_authority_transfer;
 mod room_content_provider;
 #[cfg(test)]
-mod room_content_provider_tests;
+pub(crate) mod room_content_provider_tests;
 mod room_durability;
 #[cfg(test)]
 mod room_durability_tests;
@@ -89,7 +89,9 @@ pub use room_live_network::{
     RoomLiveResponderSessionHandler,
 };
 #[cfg(test)]
-pub(crate) use room_network::test_support::{RoomBootstrapFixture, RoomNetworkFixture};
+pub(crate) use room_network::test_support::{
+    AlternateProviderFixture, RoomBootstrapFixture, RoomNetworkFixture,
+};
 pub use room_network::{
     AuthorizedRoomBootstrapIoError, AuthorizedRoomBootstrapJoinerIoError,
     AuthorizedRoomBootstrapJoinerSession, AuthorizedRoomBootstrapMember,

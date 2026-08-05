@@ -1,6 +1,15 @@
 use super::*;
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 
+#[tokio::test]
+async fn stalled_space_blob_get_hits_idle_deadline() {
+    let progress = n0_future::stream::pending::<GetProgressItem>();
+    let error = await_space_blob_get(progress, Duration::from_millis(10))
+        .await
+        .expect_err("stalled GET must not retain resources forever");
+    assert!(matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout));
+}
+
 #[test]
 fn pin_names_are_fixed_and_do_not_contain_user_metadata() {
     let name = content_pin_name(ContentId::from_bytes([7; 32]));
@@ -484,6 +493,56 @@ async fn concurrent_space_attachment_promotion_never_overwrites_the_winner() {
     let pins = store.list_space_attachment_pins().await.unwrap();
     assert_eq!(pins.len(), 1);
     assert!(pins[0] == first_pin || pins[0] == second_pin);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn verified_fetch_installs_recoverable_space_attachment_pin() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("downloaded-attachment.bin");
+    std::fs::write(&source, [52; 64]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let imported = store
+        .inner
+        .blobs()
+        .add_path(&source)
+        .temp_tag()
+        .await
+        .unwrap();
+    let hash = CiphertextBlobHash::from_bytes(*imported.hash().as_bytes());
+    let SpaceBlobFetchPreparation::Local(verified) =
+        store.prepare_space_blob_fetch(hash, 64).await.unwrap()
+    else {
+        panic!("complete local ciphertext must verify without a network fetch");
+    };
+    let pin = SpaceAttachmentPin {
+        attachment_id: RoomAttachmentId::from_bytes([53; 32]),
+        hash,
+    };
+
+    assert_eq!(
+        store
+            .install_verified_space_attachment_pin(&verified, pin)
+            .await
+            .unwrap(),
+        SpaceAttachmentPinInstall::Inserted
+    );
+    assert_eq!(
+        store
+            .install_verified_space_attachment_pin(&verified, pin)
+            .await
+            .unwrap(),
+        SpaceAttachmentPinInstall::Existing
+    );
+    assert_eq!(store.list_space_attachment_pins().await.unwrap(), [pin]);
+    assert!(
+        store
+            .remove_space_attachment_pin_if_hash(pin)
+            .await
+            .unwrap()
+    );
     store.shutdown().await.unwrap();
 }
 

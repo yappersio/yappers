@@ -47,8 +47,8 @@ pub use blobs::{
     CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, MAX_ROOM_BRANDING_PINS,
     MAX_SPACE_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedSpaceBlobFetch,
     RoomBrandingBlobLease, RoomBrandingBlobReader, RoomBrandingBlobStatus, RoomBrandingPin,
-    SpaceAttachmentPin, SpaceBlobFetchPreparation, StoredCiphertextBlob, StoredRoomBrandingBlob,
-    VerifiedSpaceBlobDownload,
+    SpaceAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation, StoredCiphertextBlob,
+    StoredRoomBrandingBlob, VerifiedSpaceBlobDownload,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,

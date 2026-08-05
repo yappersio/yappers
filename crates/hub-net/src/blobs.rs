@@ -8,6 +8,7 @@ use std::{
     ops::Deref,
     path::Path,
     sync::Arc,
+    time::Duration,
 };
 
 use hub_core::{
@@ -23,6 +24,7 @@ use iroh_blobs::{
     api::{
         TempTag,
         blobs::{BlobReader, BlobStatus},
+        remote::GetProgressItem,
     },
     provider::events::EventSender,
     store::fs::{FsStore, options::Options},
@@ -43,6 +45,7 @@ const SPACE_ATTACHMENT_PIN_PREFIX: &[u8] = b"hub/space-attachment/";
 pub const MAX_CONTENT_PINS: usize = 10_000;
 pub const MAX_ROOM_BRANDING_PINS: usize = 10_000;
 pub const MAX_SPACE_ATTACHMENT_PINS: usize = 10_000;
+pub const SPACE_BLOB_GET_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const CONTENT_PIN_SCAN_RESERVE: usize = 256;
 const MAX_CONTENT_PIN_SCAN: usize = MAX_CONTENT_PINS + CONTENT_PIN_SCAN_RESERVE;
 const MAX_PHYSICAL_PIN_SCAN: usize =
@@ -354,11 +357,17 @@ impl FilesystemBlobStore {
         prepared: PreparedSpaceBlobFetch,
     ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
         let _operation = self.operations.read().await;
-        self.inner
+        let stalled_connection = connection.clone();
+        let progress = self
+            .inner
             .remote()
             .execute_get(connection, prepared.get.into_request())
-            .await
-            .map_err(|error| BlobStoreError::upstream("download Space attachment", error))?;
+            .stream();
+        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
+        if result.is_err() {
+            stalled_connection.close(1_u8.into(), b"Space Blob GET failed");
+        }
+        result?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
             .await
     }
@@ -451,6 +460,62 @@ impl FilesystemBlobStore {
         }
         self.pin_space_attachment_hash_owned(pin.attachment_id, hash)
             .await
+    }
+
+    /// Installs the persistent Space pin for this exact verified fetch result.
+    ///
+    /// Callers hold their app-level physical-blob barrier until the matching
+    /// durable owner is committed. A crash before that commit leaves only an
+    /// orphan pin, which attachment reconciliation removes safely.
+    pub async fn install_verified_space_attachment_pin(
+        &self,
+        verified: &VerifiedSpaceBlobDownload,
+        pin: SpaceAttachmentPin,
+    ) -> Result<SpaceAttachmentPinInstall, BlobStoreError> {
+        let stored = verified.stored;
+        if pin.attachment_id.as_bytes() == &[0; 32] || pin.hash != stored.hash {
+            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
+        }
+        let _operation = self.operations.write().await;
+        let hash = Hash::from_bytes(stored.hash.into_bytes());
+        match self.inner.blobs().status(hash).await.map_err(|error| {
+            BlobStoreError::upstream("reverify Space attachment download", error)
+        })? {
+            BlobStatus::Complete { size } if size == stored.ciphertext_size => {}
+            BlobStatus::Complete { size } => {
+                return Err(BlobStoreError::SpaceBlobFetchSizeMismatch {
+                    expected: stored.ciphertext_size,
+                    actual: size,
+                });
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        }
+        let name = space_attachment_pin_name(pin.attachment_id);
+        if let Some(existing) = self
+            .inner
+            .tags()
+            .get(&name)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?
+        {
+            if existing.format != BlobFormat::Raw || existing.hash != hash {
+                return Err(BlobStoreError::SpaceAttachmentPinConflict(
+                    pin.attachment_id,
+                ));
+            }
+            return Ok(SpaceAttachmentPinInstall::Existing);
+        }
+        if self.list_space_attachment_pins_owned().await?.len() >= MAX_SPACE_ATTACHMENT_PINS {
+            return Err(BlobStoreError::SpaceAttachmentPinQuotaExceeded);
+        }
+        self.inner
+            .tags()
+            .set(name, hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("write Space attachment pin", error))?;
+        Ok(SpaceAttachmentPinInstall::Inserted)
     }
 
     pub async fn export_ciphertext(
@@ -1249,6 +1314,33 @@ impl FilesystemBlobStore {
     }
 }
 
+async fn await_space_blob_get(
+    progress: impl n0_future::Stream<Item = GetProgressItem>,
+    idle_timeout: Duration,
+) -> Result<(), BlobStoreError> {
+    tokio::pin!(progress);
+    let mut downloaded = 0_u64;
+    let mut idle_deadline = tokio::time::Instant::now() + idle_timeout;
+    loop {
+        if tokio::time::Instant::now() >= idle_deadline {
+            return Err(BlobStoreError::SpaceBlobFetchIdleTimeout);
+        }
+        match tokio::time::timeout_at(idle_deadline, progress.next()).await {
+            Ok(Some(GetProgressItem::Progress(current))) if current > downloaded => {
+                downloaded = current;
+                idle_deadline = tokio::time::Instant::now() + idle_timeout;
+            }
+            Ok(Some(GetProgressItem::Progress(_))) => {}
+            Ok(Some(GetProgressItem::Done(_))) => return Ok(()),
+            Ok(Some(GetProgressItem::Error(error))) => {
+                return Err(BlobStoreError::upstream("download Space attachment", error));
+            }
+            Ok(None) => return Err(BlobStoreError::SpaceBlobFetchClosed),
+            Err(_) => return Err(BlobStoreError::SpaceBlobFetchIdleTimeout),
+        }
+    }
+}
+
 /// Prepared missing-data fetch. Its Iroh GET remains opaque and cannot be
 /// changed after its Hub preflight intent is read.
 pub struct PreparedSpaceBlobFetch {
@@ -1439,6 +1531,12 @@ pub struct SpaceAttachmentPin {
     pub hash: CiphertextBlobHash,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpaceAttachmentPinInstall {
+    Existing,
+    Inserted,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhysicalBlobHash([u8; 32]);
 
@@ -1526,6 +1624,10 @@ pub enum BlobStoreError {
     IncompleteDownload,
     #[error("Space attachment fetch hash or expected byte count is invalid")]
     InvalidSpaceBlobFetch,
+    #[error("Space attachment fetch closed without a final result")]
+    SpaceBlobFetchClosed,
+    #[error("Space attachment fetch made no verified progress before its idle deadline")]
+    SpaceBlobFetchIdleTimeout,
     #[error("Space attachment fetch size differs: expected {expected}, actual {actual}")]
     SpaceBlobFetchSizeMismatch { expected: u64, actual: u64 },
     #[error("blob store {operation} failed: {detail}")]

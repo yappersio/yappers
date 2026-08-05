@@ -78,6 +78,21 @@ fn failures_apply_exponential_backoff_with_a_cap() {
 }
 
 #[test]
+fn failed_candidate_is_excluded_while_an_alternate_remains() {
+    let failed = key(1);
+    let alternate = key(2);
+    let mut health = ProviderHealth::new();
+    health.record_failure(failed, 100);
+
+    assert_eq!(
+        health
+            .ordered_candidates(&[candidate(failed), candidate(alternate)], 100)
+            .unwrap(),
+        [candidate(alternate)]
+    );
+}
+
+#[test]
 fn success_clears_failures_and_backoff_immediately() {
     let provider = key(1);
     let candidate = candidate(provider);

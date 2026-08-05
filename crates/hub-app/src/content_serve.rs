@@ -538,7 +538,7 @@ async fn admit_space_get(
         *signals.borrow(),
         active_policy_serves.load(Ordering::Acquire),
     )?;
-    let authority = crate::sync::revalidate_space_blob_permit_authority(
+    let (authority, transport_selection) = crate::sync::revalidate_space_blob_permit_authority(
         app,
         endpoint_id,
         &permit,
@@ -549,6 +549,7 @@ async fn admit_space_get(
         .space_attachments()
         .acquire_serve_lease(
             &authority,
+            &transport_selection,
             token,
             locked_now_ms,
             MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
