@@ -139,14 +139,17 @@ impl SenderAccount {
     }
 }
 
-pub fn stage_missing_peer_governance(state: &DesktopState, marker: u8) -> MissingGovernanceCase {
+pub async fn stage_missing_peer_governance(
+    state: &DesktopState,
+    marker: u8,
+) -> MissingGovernanceCase {
     let identity = state.app.store().local_identity().unwrap().unwrap();
     let local_authority = state
         .app
         .current_manifest_authority(identity.account_id())
         .unwrap();
     let local_manifest = local_authority.manifest().clone();
-    let local_device = state.app.unlock_local_device_windows().unwrap();
+    let local_device = state.app.unlock_local_device_platform_user().await.unwrap();
     let sender = SenderAccount::new(marker.wrapping_add(20));
     let requested = RelationshipContactRequested {
         version: WireVersion::new(),

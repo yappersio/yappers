@@ -177,7 +177,7 @@ async fn generation_change_between_check_and_wait_cannot_be_lost() {
     let account_directory = tempfile::tempdir().unwrap();
     let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
     initial.create_account().await.unwrap();
-    let staged = stage_missing_peer_governance(&initial, 139);
+    let staged = stage_missing_peer_governance(&initial, 139).await;
     drop(initial);
     let state =
         Arc::new(DesktopState::open_with_network(Some(account_directory.path()), None).unwrap());
@@ -238,7 +238,7 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
     let account_directory = tempfile::tempdir().unwrap();
     let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
     initial.create_account().await.unwrap();
-    let staged = stage_missing_peer_governance(&initial, 141);
+    let staged = stage_missing_peer_governance(&initial, 141).await;
     drop(initial);
 
     let (_mailbox_directory, mailbox, config) = local_network_config().await;
