@@ -90,6 +90,9 @@ mod search;
 mod space_attachment_fetch;
 #[cfg(test)]
 mod space_attachment_fetch_tests;
+mod space_attachment_open;
+#[cfg(test)]
+mod space_attachment_open_tests;
 mod space_attachment_reconcile;
 #[cfg(test)]
 mod space_attachment_reconcile_tests;
@@ -396,7 +399,8 @@ pub use rooms::{
     OutgoingRoomInviteQueryPage, OutgoingRoomInviteQueryRecord, OutgoingRoomInviteTargetPlanPage,
     OutgoingRoomJoinGrantPlan, OutgoingRoomJoinGrantPlanStatus,
     OutgoingRoomJoinGrantTargetPlanPage, RoomActivationRecoveryError, RoomAttachmentCreate,
-    RoomBanRecord, RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
+    RoomAttachmentGrantError, RoomAttachmentGrantOutcome, RoomAttachmentGrantTarget, RoomBanRecord,
+    RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
     RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome, RoomChannelAction,
     RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
@@ -426,6 +430,9 @@ pub use rooms::{
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{
     SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
+};
+pub use space_attachment_open::{
+    SpaceAttachmentOpenError, SpaceAttachmentOpenOutcome, open_space_attachment,
 };
 pub use space_attachment_reconcile::{
     SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
