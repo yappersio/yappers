@@ -18,9 +18,12 @@ import {
   createSpaceCategory,
   createSpaceChannel,
   discardSpaceAttachmentSelection,
+  exportSpaceAttachment,
+  fetchSpaceAttachment,
   getConversationPage,
   getIncomingSpaceInvitesPage,
   getOutgoingSpaceInvitesPage,
+  getSpaceAttachmentState,
   getSpaceDetail,
   getSpaceJoinRequests,
   getSpaceMembers,
@@ -45,8 +48,11 @@ import {
   type ContactSnapshot,
   type ConversationPageResponse,
   type CreateSpaceResponse,
+  type ExportSpaceAttachmentResponse,
+  type FetchSpaceAttachmentResponse,
   type IncomingSpaceInvitesPageResponse,
   type OutgoingSpaceInvitesPageResponse,
+  type SpaceAttachmentStateResponse,
   type SpaceDetailResponse,
   type SpaceCategoryMutationResponse,
   type SpaceAvatarMutationResponse,
@@ -992,6 +998,79 @@ describe("spaces query bridge contract", () => {
       spaceId: "space-id",
       channelId: "channel-id",
       selectionToken: "opaque-selection",
+    });
+  });
+
+  it("reads the exact Space attachment state projection", async () => {
+    const attachmentState = {
+      roomId: "room-id",
+      attachmentId: "attachment-id",
+      status: "remote",
+      descriptorCommitment: "AAECAwQFBgcICQ==",
+      contentId: "AAECAwQFBgcICQ==",
+      ciphertextBlobHash: "AAECAwQFBgcICQ==",
+      ciphertextBytes: "18446744073709551615",
+      providerClaims: [
+        { providerAccountId: "9".repeat(64), available: true, generation: 3 },
+      ],
+      servingEligible: false,
+      candidateGrants: 0,
+    } satisfies SpaceAttachmentStateResponse;
+    vi.mocked(invoke).mockResolvedValue(attachmentState);
+
+    expect(await getSpaceAttachmentState("room-id", "attachment-id")).toEqual(
+      attachmentState,
+    );
+    expect(invoke).toHaveBeenLastCalledWith("get_space_attachment_state", {
+      roomId: "room-id",
+      attachmentId: "attachment-id",
+    });
+  });
+
+  it("awaits Space attachment ciphertext fetch completion", async () => {
+    const fetched = {
+      roomId: "room-id",
+      attachmentId: "attachment-id",
+      completedLocally: false,
+      ciphertextBytes: "18446744073709551615",
+      providerAttempts: 2,
+      getRequests: 1,
+    } satisfies FetchSpaceAttachmentResponse;
+    vi.mocked(invoke).mockResolvedValue(fetched);
+
+    expect(await fetchSpaceAttachment("room-id", "attachment-id")).toEqual(fetched);
+    expect(invoke).toHaveBeenLastCalledWith("fetch_space_attachment", {
+      roomId: "room-id",
+      attachmentId: "attachment-id",
+    });
+  });
+
+  it("exports Space attachments with metadata only and never a path", async () => {
+    const cancelled = {
+      cancelled: true,
+      fileName: null,
+      mediaType: null,
+      plaintextBytes: null,
+    } satisfies ExportSpaceAttachmentResponse;
+    const exported = {
+      cancelled: false,
+      fileName: "notes.txt",
+      mediaType: "text/plain",
+      plaintextBytes: "18446744073709551615",
+    } satisfies ExportSpaceAttachmentResponse;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(cancelled)
+      .mockResolvedValueOnce(exported);
+
+    expect(await exportSpaceAttachment("room-id", "attachment-id")).toEqual(cancelled);
+    expect(invoke).toHaveBeenNthCalledWith(1, "export_space_attachment", {
+      roomId: "room-id",
+      attachmentId: "attachment-id",
+    });
+    expect(await exportSpaceAttachment("room-id", "attachment-id")).toEqual(exported);
+    expect(invoke).toHaveBeenNthCalledWith(2, "export_space_attachment", {
+      roomId: "room-id",
+      attachmentId: "attachment-id",
     });
   });
 

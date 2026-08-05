@@ -70,13 +70,15 @@ mod profile;
 mod rooms;
 pub use rooms::{
     AcceptSpaceInviteResponse, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
-    CreateSpaceResponse, DiscardSpaceAttachmentSelectionResponse, IncomingSpaceInvitesPageResponse,
-    MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse, PickSpaceAttachmentsResponse,
-    SendSpaceMessageResponse, SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
-    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
-    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
-    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
-    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    CreateSpaceResponse, DiscardSpaceAttachmentSelectionResponse, ExportSpaceAttachmentResponse,
+    FetchSpaceAttachmentResponse, IncomingSpaceInvitesPageResponse, MarkSpaceChannelReadResponse,
+    OutgoingSpaceInvitesPageResponse, PickSpaceAttachmentsResponse, SendSpaceMessageResponse,
+    SpaceAttachmentStateResponse, SpaceCategoryMutationResponse,
+    SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
+    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
+    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
+    SpaceMessageActionInput, SpaceMessageSearchPageResponse, SpaceMessagesPageResponse,
+    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -363,6 +365,28 @@ pub enum DesktopStateError {
     SpaceAttachmentPreparation,
     SpaceAttachmentRetryPending,
     SpaceAttachmentRecoveryRequired,
+    InvalidSpaceAttachmentId,
+    SpaceAttachmentNetworkUnavailable,
+    SpaceAttachmentAuthorityUnavailable,
+    SpaceAttachmentState,
+    SpaceAttachmentInputInvalid,
+    SpaceAttachmentUnavailable,
+    SpaceAttachmentProviderUnavailable,
+    SpaceAttachmentStaleAuthority,
+    SpaceAttachmentFetch,
+    SpaceAttachmentVerification,
+    SpaceAttachmentCustody,
+    SpaceAttachmentRequestLimit,
+    SpaceAttachmentEntropyUnavailable,
+    SpaceAttachmentTimeUnavailable,
+    SpaceAttachmentDenied,
+    SpaceAttachmentKeyGrantUnavailable,
+    SpaceAttachmentKeyGrantFailed,
+    SpaceAttachmentCiphertextUnavailable,
+    SpaceAttachmentCiphertextMismatch,
+    SpaceAttachmentDestinationInvalid,
+    SpaceAttachmentStagingUnavailable,
+    SpaceAttachmentOpen,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

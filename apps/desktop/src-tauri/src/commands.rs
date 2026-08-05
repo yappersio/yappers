@@ -7,10 +7,11 @@ use crate::state::{
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
     ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
-    IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError, MarkConversationReadResponse,
-    MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
-    PickSpaceAttachmentsResponse, RecentActivityResponse, SendSpaceMessageResponse,
+    DiscardSpaceAttachmentSelectionResponse, ExportSpaceAttachmentResponse,
+    FetchSpaceAttachmentResponse, FriendControlResponse, IncomingSpaceInvitesPageResponse,
+    JoinerPairingAttemptError, MarkConversationReadResponse, MarkSpaceChannelReadResponse,
+    OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
+    RecentActivityResponse, SendSpaceMessageResponse, SpaceAttachmentStateResponse,
     SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
     SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
     SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
@@ -159,6 +160,50 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentRecoveryRequired => {
                 "space_attachment_recovery_required"
             }
+            DesktopStateError::InvalidSpaceAttachmentId => "invalid_space_attachment_id",
+            DesktopStateError::SpaceAttachmentNetworkUnavailable => {
+                "space_attachment_network_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentAuthorityUnavailable => {
+                "space_attachment_authority_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentState => "space_attachment_state_failed",
+            DesktopStateError::SpaceAttachmentInputInvalid => "space_attachment_input_invalid",
+            DesktopStateError::SpaceAttachmentUnavailable => "space_attachment_unavailable",
+            DesktopStateError::SpaceAttachmentProviderUnavailable => {
+                "space_attachment_provider_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentStaleAuthority => "space_attachment_stale_authority",
+            DesktopStateError::SpaceAttachmentFetch => "space_attachment_fetch_failed",
+            DesktopStateError::SpaceAttachmentVerification => {
+                "space_attachment_verification_failed"
+            }
+            DesktopStateError::SpaceAttachmentCustody => "space_attachment_custody_failed",
+            DesktopStateError::SpaceAttachmentRequestLimit => "space_attachment_request_limit",
+            DesktopStateError::SpaceAttachmentEntropyUnavailable => {
+                "space_attachment_entropy_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentTimeUnavailable => {
+                "space_attachment_time_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentDenied => "space_attachment_denied",
+            DesktopStateError::SpaceAttachmentKeyGrantUnavailable => {
+                "space_attachment_key_grant_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentKeyGrantFailed => "space_attachment_key_grant_failed",
+            DesktopStateError::SpaceAttachmentCiphertextUnavailable => {
+                "space_attachment_ciphertext_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentCiphertextMismatch => {
+                "space_attachment_ciphertext_mismatch"
+            }
+            DesktopStateError::SpaceAttachmentDestinationInvalid => {
+                "space_attachment_destination_invalid"
+            }
+            DesktopStateError::SpaceAttachmentStagingUnavailable => {
+                "space_attachment_staging_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentOpen => "space_attachment_open_failed",
         };
         Self { code }
     }
@@ -1145,6 +1190,74 @@ pub fn discard_space_attachment_selection(
     state
         .discard_space_attachment_selection(space_id, channel_id, selection_token)
         .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_space_attachment_state(
+    room_id: String,
+    attachment_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceAttachmentStateResponse, CommandError> {
+    state
+        .space_attachment_state(room_id, attachment_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn fetch_space_attachment(
+    room_id: String,
+    attachment_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<FetchSpaceAttachmentResponse, CommandError> {
+    let result = state.fetch_space_attachment(room_id, attachment_id).await;
+    match result {
+        Ok(response) => {
+            emit_revision(&app, state.revision());
+            Ok(response)
+        }
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            Err(error.into())
+        }
+    }
+}
+
+#[tauri::command]
+pub async fn export_space_attachment(
+    room_id: String,
+    attachment_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<ExportSpaceAttachmentResponse, CommandError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let selected =
+            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_folder())
+                .await
+                .map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
+                })?;
+        let Some(selected) = selected else {
+            return Ok(ExportSpaceAttachmentResponse::cancelled());
+        };
+        let destination_parent = selected
+            .into_path()
+            .map_err(|_| CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable))?;
+        return state
+            .export_space_attachment(room_id, attachment_id, destination_parent)
+            .await
+            .map_err(Into::into);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (room_id, attachment_id, app, state);
+        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
+    }
 }
 
 #[tauri::command]

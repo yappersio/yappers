@@ -4,19 +4,20 @@ use hub_app::{
     AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
-    AccountPairingApprovalReport, AccountSyncRuntimeSnapshot, DefaultMailboxRoute,
-    DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
+    AccountPairingApprovalReport, AccountSpaceAttachmentError, AccountSyncRuntimeSnapshot,
+    DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
     RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
     RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
+    SpaceAttachmentFetchOutcome,
 };
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
-    ids::{AccountId, DeliveryId, FriendRequestId},
+    ids::{AccountId, DeliveryId, FriendRequestId, RoomAttachmentId, RoomId},
     pairing::PairingQrPayload,
     wire::ContentType,
 };
-use hub_net::EndpointMode;
+use hub_net::{EndpointMode, FilesystemBlobStore};
 
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
@@ -450,6 +451,23 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    pub async fn fetch_space_attachment(
+        &mut self,
+        app: Arc<HubApp>,
+        blobs: &FilesystemBlobStore,
+        room_id: RoomId,
+        attachment_id: RoomAttachmentId,
+    ) -> Result<SpaceAttachmentFetchOutcome, DesktopSpaceAttachmentNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopSpaceAttachmentNetworkError::Unconfigured);
+        }
+        self.full_supervisor()
+            .ok_or(DesktopSpaceAttachmentNetworkError::Unconfigured)?
+            .fetch_space_attachment(blobs, room_id, attachment_id)
+            .await
+            .map_err(Into::into)
+    }
+
     pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
         let Some(owner) = self.owner.take() else {
             return Ok(false);
@@ -585,6 +603,16 @@ pub enum DesktopPacketNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Packet(#[from] AccountPacketError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopSpaceAttachmentNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Attachment(#[from] AccountSpaceAttachmentError),
 }
 
 #[cfg(test)]

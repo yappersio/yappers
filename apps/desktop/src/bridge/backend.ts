@@ -548,6 +548,51 @@ export interface SpaceAttachmentSelection {
   expiresAtMs: string;
 }
 
+export type SpaceAttachmentStatus =
+  | "denied"
+  | "unavailable"
+  | "downloading"
+  | "verified"
+  | "available"
+  | "degraded"
+  | "queued"
+  | "remote";
+
+export interface SpaceAttachmentProviderClaim {
+  providerAccountId: string;
+  available: boolean;
+  generation: number;
+}
+
+export interface SpaceAttachmentStateResponse {
+  roomId: string;
+  attachmentId: string;
+  status: SpaceAttachmentStatus;
+  descriptorCommitment: string | null;
+  contentId: string | null;
+  ciphertextBlobHash: string | null;
+  ciphertextBytes: string | null;
+  providerClaims: SpaceAttachmentProviderClaim[];
+  servingEligible: boolean;
+  candidateGrants: number;
+}
+
+export interface FetchSpaceAttachmentResponse {
+  roomId: string;
+  attachmentId: string;
+  completedLocally: boolean;
+  ciphertextBytes: string;
+  providerAttempts: number;
+  getRequests: number;
+}
+
+export interface ExportSpaceAttachmentResponse {
+  cancelled: boolean;
+  fileName: string | null;
+  mediaType: string | null;
+  plaintextBytes: string | null;
+}
+
 export type SpaceMessageEditPayload =
   | { text: string; mentionedAccountIds: string[] }
   | { text: null; mentionedAccountIds: [] };
@@ -1357,6 +1402,36 @@ export function discardSpaceAttachmentSelection(
     spaceId,
     channelId,
     selectionToken,
+  });
+}
+
+export function getSpaceAttachmentState(
+  roomId: string,
+  attachmentId: string,
+): Promise<SpaceAttachmentStateResponse> {
+  return invoke<SpaceAttachmentStateResponse>("get_space_attachment_state", {
+    roomId,
+    attachmentId,
+  });
+}
+
+export function fetchSpaceAttachment(
+  roomId: string,
+  attachmentId: string,
+): Promise<FetchSpaceAttachmentResponse> {
+  return invoke<FetchSpaceAttachmentResponse>("fetch_space_attachment", {
+    roomId,
+    attachmentId,
+  });
+}
+
+export function exportSpaceAttachment(
+  roomId: string,
+  attachmentId: string,
+): Promise<ExportSpaceAttachmentResponse> {
+  return invoke<ExportSpaceAttachmentResponse>("export_space_attachment", {
+    roomId,
+    attachmentId,
   });
 }
 
