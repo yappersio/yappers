@@ -76,6 +76,7 @@ pub mod room_sync;
 pub mod room_terminal_governance;
 pub mod sender_authority;
 pub mod space_attachment_grant;
+pub mod space_blob_get;
 pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;

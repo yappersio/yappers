@@ -95,6 +95,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated digest of one canonical Space Blob GET intent.
+    SpaceBlobGetIntentDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one validated public room-branding image.
     RoomBrandingId,
     32

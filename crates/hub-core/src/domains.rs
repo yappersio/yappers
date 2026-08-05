@@ -223,6 +223,7 @@ pub enum IdentifierDomain {
     RoomAttachment,
     RoomAttachmentDescriptorCommitment,
     RoomAttachmentKeyGrantContext,
+    SpaceBlobGetIntent,
     RoomLaneMapKey,
     RoomLaneMapValue,
     RoomGenesisMapKey,
@@ -272,6 +273,7 @@ impl IdentifierDomain {
                 "hub.space-attachment-descriptor-commitment.v1"
             }
             Self::RoomAttachmentKeyGrantContext => "hub.space-attachment-key-grant-context-id.v1",
+            Self::SpaceBlobGetIntent => "hub.space-blob-get-intent.v1",
             Self::RoomLaneMapKey => "hub.room-lane-map-key.v1",
             Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
             Self::RoomGenesisMapKey => "hub.room-genesis-map-key.v1",
