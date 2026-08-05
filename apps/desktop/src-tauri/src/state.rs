@@ -62,19 +62,21 @@ pub use packet::{
 };
 mod content;
 pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
+mod attachment_selections;
+use attachment_selections::AttachmentSelectionRegistry;
 mod device;
 pub use device::DeviceRevokeResponse;
 mod profile;
 mod rooms;
 pub use rooms::{
     AcceptSpaceInviteResponse, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
-    CreateSpaceResponse, IncomingSpaceInvitesPageResponse, MarkSpaceChannelReadResponse,
-    OutgoingSpaceInvitesPageResponse, SendSpaceMessageResponse, SpaceCategoryMutationResponse,
-    SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
-    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
-    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
-    SpaceMessageActionInput, SpaceMessageSearchPageResponse, SpaceMessagesPageResponse,
-    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    CreateSpaceResponse, DiscardSpaceAttachmentSelectionResponse, IncomingSpaceInvitesPageResponse,
+    MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse, PickSpaceAttachmentsResponse,
+    SendSpaceMessageResponse, SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
+    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
+    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
+    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
+    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {
@@ -93,6 +95,7 @@ pub struct DesktopState {
     embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
+    attachment_selections: Mutex<AttachmentSelectionRegistry>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_status: AtomicU8,
     mailbox_status: AtomicU8,
@@ -351,6 +354,15 @@ pub enum DesktopStateError {
     SpaceMessageDeliveryFailed,
     SpaceSearchProjectionChanged,
     SpaceSearchReductionLimit,
+    SpaceAttachmentSelectionInvalid,
+    SpaceAttachmentSelectionExpired,
+    SpaceAttachmentSelectionCapacity,
+    SpaceAttachmentPickerUnavailable,
+    SpaceAttachmentSourceUnavailable,
+    SpaceAttachmentStorageUnavailable,
+    SpaceAttachmentPreparation,
+    SpaceAttachmentRetryPending,
+    SpaceAttachmentRecoveryRequired,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -646,6 +658,7 @@ impl DesktopState {
             embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
+            attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             content_resource_signals,
             network_status: AtomicU8::new(network_status as u8),
             mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),

@@ -483,6 +483,7 @@ try {
     channelId,
     text: "revoked-invite-denial-probe",
     mentionedAccountIds: [],
+    attachmentSelectionToken: null,
   }, ["space_access_denied", "space_not_found"]);
   step("online", "revoke_invite", "passed", {
     roomId: spaceId,
@@ -499,6 +500,7 @@ try {
     channelId,
     text: "removed-denial-probe",
     mentionedAccountIds: [],
+    attachmentSelectionToken: null,
   }, ["space_access_denied", "space_not_found"]);
   await waitForConvergence(
     [app("owner-a1"), app("owner-a2"), app("member-c1")],
@@ -521,6 +523,7 @@ try {
     channelId,
     text: "banned-denial-probe",
     mentionedAccountIds: [],
+    attachmentSelectionToken: null,
   }, ["space_access_denied", "space_not_found"]);
   await waitForConvergence(
     [app("owner-a1"), app("owner-a2")],
@@ -920,6 +923,7 @@ async function sendMessage(current, spaceId, channelId, text) {
     channelId,
     text,
     mentionedAccountIds: [],
+    attachmentSelectionToken: null,
   });
   if (!result.ok) {
     const network = await captureInvoke(current, "get_space_network_diagnostic");

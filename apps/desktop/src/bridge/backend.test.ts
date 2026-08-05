@@ -17,6 +17,7 @@ import {
   createSpace,
   createSpaceCategory,
   createSpaceChannel,
+  discardSpaceAttachmentSelection,
   getConversationPage,
   getIncomingSpaceInvitesPage,
   getOutgoingSpaceInvitesPage,
@@ -29,6 +30,7 @@ import {
   inviteSpaceMember,
   markConversationRead,
   markSpaceChannelRead,
+  pickSpaceAttachments,
   removeSpaceAvatar,
   revokeSpaceInvite,
   resumeAccountBackup,
@@ -954,6 +956,7 @@ describe("spaces query bridge contract", () => {
       await sendSpaceMessage("space-id", "channel-id", {
         text: "hello",
         mentionedAccountIds: ["1".repeat(64)],
+        attachmentSelectionToken: null,
       }),
     ).toEqual(sent);
     expect(invoke).toHaveBeenLastCalledWith("send_space_message", {
@@ -961,6 +964,34 @@ describe("spaces query bridge contract", () => {
       channelId: "channel-id",
       text: "hello",
       mentionedAccountIds: ["1".repeat(64)],
+      attachmentSelectionToken: null,
+    });
+  });
+
+  it("picks and discards opaque Space attachment selections", async () => {
+    const selection = {
+      selectionToken: "opaque-selection",
+      files: [{ fileName: "notes.txt", sizeBytes: "42" }],
+      expiresAtMs: "18446744073709551615",
+    };
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(selection)
+      .mockResolvedValueOnce({ discarded: true });
+
+    expect(await pickSpaceAttachments("space-id", "channel-id")).toEqual(selection);
+    expect(invoke).toHaveBeenNthCalledWith(1, "pick_space_attachments", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+    });
+    await discardSpaceAttachmentSelection(
+      "space-id",
+      "channel-id",
+      selection.selectionToken,
+    );
+    expect(invoke).toHaveBeenNthCalledWith(2, "discard_space_attachment_selection", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      selectionToken: "opaque-selection",
     });
   });
 

@@ -527,13 +527,25 @@ export interface SendSpaceMessageResponse {
   operationId: string;
   roomRevision: string;
   write: "inserted" | "already_applied";
-  outboxWrite: "enqueued" | "duplicate";
-  durabilityState: "pending" | "replicated" | "expired" | "dead_letter";
+  outboxWrite: "enqueued" | "duplicate" | null;
+  durabilityState: "pending" | "replicated" | "expired" | "dead_letter" | null;
 }
 
 export interface SpaceMessageCreatePayload {
-  text: string;
+  text: string | null;
   mentionedAccountIds: string[];
+  attachmentSelectionToken: string | null;
+}
+
+export interface SpaceAttachmentSelectionFile {
+  fileName: string;
+  sizeBytes: string;
+}
+
+export interface SpaceAttachmentSelection {
+  selectionToken: string;
+  files: SpaceAttachmentSelectionFile[];
+  expiresAtMs: string;
 }
 
 export type SpaceMessageEditPayload =
@@ -1322,6 +1334,29 @@ export function sendSpaceMessage(
     channelId,
     text: payload.text,
     mentionedAccountIds: payload.mentionedAccountIds,
+    attachmentSelectionToken: payload.attachmentSelectionToken,
+  });
+}
+
+export function pickSpaceAttachments(
+  spaceId: string,
+  channelId: string,
+): Promise<SpaceAttachmentSelection | null> {
+  return invoke<SpaceAttachmentSelection | null>("pick_space_attachments", {
+    spaceId,
+    channelId,
+  });
+}
+
+export function discardSpaceAttachmentSelection(
+  spaceId: string,
+  channelId: string,
+  selectionToken: string,
+): Promise<{ discarded: boolean }> {
+  return invoke<{ discarded: boolean }>("discard_space_attachment_selection", {
+    spaceId,
+    channelId,
+    selectionToken,
   });
 }
 

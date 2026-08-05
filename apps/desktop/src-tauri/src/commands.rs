@@ -7,9 +7,10 @@ use crate::state::{
     ApprovedPairingResponse, ClearConversationHistoryResponse, ContentResourcePolicyInput,
     ContentResourceSettingsResponse, ConversationPageResponse, CreateSpaceResponse,
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
-    FriendControlResponse, IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError,
-    MarkConversationReadResponse, MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse,
-    PacketDeliveryResponse, RecentActivityResponse, SendSpaceMessageResponse,
+    DiscardSpaceAttachmentSelectionResponse, FriendControlResponse,
+    IncomingSpaceInvitesPageResponse, JoinerPairingAttemptError, MarkConversationReadResponse,
+    MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, RecentActivityResponse, SendSpaceMessageResponse,
     SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
     SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
     SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
@@ -135,6 +136,29 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
             DesktopStateError::SpaceSearchProjectionChanged => "space_search_projection_changed",
             DesktopStateError::SpaceSearchReductionLimit => "space_search_reduction_limit",
+            DesktopStateError::SpaceAttachmentSelectionInvalid => {
+                "space_attachment_selection_invalid"
+            }
+            DesktopStateError::SpaceAttachmentSelectionExpired => {
+                "space_attachment_selection_expired"
+            }
+            DesktopStateError::SpaceAttachmentSelectionCapacity => {
+                "space_attachment_selection_capacity"
+            }
+            DesktopStateError::SpaceAttachmentPickerUnavailable => {
+                "space_attachment_picker_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentSourceUnavailable => {
+                "space_attachment_source_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentStorageUnavailable => {
+                "space_attachment_storage_unavailable"
+            }
+            DesktopStateError::SpaceAttachmentPreparation => "space_attachment_preparation_failed",
+            DesktopStateError::SpaceAttachmentRetryPending => "space_attachment_retry_pending",
+            DesktopStateError::SpaceAttachmentRecoveryRequired => {
+                "space_attachment_recovery_required"
+            }
         };
         Self { code }
     }
@@ -1055,11 +1079,71 @@ pub async fn send_space_message(
     channel_id: String,
     text: Option<String>,
     mentioned_account_ids: Vec<String>,
+    attachment_selection_token: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<SendSpaceMessageResponse, CommandError> {
     state
-        .send_space_message(space_id, channel_id, text, mentioned_account_ids)
+        .send_space_message(
+            space_id,
+            channel_id,
+            text,
+            mentioned_account_ids,
+            attachment_selection_token,
+        )
         .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn pick_space_attachments(
+    space_id: String,
+    channel_id: String,
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<Option<PickSpaceAttachmentsResponse>, CommandError> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        use tauri_plugin_dialog::DialogExt;
+
+        let selected =
+            tokio::task::spawn_blocking(move || app.dialog().file().blocking_pick_files())
+                .await
+                .map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
+                })?;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
+        let paths = selected
+            .into_iter()
+            .map(|path| {
+                path.into_path().map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable)
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return state
+            .register_space_attachment_selection(space_id, channel_id, paths)
+            .map(Some)
+            .map_err(Into::into);
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (space_id, channel_id, app, state);
+        Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
+    }
+}
+
+#[tauri::command]
+pub fn discard_space_attachment_selection(
+    space_id: String,
+    channel_id: String,
+    selection_token: String,
+    state: State<'_, DesktopState>,
+) -> Result<DiscardSpaceAttachmentSelectionResponse, CommandError> {
+    state
+        .discard_space_attachment_selection(space_id, channel_id, selection_token)
         .map_err(Into::into)
 }
 

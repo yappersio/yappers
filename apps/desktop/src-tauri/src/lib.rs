@@ -32,6 +32,8 @@ pub fn run() {
     }));
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_deep_link::init());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_dialog::init());
     #[cfg(all(feature = "webdriver", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_wdio_webdriver::init_with_port(
         std::env::var(tauri_plugin_wdio_webdriver::PORT_ENV_VAR)
@@ -93,6 +95,8 @@ pub fn run() {
             commands::accept_space_invite,
             commands::approve_space_join_request,
             commands::change_space_governance,
+            commands::pick_space_attachments,
+            commands::discard_space_attachment_selection,
             commands::send_space_message,
             commands::apply_space_message_action,
             commands::get_conversation_page,
@@ -224,6 +228,8 @@ mod tests {
             "commands::accept_space_invite",
             "commands::approve_space_join_request",
             "commands::change_space_governance",
+            "commands::pick_space_attachments",
+            "commands::discard_space_attachment_selection",
             "commands::send_space_message",
             "commands::apply_space_message_action",
         ] {
