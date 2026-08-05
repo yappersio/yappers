@@ -205,7 +205,8 @@ pub use physical_blobs::{
     PHYSICAL_BLOB_GC_GRACE_MS, PhysicalBlobApply, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
     PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
     PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
-    PhysicalBlobRepository, PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
+    PhysicalBlobRepository, PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag,
+    SpaceAttachmentPreparationId,
 };
 pub use pins::{
     CONTENT_GC_GRACE_MS, CONTENT_QUARANTINE_RECORD_RESERVE, ContentLease, ContentLeaseKind,

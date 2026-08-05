@@ -8,11 +8,11 @@ use super::model::{
     MAX_PHYSICAL_BLOB_TAGS_PER_CLAIM, PhysicalBlobGcClaim, PhysicalBlobGcClaimToken,
     PhysicalBlobKey, PhysicalBlobLease, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope,
     PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
-    PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
+    PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
 };
 use crate::RoomBrandingPreparationId;
 
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const OWNER_VERSION: u16 = 2;
 const LEASE_VERSION: u16 = 2;
 const CLAIM_VERSION: u16 = 3;
@@ -27,6 +27,7 @@ struct StoredRecord {
     version: u16,
     hash: [u8; 32],
     exact_bytes: u64,
+    serve_class: u8,
     revision: u64,
     retain_until_ms: u64,
     eligible_after_ms: Option<u64>,
@@ -220,12 +221,17 @@ pub(super) fn encode_record(value: &PhysicalBlobRecord) -> Result<Vec<u8>, Physi
             version: VERSION,
             hash: *value.key.as_bytes(),
             exact_bytes: value.exact_bytes,
+            serve_class: match value.serve_class {
+                None => 0,
+                Some(PhysicalBlobServeClass::Generic) => 1,
+                Some(PhysicalBlobServeClass::Space) => 2,
+            },
             revision: value.revision,
             retain_until_ms: value.retain_until_ms,
             eligible_after_ms: value.eligible_after_ms,
             last_used_at_ms: value.last_used_at_ms,
         },
-        "hub.physical-blob-record.v1",
+        "hub.physical-blob-record.v2",
         MAX_RECORD_BYTES,
     )
 }
@@ -233,13 +239,19 @@ pub(super) fn decode_record(
     key: PhysicalBlobKey,
     bytes: &[u8],
 ) -> Result<PhysicalBlobRecord, PhysicalBlobStoreError> {
-    let value: StoredRecord = decode(bytes, "hub.physical-blob-record.v1", MAX_RECORD_BYTES)?;
+    let value: StoredRecord = decode(bytes, "hub.physical-blob-record.v2", MAX_RECORD_BYTES)?;
     if value.version != VERSION || value.hash != *key.as_bytes() {
         return Err(PhysicalBlobStoreError::InvalidRecord);
     };
     Ok(PhysicalBlobRecord {
         key,
         exact_bytes: value.exact_bytes,
+        serve_class: match value.serve_class {
+            0 => None,
+            1 => Some(PhysicalBlobServeClass::Generic),
+            2 => Some(PhysicalBlobServeClass::Space),
+            _ => return Err(PhysicalBlobStoreError::InvalidRecord),
+        },
         revision: value.revision,
         retain_until_ms: value.retain_until_ms,
         eligible_after_ms: value.eligible_after_ms,
@@ -653,6 +665,7 @@ mod tests {
         let record = PhysicalBlobRecord {
             key: first,
             exact_bytes: 10,
+            serve_class: Some(PhysicalBlobServeClass::Generic),
             revision: 1,
             retain_until_ms: 0,
             eligible_after_ms: None,

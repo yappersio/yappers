@@ -18,8 +18,8 @@ use super::{
     },
     transaction::{
         active_lease_count, all_lease_tokens, grace_after, next_revision, owner_count,
-        physical_lease_set_is_compatible, read_record, validate_binding, validate_lease,
-        validate_owner_binding, validate_record, validate_time,
+        owner_serve_class, physical_lease_set_is_compatible, read_record, validate_binding,
+        validate_lease, validate_owner_binding, validate_record, validate_time,
     },
 };
 use crate::StoreError;
@@ -533,6 +533,7 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
     }
     let mut ids = BTreeSet::new();
     let mut owner_counts = BTreeMap::<PhysicalBlobKey, usize>::new();
+    let mut serve_classes = BTreeMap::new();
     for row in owners.iter().map_err(StoreError::from)? {
         let (k, v) = row.map_err(StoreError::from)?;
         let (blob, locator) = decode_owner_key(k.value())?;
@@ -548,6 +549,19 @@ pub(crate) fn audit(database: &redb::Database) -> Result<(), PhysicalBlobStoreEr
         *count = count
             .checked_add(1)
             .ok_or(PhysicalBlobStoreError::OwnerQuota)?;
+        if let Some(class) = owner_serve_class(&owner)
+            && serve_classes
+                .insert(blob, class)
+                .is_some_and(|current| current != class)
+        {
+            return Err(PhysicalBlobStoreError::InvalidRecord);
+        }
+    }
+    if known
+        .iter()
+        .any(|(key, record)| record.serve_class != serve_classes.get(key).copied())
+    {
+        return Err(PhysicalBlobStoreError::InvalidRecord);
     }
     let leases = read.open_table(LEASES).map_err(StoreError::from)?;
     if leases.len().map_err(StoreError::from)?

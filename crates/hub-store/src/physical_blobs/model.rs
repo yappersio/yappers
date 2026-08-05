@@ -133,10 +133,17 @@ pub struct PhysicalBlobLease {
 pub struct PhysicalBlobRecord {
     pub key: PhysicalBlobKey,
     pub exact_bytes: u64,
+    pub serve_class: Option<PhysicalBlobServeClass>,
     pub revision: u64,
     pub retain_until_ms: u64,
     pub eligible_after_ms: Option<u64>,
     pub last_used_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhysicalBlobServeClass {
+    Generic,
+    Space,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

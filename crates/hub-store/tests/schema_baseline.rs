@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 127] = [
+const EXPECTED_TABLES: [&str; 129] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -99,6 +99,7 @@ const EXPECTED_TABLES: [&str; 127] = [
     "room_segment",
     "room_peer_sync_states",
     "room_provider_books",
+    "room_attachment_provider_book_index",
     "room_network_health",
     "room_durability_books",
     "room_outbox",
@@ -139,6 +140,7 @@ const EXPECTED_TABLES: [&str; 127] = [
     "space_attachment_message_index",
     "space_attachment_preparations",
     "space_attachment_accepted_grants",
+    "space_attachment_key_grants",
     "space_attachment_publication_groups",
     "space_attachment_publication_messages",
     "space_attachment_publication_preparations",
@@ -147,7 +149,7 @@ const EXPECTED_TABLES: [&str; 127] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 17);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 20);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);

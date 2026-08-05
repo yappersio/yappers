@@ -101,7 +101,11 @@ fn claim_listing_accepts_the_full_physical_record_bound() {
 fn preparations_share_custody_but_space_and_non_space_serve_classes_conflict() {
     let (_directory, database) = setup();
     let write = database.begin_write().unwrap();
-    transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
+    let (record, _) = transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
+    assert_eq!(
+        record.serve_class,
+        Some(super::PhysicalBlobServeClass::Generic)
+    );
     transaction::add_owner_in_write(&write, key(1), 100, preparation(3), 1).unwrap();
     transaction::add_owner_in_write(&write, key(1), 100, space_preparation(4), 1).unwrap();
     assert!(matches!(
@@ -115,6 +119,150 @@ fn preparations_share_custody_but_space_and_non_space_serve_classes_conflict() {
         transaction::owners_in_read(&read, key(1), 3).unwrap().len(),
         3
     );
+}
+
+#[test]
+fn serve_class_tracks_last_authorizing_owner_and_audit_rejects_drift() {
+    let (_directory, database) = setup();
+    let prep = space_preparation(4);
+    let pin = space_pin(5);
+    let write = database.begin_write().unwrap();
+    let (record, _) =
+        transaction::add_owner_in_write(&write, key(1), 100, prep.clone(), 1).unwrap();
+    assert_eq!(record.serve_class, None);
+    let (record, _) = transaction::add_owner_in_write(&write, key(1), 100, pin.clone(), 1).unwrap();
+    assert_eq!(
+        record.serve_class,
+        Some(super::PhysicalBlobServeClass::Space)
+    );
+    let (record, _) = transaction::remove_owner_in_write(&write, key(1), 100, &pin, 2, 2).unwrap();
+    assert_eq!(record.serve_class, None);
+    let (record, _) = transaction::add_owner_in_write(&write, key(1), 100, content(2), 2).unwrap();
+    assert_eq!(
+        record.serve_class,
+        Some(super::PhysicalBlobServeClass::Generic)
+    );
+    write.commit().unwrap();
+    gc::audit(&database).unwrap();
+
+    let read = database.begin_read().unwrap();
+    let mut corrupt = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    drop(read);
+    corrupt.serve_class = Some(super::PhysicalBlobServeClass::Space);
+    let encoded = super::codec::encode_record(&corrupt).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(RECORDS)
+        .unwrap()
+        .insert(key(1).as_bytes().as_slice(), encoded.as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    assert!(matches!(
+        gc::audit(&database),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
+}
+
+#[test]
+fn corrupt_serve_class_fails_idempotent_owner_and_lease_paths() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
+    write.commit().unwrap();
+    let read = database.begin_read().unwrap();
+    let mut corrupt = transaction::get_in_read(&read, key(1)).unwrap().unwrap();
+    drop(read);
+    corrupt.serve_class = Some(super::PhysicalBlobServeClass::Space);
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(RECORDS)
+        .unwrap()
+        .insert(
+            key(1).as_bytes().as_slice(),
+            super::codec::encode_record(&corrupt).unwrap().as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+
+    let write = database.begin_write().unwrap();
+    assert!(matches!(
+        transaction::admit_unowned_in_write(&write, key(1), 100, 2),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
+    assert!(matches!(
+        transaction::remove_owner_in_write(&write, key(1), 100, &content(99), 2, 2),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
+    assert!(matches!(
+        transaction::acquire_lease_in_write(
+            &write,
+            key(1),
+            100,
+            PhysicalBlobLeaseToken::from_bytes([0xe1; 16]),
+            PhysicalBlobLeaseScope::Content(ContentId::from_bytes([2; 32])),
+            PhysicalBlobLeaseKind::Serve,
+            2,
+            2,
+            10,
+        ),
+        Err(super::PhysicalBlobStoreError::InvalidRecord)
+    ));
+}
+
+#[test]
+fn orphan_owner_or_lease_rows_never_synthesize_a_record() {
+    let (_directory, database) = setup();
+    let write = database.begin_write().unwrap();
+    transaction::add_owner_in_write(&write, key(1), 100, content(2), 1).unwrap();
+    write
+        .open_table(RECORDS)
+        .unwrap()
+        .remove(key(1).as_bytes().as_slice())
+        .unwrap();
+    transaction::acquire_lease_in_write(
+        &write,
+        key(2),
+        100,
+        PhysicalBlobLeaseToken::from_bytes([0xe2; 16]),
+        PhysicalBlobLeaseScope::Content(ContentId::from_bytes([3; 32])),
+        PhysicalBlobLeaseKind::Serve,
+        1,
+        1,
+        10,
+    )
+    .unwrap();
+    write
+        .open_table(RECORDS)
+        .unwrap()
+        .remove(key(2).as_bytes().as_slice())
+        .unwrap();
+    write.commit().unwrap();
+
+    let write = database.begin_write().unwrap();
+    for blob in [key(1), key(2)] {
+        assert!(matches!(
+            transaction::add_owner_in_write(&write, blob, 100, content(4), 2),
+            Err(super::PhysicalBlobStoreError::InvalidRecord)
+        ));
+        assert!(matches!(
+            transaction::admit_unowned_in_write(&write, blob, 100, 2),
+            Err(super::PhysicalBlobStoreError::InvalidRecord)
+        ));
+        assert!(matches!(
+            transaction::acquire_lease_in_write(
+                &write,
+                blob,
+                100,
+                PhysicalBlobLeaseToken::from_bytes([0xe3; 16]),
+                PhysicalBlobLeaseScope::Content(ContentId::from_bytes([4; 32])),
+                PhysicalBlobLeaseKind::Serve,
+                2,
+                2,
+                10,
+            ),
+            Err(super::PhysicalBlobStoreError::InvalidRecord)
+        ));
+    }
 }
 
 #[test]
@@ -1183,6 +1331,7 @@ fn audit_rejects_eligibility_before_retention_floor() {
     let invalid = PhysicalBlobRecord {
         key: key(1),
         exact_bytes: 100,
+        serve_class: None,
         revision: 1,
         retain_until_ms: 100,
         eligible_after_ms: Some(99),
