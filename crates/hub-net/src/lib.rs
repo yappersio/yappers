@@ -16,6 +16,7 @@ pub mod resources;
 mod room_branding;
 pub mod router;
 pub mod sender_authority_stream;
+mod space_blob_permit;
 pub mod streams;
 
 use hub_core::{
@@ -128,6 +129,10 @@ pub use sender_authority_stream::{
     SenderAuthorityWriteReport, read_sender_authority_stream,
     read_sender_authority_stream_with_cap, write_sender_authority_stream,
     write_sender_authority_stream_with_cap,
+};
+pub use space_blob_permit::{
+    SPACE_BLOB_PERMIT_GLOBAL_LIMIT, SPACE_BLOB_PERMIT_TTL_MS, SpaceBlobPermitAuthority,
+    SpaceBlobPermitBook, SpaceBlobPermitError,
 };
 
 #[must_use]
