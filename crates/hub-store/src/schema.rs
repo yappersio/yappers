@@ -189,6 +189,8 @@ pub(crate) const CONTENT_QUARANTINES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_quarantines");
 pub(crate) const CONTENT_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_provider_books");
+pub(crate) const ROOM_ATTACHMENT_PROVIDER_BOOK_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_attachment_provider_book_index");
 pub(crate) const CONTENT_RESOURCE_POLICY: TableDefinition<&str, &[u8]> =
     TableDefinition::new("content_resource_policy");
 pub(crate) const PHYSICAL_BLOB_RECORDS: TableDefinition<&[u8], &[u8]> =
@@ -277,7 +279,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 127] = [
+pub(crate) const TABLE_NAMES: [&str; 128] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -380,6 +382,7 @@ pub(crate) const TABLE_NAMES: [&str; 127] = [
     "content_leases",
     "content_quarantines",
     "content_provider_books",
+    "room_attachment_provider_book_index",
     "content_resource_policy",
     "physical_blob_records",
     "physical_blob_owners",

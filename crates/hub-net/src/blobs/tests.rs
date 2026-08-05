@@ -487,6 +487,54 @@ async fn concurrent_space_attachment_promotion_never_overwrites_the_winner() {
     store.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn verified_space_attachment_lease_holds_exact_live_pin() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("leased-attachment.bin");
+    std::fs::write(&source, [50; 64]).unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let attachment_id = RoomAttachmentId::from_bytes([51; 32]);
+    let imported = store
+        .inner
+        .blobs()
+        .add_path(&source)
+        .temp_tag()
+        .await
+        .unwrap();
+    let pin = SpaceAttachmentPin {
+        attachment_id,
+        hash: CiphertextBlobHash::from_bytes(*imported.hash().as_bytes()),
+    };
+    store.ensure_space_attachment_pin(pin, 64).await.unwrap();
+
+    assert!(matches!(
+        store.acquire_verified_space_attachment_lease(pin, 63).await,
+        Err(BlobStoreError::SpaceAttachmentSizeMismatch(id)) if id == attachment_id
+    ));
+    let lease = store
+        .acquire_verified_space_attachment_lease(pin, 64)
+        .await
+        .unwrap();
+    let mut removing = {
+        let store = store.clone();
+        tokio::spawn(async move { store.remove_space_attachment_pin_if_hash(pin).await })
+    };
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(20), &mut removing)
+            .await
+            .is_err()
+    );
+    drop(lease);
+    assert!(removing.await.unwrap().unwrap());
+    assert!(matches!(
+        store.acquire_verified_space_attachment_lease(pin, 64).await,
+        Err(BlobStoreError::IncompleteSpaceAttachment)
+    ));
+    store.shutdown().await.unwrap();
+}
+
 fn test_png() -> Vec<u8> {
     let mut encoded = Vec::new();
     PngEncoder::new(&mut encoded)

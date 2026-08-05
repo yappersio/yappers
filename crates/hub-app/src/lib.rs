@@ -1697,10 +1697,12 @@ impl HubApp {
         sync::apply_room_content_provider_claim(self, claim, now_ms)
     }
 
-    pub fn author_room_content_provider_claim(
+    pub async fn author_room_content_provider_claim(
         &self,
+        blobs: &hub_net::FilesystemBlobStore,
         device: &hub_crypto::DeviceKeyBundle,
         room_id: hub_core::ids::RoomId,
+        attachment_id: hub_core::ids::RoomAttachmentId,
         content_id: hub_core::ids::ContentId,
         available: bool,
         resource_signals: ContentResourceSignals,
@@ -1709,13 +1711,16 @@ impl HubApp {
     {
         sync::author_room_content_provider_claim(
             self,
+            blobs,
             device,
             room_id,
+            attachment_id,
             content_id,
             available,
             resource_signals,
             issued_at_ms,
         )
+        .await
     }
 
     pub fn apply_room_provider_hint(

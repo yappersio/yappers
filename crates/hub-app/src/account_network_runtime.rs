@@ -251,6 +251,7 @@ impl AccountNetworkRuntime {
                     );
                 let mut lifecycle = match ContentProviderLifecycleRuntime::spawn(
                     Arc::clone(&app),
+                    content.blobs().clone(),
                     server.signing_device(),
                     signals,
                     ContentProviderLifecycleRuntimeConfig::default(),

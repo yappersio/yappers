@@ -135,6 +135,57 @@ impl FilesystemBlobStore {
         })
     }
 
+    pub async fn acquire_verified_space_attachment_lease(
+        &self,
+        pin: SpaceAttachmentPin,
+        exact_bytes: u64,
+    ) -> Result<CiphertextBlobLease, BlobStoreError> {
+        if pin.attachment_id.as_bytes() == &[0; 32] || exact_bytes == 0 {
+            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
+        }
+        let operation = Arc::clone(&self.operations).read_owned().await;
+        let expected = Hash::from_bytes(pin.hash.into_bytes());
+        let named = self
+            .inner
+            .tags()
+            .get(&space_attachment_pin_name(pin.attachment_id))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?
+            .ok_or(BlobStoreError::IncompleteSpaceAttachment)?;
+        if named.format != BlobFormat::Raw || named.hash != expected {
+            return Err(BlobStoreError::SpaceAttachmentPinChanged(pin.attachment_id));
+        }
+        match self
+            .inner
+            .blobs()
+            .status(expected)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify Space attachment lease", error))?
+        {
+            BlobStatus::Complete { size } if size == exact_bytes => {}
+            BlobStatus::Complete { .. } => {
+                return Err(BlobStoreError::SpaceAttachmentSizeMismatch(
+                    pin.attachment_id,
+                ));
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteSpaceAttachment);
+            }
+        }
+        let inner = self
+            .inner
+            .tags()
+            .temp_tag(HashAndFormat::raw(expected))
+            .await
+            .map_err(|error| {
+                BlobStoreError::upstream("lease Space attachment ciphertext", error)
+            })?;
+        Ok(CiphertextBlobLease {
+            inner,
+            _operation: operation,
+        })
+    }
+
     pub async fn import_pinned_ciphertext(
         &self,
         path: impl AsRef<Path>,
