@@ -5,7 +5,69 @@ use hub_core::{
         SpaceBlobGetIntentV1,
     },
 };
-use iroh_blobs::protocol::{GetRequest, Request};
+use iroh_blobs::protocol::{ChunkRanges, ChunkRangesExt, GetRequest, Request};
+
+/// One exact, bounded raw-blob GET prepared for Hub preflight and execution.
+///
+/// The Iroh request remains private so callers cannot change what a preflight
+/// authorizes after receiving its intent.
+pub struct PreparedSpaceBlobGet {
+    request: GetRequest,
+    intent: SpaceBlobGetIntentV1,
+}
+
+impl PreparedSpaceBlobGet {
+    #[must_use]
+    pub const fn intent(&self) -> &SpaceBlobGetIntentV1 {
+        &self.intent
+    }
+
+    pub(crate) fn into_request(self) -> GetRequest {
+        self.request
+    }
+}
+
+impl std::fmt::Debug for PreparedSpaceBlobGet {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PreparedSpaceBlobGet([REDACTED])")
+    }
+}
+
+/// Restricts one raw-root Iroh request to Hub's canonical 64-range maximum.
+///
+/// When a partial local blob has more missing intervals, this deterministically
+/// selects its first 64 intervals. A later planning pass produces the next GET.
+pub fn prepare_space_blob_get(
+    request: GetRequest,
+) -> Result<PreparedSpaceBlobGet, SpaceBlobRequestTranslationError> {
+    if request.ranges.is_empty() {
+        return Err(SpaceBlobRequestTranslationError::EmptyRanges);
+    }
+    let Some((sequence_offset, ranges)) = request.ranges.as_single() else {
+        return Err(SpaceBlobRequestTranslationError::HashSequence);
+    };
+    if sequence_offset != 0 {
+        return Err(SpaceBlobRequestTranslationError::NonRootSequenceItem);
+    }
+
+    let boundaries = ranges.boundaries();
+    if boundaries.is_empty() {
+        return Err(SpaceBlobRequestTranslationError::EmptyRanges);
+    }
+
+    let mut capped = ChunkRanges::empty();
+    for boundary_pair in boundaries.chunks(2).take(SPACE_BLOB_GET_INTERVALS) {
+        capped = capped
+            | match boundary_pair {
+                [start, end] => ChunkRanges::chunks(start.0..end.0),
+                [start] => ChunkRanges::chunks(start.0..),
+                _ => unreachable!("range boundaries are grouped in pairs"),
+            };
+    }
+    let request = GetRequest::blob_ranges(request.hash, capped);
+    let intent = translate_space_blob_get(&request)?;
+    Ok(PreparedSpaceBlobGet { request, intent })
+}
 
 /// Converts one decoded Iroh Blobs request into Hub's canonical raw-blob intent.
 pub fn translate_space_blob_get_request(
@@ -187,6 +249,32 @@ mod tests {
         assert_eq!(
             translate_space_blob_get_request(&request),
             Err(SpaceBlobRequestTranslationError::TooManyRanges)
+        );
+    }
+
+    #[test]
+    fn preparation_caps_to_first_sixty_four_ranges_and_preserves_exact_intent() {
+        let ranges = (0..65).fold(ChunkRanges::empty(), |ranges, index| {
+            ranges | ChunkRanges::chunks(index * 2..index * 2 + 1)
+        });
+        let prepared = prepare_space_blob_get(GetRequest::blob_ranges(hash(), ranges)).unwrap();
+
+        assert_eq!(
+            prepared.intent().chunk_ranges.len(),
+            SPACE_BLOB_GET_INTERVALS
+        );
+        assert_eq!(
+            prepared.intent().chunk_ranges.as_slice()[0],
+            range(0, Some(1))
+        );
+        assert_eq!(
+            prepared.intent().chunk_ranges.as_slice()[SPACE_BLOB_GET_INTERVALS - 1],
+            range(126, Some(127))
+        );
+        let intent = prepared.intent().clone();
+        assert_eq!(
+            translate_space_blob_get(&prepared.into_request()).unwrap(),
+            intent
         );
     }
 

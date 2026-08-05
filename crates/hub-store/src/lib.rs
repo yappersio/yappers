@@ -1,5 +1,8 @@
 //! Durable source-chain, document, inbox, and outbox storage.
 
+#[cfg(test)]
+extern crate self as hub_store;
+
 mod accepted_contact_manifest_adoption;
 mod account_backup;
 mod account_view;
@@ -404,17 +407,18 @@ pub use space_attachment::{
     MAX_SPACE_ATTACHMENT_PUBLICATION_GROUP_RECORD_BYTES, MAX_SPACE_ATTACHMENT_PUBLICATION_GROUPS,
     MAX_SPACE_ATTACHMENT_RECORD_BYTES, MAX_SPACE_ATTACHMENT_RECORDS,
     MAX_SPACE_ATTACHMENT_RECOVERY_PAGE, PendingSpaceAttachmentPublication,
-    PersistedSpaceAttachmentGrant, SpaceAttachmentCursor, SpaceAttachmentGrantApply,
-    SpaceAttachmentGrantCursor, SpaceAttachmentGrantKey, SpaceAttachmentGrantPage,
-    SpaceAttachmentGrantStoreError, SpaceAttachmentPage, SpaceAttachmentPreparation,
-    SpaceAttachmentPreparationApply, SpaceAttachmentPreparationInput,
-    SpaceAttachmentPreparationState, SpaceAttachmentPublicationAttemptClaim,
-    SpaceAttachmentPublicationGroup, SpaceAttachmentPublicationGroupApply,
-    SpaceAttachmentPublicationGroupInput, SpaceAttachmentPublicationGroupState,
-    SpaceAttachmentPublicationTerminalReason, SpaceAttachmentRecord,
-    SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage, SpaceAttachmentRecoveryRecord,
-    SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository, SpaceAttachmentServeAuthority,
-    SpaceAttachmentState, SpaceAttachmentStoreError, SpaceAttachmentTagRelease,
+    PersistedSpaceAttachmentGrant, SpaceAttachmentCursor, SpaceAttachmentDownloadAuthority,
+    SpaceAttachmentDownloadPromotion, SpaceAttachmentGrantApply, SpaceAttachmentGrantCursor,
+    SpaceAttachmentGrantKey, SpaceAttachmentGrantPage, SpaceAttachmentGrantStoreError,
+    SpaceAttachmentPage, SpaceAttachmentPreparation, SpaceAttachmentPreparationApply,
+    SpaceAttachmentPreparationInput, SpaceAttachmentPreparationState,
+    SpaceAttachmentPublicationAttemptClaim, SpaceAttachmentPublicationGroup,
+    SpaceAttachmentPublicationGroupApply, SpaceAttachmentPublicationGroupInput,
+    SpaceAttachmentPublicationGroupState, SpaceAttachmentPublicationTerminalReason,
+    SpaceAttachmentRecord, SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage,
+    SpaceAttachmentRecoveryRecord, SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository,
+    SpaceAttachmentServeAuthority, SpaceAttachmentState, SpaceAttachmentStoreError,
+    SpaceAttachmentTagRelease,
 };
 pub use space_read_marker::{
     MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,

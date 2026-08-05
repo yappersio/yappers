@@ -17,7 +17,7 @@ use hub_core::{
         RoomAvatarContentRef, derive_room_branding_blob_hash, derive_room_branding_id,
     },
 };
-use iroh::{Endpoint, EndpointAddr};
+use iroh::{Endpoint, EndpointAddr, endpoint::Connection};
 use iroh_blobs::{
     BlobFormat, Hash, HashAndFormat,
     api::{
@@ -34,6 +34,7 @@ use crate::{
     ValidatedRoomAvatar,
     blob_gc::{BlobGcController, BlobGcControllerError},
     blob_protocol::{BlobProtocol, MAX_CONCURRENT_BLOB_CONNECTIONS, MAX_CONCURRENT_BLOB_STREAMS},
+    space_blob_request::{PreparedSpaceBlobGet, prepare_space_blob_get},
 };
 
 const CONTENT_PIN_PREFIX: &[u8] = b"hub/content/";
@@ -306,6 +307,60 @@ impl FilesystemBlobStore {
             hash: CiphertextBlobHash::from_bytes(*hash.as_bytes()),
             ciphertext_size,
         })
+    }
+
+    /// Plans one exact, bounded raw-blob fetch without creating a durable pin.
+    ///
+    /// A complete local ciphertext receives a process-only [`TempTag`]. Missing
+    /// ciphertext is reduced to the first 64 missing intervals for one
+    /// authenticated preflight and Blob GET.
+    pub async fn prepare_space_blob_fetch(
+        &self,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+    ) -> Result<SpaceBlobFetchPreparation, BlobStoreError> {
+        validate_space_blob_fetch(expected_hash, expected_bytes)?;
+        let _operation = self.operations.read().await;
+        let hash = Hash::from_bytes(expected_hash.into_bytes());
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("plan Space attachment download", error))?;
+        if local.is_complete() {
+            return self
+                .verified_space_blob_download_owned(expected_hash, expected_bytes)
+                .await
+                .map(SpaceBlobFetchPreparation::Local);
+        }
+        let get = prepare_space_blob_get(local.missing())
+            .map_err(|error| BlobStoreError::upstream("bound Space attachment download", error))?;
+        Ok(SpaceBlobFetchPreparation::Remote(PreparedSpaceBlobFetch {
+            get,
+            expected_hash,
+            expected_bytes,
+        }))
+    }
+
+    /// Executes exactly the private GET prepared by [`Self::prepare_space_blob_fetch`].
+    ///
+    /// Completion is checked against the exact raw hash and byte count before a
+    /// process-only [`TempTag`] is returned. No durable generic or Space pin is
+    /// created here.
+    pub async fn execute_space_blob_fetch(
+        &self,
+        connection: Connection,
+        prepared: PreparedSpaceBlobFetch,
+    ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        self.inner
+            .remote()
+            .execute_get(connection, prepared.get.into_request())
+            .await
+            .map_err(|error| BlobStoreError::upstream("download Space attachment", error))?;
+        self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
+            .await
     }
 
     pub async fn import_pinned_space_attachment_ciphertext(
@@ -948,6 +1003,45 @@ impl FilesystemBlobStore {
             .map_err(|error| BlobStoreError::upstream("shutdown", error))
     }
 
+    async fn verified_space_blob_download_owned(
+        &self,
+        expected_hash: CiphertextBlobHash,
+        expected_bytes: u64,
+    ) -> Result<VerifiedSpaceBlobDownload, BlobStoreError> {
+        let hash = Hash::from_bytes(expected_hash.into_bytes());
+        match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify Space attachment download", error))?
+        {
+            BlobStatus::Complete { size } if size == expected_bytes => {}
+            BlobStatus::Complete { size } => {
+                return Err(BlobStoreError::SpaceBlobFetchSizeMismatch {
+                    expected: expected_bytes,
+                    actual: size,
+                });
+            }
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteDownload);
+            }
+        }
+        let temp_tag = self
+            .inner
+            .tags()
+            .temp_tag(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("tag verified Space attachment", error))?;
+        Ok(VerifiedSpaceBlobDownload {
+            stored: StoredCiphertextBlob {
+                hash: expected_hash,
+                ciphertext_size: expected_bytes,
+            },
+            _temp_tag: temp_tag,
+        })
+    }
+
     async fn pin_hash(&self, content_id: ContentId, hash: Hash) -> Result<(), BlobStoreError> {
         let pin_name = content_pin_name(content_id);
         if let Some(existing) = self
@@ -1152,6 +1246,65 @@ impl FilesystemBlobStore {
             });
         }
         Ok(pins)
+    }
+}
+
+/// Prepared missing-data fetch. Its Iroh GET remains opaque and cannot be
+/// changed after its Hub preflight intent is read.
+pub struct PreparedSpaceBlobFetch {
+    get: PreparedSpaceBlobGet,
+    expected_hash: CiphertextBlobHash,
+    expected_bytes: u64,
+}
+
+impl PreparedSpaceBlobFetch {
+    #[must_use]
+    pub const fn intent(&self) -> &hub_core::space_blob_get::SpaceBlobGetIntentV1 {
+        self.get.intent()
+    }
+}
+
+impl std::fmt::Debug for PreparedSpaceBlobFetch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PreparedSpaceBlobFetch([REDACTED])")
+    }
+}
+
+/// Result of a local completeness check or a verified remote fetch.
+pub enum SpaceBlobFetchPreparation {
+    Local(VerifiedSpaceBlobDownload),
+    Remote(PreparedSpaceBlobFetch),
+}
+
+impl std::fmt::Debug for SpaceBlobFetchPreparation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = match self {
+            Self::Local(_) => "Local",
+            Self::Remote(_) => "Remote",
+        };
+        formatter
+            .debug_tuple("SpaceBlobFetchPreparation")
+            .field(&state)
+            .finish()
+    }
+}
+
+/// Complete raw ciphertext protected only for this process lifetime.
+pub struct VerifiedSpaceBlobDownload {
+    stored: StoredCiphertextBlob,
+    _temp_tag: TempTag,
+}
+
+impl VerifiedSpaceBlobDownload {
+    #[must_use]
+    pub const fn stored(&self) -> StoredCiphertextBlob {
+        self.stored
+    }
+}
+
+impl std::fmt::Debug for VerifiedSpaceBlobDownload {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VerifiedSpaceBlobDownload([REDACTED])")
     }
 }
 
@@ -1371,6 +1524,10 @@ pub enum BlobStoreError {
     UnexpectedBlobFormat,
     #[error("Iroh Blobs download did not reach complete verified state")]
     IncompleteDownload,
+    #[error("Space attachment fetch hash or expected byte count is invalid")]
+    InvalidSpaceBlobFetch,
+    #[error("Space attachment fetch size differs: expected {expected}, actual {actual}")]
+    SpaceBlobFetchSizeMismatch { expected: u64, actual: u64 },
     #[error("blob store {operation} failed: {detail}")]
     Upstream {
         operation: &'static str,
@@ -1408,6 +1565,18 @@ impl BlobStoreError {
                 | Self::PhysicalPinSetIncomplete
         )
     }
+}
+
+fn validate_space_blob_fetch(
+    expected_hash: CiphertextBlobHash,
+    expected_bytes: u64,
+) -> Result<(), BlobStoreError> {
+    if expected_hash.as_bytes() == &[0; 32]
+        || !(1..=CONTENT_MAX_CIPHERTEXT_BYTES).contains(&expected_bytes)
+    {
+        return Err(BlobStoreError::InvalidSpaceBlobFetch);
+    }
+    Ok(())
 }
 
 fn content_pin_name(content_id: ContentId) -> Vec<u8> {
