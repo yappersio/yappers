@@ -380,6 +380,7 @@ pub use room_terminal_governance_retry_runtime::{
     RoomTerminalGovernanceRetryRuntimeSnapshot, RoomTerminalGovernanceRetryTrigger,
 };
 pub use rooms::{
+    AttachmentMessageAuthoringError, AttachmentMessageAuthoringOutcome, AttachmentMessageWrite,
     AuthoredRoomMemberProfileCard, IncomingRoomInviteAction, IncomingRoomInviteQueryCursor,
     IncomingRoomInviteQueryPage, IncomingRoomInviteQueryRecord, MAX_ROOM_HISTORY_PAGE_MESSAGES,
     MAX_ROOM_INVITE_QUERY_PAGE_RECORDS, MAX_ROOM_LIST_PAGE_RECORDS, MAX_ROOM_MEMBER_PAGE_RECORDS,
@@ -387,8 +388,8 @@ pub use rooms::{
     OutgoingRoomInvitePlanPage, OutgoingRoomInvitePlanStatus, OutgoingRoomInviteQueryCursor,
     OutgoingRoomInviteQueryPage, OutgoingRoomInviteQueryRecord, OutgoingRoomInviteTargetPlanPage,
     OutgoingRoomJoinGrantPlan, OutgoingRoomJoinGrantPlanStatus,
-    OutgoingRoomJoinGrantTargetPlanPage, RoomActivationRecoveryError, RoomBanRecord,
-    RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
+    OutgoingRoomJoinGrantTargetPlanPage, RoomActivationRecoveryError, RoomAttachmentCreate,
+    RoomBanRecord, RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
     RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome, RoomChannelAction,
     RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
