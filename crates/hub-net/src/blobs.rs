@@ -206,6 +206,30 @@ impl FilesystemBlobStore {
         })
     }
 
+    /// Reports whether the durable named pin for this attachment currently binds the exact
+    /// raw ciphertext hash.
+    ///
+    /// Read-only: mirrors the tag validation of
+    /// [`Self::acquire_verified_space_attachment_lease`] without taking any lease or tag.
+    pub async fn has_space_attachment_pin(
+        &self,
+        attachment_id: RoomAttachmentId,
+        hash: CiphertextBlobHash,
+    ) -> Result<bool, BlobStoreError> {
+        if attachment_id.as_bytes() == &[0; 32] {
+            return Err(BlobStoreError::InvalidSpaceAttachmentPin);
+        }
+        let _operation = self.operations.read().await;
+        let expected = Hash::from_bytes(hash.into_bytes());
+        let named = self
+            .inner
+            .tags()
+            .get(&space_attachment_pin_name(attachment_id))
+            .await
+            .map_err(|error| BlobStoreError::upstream("read Space attachment pin", error))?;
+        Ok(named.is_some_and(|named| named.format == BlobFormat::Raw && named.hash == expected))
+    }
+
     pub async fn import_pinned_ciphertext(
         &self,
         path: impl AsRef<Path>,

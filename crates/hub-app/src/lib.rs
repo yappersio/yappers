@@ -97,6 +97,9 @@ mod space_attachment_reconcile;
 #[cfg(test)]
 mod space_attachment_reconcile_tests;
 mod space_attachment_reconciliation_runtime;
+mod space_attachment_state;
+#[cfg(test)]
+mod space_attachment_state_tests;
 mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
@@ -437,6 +440,10 @@ pub use space_attachment_open::{
 pub use space_attachment_reconcile::{
     SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
     reconcile_space_attachment_storage,
+};
+pub use space_attachment_state::{
+    SpaceAttachmentProviderClaimView, SpaceAttachmentStateError, SpaceAttachmentStateProjection,
+    SpaceAttachmentStatus, space_attachment_state,
 };
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
