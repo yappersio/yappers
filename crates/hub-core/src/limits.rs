@@ -137,6 +137,24 @@ pub const ROOM_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SESSION_HELLO_BYTES
 pub const ROOM_SESSION_PROOF_BYTES: usize = 192;
 pub const ROOM_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 pub const ROOM_SESSION_CLOCK_SKEW_MS: u64 = 5_000;
+pub const SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES: usize =
+    ROOM_SESSION_AUTHORITY_SUBJECT_BYTES
+        .checked_add(crate::space_blob_get::SPACE_BLOB_GET_INTENT_BYTES)
+        .expect("Space Blob preflight subject byte budget overflowed")
+        .checked_add(256)
+        .expect("Space Blob preflight subject byte budget overflowed");
+pub const SPACE_BLOB_PREFLIGHT_HELLO_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES
+    .checked_add(SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES)
+    .expect("Space Blob preflight hello byte budget overflowed");
+pub const SPACE_BLOB_PREFLIGHT_TRANSCRIPT_BYTES: usize = SPACE_BLOB_PREFLIGHT_HELLO_BYTES
+    .checked_mul(2)
+    .expect("Space Blob preflight transcript byte budget overflowed")
+    .checked_add(crate::space_blob_get::SPACE_BLOB_GET_INTENT_BYTES)
+    .expect("Space Blob preflight transcript byte budget overflowed")
+    .checked_add(64)
+    .expect("Space Blob preflight transcript byte budget overflowed");
+pub const SPACE_BLOB_PREFLIGHT_PROOF_BYTES: usize = 192;
+pub const SPACE_BLOB_PREFLIGHT_CONTROL_TTL_MS: u64 = 15_000;
 pub const ROOM_LIVE_PAYLOAD_BYTES: usize = 24 * 1_024;
 pub const ROOM_LIVE_BODY_BYTES: usize = ROOM_LIVE_PAYLOAD_BYTES + 64;
 pub const ROOM_LIVE_HEADS: usize = 64;
@@ -396,5 +414,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomSiblingSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomSiblingBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
         MessageType::RoomTerminalGovernance => ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES,
+        MessageType::SpaceBlobPreflight => SPACE_BLOB_PREFLIGHT_HELLO_BYTES,
     }
 }

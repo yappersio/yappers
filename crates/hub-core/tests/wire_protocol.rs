@@ -3,13 +3,14 @@ use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC, ALPN_LIVE_AUDIO,
     ALPN_MANIFEST_REFRESH, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
-    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, MVP_ALPNS,
+    ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT, MVP_ALPNS,
     limits::{
         ABSOLUTE_FRAME_BODY_BYTES, AUDIO_SESSION_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES,
         DEVICE_SYNC_CONTROL_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES,
         MANIFEST_REFRESH_BODY_BYTES, PACKET_BODY_BYTES, PEER_GOVERNANCE_BODY_BYTES,
         RECEIPT_CARRIER_BODY_BYTES, ROOM_BOOTSTRAP_BODY_BYTES, ROOM_CONTROL_BODY_BYTES,
-        ROOM_LIVE_BODY_BYTES, ROOM_SESSION_HELLO_BYTES, ROOM_SYNC_BODY_BYTES, max_body_bytes,
+        ROOM_LIVE_BODY_BYTES, ROOM_SESSION_HELLO_BYTES, ROOM_SYNC_BODY_BYTES,
+        SPACE_BLOB_PREFLIGHT_HELLO_BYTES, max_body_bytes,
     },
     message::MessageType,
     wire::WireVersion,
@@ -47,12 +48,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::RoomSiblingSession, 0x001b),
         (MessageType::RoomSiblingBootstrap, 0x001c),
         (MessageType::RoomTerminalGovernance, 0x001d),
+        (MessageType::SpaceBlobPreflight, 0x001e),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x001e, u16::MAX] {
+    for code in [0, 0x001f, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }
@@ -90,6 +92,10 @@ fn limits_and_alpns_are_exact() {
     );
     assert_eq!(max_body_bytes(MessageType::RoomLive), ROOM_LIVE_BODY_BYTES);
     assert_eq!(max_body_bytes(MessageType::RoomSync), ROOM_SYNC_BODY_BYTES);
+    assert_eq!(
+        max_body_bytes(MessageType::SpaceBlobPreflight),
+        SPACE_BLOB_PREFLIGHT_HELLO_BYTES
+    );
     assert_eq!(
         max_body_bytes(MessageType::RoomTerminalGovernance),
         hub_core::limits::ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES
@@ -140,6 +146,8 @@ fn limits_and_alpns_are_exact() {
     );
     assert_eq!(ALPN_LIVE_AUDIO, b"/hub/live-audio/1");
     assert_eq!(ALPN_ACCOUNT_RECOVERY, b"/hub/account-recovery/1");
+    assert_eq!(ALPN_SPACE_BLOB_PREFLIGHT, b"/hub/space-blob-preflight/1");
     assert_eq!(MVP_ALPNS.len(), 8);
     assert!(!MVP_ALPNS.contains(&ALPN_ROOM_SIBLING_BOOTSTRAP));
+    assert!(!MVP_ALPNS.contains(&ALPN_SPACE_BLOB_PREFLIGHT));
 }

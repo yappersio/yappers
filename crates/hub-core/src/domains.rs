@@ -45,6 +45,8 @@ pub enum SignatureDomain {
     RoomSessionResponderProof,
     RoomSiblingBootstrapInitiatorProof,
     RoomSiblingBootstrapResponderProof,
+    SpaceBlobPreflightRequesterProof,
+    SpaceBlobPreflightProviderProof,
     DeviceCatalogRequest,
     DeviceCatalogPage,
     PeerGovernanceRequest,
@@ -104,6 +106,14 @@ impl SignatureDomain {
             Self::RoomSiblingBootstrapResponderProof => {
                 b"hub.room-sibling-bootstrap.responder-proof.v1"
             }
+            Self::SpaceBlobPreflightRequesterProof => {
+                crate::space_blob_preflight::SPACE_BLOB_PREFLIGHT_REQUESTER_PROOF_SIGNATURE_DOMAIN
+                    .as_bytes()
+            }
+            Self::SpaceBlobPreflightProviderProof => {
+                crate::space_blob_preflight::SPACE_BLOB_PREFLIGHT_PROVIDER_PROOF_SIGNATURE_DOMAIN
+                    .as_bytes()
+            }
             Self::DeviceCatalogRequest => b"hub.device-catalog-request.v1",
             Self::DeviceCatalogPage => b"hub.device-catalog-page.v1",
             Self::PeerGovernanceRequest => b"hub.peer-governance-request.v1",
@@ -155,6 +165,9 @@ impl SignatureDomain {
             }
             Self::RoomSiblingBootstrapInitiatorProof | Self::RoomSiblingBootstrapResponderProof => {
                 MessageType::RoomSiblingSession
+            }
+            Self::SpaceBlobPreflightRequesterProof | Self::SpaceBlobPreflightProviderProof => {
+                MessageType::SpaceBlobPreflight
             }
             Self::DeviceCatalogRequest | Self::DeviceCatalogPage => MessageType::DeviceCatalog,
             Self::PeerGovernanceRequest | Self::PeerGovernancePage => MessageType::PeerGovernance,

@@ -358,6 +358,21 @@ fixed_wire_bytes!(
     32
 );
 fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one Space Blob preflight peer.
+    SpaceBlobPreflightNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated digest of one Space Blob preflight transcript.
+    SpaceBlobPreflightTranscriptDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated binding to one Space Blob preflight TLS exporter.
+    SpaceBlobPreflightExporterBinding,
+    32
+);
+fixed_wire_bytes!(
     /// Domain-separated digest of one exact sorted room metadata operation-id set.
     RoomMetadataOperationSetHash,
     32

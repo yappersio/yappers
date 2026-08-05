@@ -77,6 +77,7 @@ pub mod room_terminal_governance;
 pub mod sender_authority;
 pub mod space_attachment_grant;
 pub mod space_blob_get;
+pub mod space_blob_preflight;
 pub mod sparse_merkle;
 pub mod stream;
 pub mod stream_resume;
@@ -103,6 +104,7 @@ pub const ALPN_ROOM_SIBLING_BOOTSTRAP: &[u8] = b"/hub/room-sibling-bootstrap/1";
 pub const ALPN_ROOM_TERMINAL_GOVERNANCE: &[u8] = b"/hub/room-terminal-governance/1";
 pub const ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE: &[u8] =
     b"/hub/room-terminal-governance-acceptance/1";
+pub const ALPN_SPACE_BLOB_PREFLIGHT: &[u8] = b"/hub/space-blob-preflight/1";
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
 

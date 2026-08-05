@@ -85,6 +85,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::RoomSiblingSession, 0x001b),
         (MessageType::RoomSiblingBootstrap, 0x001c),
         (MessageType::RoomTerminalGovernance, 0x001d),
+        (MessageType::SpaceBlobPreflight, 0x001e),
     ];
 
     for (message_type, code) in registered {
@@ -92,10 +93,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x001e), None);
+    assert_eq!(MessageType::from_code(0x001f), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x1e];
+    let invalid_postcard_code = [0x1f];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -274,6 +275,16 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::RoomSiblingBootstrapResponderProof,
             b"hub.room-sibling-bootstrap.responder-proof.v1".as_slice(),
             MessageType::RoomSiblingSession,
+        ),
+        (
+            SignatureDomain::SpaceBlobPreflightRequesterProof,
+            b"hub.space-blob-preflight.requester-proof.v1".as_slice(),
+            MessageType::SpaceBlobPreflight,
+        ),
+        (
+            SignatureDomain::SpaceBlobPreflightProviderProof,
+            b"hub.space-blob-preflight.provider-proof.v1".as_slice(),
+            MessageType::SpaceBlobPreflight,
         ),
         (
             SignatureDomain::AudioSessionProof,

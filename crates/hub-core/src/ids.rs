@@ -235,6 +235,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated subject binding for one Space Blob preflight hello.
+    SpaceBlobPreflightAuthoritySubjectId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one complete peer-governance closure.
     PeerGovernanceClosureId,
     32
