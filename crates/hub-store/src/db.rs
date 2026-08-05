@@ -106,6 +106,7 @@ impl Store {
         crate::outbox::audit_room_join_request_dispatch(&store.database)?;
         crate::outbox::audit_room_join_grant_dispatch(&store.database)?;
         crate::room_account_authority::audit(&store.database)?;
+        crate::room_transport_binding::audit(&store.database)?;
         crate::room_sibling_completion::audit(&store.database)?;
         crate::content_meta::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;

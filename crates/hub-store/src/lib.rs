@@ -68,6 +68,7 @@ mod room_segment;
 mod room_sibling_authority_audit;
 mod room_sibling_completion;
 mod room_terminal_governance;
+mod room_transport_binding;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -388,6 +389,11 @@ pub use room_terminal_governance::{
     PreparedRoomTerminalGovernanceObligations, RoomTerminalGovernanceAcceptanceOutbox,
     RoomTerminalGovernanceObligationState, RoomTerminalGovernanceOutgoingRetryToken,
     RoomTerminalGovernanceRepository, RoomTerminalGovernanceStoreError,
+};
+pub use room_transport_binding::{
+    MAX_ROOM_TRANSPORT_BINDING_BYTES_TOTAL, MAX_ROOM_TRANSPORT_BINDINGS_TOTAL,
+    RoomTransportBindingAdmitOutcome, RoomTransportBindingRepository,
+    RoomTransportBindingSelection, RoomTransportBindingStoreError,
 };
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{

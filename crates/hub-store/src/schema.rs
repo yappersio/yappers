@@ -180,6 +180,8 @@ pub(crate) const ROOM_ACCOUNT_AUTHORITY_GOVERNANCE: TableDefinition<&[u8], &[u8]
     TableDefinition::new("room_account_authority_governance");
 pub(crate) const ROOM_ACCOUNT_AUTHORITY_MANIFESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_account_authority_manifests");
+pub(crate) const ROOM_TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_transport_bindings");
 pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_transfers");
 pub(crate) const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
@@ -244,7 +246,7 @@ pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8
 pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -279,9 +281,10 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_ACCOUNT_AUTHORITY_STATE,
     ROOM_ACCOUNT_AUTHORITY_GOVERNANCE,
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
+    ROOM_TRANSPORT_BINDINGS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 129] = [
+pub(crate) const TABLE_NAMES: [&str; 130] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -379,6 +382,7 @@ pub(crate) const TABLE_NAMES: [&str; 129] = [
     "room_account_authority_state",
     "room_account_authority_governance",
     "room_account_authority_manifests",
+    "room_transport_bindings",
     "content_transfers",
     "content_pins",
     "content_leases",
