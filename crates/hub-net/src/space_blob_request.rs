@@ -1,0 +1,210 @@
+use hub_core::{
+    ids::CiphertextBlobHash,
+    space_blob_get::{
+        SPACE_BLOB_GET_INTERVALS, SpaceBlobChunkRange, SpaceBlobGetIntentShapeError,
+        SpaceBlobGetIntentV1,
+    },
+};
+use iroh_blobs::protocol::Request;
+
+/// Converts one decoded Iroh Blobs request into Hub's canonical raw-blob intent.
+pub fn translate_space_blob_get_request(
+    request: &Request,
+) -> Result<SpaceBlobGetIntentV1, SpaceBlobRequestTranslationError> {
+    let Request::Get(request) = request else {
+        return Err(SpaceBlobRequestTranslationError::UnsupportedRequest);
+    };
+    if request.ranges.is_empty() {
+        return Err(SpaceBlobRequestTranslationError::EmptyRanges);
+    }
+    let Some((sequence_offset, ranges)) = request.ranges.as_single() else {
+        return Err(SpaceBlobRequestTranslationError::HashSequence);
+    };
+    if sequence_offset != 0 {
+        return Err(SpaceBlobRequestTranslationError::NonRootSequenceItem);
+    }
+
+    let boundaries = ranges.boundaries();
+    if boundaries.is_empty() {
+        return Err(SpaceBlobRequestTranslationError::EmptyRanges);
+    }
+    let range_count = boundaries.len().div_ceil(2);
+    if range_count > SPACE_BLOB_GET_INTERVALS {
+        return Err(SpaceBlobRequestTranslationError::TooManyRanges);
+    }
+
+    let mut translated = Vec::with_capacity(range_count);
+    let mut pairs = boundaries.chunks_exact(2);
+    for pair in &mut pairs {
+        translated.push(SpaceBlobChunkRange::new(pair[0].0, Some(pair[1].0))?);
+    }
+    if let [start] = pairs.remainder() {
+        translated.push(SpaceBlobChunkRange::new(start.0, None)?);
+    }
+
+    Ok(SpaceBlobGetIntentV1::new(
+        CiphertextBlobHash::from_bytes(*request.hash.as_bytes()),
+        translated,
+    )?)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SpaceBlobRequestTranslationError {
+    #[error("Iroh Blobs request type is not a GET")]
+    UnsupportedRequest,
+    #[error("Iroh Blobs GET addresses a hash sequence")]
+    HashSequence,
+    #[error("Iroh Blobs GET addresses a non-root sequence item")]
+    NonRootSequenceItem,
+    #[error("Iroh Blobs GET has no chunk ranges")]
+    EmptyRanges,
+    #[error("Iroh Blobs GET exceeds Hub's chunk-range limit")]
+    TooManyRanges,
+    #[error(transparent)]
+    InvalidIntent(#[from] SpaceBlobGetIntentShapeError),
+}
+
+#[cfg(test)]
+mod tests {
+    use hub_core::space_blob_get::SpaceBlobChunkRange;
+    use iroh_blobs::{
+        Hash,
+        protocol::{
+            ChunkRanges, ChunkRangesExt, ChunkRangesSeq, GetManyRequest, GetRequest,
+            ObserveRequest, PushRequest, Request,
+        },
+    };
+
+    use super::*;
+
+    fn hash() -> Hash {
+        [7; 32].into()
+    }
+
+    fn range(start: u64, end: Option<u64>) -> SpaceBlobChunkRange {
+        SpaceBlobChunkRange::new(start, end).unwrap()
+    }
+
+    #[test]
+    fn translates_full_raw_blob_and_stable_digest() {
+        let intent =
+            translate_space_blob_get_request(&Request::Get(GetRequest::blob(hash()))).unwrap();
+
+        assert_eq!(intent.chunk_ranges.as_slice(), &[range(0, None)]);
+        assert_eq!(intent.ciphertext_blob_hash.as_bytes(), &[7; 32]);
+        assert_eq!(
+            intent.digest().unwrap().into_bytes(),
+            [
+                6, 215, 181, 60, 40, 80, 209, 3, 242, 230, 138, 227, 105, 36, 1, 20, 60, 8, 27,
+                105, 110, 226, 147, 58, 157, 28, 214, 235, 214, 183, 207, 252,
+            ]
+        );
+    }
+
+    #[test]
+    fn translates_normalized_bounded_and_unbounded_ranges() {
+        let ranges =
+            ChunkRanges::chunks(2..5) | ChunkRanges::chunks(8..13) | ChunkRanges::chunks(20..);
+        let request = Request::Get(GetRequest::blob_ranges(hash(), ranges));
+
+        let intent = translate_space_blob_get_request(&request).unwrap();
+
+        assert_eq!(
+            intent.chunk_ranges.as_slice(),
+            &[range(2, Some(5)), range(8, Some(13)), range(20, None)]
+        );
+    }
+
+    #[test]
+    fn rejects_hash_sequences_non_root_items_and_empty_ranges() {
+        let hash_sequence = Request::Get(GetRequest::all(hash()));
+        let non_root = Request::Get(
+            GetRequest::builder()
+                .offset(1, ChunkRanges::all())
+                .build(hash()),
+        );
+        let empty = Request::Get(GetRequest::new(
+            hash(),
+            ChunkRangesSeq::from_ranges([ChunkRanges::empty()]),
+        ));
+        let empty_sequence = Request::Get(GetRequest::new(hash(), ChunkRangesSeq::empty()));
+
+        assert_eq!(
+            translate_space_blob_get_request(&hash_sequence),
+            Err(SpaceBlobRequestTranslationError::HashSequence)
+        );
+        assert_eq!(
+            translate_space_blob_get_request(&non_root),
+            Err(SpaceBlobRequestTranslationError::NonRootSequenceItem)
+        );
+        assert_eq!(
+            translate_space_blob_get_request(&empty),
+            Err(SpaceBlobRequestTranslationError::EmptyRanges)
+        );
+        assert_eq!(
+            translate_space_blob_get_request(&empty_sequence),
+            Err(SpaceBlobRequestTranslationError::EmptyRanges)
+        );
+    }
+
+    #[test]
+    fn rejects_non_get_request_types() {
+        let ranges = ChunkRangesSeq::from_ranges([ChunkRanges::all()]);
+        let requests = [
+            Request::Observe(ObserveRequest::new(hash())),
+            Request::Slot2,
+            Request::Slot3,
+            Request::Slot4,
+            Request::Slot5,
+            Request::Slot6,
+            Request::Slot7,
+            Request::Push(PushRequest::new(hash(), ranges.clone())),
+            Request::GetMany(GetManyRequest::new(vec![hash()], ranges)),
+        ];
+
+        for request in requests {
+            assert_eq!(
+                translate_space_blob_get_request(&request),
+                Err(SpaceBlobRequestTranslationError::UnsupportedRequest)
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_more_than_sixty_four_ranges() {
+        let ranges = (0..65).fold(ChunkRanges::empty(), |ranges, index| {
+            ranges | ChunkRanges::chunks(index * 2..index * 2 + 1)
+        });
+        let request = Request::Get(GetRequest::blob_ranges(hash(), ranges));
+
+        assert_eq!(
+            translate_space_blob_get_request(&request),
+            Err(SpaceBlobRequestTranslationError::TooManyRanges)
+        );
+    }
+
+    #[test]
+    fn accepts_exactly_sixty_four_ranges() {
+        let ranges = (0..SPACE_BLOB_GET_INTERVALS as u64)
+            .fold(ChunkRanges::empty(), |ranges, index| {
+                ranges | ChunkRanges::chunks(index * 2..index * 2 + 1)
+            });
+        let request = Request::Get(GetRequest::blob_ranges(hash(), ranges));
+
+        let intent = translate_space_blob_get_request(&request).unwrap();
+
+        assert_eq!(intent.chunk_ranges.len(), SPACE_BLOB_GET_INTERVALS);
+    }
+
+    #[test]
+    fn preserves_largest_constructible_chunk_boundary() {
+        let request = Request::Get(GetRequest::blob_ranges(
+            hash(),
+            ChunkRanges::chunks(u64::MAX..),
+        ));
+
+        let intent = translate_space_blob_get_request(&request).unwrap();
+
+        assert_eq!(intent.chunk_ranges.as_slice(), &[range(u64::MAX, None)]);
+    }
+}
