@@ -283,7 +283,8 @@ pub use room_existing_recovery::{
     RoomExistingRecoveryPeer, RoomExistingRecoveryRepository, RoomExistingRecoveryResult,
     RoomExistingRecoverySealedBundle, RoomExistingRecoveryStableState,
     RoomExistingRecoveryStoreError, RoomOrdinaryAtomicInput, RoomOrdinaryAtomicResult,
-    RoomOrdinaryAtomicSelection, RoomTerminalOrdinaryAtomicInput,
+    RoomOrdinaryAtomicSelection, RoomSyncAttachmentAdmissionBatch, RoomSyncAttachmentAuthority,
+    RoomTerminalOrdinaryAtomicInput,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
