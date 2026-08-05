@@ -242,6 +242,13 @@ impl AccountNetworkRuntime {
                             .await);
                         }
                     };
+                let attachment_reconciliation =
+                    crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime::spawn(
+                        Arc::clone(&app),
+                        server.identity().account_id(),
+                        content.blobs().clone(),
+                        server.signing_device(),
+                    );
                 let mut lifecycle = match ContentProviderLifecycleRuntime::spawn(
                     Arc::clone(&app),
                     server.signing_device(),
@@ -250,6 +257,7 @@ impl AccountNetworkRuntime {
                 ) {
                     Ok(runtime) => runtime,
                     Err(error) => {
+                        let _ = attachment_reconciliation.shutdown().await;
                         let _ = server.shutdown().await;
                         serve.shutdown().await;
                         return Err(Self::stop_publication_after_startup_error(
@@ -271,6 +279,7 @@ impl AccountNetworkRuntime {
                 ) {
                     Ok(runtime) => runtime,
                     Err(error) => {
+                        let _ = attachment_reconciliation.shutdown().await;
                         let _ = lifecycle.shutdown().await;
                         let _ = server.shutdown().await;
                         serve.shutdown().await;
@@ -282,6 +291,7 @@ impl AccountNetworkRuntime {
                     }
                 };
                 if let Err(error) = lifecycle.wait_startup().await {
+                    let _ = attachment_reconciliation.shutdown().await;
                     let _ = lifecycle.shutdown().await;
                     let _ = live.shutdown().await;
                     let _ = server.shutdown().await;
@@ -295,6 +305,7 @@ impl AccountNetworkRuntime {
                 (
                     server,
                     Some(AccountContentRuntimes {
+                        attachment_reconciliation,
                         lifecycle,
                         live,
                         serve,
@@ -747,6 +758,8 @@ fn is_route_rebuild_race(error: &AccountNetworkRuntimeError) -> bool {
 }
 
 struct AccountContentRuntimes {
+    attachment_reconciliation:
+        crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime,
     lifecycle: ContentProviderLifecycleRuntime,
     live: RoomContentProviderLiveRuntime,
     serve: ContentServePolicyRuntime,
@@ -754,7 +767,8 @@ struct AccountContentRuntimes {
 
 impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> bool {
-        let mut failed = self.lifecycle.shutdown().await.is_err();
+        let mut failed = self.attachment_reconciliation.shutdown().await.is_err();
+        failed |= self.lifecycle.shutdown().await.is_err();
         failed |= self.live.shutdown().await.is_err();
         failed |= server.shutdown().await.is_err();
         self.serve.shutdown().await;

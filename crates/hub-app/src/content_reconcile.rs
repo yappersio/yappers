@@ -46,6 +46,10 @@ pub async fn reconcile_content_pins(
     let branding_pins = blobs.list_room_branding_pins().await?;
     let records = app.store().content_pins().list()?;
     let branding = branding_snapshot(app)?;
+    let attachment_owners = app
+        .store()
+        .physical_blobs()
+        .space_attachment_owner_bindings(hub_store::MAX_PHYSICAL_BLOB_OWNERS)?;
     let durable_keys = records
         .iter()
         .map(|record| PhysicalBlobKey::from_bytes(*record.hash.as_bytes()))
@@ -54,6 +58,7 @@ pub async fn reconcile_content_pins(
                 .iter()
                 .map(|entry| PhysicalBlobKey::from_bytes(*entry.binding.blob_hash.as_bytes())),
         )
+        .chain(attachment_owners.iter().map(|(key, _, _)| *key))
         .collect::<BTreeSet<_>>();
     let pinned_records = records
         .iter()
@@ -357,6 +362,8 @@ pub enum ContentPinReconciliationError {
     PhysicalBlob(#[from] hub_store::PhysicalBlobStoreError),
     #[error(transparent)]
     ContentGc(#[from] crate::ContentGcError),
+    #[error(transparent)]
+    SpaceAttachment(#[from] crate::SpaceAttachmentReconciliationError),
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ use hub_app::{
     ContentPinReconciliationReport, ContentResourceSignals, FriendPrivateDecisionError, HubApp,
     LocalAccountActivationError, LocalDeviceUnlockError, ProfileAuthoringError,
     RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_next_content_gc,
-    reconcile_content_pins, recover_content_gc_claims,
+    reconcile_content_pins, reconcile_space_attachment_storage, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -753,6 +753,7 @@ impl DesktopState {
         {
             return Err(failure.error.into());
         }
+        reconcile_space_attachment_storage(&self.app, blobs, now_ms).await?;
         let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
         for _ in 0..CONTENT_GC_BATCH_LIMIT {
             match collect_next_content_gc(&self.app, blobs, now_ms).await {

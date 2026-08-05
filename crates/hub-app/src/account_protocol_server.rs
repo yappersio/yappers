@@ -127,6 +127,17 @@ impl AccountProtocolServer {
         let authority_manifest_id = authority.manifest().manifest_id;
         let authority_manifest = authority.manifest().clone();
         let device = node.shared_signing_device();
+        if let Some(content) = content {
+            try_with_node_shutdown!(
+                crate::space_attachment_reconcile::reconcile_space_attachments_with_device(
+                    &app,
+                    content.blobs(),
+                    device.as_ref(),
+                    now_ms,
+                )
+                .await
+            );
+        }
         let friend_request = try_with_node_shutdown!(FriendRequestIngress::new_with_authority(
             Arc::clone(&app),
             Arc::clone(&device),
@@ -471,6 +482,8 @@ pub enum AccountProtocolServerError {
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     LocalHubCard(#[from] LocalHubCardError),
+    #[error(transparent)]
+    SpaceAttachmentReconciliation(#[from] crate::SpaceAttachmentReconciliationError),
     #[error(transparent)]
     FriendRequest(Box<FriendIngressError>),
     #[error(transparent)]

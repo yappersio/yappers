@@ -87,6 +87,10 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod search;
+mod space_attachment_reconcile;
+#[cfg(test)]
+mod space_attachment_reconcile_tests;
+mod space_attachment_reconciliation_runtime;
 mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
@@ -417,6 +421,10 @@ pub use rooms::{
     RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
+pub use space_attachment_reconcile::{
+    SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
+    reconcile_space_attachment_storage,
+};
 pub use state_invalidation::{
     BoundedInvalidationScopes, MAX_STATE_INVALIDATION_SCOPES, StateInvalidation,
     StateInvalidationPublishError, StateInvalidationScope,
