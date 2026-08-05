@@ -177,6 +177,7 @@ const fn protector_name(kind: VaultProtectorKind) -> &'static str {
         VaultProtectorKind::PasswordArgon2id => "password_argon2id",
         VaultProtectorKind::WindowsUserDpapi => "windows_user_dpapi",
         VaultProtectorKind::LinuxSecretService => "linux_secret_service",
+        VaultProtectorKind::MacOsUserKeychain => "macos_user_keychain",
     }
 }
 
