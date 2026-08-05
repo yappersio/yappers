@@ -8,7 +8,7 @@ use super::{
     codec::{
         claim_key, decode_lease, decode_lease_key, decode_owner, decode_owner_key, decode_record,
         decode_record_key, encode_lease, encode_owner, encode_record, lease_key, owner_key,
-        owner_locator, record_key,
+        owner_locator, record_key, space_attachment_pin_owner_key,
     },
     model::{
         MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_LEASES,
@@ -150,6 +150,63 @@ pub(crate) fn has_exact_owner_in_write(
         return Ok(false);
     };
     Ok(decode_owner(key, value.value())? == *owner)
+}
+
+pub(crate) fn space_attachment_pin_in_read(
+    read: &redb::ReadTransaction,
+    key: PhysicalBlobKey,
+    attachment_id: hub_core::ids::RoomAttachmentId,
+) -> Result<Option<PhysicalBlobOwner>, PhysicalBlobStoreError> {
+    let owners = read.open_table(OWNERS).map_err(StoreError::from)?;
+    space_attachment_pin(&owners, key, attachment_id)
+}
+
+pub(crate) fn space_attachment_pin_in_write(
+    write: &redb::WriteTransaction,
+    key: PhysicalBlobKey,
+    attachment_id: hub_core::ids::RoomAttachmentId,
+) -> Result<Option<PhysicalBlobOwner>, PhysicalBlobStoreError> {
+    let owners = write.open_table(OWNERS).map_err(StoreError::from)?;
+    space_attachment_pin(&owners, key, attachment_id)
+}
+
+fn space_attachment_pin(
+    owners: &impl ReadableTable<&'static [u8], &'static [u8]>,
+    key: PhysicalBlobKey,
+    attachment_id: hub_core::ids::RoomAttachmentId,
+) -> Result<Option<PhysicalBlobOwner>, PhysicalBlobStoreError> {
+    let expected_key = space_attachment_pin_owner_key(key, attachment_id);
+    let Some(value) = owners
+        .get(expected_key.as_slice())
+        .map_err(StoreError::from)?
+    else {
+        return Ok(None);
+    };
+    let owner = decode_owner(key, value.value())?;
+    if owner_key(key, &owner)? != expected_key
+        || !matches!(
+            owner.kind,
+            PhysicalBlobOwnerKind::SpaceAttachmentPin {
+                attachment_id: stored,
+                ..
+            } if stored == attachment_id
+        )
+    {
+        return Err(PhysicalBlobStoreError::InvalidRecord);
+    }
+    Ok(Some(owner))
+}
+
+pub(crate) fn has_gc_claim_in_read(
+    read: &redb::ReadTransaction,
+    key: PhysicalBlobKey,
+) -> Result<bool, PhysicalBlobStoreError> {
+    Ok(read
+        .open_table(GC_CLAIMS)
+        .map_err(StoreError::from)?
+        .get(claim_key(key).as_slice())
+        .map_err(StoreError::from)?
+        .is_some())
 }
 
 pub(crate) fn leases_in_read(

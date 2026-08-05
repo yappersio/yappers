@@ -412,8 +412,8 @@ pub use space_attachment::{
     SpaceAttachmentPublicationGroupInput, SpaceAttachmentPublicationGroupState,
     SpaceAttachmentPublicationTerminalReason, SpaceAttachmentRecord,
     SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage, SpaceAttachmentRecoveryRecord,
-    SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository, SpaceAttachmentState,
-    SpaceAttachmentStoreError, SpaceAttachmentTagRelease,
+    SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository, SpaceAttachmentServeAuthority,
+    SpaceAttachmentState, SpaceAttachmentStoreError, SpaceAttachmentTagRelease,
 };
 pub use space_read_marker::{
     MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,

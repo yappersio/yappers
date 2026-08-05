@@ -166,6 +166,16 @@ pub(super) fn owner_key(
     }
     Ok(out)
 }
+pub(super) fn space_attachment_pin_owner_key(
+    key: PhysicalBlobKey,
+    attachment_id: hub_core::ids::RoomAttachmentId,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(65);
+    out.extend_from_slice(key.as_bytes());
+    out.push(5);
+    out.extend_from_slice(attachment_id.as_bytes());
+    out
+}
 pub(super) fn owner_locator(owner: &PhysicalBlobOwner) -> Result<Vec<u8>, PhysicalBlobStoreError> {
     let mut key = owner_key(PhysicalBlobKey::from_bytes([1; 32]), owner)?;
     Ok(key.split_off(32))
