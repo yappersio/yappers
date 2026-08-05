@@ -7,7 +7,8 @@ use hub_app::{
 };
 use hub_core::ids::{AccountId, ContentId};
 use hub_net::{
-    EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder, StoredCiphertextBlob,
+    EndpointConfig, EndpointMode, FilesystemBlobStore, HubRouterBuilder, SpaceBlobPermitBook,
+    StoredCiphertextBlob,
 };
 use hub_store::{ContentPinOwnerId, ContentPinReason, ContentPinReference, ContentResourcePolicy};
 use iroh::{Endpoint, EndpointAddr, SecretKey, Watcher};
@@ -60,14 +61,20 @@ async fn blob_provider_enforces_reseed_policy_and_releases_serve_leases() {
     );
 
     let (_signals_tx, signals_rx) = tokio::sync::watch::channel(SIGNALS);
-    let runtime = ContentServePolicyRuntime::spawn(Arc::clone(&app), ACCOUNT_ID, signals_rx);
+    let runtime = ContentServePolicyRuntime::spawn(
+        Arc::clone(&app),
+        ACCOUNT_ID,
+        provider_store.clone(),
+        SpaceBlobPermitBook::default(),
+        signals_rx,
+    );
     let provider_endpoint =
         EndpointConfig::new(SecretKey::from_bytes(&[0xc5; 32]), EndpointMode::LocalOnly)
             .bind()
             .await
             .unwrap();
     let router = HubRouterBuilder::new(provider_endpoint)
-        .accept_blob_protocol(provider_store.protocol_with_events(runtime.events()))
+        .accept_blob_protocol(provider_store.protocol_with_managed_admission(runtime.events()))
         .unwrap()
         .spawn()
         .unwrap();

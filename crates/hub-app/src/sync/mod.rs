@@ -34,6 +34,7 @@ mod room_session_tests;
 mod room_sibling_auth;
 mod room_sibling_network;
 mod session;
+mod space_blob_preflight;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
 pub(crate) use authorization::{AccountAuthorityOwner, CurrentTransportBindings};
@@ -141,4 +142,8 @@ pub use room_sibling_network::{
 };
 pub use session::{
     DocumentSyncProgress, DocumentSyncReceive, DocumentSyncSession, DocumentSyncSessionError,
+};
+pub(crate) use space_blob_preflight::revalidate_space_blob_permit_authority;
+pub use space_blob_preflight::{
+    SpaceBlobPeerAuthorization, SpaceBlobPreflightAuthorityService, SpaceBlobProviderPreparation,
 };

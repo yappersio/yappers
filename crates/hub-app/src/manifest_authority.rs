@@ -5,6 +5,7 @@ use hub_core::{
     ids::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, PairingSessionId,
         PeerGovernanceRequestId, RoomSessionAuthoritySubjectId, RoomSiblingAuthoritySubjectId,
+        SpaceBlobPreflightAuthoritySubjectId,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
     manifest::{
@@ -442,6 +443,17 @@ impl CurrentManifestAuthority {
         self.for_subject(
             device,
             ManifestAuthoritySubject::RoomSiblingSession(subject_id),
+        )
+    }
+
+    pub(crate) fn for_space_blob_preflight(
+        &self,
+        device: &DeviceKeyBundle,
+        subject_id: SpaceBlobPreflightAuthoritySubjectId,
+    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
+        self.for_subject(
+            device,
+            ManifestAuthoritySubject::SpaceBlobPreflight(subject_id),
         )
     }
 

@@ -17,7 +17,7 @@ const BLOB_EVENT_TIMEOUT: Duration = Duration::from_secs(5);
 pub struct BlobProtocol {
     store: iroh_blobs::api::Store,
     events: EventSender,
-    operations: Arc<tokio::sync::RwLock<()>>,
+    operations: Option<Arc<tokio::sync::RwLock<()>>>,
     stream_capacity: Arc<tokio::sync::Semaphore>,
     connection_capacity: Arc<tokio::sync::Semaphore>,
 }
@@ -26,7 +26,7 @@ impl BlobProtocol {
     pub(crate) fn new(
         store: iroh_blobs::api::Store,
         events: EventSender,
-        operations: Arc<tokio::sync::RwLock<()>>,
+        operations: Option<Arc<tokio::sync::RwLock<()>>>,
         stream_capacity: Arc<tokio::sync::Semaphore>,
         connection_capacity: Arc<tokio::sync::Semaphore>,
     ) -> Self {
@@ -111,7 +111,10 @@ impl iroh::protocol::ProtocolHandler for BlobProtocol {
                 connection.close(1_u8.into(), b"blob stream capacity");
                 break;
             };
-            let operation = Arc::clone(&self.operations).read_owned().await;
+            let operation = match &self.operations {
+                Some(operations) => Some(Arc::clone(operations).read_owned().await),
+                None => None,
+            };
             let store = self.store.clone();
             streams.spawn(async move {
                 let _capacity = capacity;

@@ -82,7 +82,7 @@ impl FilesystemBlobStore {
         BlobProtocol::new(
             self.inner.deref().clone(),
             EventSender::DEFAULT,
-            Arc::clone(&self.operations),
+            Some(Arc::clone(&self.operations)),
             Arc::clone(&self.stream_capacity),
             Arc::clone(&self.connection_capacity),
         )
@@ -93,7 +93,23 @@ impl FilesystemBlobStore {
         BlobProtocol::new(
             self.inner.deref().clone(),
             events,
-            Arc::clone(&self.operations),
+            Some(Arc::clone(&self.operations)),
+            Arc::clone(&self.stream_capacity),
+            Arc::clone(&self.connection_capacity),
+        )
+    }
+
+    /// Builds the Blob handler for an interceptor that acquires an exact
+    /// [`CiphertextBlobLease`] before accepting every GET.
+    ///
+    /// The interceptor owns request-scoped filesystem protection, so the
+    /// protocol must not acquire the connection-wide store barrier first.
+    #[must_use]
+    pub fn protocol_with_managed_admission(&self, events: EventSender) -> BlobProtocol {
+        BlobProtocol::new(
+            self.inner.deref().clone(),
+            events,
+            None,
             Arc::clone(&self.stream_capacity),
             Arc::clone(&self.connection_capacity),
         )

@@ -7,12 +7,17 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId};
+use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId, IrohEndpointId};
 use hub_crypto::{EntropySource, OsEntropy};
+use hub_net::{
+    CiphertextBlobLease, FilesystemBlobStore, SpaceBlobPermitBook, translate_space_blob_get,
+};
 use hub_store::{
     ContentLeaseKind, ContentLeaseToken, ContentPinReason, ContentPinRecord,
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, MAX_CONTENT_LEASE_TTL_MS,
+    MAX_PHYSICAL_BLOB_LEASE_TTL_MS, PhysicalBlobKey, PhysicalBlobLeaseToken,
+    PhysicalBlobServeClass,
 };
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
@@ -53,10 +58,12 @@ impl ContentServePolicyRuntime {
     pub fn spawn(
         app: Arc<HubApp>,
         account_id: AccountId,
+        blobs: FilesystemBlobStore,
+        permits: SpaceBlobPermitBook,
         signals: watch::Receiver<ContentResourceSignals>,
     ) -> Self {
         let mask = EventMask {
-            connected: ConnectMode::Notify,
+            connected: ConnectMode::Intercept,
             get: RequestMode::InterceptLog,
             get_many: RequestMode::Disabled,
             observe: ObserveMode::Intercept,
@@ -68,6 +75,8 @@ impl ContentServePolicyRuntime {
         let join = tokio::spawn(run(
             app,
             account_id,
+            blobs,
+            permits,
             signals,
             messages,
             cancel.child_token(),
@@ -93,6 +102,8 @@ impl ContentServePolicyRuntime {
 async fn run(
     app: Arc<HubApp>,
     account_id: AccountId,
+    blobs: FilesystemBlobStore,
+    permits: SpaceBlobPermitBook,
     signals: watch::Receiver<ContentResourceSignals>,
     mut messages: tokio::sync::mpsc::Receiver<ProviderMessage>,
     cancel: CancellationToken,
@@ -108,8 +119,9 @@ async fn run(
             message = messages.recv() => {
                 let Some(message) = message else { break };
                 match message {
-                    ProviderMessage::ClientConnectedNotify(message) => {
+                    ProviderMessage::ClientConnected(message) => {
                         connections.insert(message.connection_id, message.endpoint_id);
+                        let _ = message.tx.send(Ok(())).await;
                     }
                     ProviderMessage::ConnectionClosed(message) => {
                         connections.remove(&message.connection_id);
@@ -117,17 +129,22 @@ async fn run(
                     ProviderMessage::GetRequestReceived(message) => {
                         let request_key = (message.inner.connection_id, message.inner.request_id);
                         let hash = CiphertextBlobHash::from_bytes(*message.inner.request.hash.as_bytes());
-                        let endpoint_id_prefix = connections
+                        let endpoint_id = connections
                             .get(&message.inner.connection_id)
                             .copied()
-                            .flatten()
+                            .flatten();
+                        let endpoint_id_prefix = endpoint_id
                             .map(|endpoint_id| prefix(endpoint_id.as_bytes()));
-                        let current_signals = *signals.borrow();
                         let admission = admit_get(
                             &app,
-                            current_signals,
+                            &blobs,
+                            &permits,
+                            &signals,
                             Arc::clone(&active_policy_serves),
-                            hash,
+                            endpoint_id.map(|endpoint_id| {
+                                IrohEndpointId::from_bytes(*endpoint_id.as_bytes())
+                            }),
+                            &message.inner.request,
                         )
                         .await;
                         match admission {
@@ -138,9 +155,10 @@ async fn run(
                                     record_provider_activity(
                                         &app,
                                         account_id,
-                                        Some(admission.record.content_id),
+                                        Some(admission.content_id()),
                                         hash,
                                         endpoint_id_prefix,
+                                        admission.authorized_peer_account_id(),
                                         LocalDiagnosticOutcome::TransportError,
                                         0,
                                     );
@@ -197,15 +215,9 @@ async fn run(
                                                         break (LocalDiagnosticOutcome::Rejected, 0);
                                                     }
                                                 }
-                                                let _operation =
-                                                    holder_app.physical_blob_operations.lock().await;
-                                                if holder_app.store().content_pins().renew_lease(
-                                                    admission.record.content_id,
-                                                    admission.token,
-                                                    system_now_ms().unwrap_or(
-                                                        admission.record.last_used_at_ms,
-                                                    ),
-                                                    MAX_CONTENT_LEASE_TTL_MS,
+                                                if admission.renew(
+                                                    &holder_app,
+                                                    system_now_ms().unwrap_or(1),
                                                 ).is_err() {
                                                     break (LocalDiagnosticOutcome::TransportError, 0);
                                                 }
@@ -216,9 +228,10 @@ async fn run(
                                     record_provider_activity(
                                         &holder_app,
                                         account_id,
-                                        Some(admission.record.content_id),
-                                        admission.record.hash,
+                                        Some(admission.content_id()),
+                                        admission.hash(),
                                         endpoint_id_prefix,
+                                        admission.authorized_peer_account_id(),
                                         outcome,
                                         byte_count,
                                     );
@@ -232,6 +245,7 @@ async fn run(
                                     None,
                                     hash,
                                     endpoint_id_prefix,
+                                    None,
                                     match reason {
                                         AbortReason::Permission => LocalDiagnosticOutcome::Rejected,
                                         AbortReason::RateLimited => LocalDiagnosticOutcome::RateLimited,
@@ -269,20 +283,71 @@ async fn run(
 }
 
 struct ServeAdmission {
-    record: ContentPinRecord,
-    token: ContentLeaseToken,
+    content_id: ContentId,
+    hash: CiphertextBlobHash,
     class: ServeClass,
+    authorized_peer_account_id: Option<AccountId>,
+    durable: DurableServeLease,
+    _blob: CiphertextBlobLease,
     active_policy_serves: Arc<AtomicU16>,
 }
 
+enum DurableServeLease {
+    Content(ContentLeaseToken),
+    Space(PhysicalBlobLeaseToken),
+}
+
 impl ServeAdmission {
+    #[must_use]
+    const fn content_id(&self) -> ContentId {
+        self.content_id
+    }
+
+    #[must_use]
+    const fn hash(&self) -> CiphertextBlobHash {
+        self.hash
+    }
+
+    #[must_use]
+    const fn authorized_peer_account_id(&self) -> Option<AccountId> {
+        self.authorized_peer_account_id
+    }
+
+    fn renew(&self, app: &HubApp, now_ms: u64) -> Result<(), ()> {
+        // `_blob` already holds the exact filesystem read barrier. Waiting for
+        // the app barrier here would invert GC's app -> filesystem lock order.
+        // redb serializes this lease transaction against a concurrent claim.
+        match self.durable {
+            DurableServeLease::Content(token) => app
+                .store()
+                .content_pins()
+                .renew_lease(self.content_id, token, now_ms, MAX_CONTENT_LEASE_TTL_MS)
+                .map(|_| ())
+                .map_err(|_| ()),
+            DurableServeLease::Space(token) => app
+                .store()
+                .physical_blobs()
+                .renew_lease(token, now_ms, MAX_PHYSICAL_BLOB_LEASE_TTL_MS)
+                .map(|_| ())
+                .map_err(|_| ()),
+        }
+    }
+
     async fn release(self, app: &HubApp) {
-        let _operation = app.physical_blob_operations.lock().await;
-        let _ = app.store().content_pins().release_lease(
-            self.record.content_id,
-            self.token,
-            system_now_ms().unwrap_or(self.record.last_used_at_ms),
-        );
+        // Release durable custody before `_blob` drops its filesystem barrier.
+        // A collector can then claim in redb and wait for the exact read lease.
+        let now_ms = system_now_ms().unwrap_or(1);
+        match self.durable {
+            DurableServeLease::Content(token) => {
+                let _ = app
+                    .store()
+                    .content_pins()
+                    .release_lease(self.content_id, token, now_ms);
+            }
+            DurableServeLease::Space(token) => {
+                let _ = app.store().physical_blobs().release_lease(token, now_ms);
+            }
+        }
         if self.class == ServeClass::Policy {
             self.active_policy_serves.fetch_sub(1, Ordering::AcqRel);
         }
@@ -291,17 +356,58 @@ impl ServeAdmission {
 
 async fn admit_get(
     app: &HubApp,
-    signals: ContentResourceSignals,
+    blobs: &FilesystemBlobStore,
+    permits: &SpaceBlobPermitBook,
+    signals: &watch::Receiver<ContentResourceSignals>,
     active_policy_serves: Arc<AtomicU16>,
-    hash: CiphertextBlobHash,
+    endpoint_id: Option<IrohEndpointId>,
+    request: &iroh_blobs::protocol::GetRequest,
 ) -> Result<ServeAdmission, AbortReason> {
     let now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
+    let hash = CiphertextBlobHash::from_bytes(*request.hash.as_bytes());
+    // Managed serving accepts only one raw root. Hash sequences can otherwise
+    // make upstream serve child hashes that never passed Hub admission.
+    let intent = translate_space_blob_get(request).map_err(|_| AbortReason::Permission)?;
+    let physical = app
+        .store()
+        .physical_blobs()
+        .get(PhysicalBlobKey::from_bytes(*hash.as_bytes()))
+        .map_err(|_| AbortReason::Permission)?
+        .ok_or(AbortReason::Permission)?;
+    match physical.serve_class {
+        Some(PhysicalBlobServeClass::Generic) => {
+            admit_generic_get(app, blobs, signals, active_policy_serves, hash, now_ms).await
+        }
+        Some(PhysicalBlobServeClass::Space) => {
+            admit_space_get(
+                app,
+                blobs,
+                permits,
+                signals,
+                active_policy_serves,
+                endpoint_id,
+                intent,
+            )
+            .await
+        }
+        None => Err(AbortReason::Permission),
+    }
+}
+
+async fn admit_generic_get(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    signals: &watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    hash: CiphertextBlobHash,
+    now_ms: u64,
+) -> Result<ServeAdmission, AbortReason> {
     let record = exact_live_pin(app, hash, now_ms).map_err(|_| AbortReason::Permission)?;
     let class = serve_class(&record, now_ms).ok_or(AbortReason::Permission)?;
     if class == ServeClass::Policy {
         let evaluation = evaluate_content_resource_policy(
             app,
-            signals,
+            *signals.borrow(),
             active_policy_serves.load(Ordering::Acquire),
             0,
             0,
@@ -317,6 +423,22 @@ async fn admit_get(
         .map_err(|_| AbortReason::Permission)?;
     let token = ContentLeaseToken::from_bytes(bytes);
     let _operation = app.physical_blob_operations.lock().await;
+    let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
+    let current = exact_live_pin(app, hash, locked_now_ms).map_err(|_| AbortReason::Permission)?;
+    if current.content_id != record.content_id
+        || current.hash != record.hash
+        || current.ciphertext_bytes != record.ciphertext_bytes
+        || serve_class(&current, locked_now_ms) != Some(class)
+    {
+        return Err(AbortReason::Permission);
+    }
+    if class == ServeClass::Policy {
+        require_policy_admission(
+            app,
+            *signals.borrow(),
+            active_policy_serves.load(Ordering::Acquire),
+        )?;
+    }
     app.store()
         .content_pins()
         .acquire_lease(
@@ -325,19 +447,184 @@ async fn admit_get(
             record.ciphertext_bytes,
             token,
             ContentLeaseKind::Serve,
-            now_ms,
+            locked_now_ms,
             MAX_CONTENT_LEASE_TTL_MS,
         )
         .map_err(|_| AbortReason::RateLimited)?;
+    let blob = match blobs.acquire_ciphertext_lease(hash).await {
+        Ok(blob) => blob,
+        Err(_) => {
+            let _ =
+                app.store()
+                    .content_pins()
+                    .release_lease(record.content_id, token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    let final_now_ms = match system_now_ms() {
+        Ok(now_ms) => now_ms,
+        Err(()) => {
+            let _ =
+                app.store()
+                    .content_pins()
+                    .release_lease(current.content_id, token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    let final_record = exact_live_pin(app, hash, final_now_ms);
+    let final_matches = final_record.as_ref().is_ok_and(|record| {
+        record.content_id == current.content_id
+            && record.hash == current.hash
+            && record.ciphertext_bytes == current.ciphertext_bytes
+            && serve_class(record, final_now_ms) == Some(class)
+    });
+    if !final_matches {
+        let _ = app
+            .store()
+            .content_pins()
+            .release_lease(current.content_id, token, final_now_ms);
+        return Err(AbortReason::Permission);
+    }
+    if class == ServeClass::Policy {
+        if let Err(reason) = require_policy_admission(
+            app,
+            *signals.borrow(),
+            active_policy_serves.load(Ordering::Acquire),
+        ) {
+            let _ =
+                app.store()
+                    .content_pins()
+                    .release_lease(current.content_id, token, final_now_ms);
+            return Err(reason);
+        }
+    }
     if class == ServeClass::Policy {
         active_policy_serves.fetch_add(1, Ordering::AcqRel);
     }
     Ok(ServeAdmission {
-        record,
-        token,
+        content_id: record.content_id,
+        hash: record.hash,
         class,
+        authorized_peer_account_id: None,
+        durable: DurableServeLease::Content(token),
+        _blob: blob,
         active_policy_serves,
     })
+}
+
+async fn admit_space_get(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    permits: &SpaceBlobPermitBook,
+    signals: &watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    endpoint_id: Option<IrohEndpointId>,
+    intent: hub_core::space_blob_get::SpaceBlobGetIntentV1,
+) -> Result<ServeAdmission, AbortReason> {
+    let endpoint_id = endpoint_id.ok_or(AbortReason::Permission)?;
+    let digest = intent.digest().map_err(|_| AbortReason::Permission)?;
+    let mut bytes = [0_u8; 16];
+    OsEntropy
+        .fill(&mut bytes)
+        .map_err(|_| AbortReason::Permission)?;
+    let token = PhysicalBlobLeaseToken::from_bytes(bytes);
+    let _operation = app.physical_blob_operations.lock().await;
+    let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
+    let permit = permits
+        .consume(endpoint_id, digest, &intent, locked_now_ms)
+        .map_err(|_| AbortReason::Permission)?;
+    require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    )?;
+    let authority = crate::sync::revalidate_space_blob_permit_authority(
+        app,
+        endpoint_id,
+        &permit,
+        locked_now_ms,
+    )
+    .map_err(|_| AbortReason::Permission)?;
+    app.store()
+        .space_attachments()
+        .acquire_serve_lease(
+            &authority,
+            token,
+            locked_now_ms,
+            MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+        )
+        .map_err(|_| AbortReason::RateLimited)?;
+    let pin = hub_net::SpaceAttachmentPin {
+        attachment_id: permit.attachment_id,
+        hash: permit.ciphertext_blob_hash,
+    };
+    let blob = match blobs
+        .acquire_verified_space_attachment_lease(pin, permit.ciphertext_bytes)
+        .await
+    {
+        Ok(blob) => blob,
+        Err(_) => {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    let final_now_ms = match system_now_ms() {
+        Ok(now_ms) => now_ms,
+        Err(()) => {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    if crate::sync::revalidate_space_blob_permit_authority(app, endpoint_id, &permit, final_now_ms)
+        .is_err()
+    {
+        let _ = app
+            .store()
+            .physical_blobs()
+            .release_lease(token, final_now_ms);
+        return Err(AbortReason::Permission);
+    }
+    if let Err(reason) = require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    ) {
+        let _ = app
+            .store()
+            .physical_blobs()
+            .release_lease(token, final_now_ms);
+        return Err(reason);
+    }
+    active_policy_serves.fetch_add(1, Ordering::AcqRel);
+    Ok(ServeAdmission {
+        content_id: permit.content_id,
+        hash: permit.ciphertext_blob_hash,
+        class: ServeClass::Policy,
+        authorized_peer_account_id: Some(permit.requester_account_id),
+        durable: DurableServeLease::Space(token),
+        _blob: blob,
+        active_policy_serves,
+    })
+}
+
+fn require_policy_admission(
+    app: &HubApp,
+    signals: ContentResourceSignals,
+    active_policy_serves: u16,
+) -> Result<(), AbortReason> {
+    let evaluation = evaluate_content_resource_policy(app, signals, active_policy_serves, 0, 0)
+        .map_err(|_| AbortReason::Permission)?;
+    if evaluation.decision == ContentResourceDecision::Allowed {
+        Ok(())
+    } else {
+        Err(policy_abort(evaluation.decision))
+    }
 }
 
 async fn throttle(
@@ -416,6 +703,7 @@ fn record_provider_activity(
     content_id: Option<ContentId>,
     hash: CiphertextBlobHash,
     endpoint_id_prefix: Option<[u8; 8]>,
+    authorized_peer_account_id: Option<AccountId>,
     outcome: LocalDiagnosticOutcome,
     byte_count: u64,
 ) {
@@ -432,7 +720,7 @@ fn record_provider_activity(
                 content_id_prefix: content_id.map(|content_id| prefix(content_id.as_bytes())),
                 ciphertext_hash_prefix: prefix(hash.as_bytes()),
                 endpoint_id_prefix,
-                authorized_peer_account_id: None,
+                authorized_peer_account_id,
             }),
             stream_detail: None,
         },

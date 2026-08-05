@@ -5,7 +5,7 @@ use hub_core::{
         SpaceBlobGetIntentV1,
     },
 };
-use iroh_blobs::protocol::Request;
+use iroh_blobs::protocol::{GetRequest, Request};
 
 /// Converts one decoded Iroh Blobs request into Hub's canonical raw-blob intent.
 pub fn translate_space_blob_get_request(
@@ -14,6 +14,13 @@ pub fn translate_space_blob_get_request(
     let Request::Get(request) = request else {
         return Err(SpaceBlobRequestTranslationError::UnsupportedRequest);
     };
+    translate_space_blob_get(request)
+}
+
+/// Converts one decoded Iroh Blobs GET into Hub's canonical raw-blob intent.
+pub fn translate_space_blob_get(
+    request: &GetRequest,
+) -> Result<SpaceBlobGetIntentV1, SpaceBlobRequestTranslationError> {
     if request.ranges.is_empty() {
         return Err(SpaceBlobRequestTranslationError::EmptyRanges);
     }

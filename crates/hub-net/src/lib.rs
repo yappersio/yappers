@@ -138,7 +138,9 @@ pub use space_blob_permit::{
     SPACE_BLOB_PERMIT_GLOBAL_LIMIT, SPACE_BLOB_PERMIT_TTL_MS, SpaceBlobPermitAuthority,
     SpaceBlobPermitBook, SpaceBlobPermitError,
 };
-pub use space_blob_request::{SpaceBlobRequestTranslationError, translate_space_blob_get_request};
+pub use space_blob_request::{
+    SpaceBlobRequestTranslationError, translate_space_blob_get, translate_space_blob_get_request,
+};
 
 #[must_use]
 pub fn hub_alpns() -> impl ExactSizeIterator<Item = &'static [u8]> {

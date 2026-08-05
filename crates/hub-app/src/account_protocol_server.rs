@@ -14,7 +14,7 @@ use hub_net::{
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, ManifestRefreshHandler,
     PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler, RoomLiveHandler,
     RoomSiblingBootstrapHandler, RoomSyncHandler, RoomTerminalGovernanceAcceptanceHandler,
-    RoomTerminalGovernanceHandler, live_audio::LiveAudioProtocolHandler,
+    RoomTerminalGovernanceHandler, SpaceBlobPreflightHandler, live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
 
@@ -35,7 +35,7 @@ use crate::{
         RoomSyncDriverResponder, RoomSyncNetworkAuth, RoomSyncNetworkError,
         RoomSyncNetworkResponder, RoomTerminalGovernanceAcceptanceDriverResponder,
         RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverResponder,
-        RoomTerminalGovernanceNetworkResponder,
+        RoomTerminalGovernanceNetworkResponder, SpaceBlobPreflightAuthorityService,
     },
 };
 
@@ -334,17 +334,48 @@ impl AccountProtocolServer {
                 }
             };
         }
-        let content_runtime = content.map(|content| {
-            ContentServePolicyRuntime::spawn(
+        let space_blob_permits = content.map(|_| hub_net::SpaceBlobPermitBook::default());
+        if let (Some(content), Some(permits)) = (content, space_blob_permits.as_ref()) {
+            let service = match SpaceBlobPreflightAuthorityService::new(
                 Arc::clone(&app),
-                identity.account_id(),
-                content.signals(),
-            )
-        });
+                identity,
+                Arc::clone(&device),
+                content.blobs().clone(),
+            ) {
+                Ok(service) => service,
+                Err(error) => {
+                    shutdown_endpoint.close().await;
+                    return Err(error.into());
+                }
+            };
+            builder = match builder.accept_handler(
+                HubProtocol::SpaceBlobPreflight,
+                SpaceBlobPreflightHandler::new(local_endpoint_id, service, permits.clone()),
+            ) {
+                Ok(builder) => builder,
+                Err(error) => {
+                    shutdown_endpoint.close().await;
+                    return Err(error.into());
+                }
+            };
+        }
+        let content_runtime = content
+            .zip(space_blob_permits.as_ref())
+            .map(|(content, permits)| {
+                ContentServePolicyRuntime::spawn(
+                    Arc::clone(&app),
+                    identity.account_id(),
+                    content.blobs().clone(),
+                    permits.clone(),
+                    content.signals(),
+                )
+            });
         if let (Some(content), Some(runtime)) = (content, content_runtime.as_ref()) {
-            builder = match builder
-                .accept_blob_protocol(content.blobs().protocol_with_events(runtime.events()))
-            {
+            builder = match builder.accept_blob_protocol(
+                content
+                    .blobs()
+                    .protocol_with_managed_admission(runtime.events()),
+            ) {
                 Ok(builder) => builder,
                 Err(error) => {
                     if let Some(runtime) = content_runtime {
@@ -484,6 +515,8 @@ pub enum AccountProtocolServerError {
     LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]
     SpaceAttachmentReconciliation(#[from] crate::SpaceAttachmentReconciliationError),
+    #[error(transparent)]
+    SpaceBlobPreflight(#[from] hub_net::SpaceBlobPreflightServiceError),
     #[error(transparent)]
     FriendRequest(Box<FriendIngressError>),
     #[error(transparent)]
