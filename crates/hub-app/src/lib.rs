@@ -88,6 +88,8 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod search;
+#[cfg(test)]
+mod space_attachment_acceptance_tests;
 mod space_attachment_fetch;
 #[cfg(test)]
 mod space_attachment_fetch_tests;
