@@ -19,7 +19,7 @@ impl MacOsDekStore for SystemMacOsDekStore {
         let account = locator_hex(locator);
         let dek = Zeroizing::new(*dek);
         tokio::task::spawn_blocking(move || {
-            security_framework::passwords::set_generic_password(SERVICE, &account, &dek)
+            security_framework::passwords::add_generic_password(SERVICE, &account, &dek)
                 .map_err(|_| VaultError::ProtectorUnavailable)
         })
         .await

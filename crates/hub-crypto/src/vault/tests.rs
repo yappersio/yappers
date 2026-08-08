@@ -481,9 +481,10 @@ impl MacOsDekStore for MemoryMacOsDekStore {
             return Err(error);
         }
         let mut values = self.values.lock().unwrap();
-        if values.insert(locator, *dek).is_some() {
+        if values.contains_key(&locator) {
             return Err(VaultError::ProtectionFailed);
         }
+        values.insert(locator, *dek);
         Ok(())
     }
 
@@ -603,6 +604,21 @@ async fn macos_keychain_write_failure_returns_no_record() {
         Err(VaultError::ProtectionFailed)
     ));
     assert!(store.values.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn macos_keychain_duplicate_locator_preserves_existing_dek() {
+    let store = MemoryMacOsDekStore::default();
+    let locator = [114; 16];
+    let existing_dek = [0xa5; 32];
+    store.values.lock().unwrap().insert(locator, existing_dek);
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+
+    assert_eq!(
+        VaultRecord::seal_root_macos_with(&mnemonic, &mut PatternEntropy(112), &store).await,
+        Err(VaultError::ProtectionFailed)
+    );
+    assert_eq!(store.values.lock().unwrap()[&locator], existing_dek);
 }
 
 #[cfg(target_os = "linux")]
