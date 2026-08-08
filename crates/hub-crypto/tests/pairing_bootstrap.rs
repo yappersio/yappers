@@ -24,6 +24,10 @@ use hub_core::{
         GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned, derive_manifest_id,
     },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthoritySubject,
+    },
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
         PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
@@ -907,10 +911,11 @@ impl Fixture {
                 approver_encryption_public_key: approver.encryption_key().public_key(),
                 approver_transport_binding: approver_binding.clone(),
                 approver_nonce: PairingNonce::from_bytes([35; 32]),
-                manifest_governance_proof: ManifestProofBytes::new(
-                    encode_canonical_body(&stale_proof).unwrap(),
-                )
-                .unwrap(),
+                manifest_authority: pairing_manifest_authority(
+                    &stale_proof,
+                    &approver,
+                    offer.session_id,
+                ),
             },
             offer,
         };
@@ -989,6 +994,34 @@ impl Fixture {
             bundle,
             governance,
         }
+    }
+}
+
+fn pairing_manifest_authority(
+    proof: &ManifestGovernanceProof,
+    approver: &DeviceKeyBundle,
+    session_id: PairingSessionId,
+) -> ManifestAuthorityCarrier {
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &proof.manifest,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap();
+    let binding = approver
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::Pairing(session_id),
+            signer_device_id: approver.device_id(),
+            signer_device_generation: approver.generation(),
+            commitment,
+        })
+        .unwrap();
+    ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding,
+        inline_manifest_proof: Some(
+            ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+        ),
     }
 }
 
