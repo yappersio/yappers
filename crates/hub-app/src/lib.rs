@@ -79,6 +79,7 @@ mod retrieve;
 mod room_avatar_asset;
 mod room_durability_repair_runtime;
 mod room_join_bootstrap_runtime;
+mod room_lifecycle_health_runtime;
 mod room_live_delivery_runtime;
 mod room_membership_authoring;
 mod room_runtime;
@@ -537,6 +538,7 @@ pub struct HubApp {
     room_owners: sync::RoomOwners,
     room_authority: sync::RoomAuthorityRegistry,
     room_runtime: room_runtime::RoomRuntimeRegistry,
+    room_lifecycle_health: room_lifecycle_health_runtime::RoomLifecycleHealthRuntime,
     delivery_locks: Mutex<BTreeMap<hub_core::ids::DeliveryId, Weak<tokio::sync::Mutex<()>>>>,
     relationship_delivery: RelationshipDeliveryCoordinator,
     relationship_publication_owners:
@@ -733,6 +735,7 @@ impl HubApp {
             room_owners: sync::RoomOwners::default(),
             room_authority: sync::RoomAuthorityRegistry::new(Arc::clone(&physical_blob_operations)),
             room_runtime: room_runtime::RoomRuntimeRegistry::default(),
+            room_lifecycle_health: room_lifecycle_health_runtime::RoomLifecycleHealthRuntime::new(),
             delivery_locks: Mutex::new(BTreeMap::new()),
             relationship_delivery: RelationshipDeliveryCoordinator::default(),
             relationship_publication_owners:

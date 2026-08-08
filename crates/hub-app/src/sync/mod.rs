@@ -71,7 +71,8 @@ pub use room_authority::{
     CurrentAcceptedRoomDocument, CurrentRoomAuthority, RoomAuthorityRegistryError,
 };
 pub(crate) use room_authority::{
-    CurrentRoomChannelHistory, CurrentRoomSyncTarget, RoomAuthorityRegistry,
+    CurrentRoomChannelHistory, CurrentRoomSyncTarget, RoomAuthorityErrorScope,
+    RoomAuthorityRegistry,
 };
 pub use room_content_provider::RoomContentProviderError;
 pub(crate) use room_content_provider::{
@@ -88,6 +89,8 @@ pub use room_live_network::{
     RoomLiveNetworkAuth, RoomLiveNetworkError, RoomLiveNetworkResponder,
     RoomLiveResponderSessionHandler,
 };
+#[cfg(test)]
+pub(crate) use room_network::RoomSyncPreCommitGate;
 #[cfg(test)]
 pub(crate) use room_network::test_support::{
     AlternateProviderFixture, RoomBootstrapFixture, RoomNetworkFixture,
@@ -119,11 +122,11 @@ pub(crate) use room_network::{
     RoomTerminalGovernanceNetworkResponder, RoomTerminalGovernanceProviderOutcome,
     run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
 };
-pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub(crate) use room_provider::{
-    apply_room_provider_hint, author_room_provider_hint, revalidate_room_provider_route,
-    room_provider_routes,
+    RoomAuthorityRoute, apply_room_provider_hint, author_room_provider_hint,
+    revalidate_room_provider_route, room_authority_route, room_provider_routes,
 };
+pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,
