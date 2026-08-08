@@ -271,7 +271,8 @@ pub use room_channel_index::{
 pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
     RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority,
-    RoomAuthorityRebindStableState, RoomCoreRepository, RoomCoreStoreError,
+    RoomAuthorityRebindStableState, RoomCoreRepository, RoomCoreScanEntry, RoomCoreScanPage,
+    RoomCoreStoreError,
 };
 pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
@@ -418,13 +419,13 @@ pub use space_attachment::{
     SpaceAttachmentGrantKey, SpaceAttachmentGrantPage, SpaceAttachmentGrantStoreError,
     SpaceAttachmentPage, SpaceAttachmentPreparation, SpaceAttachmentPreparationApply,
     SpaceAttachmentPreparationInput, SpaceAttachmentPreparationState,
-    SpaceAttachmentPublicationAttemptClaim, SpaceAttachmentPublicationGroup,
-    SpaceAttachmentPublicationGroupApply, SpaceAttachmentPublicationGroupInput,
-    SpaceAttachmentPublicationGroupState, SpaceAttachmentPublicationTerminalReason,
-    SpaceAttachmentRecord, SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage,
-    SpaceAttachmentRecoveryRecord, SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository,
-    SpaceAttachmentServeAuthority, SpaceAttachmentState, SpaceAttachmentStoreError,
-    SpaceAttachmentTagRelease,
+    SpaceAttachmentPublicationAttemptClaim, SpaceAttachmentPublicationAttemptOutcome,
+    SpaceAttachmentPublicationGroup, SpaceAttachmentPublicationGroupApply,
+    SpaceAttachmentPublicationGroupInput, SpaceAttachmentPublicationGroupState,
+    SpaceAttachmentPublicationTerminalReason, SpaceAttachmentRecord,
+    SpaceAttachmentRecoveryCheckpoint, SpaceAttachmentRecoveryPage, SpaceAttachmentRecoveryRecord,
+    SpaceAttachmentReleaseOutcome, SpaceAttachmentRepository, SpaceAttachmentServeAuthority,
+    SpaceAttachmentState, SpaceAttachmentStoreError, SpaceAttachmentTagRelease,
 };
 pub use space_read_marker::{
     MAX_SPACE_READ_MARKERS, SpaceReadAdvanceProof, SpaceReadMarkerRepository,
