@@ -3,6 +3,15 @@ use zeroize::Zeroizing;
 use super::VaultError;
 
 const SERVICE: &str = "computer.iroh.hub.vault-dek.v1";
+const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
+
+fn map_add_generic_password_error(status: i32) -> VaultError {
+    if status == ERR_SEC_DUPLICATE_ITEM {
+        VaultError::ProtectionFailed
+    } else {
+        VaultError::ProtectorUnavailable
+    }
+}
 
 pub(super) trait MacOsDekStore: Send + Sync {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError>;
@@ -19,8 +28,11 @@ impl MacOsDekStore for SystemMacOsDekStore {
         let account = locator_hex(locator);
         let dek = Zeroizing::new(*dek);
         tokio::task::spawn_blocking(move || {
-            security_framework::passwords::add_generic_password(SERVICE, &account, &dek)
-                .map_err(|_| VaultError::ProtectorUnavailable)
+            let keychain = security_framework::os::macos::keychain::SecKeychain::default()
+                .map_err(|_| VaultError::ProtectorUnavailable)?;
+            keychain
+                .add_generic_password(SERVICE, &account, &dek)
+                .map_err(|error| map_add_generic_password_error(error.code()))
         })
         .await
         .map_err(|_| VaultError::ProtectorUnavailable)?
@@ -65,6 +77,18 @@ mod tests {
     #[test]
     fn service_name_is_fixed_and_metadata_free() {
         assert_eq!(SERVICE, "computer.iroh.hub.vault-dek.v1");
+    }
+
+    #[test]
+    fn duplicate_item_status_maps_to_protection_failure() {
+        assert_eq!(
+            map_add_generic_password_error(ERR_SEC_DUPLICATE_ITEM),
+            VaultError::ProtectionFailed
+        );
+        assert_eq!(
+            map_add_generic_password_error(-25300),
+            VaultError::ProtectorUnavailable
+        );
     }
 
     #[cfg(target_os = "macos")]

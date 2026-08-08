@@ -614,10 +614,10 @@ async fn macos_keychain_duplicate_locator_preserves_existing_dek() {
     store.values.lock().unwrap().insert(locator, existing_dek);
     let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
 
-    assert_eq!(
+    assert!(matches!(
         VaultRecord::seal_root_macos_with(&mnemonic, &mut PatternEntropy(112), &store).await,
         Err(VaultError::ProtectionFailed)
-    );
+    ));
     assert_eq!(store.values.lock().unwrap()[&locator], existing_dek);
 }
 
