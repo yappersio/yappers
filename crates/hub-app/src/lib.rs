@@ -570,6 +570,8 @@ pub struct HubApp {
     room_join_bootstrap_owners: room_join_bootstrap_runtime::RoomJoinBootstrapOwnerRegistry,
     room_join_bootstrap_wakes: room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry,
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
+    room_terminal_governance_retry_wakes:
+        room_terminal_governance_retry_runtime::RoomTerminalGovernanceRetryWakeRegistry,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
@@ -839,6 +841,9 @@ impl HubApp {
             room_join_bootstrap_wakes:
                 room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry::new(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
+            room_terminal_governance_retry_wakes:
+                room_terminal_governance_retry_runtime::RoomTerminalGovernanceRetryWakeRegistry::new(
+                ),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
             content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
