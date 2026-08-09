@@ -240,6 +240,15 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn room_terminal_governance_retry_snapshot(
+        &self,
+    ) -> Option<crate::RoomTerminalGovernanceRetryRuntimeSnapshot> {
+        self.runtime
+            .as_ref()
+            .and_then(AccountNetworkRuntime::room_terminal_governance_retry_snapshot)
+    }
+
+    #[must_use]
     pub const fn restart_count(&self) -> u64 {
         self.restart_count
     }

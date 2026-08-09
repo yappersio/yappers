@@ -30,8 +30,7 @@ use crate::room_durability_repair_runtime::{
 };
 use crate::room_live_delivery_runtime::{RoomLiveDeliveryRuntime, RoomLivePeerRoute};
 use crate::sync::{
-    RoomSyncNetworkAuth, RoomTerminalGovernanceAcceptanceDriverError,
-    RoomTerminalGovernanceAcceptanceNetworkClientError, RoomTerminalGovernanceDriverError,
+    RoomSyncNetworkAuth, RoomSyncNetworkError, RoomTerminalGovernanceAcceptanceNetworkClientError,
     RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
     run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
 };
@@ -46,7 +45,8 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoomTerminalGovernanceRetryRuntime,
+    RelationshipPublicationRuntimeSnapshot, RoomTerminalGovernanceRetryFailure,
+    RoomTerminalGovernanceRetryFailureStage, RoomTerminalGovernanceRetryRuntime,
     RoomTerminalGovernanceRetryRuntimeConfig, RoomTerminalGovernanceRetryRuntimeError,
     delivery_retry_runtime::RoomControlRetryDrivers,
     room_join_bootstrap_runtime::{
@@ -563,6 +563,13 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    pub fn room_terminal_governance_retry_snapshot(
+        &self,
+    ) -> Option<crate::RoomTerminalGovernanceRetryRuntimeSnapshot> {
+        *self.room_terminal_governance_retry.subscribe().borrow()
+    }
+
+    #[must_use]
     pub fn room_durability_repair_snapshot(
         &self,
     ) -> Option<crate::RoomDurabilityRepairRuntimeSnapshot> {
@@ -1029,9 +1036,20 @@ pub(crate) async fn deliver_room_terminal_governance_once(
     device: Arc<hub_crypto::DeviceKeyBundle>,
     obligation: OutgoingRoomTerminalGovernanceObligation,
     budget: SyncBudget,
-) -> Result<RoomTerminalGovernanceProviderOutcome, RoomTerminalGovernanceDeliveryError> {
-    let route = build_room_terminal_governance_route(&app, identity.account_id(), obligation)?;
-    let auth = RoomSyncNetworkAuth::new(app, identity, device)?;
+) -> Result<RoomTerminalGovernanceProviderOutcome, RoomTerminalGovernanceRetryFailure> {
+    let route = build_room_terminal_governance_route(&app, identity.account_id(), obligation)
+        .map_err(|error| {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+                error.route_diagnostic_code(),
+            )
+        })?;
+    let auth = RoomSyncNetworkAuth::new(app, identity, device).map_err(|error| {
+        RoomTerminalGovernanceRetryFailure::new(
+            RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+            100 + room_sync_network_diagnostic_code(&error),
+        )
+    })?;
     let session = auth
         .establish_terminal_provider(
             endpoint,
@@ -1039,10 +1057,20 @@ pub(crate) async fn deliver_room_terminal_governance_once(
             route.obligation,
             route.target_guard,
         )
-        .await?;
+        .await
+        .map_err(terminal_establish_failure)?;
     run_room_terminal_governance_provider(session, budget)
         .await
-        .map_err(Into::into)
+        .map_err(|error| {
+            RoomTerminalGovernanceRetryFailure::new(
+                if error.is_receipt_settlement() {
+                    RoomTerminalGovernanceRetryFailureStage::ReceiptSettlement
+                } else {
+                    RoomTerminalGovernanceRetryFailureStage::SessionSyncAdmission
+                },
+                error.code(),
+            )
+        })
 }
 
 pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
@@ -1051,15 +1079,32 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
     identity: LocalIdentity,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     work: DueRoomTerminalGovernanceAcceptanceWork,
-) -> Result<(), RoomTerminalGovernanceAcceptanceDeliveryError> {
-    let route = build_room_terminal_governance_acceptance_route(&app, identity, work)?;
-    let auth = RoomSyncNetworkAuth::new(app, identity, device)?;
+) -> Result<(), RoomTerminalGovernanceRetryFailure> {
+    let route =
+        build_room_terminal_governance_acceptance_route(&app, identity, work).map_err(|error| {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+                error.route_diagnostic_code(),
+            )
+        })?;
+    let auth = RoomSyncNetworkAuth::new(app, identity, device).map_err(|error| {
+        RoomTerminalGovernanceRetryFailure::new(
+            RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+            100 + room_sync_network_diagnostic_code(&error),
+        )
+    })?;
     let session = auth
         .establish_terminal_acceptance_target(endpoint, route.destination, route.work)
-        .await?;
+        .await
+        .map_err(terminal_acceptance_establish_failure)?;
     run_room_terminal_governance_acceptance_target(session)
         .await
-        .map_err(Into::into)
+        .map_err(|error| {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::ReceiptSettlement,
+                error.diagnostic_code(),
+            )
+        })
 }
 
 #[derive(Clone, Debug)]
@@ -1301,12 +1346,22 @@ pub(crate) enum RoomTerminalGovernanceDeliveryError {
     PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
     #[error(transparent)]
     Governance(#[from] hub_viewbase::CompleteGovernanceError),
-    #[error(transparent)]
-    Network(#[from] crate::sync::RoomSyncNetworkError),
-    #[error(transparent)]
-    Client(#[from] RoomTerminalGovernanceNetworkClientError),
-    #[error(transparent)]
-    Driver(#[from] RoomTerminalGovernanceDriverError),
+}
+
+impl RoomTerminalGovernanceDeliveryError {
+    const fn route_diagnostic_code(&self) -> u16 {
+        match self {
+            Self::InvalidRoute => 1,
+            Self::StaleObligation => 2,
+            Self::TargetAuthorityMissing => 3,
+            Self::StaleTargetAuthority => 4,
+            Self::InvalidTargetBinding => 5,
+            Self::InvalidTargetEndpoint => 6,
+            Self::TerminalStore(_) => 7,
+            Self::PeerGovernance(_) => 8,
+            Self::Governance(_) => 9,
+        }
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1329,12 +1384,108 @@ pub(crate) enum RoomTerminalGovernanceAcceptanceDeliveryError {
     PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
     #[error(transparent)]
     Governance(#[from] hub_viewbase::CompleteGovernanceError),
-    #[error(transparent)]
-    Network(#[from] crate::sync::RoomSyncNetworkError),
-    #[error(transparent)]
-    Client(#[from] RoomTerminalGovernanceAcceptanceNetworkClientError),
-    #[error(transparent)]
-    Driver(#[from] RoomTerminalGovernanceAcceptanceDriverError),
+}
+
+impl RoomTerminalGovernanceAcceptanceDeliveryError {
+    const fn route_diagnostic_code(&self) -> u16 {
+        match self {
+            Self::InvalidRoute => 1,
+            Self::StaleWork => 2,
+            Self::ProviderAuthorityMissing => 3,
+            Self::StaleProviderAuthority => 4,
+            Self::InvalidProviderBinding => 5,
+            Self::InvalidProviderEndpoint => 6,
+            Self::TerminalStore(_) => 7,
+            Self::PeerGovernance(_) => 8,
+            Self::Governance(_) => 9,
+        }
+    }
+}
+
+const fn room_sync_network_diagnostic_code(error: &RoomSyncNetworkError) -> u16 {
+    match error {
+        RoomSyncNetworkError::LocalIdentityMismatch => 1,
+        RoomSyncNetworkError::LocalAccountNotMember => 2,
+        RoomSyncNetworkError::InvalidLocalHello => 3,
+        RoomSyncNetworkError::InvalidBootstrapGrant => 4,
+        RoomSyncNetworkError::RecoveryRequired => 5,
+        RoomSyncNetworkError::AccessChanged => 6,
+        RoomSyncNetworkError::ClockUnavailable => 7,
+        RoomSyncNetworkError::ClockOverflow => 8,
+        RoomSyncNetworkError::Entropy(_) => 9,
+        RoomSyncNetworkError::Canonical(_) => 10,
+        RoomSyncNetworkError::Limit(_) => 11,
+        RoomSyncNetworkError::Crypto(_) => 12,
+        RoomSyncNetworkError::ManifestProof(_) => 13,
+        RoomSyncNetworkError::ManifestAuthority(_) => 14,
+        RoomSyncNetworkError::RoomAuthority(_) => 15,
+        RoomSyncNetworkError::MemberProfile(_) => 16,
+        RoomSyncNetworkError::PeerAuthorization(_) => 17,
+    }
+}
+
+fn terminal_establish_failure(
+    error: RoomTerminalGovernanceNetworkClientError,
+) -> RoomTerminalGovernanceRetryFailure {
+    match error {
+        RoomTerminalGovernanceNetworkClientError::Network(error) => {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+                100 + room_sync_network_diagnostic_code(&error),
+            )
+        }
+        RoomTerminalGovernanceNetworkClientError::Client(error) => {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::Connect,
+                terminal_client_diagnostic_code(&error),
+            )
+        }
+    }
+}
+
+fn terminal_acceptance_establish_failure(
+    error: RoomTerminalGovernanceAcceptanceNetworkClientError,
+) -> RoomTerminalGovernanceRetryFailure {
+    match error {
+        RoomTerminalGovernanceAcceptanceNetworkClientError::Network(error) => {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+                100 + room_sync_network_diagnostic_code(&error),
+            )
+        }
+        RoomTerminalGovernanceAcceptanceNetworkClientError::Client(error) => {
+            RoomTerminalGovernanceRetryFailure::new(
+                RoomTerminalGovernanceRetryFailureStage::Connect,
+                terminal_acceptance_client_diagnostic_code(&error),
+            )
+        }
+    }
+}
+
+const fn terminal_client_diagnostic_code(
+    error: &hub_net::RoomTerminalGovernanceClientError,
+) -> u16 {
+    match error {
+        hub_net::RoomTerminalGovernanceClientError::Connect(_) => 1,
+        hub_net::RoomTerminalGovernanceClientError::Stream(_) => 2,
+        hub_net::RoomTerminalGovernanceClientError::Frame(_) => 3,
+        hub_net::RoomTerminalGovernanceClientError::Service(_) => 4,
+        hub_net::RoomTerminalGovernanceClientError::Protocol(_) => 5,
+        hub_net::RoomTerminalGovernanceClientError::Io(_) => 6,
+    }
+}
+
+const fn terminal_acceptance_client_diagnostic_code(
+    error: &hub_net::RoomTerminalGovernanceAcceptanceClientError,
+) -> u16 {
+    match error {
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Connect(_) => 1,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Stream(_) => 2,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Frame(_) => 3,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Service(_) => 4,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Protocol(_) => 5,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Io(_) => 6,
+    }
 }
 
 fn now_ms() -> Result<u64, AccountNetworkRuntimeError> {
@@ -1486,6 +1637,61 @@ mod tests {
 
         assert!(is_route_rebuild_race(&changed));
         assert!(!is_route_rebuild_race(&mismatch));
+    }
+
+    #[test]
+    fn terminal_retry_codes_use_structured_route_and_connect_variants() {
+        assert_eq!(
+            RoomTerminalGovernanceDeliveryError::InvalidRoute.route_diagnostic_code(),
+            1
+        );
+        assert_eq!(
+            RoomTerminalGovernanceAcceptanceDeliveryError::StaleWork.route_diagnostic_code(),
+            2
+        );
+        let outgoing_authority =
+            terminal_establish_failure(RoomTerminalGovernanceNetworkClientError::Network(
+                RoomSyncNetworkError::LocalIdentityMismatch,
+            ));
+        assert_eq!(
+            outgoing_authority.stage,
+            RoomTerminalGovernanceRetryFailureStage::RouteAuthority
+        );
+        assert_eq!(outgoing_authority.code(), 101);
+        let outgoing_connect =
+            terminal_establish_failure(RoomTerminalGovernanceNetworkClientError::Client(
+                hub_net::RoomTerminalGovernanceClientError::Connect(
+                    hub_net::HubConnectError::Timeout,
+                ),
+            ));
+        assert_eq!(
+            outgoing_connect.stage,
+            RoomTerminalGovernanceRetryFailureStage::Connect
+        );
+        assert_eq!(outgoing_connect.code(), 1);
+
+        let acceptance_authority = terminal_acceptance_establish_failure(
+            RoomTerminalGovernanceAcceptanceNetworkClientError::Network(
+                RoomSyncNetworkError::AccessChanged,
+            ),
+        );
+        assert_eq!(
+            acceptance_authority.stage,
+            RoomTerminalGovernanceRetryFailureStage::RouteAuthority
+        );
+        assert_eq!(acceptance_authority.code(), 106);
+        let acceptance_connect = terminal_acceptance_establish_failure(
+            RoomTerminalGovernanceAcceptanceNetworkClientError::Client(
+                hub_net::RoomTerminalGovernanceAcceptanceClientError::Connect(
+                    hub_net::HubConnectError::Timeout,
+                ),
+            ),
+        );
+        assert_eq!(
+            acceptance_connect.stage,
+            RoomTerminalGovernanceRetryFailureStage::Connect
+        );
+        assert_eq!(acceptance_connect.code(), 1);
     }
 
     #[tokio::test]

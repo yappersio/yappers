@@ -399,6 +399,7 @@ pub use room_sibling_recovery::{
     RoomSiblingRecoverySourcePlan,
 };
 pub use room_terminal_governance_retry_runtime::{
+    RoomTerminalGovernanceRetryFailure, RoomTerminalGovernanceRetryFailureStage,
     RoomTerminalGovernanceRetryRuntime, RoomTerminalGovernanceRetryRuntimeConfig,
     RoomTerminalGovernanceRetryRuntimeError, RoomTerminalGovernanceRetryRuntimeReport,
     RoomTerminalGovernanceRetryRuntimeSnapshot, RoomTerminalGovernanceRetryTrigger,
