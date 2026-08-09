@@ -10,9 +10,13 @@ import {
   createRuntimeRoot,
   launchDesktopClient,
   launchDesktopClients,
+  nullOnRetryableFailure,
+  pollUntil,
   prepareRuntimeClients,
   removeRuntimeRoot,
+  rethrowIfOperationTimeout,
   stopDesktopClient,
+  withTimeout,
   writeSanitizedEvidence,
 } from "./runtime/harness.mjs";
 import {
@@ -32,6 +36,7 @@ const desktopExecutable =
     ? path.join(targetRoot, "release", "hub-desktop.exe")
     : path.join(targetRoot, "debug", "hub-desktop"));
 const startupTimeoutMs = 60_000;
+const invokeTimeoutMs = 60_000;
 const workflowTimeoutMs = parseWorkflowTimeout(process.env.HUB_SPACES_WORKFLOW_TIMEOUT_MS);
 const clientIds = ["owner-a1", "owner-a2", "member-b1", "member-c1", "invitee-d1"];
 
@@ -993,7 +998,7 @@ async function waitForConvergence(participants, spaceId, channelId, label) {
     const stateResults = await Promise.all(
       participants.map(async (current) => ({
         current,
-        state: await canonicalState(current, spaceId, channelId).catch(() => null),
+        state: await nullOnRetryableFailure(canonicalState(current, spaceId, channelId)),
       })),
     );
     if (stateResults.some(({ state }) => state === null)) {
@@ -1035,6 +1040,7 @@ async function canonicalState(current, spaceId, channelId) {
       limit: 100,
     });
   } catch (error) {
+    rethrowIfOperationTimeout(error);
     throw new Error(
       `${String(error)}; revision=${detail.space.revision}; channelMetadata=${
         detail.space.channels.some((channel) => channel.channelId === channelId) ? "present" : "missing"
@@ -1120,7 +1126,8 @@ async function waitForSpaceReady(current, spaceId, label) {
         detail.space.syncState === "ready"
         ? detail
         : null;
-    } catch {
+    } catch (error) {
+      rethrowIfOperationTimeout(error);
       failureKind = "query_failed";
       return null;
     }
@@ -1154,7 +1161,8 @@ async function waitForJoinedMembership(current, spaceId, label) {
         incoming.membershipState === "ready"
         ? detailResult.value
         : null;
-    } catch {
+    } catch (error) {
+      rethrowIfOperationTimeout(error);
       failureKind = "query_failed";
       return null;
     }
@@ -1343,18 +1351,22 @@ async function expectCommandErrorOneOf(current, command, args, expectedCodes) {
 }
 
 async function captureInvoke(current, command, args = {}) {
-  return current.page.evaluate(
-    async ({ command: invokeCommand, args: invokeArgs }) => {
-      try {
-        return {
-          ok: true,
-          value: await window.__TAURI_INTERNALS__.invoke(invokeCommand, invokeArgs),
-        };
-      } catch (error) {
-        return { ok: false, error };
-      }
-    },
-    { command, args },
+  return withTimeout(
+    current.page.evaluate(
+      async ({ command: invokeCommand, args: invokeArgs }) => {
+        try {
+          return {
+            ok: true,
+            value: await window.__TAURI_INTERNALS__.invoke(invokeCommand, invokeArgs),
+          };
+        } catch (error) {
+          return { ok: false, error };
+        }
+      },
+      { command, args },
+    ),
+    invokeTimeoutMs,
+    `${command} IPC timed out`,
   );
 }
 
@@ -1365,19 +1377,7 @@ function errorCode(error) {
 }
 
 async function poll(message, operation, timeoutMs = workflowTimeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  let lastError = null;
-  while (Date.now() < deadline) {
-    try {
-      const result = await operation();
-      if (result) return result;
-      lastError = null;
-    } catch (error) {
-      lastError = error;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 500));
-  }
-  throw new Error(lastError === null ? message : `${message}; ${String(lastError)}`);
+  return pollUntil(operation, { message, timeoutMs, intervalMs: 500 });
 }
 
 function byId(key) {

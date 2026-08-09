@@ -73,6 +73,61 @@ const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();
 const IS_LINUX = process.platform === "linux";
 
+export class RuntimeOperationTimeoutError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "RuntimeOperationTimeoutError";
+  }
+}
+
+export function rethrowIfOperationTimeout(error) {
+  if (error instanceof RuntimeOperationTimeoutError) throw error;
+}
+
+export function withTimeout(promise, timeoutMs, message) {
+  assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, "timeout must be positive");
+  let timer;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new RuntimeOperationTimeoutError(message)), timeoutMs);
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+export async function pollUntil(operation, { message, timeoutMs, intervalMs = 100 }) {
+  assert.equal(typeof operation, "function", "poll operation must be a function");
+  assert.equal(typeof message, "string", "poll message must be a string");
+  assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, "poll timeout must be positive");
+  assert.ok(Number.isSafeInteger(intervalMs) && intervalMs >= 0, "poll interval must be non-negative");
+  const deadline = Date.now() + timeoutMs;
+  let lastError = null;
+  while (Date.now() < deadline) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    try {
+      const result = await withTimeout(Promise.resolve().then(operation), remainingMs, message);
+      if (result) return result;
+      lastError = null;
+    } catch (error) {
+      rethrowIfOperationTimeout(error);
+      lastError = error;
+    }
+    const delayMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
+    if (delayMs > 0) await delay(delayMs);
+  }
+  throw new Error(lastError === null ? message : `${message}; ${String(lastError)}`);
+}
+
+export async function nullOnRetryableFailure(promise) {
+  try {
+    return await promise;
+  } catch (error) {
+    rethrowIfOperationTimeout(error);
+    return null;
+  }
+}
+
 export async function createRuntimeRoot(prefix = "hub-desktop-runtime-") {
   assert.match(prefix, /^hub-[a-z0-9-]+-$/u, "invalid runtime root prefix");
   const runtimePath = await mkdtemp(path.join(os.tmpdir(), prefix));

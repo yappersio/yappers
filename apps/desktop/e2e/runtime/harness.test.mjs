@@ -8,9 +8,14 @@ import {
   assertLoopbackPortOwnedByJob,
   createRuntimeRoot,
   launchOwnedProcess,
+  nullOnRetryableFailure,
+  pollUntil,
   prepareRuntimeClients,
   removeRuntimeRoot,
+  rethrowIfOperationTimeout,
+  RuntimeOperationTimeoutError,
   terminateOwnedProcess,
+  withTimeout,
   writeSanitizedEvidence,
 } from "./harness.mjs";
 
@@ -32,6 +37,55 @@ try {
     prepareRuntimeClients(owner, ["a1", "a1", "b1"]),
     /ids must be unique/u,
   );
+  await assert.rejects(
+    withTimeout(new Promise(() => {}), 10, "operation timed out"),
+    (error) =>
+      error instanceof RuntimeOperationTimeoutError && error.message === "operation timed out",
+  );
+  assert.equal(await withTimeout(Promise.resolve("ready"), 1_000, "unexpected timeout"), "ready");
+  await assert.rejects(
+    pollUntil(() => new Promise(() => {}), {
+      message: "poll operation timed out",
+      timeoutMs: 20,
+      intervalMs: 1,
+    }),
+    (error) =>
+      error instanceof RuntimeOperationTimeoutError && error.message === "poll operation timed out",
+  );
+  let pollAttempts = 0;
+  assert.equal(
+    await pollUntil(
+      () => {
+        pollAttempts += 1;
+        if (pollAttempts === 1) throw new Error("retryable");
+        return pollAttempts >= 3 ? "converged" : null;
+      },
+      { message: "poll failed", timeoutMs: 1_000, intervalMs: 1 },
+    ),
+    "converged",
+  );
+  let timeoutAttempts = 0;
+  await assert.rejects(
+    pollUntil(
+      () => {
+        timeoutAttempts += 1;
+        throw new RuntimeOperationTimeoutError("terminal IPC timeout");
+      },
+      { message: "poll failed", timeoutMs: 1_000, intervalMs: 1 },
+    ),
+    /terminal IPC timeout/u,
+  );
+  assert.equal(timeoutAttempts, 1);
+  assert.equal(await nullOnRetryableFailure(Promise.reject(new Error("retryable"))), null);
+  await assert.rejects(
+    nullOnRetryableFailure(Promise.reject(new RuntimeOperationTimeoutError("terminal"))),
+    /terminal/u,
+  );
+  assert.throws(
+    () => rethrowIfOperationTimeout(new RuntimeOperationTimeoutError("history timeout")),
+    /history timeout/u,
+  );
+  assert.doesNotThrow(() => rethrowIfOperationTimeout(new Error("retryable query")));
   assert.throws(() => assertSafeRuntimeRoot(os.tmpdir()), /cannot be the system temp root/u);
 
   const evidencePath = path.join(root, "evidence", "trace.json");
