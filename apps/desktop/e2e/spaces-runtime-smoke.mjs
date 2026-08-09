@@ -809,9 +809,25 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
     failureKind,
     aggregateRouteState: "routes_unknown",
   };
+  const snapshotResult = await captureInvoke(current, "get_app_snapshot");
+  if (snapshotResult.ok) {
+    const backend = snapshotResult.value?.backend;
+    if (typeof backend?.network?.state === "string") {
+      record.networkState = backend.network.state;
+    }
+    if (typeof backend?.mailbox?.state === "string") {
+      record.mailboxState = backend.mailbox.state;
+    }
+    if (typeof backend?.contentStorageDegraded === "boolean") {
+      record.contentStorageDegraded = backend.contentStorageDegraded;
+    }
+  }
   const result = await captureInvoke(current, "get_space_network_diagnostic");
   if (result.ok) {
     const diagnostic = result.value;
+    if (typeof diagnostic.lastRefreshFailure === "string") {
+      record.lastRefreshFailure = diagnostic.lastRefreshFailure;
+    }
     const joinedRoutes = diagnostic.routes?.joinedSpacePeerRoutes;
     if (Number.isSafeInteger(joinedRoutes) && joinedRoutes >= 0) {
       record.aggregateRouteState = joinedRoutes === 0 ? "routes_unavailable" : "routes_available";
@@ -1215,9 +1231,18 @@ async function waitForContact(current, accountId, state) {
 }
 
 async function waitForNetworkReady(current, label) {
+  let lastState = null;
   return poll(`${label} network did not become ready`, async () => {
     const currentSnapshot = await snapshot(current);
+    lastState = {
+      network: currentSnapshot.backend.network.state,
+      mailbox: currentSnapshot.backend.mailbox.state,
+      contentStorageDegraded: currentSnapshot.backend.contentStorageDegraded,
+    };
     return currentSnapshot.backend.network.state === "ready" ? currentSnapshot : null;
+  }).catch((error) => {
+    rethrowIfOperationTimeout(error);
+    throw new Error(`${label} network did not become ready; last=${JSON.stringify(lastState)}; ${String(error)}`);
   });
 }
 
