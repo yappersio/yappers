@@ -40,7 +40,7 @@ pub async fn recover_content_gc_claims(
     blobs: &FilesystemBlobStore,
     now_ms: u64,
 ) -> Result<ContentGcRecoveryReport, ContentGcError> {
-    let _operation = app.physical_blob_operations.lock().await;
+    let _operation = app.acquire_physical_blob_operation().await;
     let claims = app
         .store()
         .physical_blobs()
@@ -99,7 +99,7 @@ async fn collect_next_content_gc_with_token(
     now_ms: u64,
     token: PhysicalBlobGcClaimToken,
 ) -> Result<Option<ContentGcReport>, ContentGcError> {
-    let _operation = app.physical_blob_operations.lock().await;
+    let _operation = app.acquire_physical_blob_operation().await;
     app.store().content_gc().refresh_eligibility(now_ms)?;
     let Some(candidate) = app
         .store()

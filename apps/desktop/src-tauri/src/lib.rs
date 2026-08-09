@@ -258,7 +258,7 @@ mod tests {
             .find(".content_blobs")
             .expect("blob handle is cloned without retaining its mutex");
         let permit = method
-            .find("write_operation().await")
+            .find("acquire_room_mutation().await")
             .expect("physical blob write permit is acquired");
         let unlock = method
             .find("unlock_local_device_platform_user()")

@@ -422,7 +422,7 @@ async fn admit_generic_get(
         .fill(&mut bytes)
         .map_err(|_| AbortReason::Permission)?;
     let token = ContentLeaseToken::from_bytes(bytes);
-    let _operation = app.physical_blob_operations.lock().await;
+    let _operation = app.acquire_physical_blob_operation().await;
     let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
     let current = exact_live_pin(app, hash, locked_now_ms).map_err(|_| AbortReason::Permission)?;
     if current.content_id != record.content_id
@@ -528,7 +528,7 @@ async fn admit_space_get(
         .fill(&mut bytes)
         .map_err(|_| AbortReason::Permission)?;
     let token = PhysicalBlobLeaseToken::from_bytes(bytes);
-    let _operation = app.physical_blob_operations.lock().await;
+    let _operation = app.acquire_physical_blob_operation().await;
     let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
     let permit = permits
         .consume(endpoint_id, digest, &intent, locked_now_ms)

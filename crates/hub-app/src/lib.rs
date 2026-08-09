@@ -433,7 +433,7 @@ pub use rooms::{
     RoomQueryError, RoomReadMarkOutcome, RoomReadStateError, RoomRetentionOutcome,
     RoomRetentionWrite, RoomRetryPolicy, RoomSegmentOpenOutcome, RoomSegmentOpenWrite,
     RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary, RoomUnreadReason,
-    RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation,
+    RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation, RoomWriteOperationWait,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{
@@ -551,7 +551,7 @@ pub struct HubApp {
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
     account_backup_operations: Mutex<()>,
-    physical_blob_operations: Arc<tokio::sync::Mutex<()>>,
+    physical_blob_operations: Arc<PhysicalBlobOperationCoordinator>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
     content_provider_health: Mutex<hub_net::ProviderHealth>,
     state_invalidations: state_invalidation::StateInvalidationPublisher,
@@ -560,17 +560,74 @@ pub struct HubApp {
 }
 
 pub(crate) struct PhysicalBlobOperationPermit<'a> {
-    operation: Arc<tokio::sync::Mutex<()>>,
-    _guard: Option<tokio::sync::OwnedMutexGuard<()>>,
+    coordinator: Arc<PhysicalBlobOperationCoordinator>,
+    guard: Option<tokio::sync::OwnedMutexGuard<()>>,
     _lifetime: std::marker::PhantomData<&'a ()>,
+}
+
+struct PhysicalBlobOperationCoordinator {
+    operation: Arc<tokio::sync::Mutex<()>>,
+    release_epoch: AtomicU64,
+    releases: tokio::sync::watch::Sender<u64>,
+}
+
+pub(crate) struct PhysicalBlobOperationReleaseWait {
+    observed_epoch: u64,
+    releases: tokio::sync::watch::Receiver<u64>,
+}
+
+impl PhysicalBlobOperationCoordinator {
+    fn new() -> Self {
+        let (releases, _) = tokio::sync::watch::channel(0);
+        Self {
+            operation: Arc::new(tokio::sync::Mutex::new(())),
+            release_epoch: AtomicU64::new(0),
+            releases,
+        }
+    }
+
+    #[cfg(test)]
+    fn from_operation(operation: Arc<tokio::sync::Mutex<()>>) -> Self {
+        let (releases, _) = tokio::sync::watch::channel(0);
+        Self {
+            operation,
+            release_epoch: AtomicU64::new(0),
+            releases,
+        }
+    }
+
+    fn operation(&self) -> Arc<tokio::sync::Mutex<()>> {
+        Arc::clone(&self.operation)
+    }
+
+    fn publish_release(&self) {
+        let epoch = self
+            .release_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1);
+        self.releases.send_replace(epoch);
+    }
+}
+
+impl PhysicalBlobOperationReleaseWait {
+    pub(crate) async fn released(mut self) {
+        if *self.releases.borrow_and_update() != self.observed_epoch {
+            return;
+        }
+        while self.releases.changed().await.is_ok() {
+            if *self.releases.borrow_and_update() != self.observed_epoch {
+                return;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 impl PhysicalBlobOperationPermit<'static> {
     fn unguarded_for_registry_test(operation: Arc<tokio::sync::Mutex<()>>) -> Self {
         Self {
-            operation,
-            _guard: None,
+            coordinator: Arc::new(PhysicalBlobOperationCoordinator::from_operation(operation)),
+            guard: None,
             _lifetime: std::marker::PhantomData,
         }
     }
@@ -578,7 +635,18 @@ impl PhysicalBlobOperationPermit<'static> {
 
 impl PhysicalBlobOperationPermit<'_> {
     fn belongs_to(&self, operation: &Arc<tokio::sync::Mutex<()>>) -> bool {
-        Arc::ptr_eq(&self.operation, operation)
+        Arc::ptr_eq(&self.coordinator.operation, operation)
+    }
+}
+
+impl Drop for PhysicalBlobOperationPermit<'_> {
+    fn drop(&mut self) {
+        let guard = self.guard.take();
+        let released = guard.is_some();
+        drop(guard);
+        if released {
+            self.coordinator.publish_release();
+        }
     }
 }
 
@@ -726,14 +794,14 @@ impl HubApp {
 
     fn from_shared_store(store: Arc<Store>) -> Self {
         let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
-        let physical_blob_operations = Arc::new(tokio::sync::Mutex::new(()));
+        let physical_blob_operations = Arc::new(PhysicalBlobOperationCoordinator::new());
         Self {
             store,
             account_authority: Mutex::new(BTreeMap::new()),
             document_recovery_validations: Mutex::new(BTreeMap::new()),
             document_owners: sync::DocumentOwners::default(),
             room_owners: sync::RoomOwners::default(),
-            room_authority: sync::RoomAuthorityRegistry::new(Arc::clone(&physical_blob_operations)),
+            room_authority: sync::RoomAuthorityRegistry::new(physical_blob_operations.operation()),
             room_runtime: room_runtime::RoomRuntimeRegistry::default(),
             room_lifecycle_health: room_lifecycle_health_runtime::RoomLifecycleHealthRuntime::new(),
             delivery_locks: Mutex::new(BTreeMap::new()),
@@ -760,26 +828,44 @@ impl HubApp {
     }
 
     pub(crate) async fn acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
+        let coordinator = Arc::clone(&self.physical_blob_operations);
         PhysicalBlobOperationPermit {
-            operation: Arc::clone(&self.physical_blob_operations),
-            _guard: Some(
-                Arc::clone(&self.physical_blob_operations)
-                    .lock_owned()
-                    .await,
-            ),
+            guard: Some(coordinator.operation().lock_owned().await),
+            coordinator,
             _lifetime: std::marker::PhantomData,
+        }
+    }
+
+    pub(crate) fn try_acquire_physical_blob_operation_or_wait(
+        &self,
+    ) -> Result<PhysicalBlobOperationPermit<'_>, PhysicalBlobOperationReleaseWait> {
+        let coordinator = Arc::clone(&self.physical_blob_operations);
+        let mut releases = coordinator.releases.subscribe();
+        let observed_epoch = *releases.borrow_and_update();
+        match coordinator.operation().try_lock_owned() {
+            Ok(guard) => Ok(PhysicalBlobOperationPermit {
+                coordinator,
+                guard: Some(guard),
+                _lifetime: std::marker::PhantomData,
+            }),
+            Err(_) => Err(PhysicalBlobOperationReleaseWait {
+                observed_epoch,
+                releases,
+            }),
         }
     }
 
     #[cfg(test)]
     fn try_acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {
+        let coordinator = Arc::clone(&self.physical_blob_operations);
         PhysicalBlobOperationPermit {
-            operation: Arc::clone(&self.physical_blob_operations),
-            _guard: Some(
-                Arc::clone(&self.physical_blob_operations)
+            guard: Some(
+                coordinator
+                    .operation()
                     .try_lock_owned()
                     .expect("test physical blob operation must be uncontended"),
             ),
+            coordinator,
             _lifetime: std::marker::PhantomData,
         }
     }
