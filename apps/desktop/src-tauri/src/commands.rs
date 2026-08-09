@@ -239,6 +239,8 @@ pub struct NetworkRouteDiagnostic {
 pub struct SpaceNetworkDiagnostic {
     routes: Option<NetworkRouteDiagnostic>,
     delivery: Option<DeliveryRetryDiagnostic>,
+    network_state: &'static str,
+    network_failure: Option<&'static str>,
     last_refresh_failure: Option<&'static str>,
     account_created_rooms: Option<u16>,
     sibling_recovery_sources: Option<u16>,
@@ -297,6 +299,7 @@ pub async fn get_space_network_diagnostic(
         .map(sync_diagnostic)
         .collect();
     let last_refresh_failure = state.last_network_refresh_failure().await;
+    let (network_state, network_failure) = state.network_diagnostic_condition();
     let delivery = state.delivery_retry_diagnostic().await.map(|snapshot| {
         let report = snapshot.report;
         DeliveryRetryDiagnostic {
@@ -321,6 +324,8 @@ pub async fn get_space_network_diagnostic(
     Ok(SpaceNetworkDiagnostic {
         routes,
         delivery,
+        network_state,
+        network_failure,
         last_refresh_failure,
         account_created_rooms: recovery.account_created_rooms,
         sibling_recovery_sources: recovery.sources,

@@ -32,7 +32,7 @@ const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "
 const FORBIDDEN_EVIDENCE_KEY =
   /^(?:account(?:Id|_id)?|client_id|device(?:Id|_id)?|room(?:Id|_id)?|channel(?:Id|_id)?|message(?:Id|_id)?|endpoint(?:Id|_id)?|address|(?:output)?Path|mnemonic|seed(?:Words)?|backup(?:Words)?|password|private(?:Key)?|secret(?:Key)?|nonce|token|key|log|(?:backend)?Error|digest)$/iu;
 const ALLOWED_EVIDENCE_STRING_KEY =
-  /^(?:action|aggregateRouteState|authorityState|clientId|direction|failureKind|failureStage|lastRefreshFailure|lifecycleState|mailboxState|networkState|outcome|phase|retryReason|status)$/u;
+  /^(?:action|aggregateRouteState|authorityState|clientId|direction|failureKind|failureStage|lastRefreshFailure|lifecycleState|mailboxState|networkFailure|networkState|outcome|phase|retryReason|status)$/u;
 const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
@@ -73,6 +73,7 @@ const EVIDENCE_ENUMS = Object.freeze({
 const EVIDENCE_VALUE_PATTERNS = Object.freeze({
   clientId: /^[a-z][a-z0-9-]{0,31}$/u,
   lastRefreshFailure: /^[a-z][a-z0-9_]{0,127}$/u,
+  networkFailure: /^[a-z][a-z0-9_]{0,127}$/u,
 });
 const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();

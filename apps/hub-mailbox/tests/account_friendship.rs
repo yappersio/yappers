@@ -89,7 +89,7 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
         assert_eq!(requested.delivery.peer_account, account_b);
         assert!(requested.local_friend_code_published);
         assert!(!requested.delivery.delivery_state_degraded);
-        assert!(requested.network_refresh.is_some());
+        assert!(requested.network_refresh.failure().is_none());
 
         let pending_b = app_b.project_account(account_b, now_ms + 2).unwrap();
         assert_eq!(pending_b.contacts.len(), 1);
@@ -113,7 +113,7 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
         assert_eq!(accepted.delivery.path, FriendDeliveryPath::DirectReceipt);
         assert!(!accepted.local_friend_code_published);
         assert!(!accepted.delivery.delivery_state_degraded);
-        assert!(accepted.network_refresh.is_some());
+        assert!(accepted.network_refresh.failure().is_none());
         network_a.refresh_after_mutation().await.unwrap();
 
         let accepted_a = app_a.project_account(account_a, now_ms + 4).unwrap();

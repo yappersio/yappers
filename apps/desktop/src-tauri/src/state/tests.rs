@@ -47,6 +47,11 @@ async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
         .unwrap()
         .endpoint_id();
     assert_eq!(first.mailbox_status(), MailboxStatus::Ready);
+    assert_eq!(
+        first.network_condition(),
+        NetworkCondition::healthy(NetworkStatus::WaitingForAccount)
+    );
+    assert_eq!(first.network_failure_code(), None);
     first.shutdown_network().await;
     assert_eq!(first.mailbox_status(), MailboxStatus::Stopped);
     drop(first);
@@ -90,6 +95,37 @@ async fn embedded_mailbox_uses_app_data_lifecycle_and_stable_identity() {
     second.shutdown_network().await;
 }
 
+#[tokio::test]
+async fn embedded_mailbox_config_failure_is_retained_as_network_diagnostic() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    let blocked_path = directory.path().join("mailbox-path-is-a-file");
+    std::fs::write(&blocked_path, b"blocked").unwrap();
+    state.embedded_mailbox_config = Some(EmbeddedMailboxConfig {
+        data_dir: blocked_path,
+        mode: hub_net::EndpointMode::LocalOnly,
+    });
+
+    assert!(matches!(
+        state.ensure_embedded_mailbox().await,
+        Err(DesktopStateError::FriendInviteServiceUnreachable)
+    ));
+    assert_eq!(state.mailbox_status(), MailboxStatus::Degraded);
+    assert_eq!(
+        state.network_failure_code(),
+        Some("embedded_mailbox_config")
+    );
+    assert_eq!(state.start_network().await, None);
+    assert_eq!(
+        state.network_failure_code(),
+        Some("embedded_mailbox_config")
+    );
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+}
+
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -110,6 +146,89 @@ fn empty_store_reports_uninitialized_account() {
         snapshot.account,
         AccountSnapshot::Uninitialized { pairing: None }
     ));
+}
+
+#[tokio::test]
+async fn explicitly_disabled_network_remains_unconfigured() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+
+    assert_eq!(state.start_network().await, None);
+    assert_eq!(state.network_failure_code(), None);
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Unconfigured
+    ));
+    assert!(state.content_blobs.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn content_runtime_cannot_publish_after_shutdown_begins() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.shutting_down.store(true, Ordering::Release);
+
+    assert!(matches!(
+        state.initialize_content_storage().await,
+        Err(DesktopContentInitializationError::ShuttingDown)
+    ));
+    assert!(state.content_blobs.lock().await.is_none());
+    assert!(!state.network.lock().await.has_content_runtime());
+}
+
+#[test]
+fn pairing_network_failure_preserves_nested_refresh_cause() {
+    let error = DesktopPairingNetworkError::Approval(
+        AccountPairingApprovalError::AccountStateRefreshFailed(Box::new(
+            hub_app::AccountNetworkSupervisorError::RestartCounterExhausted,
+        )),
+    );
+
+    assert_eq!(
+        pairing_network_failure(Some(&error)),
+        Some(hub_app::AccountNetworkFailureClass::RestartCounterExhausted)
+    );
+}
+
+#[test]
+fn runtime_network_failure_overrides_running_and_success_clears_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+
+    state.set_runtime_network_status(
+        true,
+        true,
+        Some(hub_app::AccountNetworkFailureClass::MailboxRoute),
+    );
+    assert_eq!(state.network_failure_code(), Some("mailbox_route"));
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+
+    state.set_runtime_network_status(true, true, None);
+    assert_eq!(state.network_failure_code(), None);
+    assert!(matches!(
+        state.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Ready
+    ));
+}
+
+#[test]
+fn network_generation_overflow_fails_closed() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state
+        .network_generation_value
+        .store(u64::MAX, Ordering::Release);
+
+    assert_eq!(state.begin_network_generation(), u64::MAX);
+    assert!(state.shutting_down.load(Ordering::Acquire));
+    assert!(!state.network_generation_is_current(u64::MAX));
+    assert_eq!(
+        state.network_failure_code(),
+        Some("network_generation_exhausted")
+    );
 }
 
 #[test]
@@ -229,7 +348,7 @@ async fn branding_release_is_drained_before_full_network_start() {
     let hook_starts = Arc::clone(&starts);
     let hook_app = Arc::clone(&state.app);
     let account_id = state.event_account_id().unwrap();
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     crate::network::set_before_full_network_start_hook(
         account_id,
         session,
@@ -253,6 +372,7 @@ async fn branding_release_is_drained_before_full_network_start() {
         state.snapshot().unwrap().backend.network,
         NetworkSnapshot::Error
     ));
+    assert_eq!(state.network_failure_code(), Some("supervisor_stopped"));
     state.shutdown_network().await;
     mailbox.shutdown().await.unwrap();
 }
@@ -290,7 +410,7 @@ async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_do
     let starts = Arc::new(AtomicUsize::new(0));
     let hook_starts = Arc::clone(&starts);
     let account_id = state.event_account_id().unwrap();
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     crate::network::set_before_full_network_start_hook(
         account_id,
         session,
@@ -320,11 +440,13 @@ async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_do
         state.snapshot().unwrap().backend.network,
         NetworkSnapshot::Error
     ));
+    assert_eq!(state.network_failure_code(), Some("supervisor_stopped"));
     assert_eq!(state.network.lock().await.owner_kind(), None);
     assert!(state.friend_invite.lock().unwrap().is_none());
 
     let retried = state.prepare_friend_invite().await.unwrap();
     assert!(matches!(retried.backend.network, NetworkSnapshot::Ready));
+    assert_eq!(state.network_failure_code(), None);
     let AccountSnapshot::Ready(account) = retried.account else {
         panic!("explicit retry should preserve the ready account");
     };
@@ -412,7 +534,7 @@ async fn missing_branding_bytes_block_full_network_start() {
     let starts = Arc::new(AtomicUsize::new(0));
     let hook_starts = Arc::clone(&starts);
     let account_id = state.event_account_id().unwrap();
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     crate::network::set_before_full_network_start_hook(
         account_id,
         session,
@@ -429,6 +551,7 @@ async fn missing_branding_bytes_block_full_network_start() {
         state.snapshot().unwrap().backend.network,
         NetworkSnapshot::Error
     ));
+    assert_eq!(state.network_failure_code(), Some("content_storage"));
     crate::network::clear_before_full_network_start_hook(account_id, session);
     state.shutdown_network().await;
     mailbox.shutdown().await.unwrap();
@@ -992,33 +1115,167 @@ async fn shutdown_timeout_reports_degraded_and_keeps_blob_store_owned() {
         .await;
     assert!(recovered.is_clean());
     assert!(state.content_blobs.lock().await.is_none());
+    assert!(!state.content_storage_degraded.load(Ordering::Acquire));
 }
 
 #[test]
-fn shutdown_outcome_consumer_persists_degraded_and_timeout_state() {
-    let degraded_directory = tempfile::tempdir().unwrap();
-    let degraded = DesktopState::open(Some(degraded_directory.path())).unwrap();
-    assert!(!degraded.consume_shutdown_outcome(Some(DesktopShutdownOutcome::for_test(false))));
+fn shutdown_outcome_consumer_preserves_recorded_failure_and_marks_missing_outcome() {
+    let recorded_directory = tempfile::tempdir().unwrap();
+    let recorded = DesktopState::open(Some(recorded_directory.path())).unwrap();
+    recorded.set_network_error(DesktopNetworkFailure::MailboxShutdown);
+    assert!(!recorded.consume_shutdown_outcome(Some(DesktopShutdownOutcome::for_test(false))));
+    assert_eq!(recorded.network_failure_code(), Some("mailbox_shutdown"));
     assert!(
-        degraded
+        !recorded
             .snapshot()
             .unwrap()
             .backend
             .content_storage_degraded
     );
     assert!(matches!(
-        degraded.snapshot().unwrap().backend.network,
+        recorded.snapshot().unwrap().backend.network,
         NetworkSnapshot::Error
     ));
 
     let timeout_directory = tempfile::tempdir().unwrap();
     let timeout = DesktopState::open(Some(timeout_directory.path())).unwrap();
+    timeout.shutting_down.store(true, Ordering::Release);
     assert!(!timeout.consume_shutdown_outcome(None));
+    timeout.set_runtime_network_status(true, true, None);
     assert!(timeout.snapshot().unwrap().backend.content_storage_degraded);
+    assert_eq!(timeout.network_failure_code(), Some("shutdown_interrupted"));
     assert!(matches!(
         timeout.snapshot().unwrap().backend.network,
         NetworkSnapshot::Error
     ));
+}
+
+#[tokio::test]
+async fn terminal_shutdown_outcome_is_stable_across_repeated_calls() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let terminal = DesktopShutdownOutcome {
+        revision: Some(41),
+        clean: false,
+        content_operations_drained: true,
+        content_cleanup_drained: true,
+    };
+    state.cache_terminal_shutdown_outcome(terminal);
+
+    assert_eq!(state.shutdown_network().await, terminal);
+    assert_eq!(state.shutdown_network().await, terminal);
+}
+
+#[tokio::test]
+async fn cancelled_shutdown_joiner_does_not_poison_active_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+    let content_operation = state.app.begin_content_operation().unwrap();
+    let owner_state = Arc::clone(&state);
+    let owner = tokio::spawn(async move {
+        owner_state
+            .shutdown_network_with_content_deadlines(
+                std::time::Duration::from_secs(2),
+                std::time::Duration::from_secs(1),
+            )
+            .await
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        loop {
+            if state.shutting_down.load(Ordering::Acquire)
+                && state.lifecycle_serialization.try_lock().is_err()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    let generation_before_joiner = state.network_generation_value.load(Ordering::Acquire);
+    let joiner_state = Arc::clone(&state);
+    let joiner = tokio::spawn(async move { joiner_state.shutdown_network().await });
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while state.network_generation_value.load(Ordering::Acquire) == generation_before_joiner {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    joiner.abort();
+    assert!(joiner.await.unwrap_err().is_cancelled());
+    assert_eq!(state.recorded_shutdown_failure(), None);
+
+    drop(content_operation);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), owner)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(outcome.is_clean());
+    assert_eq!(state.recorded_shutdown_failure(), None);
+}
+
+#[tokio::test]
+async fn interrupted_shutdown_can_resume_but_never_reports_clean() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    let cancellation = ShutdownCancellationGuard {
+        state: &state,
+        armed: true,
+    };
+    drop(cancellation);
+
+    assert!(state.terminal_shutdown_outcome.lock().unwrap().is_none());
+    let outcome = state.shutdown_network().await;
+    assert!(!outcome.is_clean());
+    assert_eq!(state.network_failure_code(), Some("shutdown_interrupted"));
+    assert_eq!(state.shutdown_network().await, outcome);
+}
+
+#[tokio::test]
+async fn shutdown_closes_content_admission_before_waiting_for_lifecycle_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+    let lifecycle = state.lifecycle_serialization.lock().await;
+    let shutdown_state = Arc::clone(&state);
+    let shutdown = tokio::spawn(async move { shutdown_state.shutdown_network().await });
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        while !state.shutting_down.load(Ordering::Acquire) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(state.app.begin_content_operation().is_err());
+
+    drop(lifecycle);
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), shutdown)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(outcome.is_clean());
+}
+
+#[test]
+fn shutdown_interruption_does_not_mask_specific_failure() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.record_shutdown_failure(
+        DesktopNetworkFailure::Supervisor(hub_app::AccountNetworkFailureClass::AuthorityUnstable),
+        false,
+    );
+    state.record_shutdown_failure(DesktopNetworkFailure::ShutdownInterrupted, true);
+
+    assert_eq!(state.network_failure_code(), Some("authority_unstable"));
+    assert_eq!(
+        state.recorded_shutdown_failure(),
+        Some(DesktopNetworkFailure::Supervisor(
+            hub_app::AccountNetworkFailureClass::AuthorityUnstable
+        ))
+    );
 }
 
 #[tokio::test]

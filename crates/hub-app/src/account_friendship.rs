@@ -9,9 +9,9 @@ use hub_core::{
 use hub_crypto::OsEntropy;
 
 use crate::{
-    AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
-    FriendCodeResolutionError, FriendControlDelivery, FriendControlOutboundError,
-    LocalHubCardError,
+    AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
+    AccountNetworkSupervisorError, FriendCodeResolutionError, FriendControlDelivery,
+    FriendControlOutboundError, LocalHubCardError,
     friend_code_resolution::{import_friend_invite_on_endpoint, resolve_friend_code_on_endpoint},
     friend_request_outbound::{send_friend_accept_on_endpoint, send_friend_request_on_endpoint},
 };
@@ -19,20 +19,36 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountFriendCodeReport {
     pub friend_code: FriendCode,
-    pub network_refresh: Option<AccountNetworkRefresh>,
+    pub network_refresh: AccountNetworkRefreshOutcome,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountFriendInviteReport {
     pub friend_invite: FriendInvite,
-    pub network_refresh: Option<AccountNetworkRefresh>,
+    pub network_refresh: AccountNetworkRefreshOutcome,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AccountFriendControlReport {
     pub delivery: FriendControlDelivery,
     pub local_friend_code_published: bool,
-    pub network_refresh: Option<AccountNetworkRefresh>,
+    pub network_refresh: AccountNetworkRefreshOutcome,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountNetworkRefreshOutcome {
+    Refreshed(AccountNetworkRefresh),
+    Failed(AccountNetworkFailureClass),
+}
+
+impl AccountNetworkRefreshOutcome {
+    #[must_use]
+    pub const fn failure(self) -> Option<AccountNetworkFailureClass> {
+        match self {
+            Self::Refreshed(_) => None,
+            Self::Failed(failure) => Some(failure),
+        }
+    }
 }
 
 impl AccountNetworkSupervisor {
@@ -292,11 +308,16 @@ impl AccountNetworkSupervisor {
     async fn finish_friend_operation<T>(
         &mut self,
         operation: Result<T, AccountFriendControlError>,
-    ) -> Result<(T, Option<AccountNetworkRefresh>), AccountFriendControlError> {
+    ) -> Result<(T, AccountNetworkRefreshOutcome), AccountFriendControlError> {
         let refresh = self.refresh_after_mutation().await;
         match (operation, refresh) {
-            (Ok(value), Ok(refresh)) => Ok((value, Some(refresh))),
-            (Ok(value), Err(_)) => Ok((value, None)),
+            (Ok(value), Ok(refresh)) => {
+                Ok((value, AccountNetworkRefreshOutcome::Refreshed(refresh)))
+            }
+            (Ok(value), Err(error)) => Ok((
+                value,
+                AccountNetworkRefreshOutcome::Failed(error.failure_class()),
+            )),
             (Err(operation), Ok(_)) => Err(operation),
             (Err(operation), Err(refresh)) => {
                 Err(AccountFriendControlError::OperationAndRefreshFailed {

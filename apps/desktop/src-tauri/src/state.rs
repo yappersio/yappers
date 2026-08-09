@@ -10,12 +10,13 @@ use std::{
 
 use hub_app::{
     AccountBackupError, AccountContentRuntimeConfig, AccountInitializationError,
-    AccountInitializationOutcome, AccountPairingApprovalError, AccountProjectionError,
-    BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS, ContentPinReconciliationError,
-    ContentPinReconciliationReport, ContentResourceSignals, FriendPrivateDecisionError, HubApp,
-    LocalAccountActivationError, LocalDeviceUnlockError, ProfileAuthoringError,
-    RelationshipPublicationRuntimeSnapshot, StateInvalidation, collect_next_content_gc,
-    reconcile_content_pins, reconcile_space_attachment_storage, recover_content_gc_claims,
+    AccountInitializationOutcome, AccountNetworkFailureClass, AccountPairingApprovalError,
+    AccountProjectionError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
+    ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
+    FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
+    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
+    collect_next_content_gc, reconcile_content_pins, reconcile_space_attachment_storage,
+    recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -102,13 +103,18 @@ pub struct DesktopState {
     network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
     content_cleanup_runtime: AsyncMutex<Option<DesktopContentCleanupRuntime>>,
+    lifecycle_serialization: AsyncMutex<()>,
+    terminal_shutdown_outcome: Mutex<Option<DesktopShutdownOutcome>>,
+    shutdown_failure: Mutex<Option<DesktopNetworkFailure>>,
     #[cfg(test)]
     content_test_gates: AsyncMutex<rooms::DesktopContentTestGates>,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
-    network_status: AtomicU8,
+    network_condition: Mutex<NetworkCondition>,
     mailbox_status: AtomicU8,
-    network_generation: tokio::sync::watch::Sender<u64>,
+    network_generation_value: AtomicU64,
+    network_generation_exhausted: AtomicBool,
+    network_generation: tokio::sync::broadcast::Sender<u64>,
     friend_invite: Mutex<Option<String>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
@@ -120,6 +126,22 @@ pub struct DesktopShutdownOutcome {
     clean: bool,
     content_operations_drained: bool,
     content_cleanup_drained: bool,
+}
+
+struct ShutdownCancellationGuard<'a> {
+    state: &'a DesktopState,
+    armed: bool,
+}
+
+impl Drop for ShutdownCancellationGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let _ = self
+            .state
+            .record_shutdown_failure(DesktopNetworkFailure::ShutdownInterrupted, true);
+    }
 }
 
 impl DesktopShutdownOutcome {
@@ -188,6 +210,63 @@ enum NetworkStatus {
     Ready,
     Error,
     Stopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct NetworkCondition {
+    status: NetworkStatus,
+    failure: Option<DesktopNetworkFailure>,
+}
+
+impl NetworkCondition {
+    const fn healthy(status: NetworkStatus) -> Self {
+        Self {
+            status,
+            failure: None,
+        }
+    }
+
+    const fn failed(failure: DesktopNetworkFailure) -> Self {
+        Self {
+            status: NetworkStatus::Error,
+            failure: Some(failure),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DesktopNetworkFailure {
+    AccountStateUnavailable,
+    ContentStorage,
+    EmbeddedMailboxConfig,
+    EmbeddedMailboxService,
+    EmbeddedMailboxRoute,
+    RuntimeUnavailable,
+    NetworkGenerationExhausted,
+    Supervisor(AccountNetworkFailureClass),
+    NetworkShutdown,
+    MailboxShutdown,
+    ShutdownInterrupted,
+    ContentShutdown,
+}
+
+impl DesktopNetworkFailure {
+    const fn as_code(self) -> &'static str {
+        match self {
+            Self::AccountStateUnavailable => "account_state_unavailable",
+            Self::ContentStorage => "content_storage",
+            Self::EmbeddedMailboxConfig => "embedded_mailbox_config",
+            Self::EmbeddedMailboxService => "embedded_mailbox_service",
+            Self::EmbeddedMailboxRoute => "embedded_mailbox_route",
+            Self::RuntimeUnavailable => "runtime_unavailable",
+            Self::NetworkGenerationExhausted => "network_generation_exhausted",
+            Self::Supervisor(failure) => failure.as_code(),
+            Self::NetworkShutdown => "network_shutdown",
+            Self::MailboxShutdown => "mailbox_shutdown",
+            Self::ShutdownInterrupted => "shutdown_interrupted",
+            Self::ContentShutdown => "content_shutdown",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -536,7 +615,15 @@ pub enum DesktopOpenError {
     #[error(transparent)]
     PairingRecovery(#[from] hub_app::PairingRecoveryError),
     #[error(transparent)]
-    ContentStorage(#[from] ContentPinReconciliationError),
+    ContentStorage(#[from] DesktopContentInitializationError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopContentInitializationError {
+    #[error("desktop content runtime is shutting down")]
+    ShuttingDown,
+    #[error(transparent)]
+    Reconciliation(#[from] ContentPinReconciliationError),
 }
 
 impl DesktopState {
@@ -712,7 +799,7 @@ impl DesktopState {
         };
         let (content_resource_signals, _) =
             tokio::sync::watch::channel(ContentResourceSignals::unknown());
-        let (network_generation, _) = tokio::sync::watch::channel(0);
+        let (network_generation, _) = tokio::sync::broadcast::channel(1);
         Ok(Self {
             app,
             session_id: NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed),
@@ -730,12 +817,17 @@ impl DesktopState {
             network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
             content_cleanup_runtime: AsyncMutex::new(None),
+            lifecycle_serialization: AsyncMutex::new(()),
+            terminal_shutdown_outcome: Mutex::new(None),
+            shutdown_failure: Mutex::new(None),
             #[cfg(test)]
             content_test_gates: AsyncMutex::new(rooms::DesktopContentTestGates::default()),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             content_resource_signals,
-            network_status: AtomicU8::new(network_status as u8),
+            network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
             mailbox_status: AtomicU8::new(MailboxStatus::Disabled as u8),
+            network_generation_value: AtomicU64::new(0),
+            network_generation_exhausted: AtomicBool::new(false),
             network_generation,
             friend_invite: Mutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
@@ -753,22 +845,33 @@ impl DesktopState {
 
     pub async fn initialize_content_storage(
         &self,
-    ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
+    ) -> Result<ContentPinReconciliationReport, DesktopContentInitializationError> {
+        let _lifecycle = self.lifecycle_serialization.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopContentInitializationError::ShuttingDown);
+        }
         let reconciliation_now_ms =
             now_ms().map_err(|_| ContentPinReconciliationError::ClockUnavailable)?;
         let mut content_blobs = self.content_blobs.lock().await;
         if let Some(blobs) = content_blobs.as_ref() {
             return self
                 .initialize_open_content_storage(blobs, reconciliation_now_ms)
-                .await;
+                .await
+                .map_err(Into::into);
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
-        let blobs = FilesystemBlobStore::load(root).await?;
+        let blobs = FilesystemBlobStore::load(root)
+            .await
+            .map_err(ContentPinReconciliationError::from)?;
         let initialization = self
             .initialize_open_content_storage(&blobs, reconciliation_now_ms)
             .await;
         match initialization {
             Ok(report) => {
+                if self.shutting_down.load(Ordering::Acquire) {
+                    let _ = blobs.shutdown().await;
+                    return Err(DesktopContentInitializationError::ShuttingDown);
+                }
                 self.network.lock().await.install_content_runtime(
                     AccountContentRuntimeConfig::new(
                         blobs.clone(),
@@ -785,7 +888,7 @@ impl DesktopState {
             }
             Err(error) => {
                 let _ = blobs.shutdown().await;
-                Err(error)
+                Err(error.into())
             }
         }
     }
@@ -809,6 +912,9 @@ impl DesktopState {
                 Err(_) => {
                     self.mailbox_status
                         .store(MailboxStatus::Degraded as u8, Ordering::Release);
+                    self.set_network_condition_if_active(NetworkCondition::failed(
+                        DesktopNetworkFailure::EmbeddedMailboxConfig,
+                    ));
                     return Err(DesktopStateError::FriendInviteServiceUnreachable);
                 }
             };
@@ -817,15 +923,48 @@ impl DesktopState {
             Err(_) => {
                 self.mailbox_status
                     .store(MailboxStatus::Degraded as u8, Ordering::Release);
+                self.set_network_condition_if_active(NetworkCondition::failed(
+                    DesktopNetworkFailure::EmbeddedMailboxService,
+                ));
                 return Err(DesktopStateError::FriendInviteServiceUnreachable);
             }
         };
-        let mailbox = hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr())
-            .map_err(|_| DesktopStateError::FriendInvitePreparation)?;
+        let mailbox =
+            match hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()) {
+                Ok(mailbox) => mailbox,
+                Err(_) => {
+                    self.mailbox_status
+                        .store(MailboxStatus::Degraded as u8, Ordering::Release);
+                    self.set_network_condition_if_active(NetworkCondition::failed(
+                        DesktopNetworkFailure::EmbeddedMailboxRoute,
+                    ));
+                    let _ = service.shutdown().await;
+                    return Err(DesktopStateError::FriendInvitePreparation);
+                }
+            };
+        let account_status = {
+            self.account
+                .lock()
+                .ok()
+                .map(|account| initial_network_status(*account, true))
+        };
+        let Some(account_status) = account_status else {
+            self.set_network_condition_if_active(NetworkCondition::failed(
+                DesktopNetworkFailure::AccountStateUnavailable,
+            ));
+            let _ = service.shutdown().await;
+            return Err(DesktopStateError::StateUnavailable);
+        };
         let mut network = self.network.lock().await;
         if !network.is_configured() {
             network.configure(DesktopNetworkConfig::embedded(embedded.mode, mailbox));
         }
+        let status = if network.is_running() {
+            NetworkStatus::Ready
+        } else {
+            account_status
+        };
+        self.set_network_condition_if_active(NetworkCondition::healthy(status));
         *owner = Some(service);
         self.mailbox_status
             .store(MailboxStatus::Ready as u8, Ordering::Release);
@@ -865,7 +1004,7 @@ impl DesktopState {
         let now_ms = match now_ms() {
             Ok(now_ms) => now_ms,
             Err(_) => {
-                self.set_content_storage_degraded(true);
+                self.set_content_storage_degraded_if_active(true);
                 return Err(ContentPinReconciliationError::ClockUnavailable);
             }
         };
@@ -877,7 +1016,7 @@ impl DesktopState {
             .initialize_open_content_storage(blobs, now_ms)
             .await
             .map(|_| ());
-        self.set_content_storage_degraded(result.is_err());
+        self.set_content_storage_degraded_if_active(result.is_err());
         result
     }
 
@@ -1050,15 +1189,31 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
+        let generation = self.begin_network_generation();
+        {
+            let network = self.network.lock().await;
+            if !network.is_configured() {
+                return if self.network_condition().failure.is_some() {
+                    None
+                } else {
+                    self.set_network_condition_for_generation(
+                        generation,
+                        NetworkCondition::healthy(NetworkStatus::Unconfigured),
+                    )
+                };
+            }
+        }
         let content_storage_open = self.content_blobs.lock().await.is_some();
         if !content_storage_open {
             if self.initialize_content_storage().await.is_err() {
-                self.set_content_storage_degraded(true);
-                return self.set_network_status(NetworkStatus::Error);
+                self.set_content_storage_degraded_for_generation(generation, true);
+                return self.set_network_condition_for_generation(
+                    generation,
+                    NetworkCondition::failed(DesktopNetworkFailure::ContentStorage),
+                );
             }
-            self.set_content_storage_degraded(false);
+            self.set_content_storage_degraded_for_generation(generation, false);
         }
-        let generation = self.begin_network_generation();
         let mut generation_changes = self.network_generation.subscribe();
         let mut revision = None;
         loop {
@@ -1070,14 +1225,26 @@ impl DesktopState {
             }
             let account = match self.account.lock() {
                 Ok(account) => *account,
-                Err(_) => return self.set_network_status(NetworkStatus::Error).or(revision),
+                Err(_) => {
+                    return self
+                        .set_network_condition_for_generation(
+                            generation,
+                            NetworkCondition::failed(
+                                DesktopNetworkFailure::AccountStateUnavailable,
+                            ),
+                        )
+                        .or(revision);
+                }
             };
             match account {
                 StartupAccount::Ready(identity) => {
                     revision = self
-                        .set_network_status(NetworkStatus::Starting)
+                        .set_network_condition_for_generation(
+                            generation,
+                            NetworkCondition::healthy(NetworkStatus::Starting),
+                        )
                         .or(revision);
-                    let status = {
+                    {
                         let _transition = self.network_owner_transition.lock().await;
                         let mut network = self.network.lock().await;
                         if !self.network_generation_is_current(generation)
@@ -1085,25 +1252,28 @@ impl DesktopState {
                         {
                             return revision;
                         }
-                        match network
+                        let condition = match network
                             .ensure_running_for_session(Arc::clone(&self.app), generation)
                             .await
                         {
-                            Ok(true) => NetworkStatus::Ready,
-                            Ok(false) => NetworkStatus::Unconfigured,
-                            Err(_) => NetworkStatus::Error,
-                        }
-                    };
-                    if self.network_generation_is_current(generation)
-                        && self.account_matches(identity.account_id())
-                    {
-                        revision = self.set_network_status(status).or(revision);
+                            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
+                            Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
+                            Err(error) => NetworkCondition::failed(
+                                DesktopNetworkFailure::Supervisor(error.failure_class()),
+                            ),
+                        };
+                        revision = self
+                            .set_network_condition_for_generation(generation, condition)
+                            .or(revision);
                     }
                     return revision;
                 }
                 StartupAccount::Recovering(identity) => {
                     revision = self
-                        .set_network_status(NetworkStatus::Starting)
+                        .set_network_condition_for_generation(
+                            generation,
+                            NetworkCondition::healthy(NetworkStatus::Starting),
+                        )
                         .or(revision);
                     match self
                         .drive_relationship_recovery(generation, identity, &mut generation_changes)
@@ -1113,7 +1283,10 @@ impl DesktopState {
                         RecoveryDriveOutcome::Retry => continue,
                         RecoveryDriveOutcome::Fatal => {
                             revision = self
-                                .set_network_status(NetworkStatus::WaitingForAccount)
+                                .set_network_condition_for_generation(
+                                    generation,
+                                    NetworkCondition::healthy(NetworkStatus::WaitingForAccount),
+                                )
                                 .or(revision);
                             return revision;
                         }
@@ -1122,7 +1295,10 @@ impl DesktopState {
                 }
                 StartupAccount::Uninitialized | StartupAccount::RecoveryRequired(_) => {
                     revision = self
-                        .set_network_status(NetworkStatus::WaitingForAccount)
+                        .set_network_condition_for_generation(
+                            generation,
+                            NetworkCondition::healthy(NetworkStatus::WaitingForAccount),
+                        )
                         .or(revision);
                     return revision;
                 }
@@ -1134,7 +1310,7 @@ impl DesktopState {
         &self,
         generation: u64,
         identity: LocalIdentity,
-        generation_changes: &mut tokio::sync::watch::Receiver<u64>,
+        generation_changes: &mut tokio::sync::broadcast::Receiver<u64>,
     ) -> RecoveryDriveOutcome {
         let account_id = identity.account_id();
         let mut snapshots = {
@@ -1192,12 +1368,16 @@ impl DesktopState {
             run_before_generation_wait_hook(account_id, generation);
             tokio::select! {
                 biased;
-                changed = generation_changes.changed() => {
-                    if changed.is_err() {
-                        return RecoveryDriveOutcome::Stale;
-                    }
-                    if !self.network_generation_is_current(generation) {
-                        return RecoveryDriveOutcome::Stale;
+                changed = generation_changes.recv() => {
+                    match changed {
+                        Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                            if !self.network_generation_is_current(generation) {
+                                return RecoveryDriveOutcome::Stale;
+                            }
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            return RecoveryDriveOutcome::Stale;
+                        }
                     }
                 }
                 changed = snapshots.changed() => {
@@ -1255,16 +1435,36 @@ impl DesktopState {
     }
 
     fn begin_network_generation(&self) -> u64 {
-        let mut generation = 0;
-        self.network_generation.send_modify(|current| {
-            *current = current.checked_add(1).unwrap_or(u64::MAX);
-            generation = *current;
-        });
+        let generation = {
+            let mut condition = self
+                .network_condition
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let current = self.network_generation_value.load(Ordering::Acquire);
+            let generation = current
+                .checked_add(1)
+                .filter(|_| !self.network_generation_exhausted.load(Ordering::Acquire));
+            let generation = generation.unwrap_or_else(|| {
+                self.network_generation_exhausted
+                    .store(true, Ordering::Release);
+                self.shutting_down.store(true, Ordering::Release);
+                self.commit_network_condition(
+                    &mut condition,
+                    NetworkCondition::failed(DesktopNetworkFailure::NetworkGenerationExhausted),
+                );
+                current
+            });
+            self.network_generation_value
+                .store(generation, Ordering::Release);
+            generation
+        };
+        let _ = self.network_generation.send(generation);
         generation
     }
 
     fn network_generation_is_current(&self, generation: u64) -> bool {
-        *self.network_generation.borrow() == generation
+        !self.network_generation_exhausted.load(Ordering::Acquire)
+            && self.network_generation_value.load(Ordering::Acquire) == generation
     }
 
     fn account_matches(&self, account_id: AccountId) -> bool {
@@ -1290,7 +1490,12 @@ impl DesktopState {
         account_id: AccountId,
         replacement: StartupAccount,
     ) -> bool {
-        if !self.network_generation_is_current(generation) {
+        let Ok(_condition) = self.network_condition.lock() else {
+            return false;
+        };
+        if self.shutting_down.load(Ordering::Acquire)
+            || !self.network_generation_is_current(generation)
+        {
             return false;
         }
         let Ok(mut account) = self.account.lock() else {
@@ -1321,33 +1526,40 @@ impl DesktopState {
     async fn refresh_network_after_mutation(&self) -> Option<u64> {
         let mut network = self.network.lock().await;
         if !network.is_configured() {
-            return self.set_network_status(NetworkStatus::Unconfigured);
+            return self.set_network_condition_if_active(NetworkCondition::healthy(
+                NetworkStatus::Unconfigured,
+            ));
         }
-        let mut revision = self.set_network_status(NetworkStatus::Starting);
-        let status = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
-            Ok(true) => NetworkStatus::Ready,
-            Ok(false) => NetworkStatus::Unconfigured,
-            Err(_) => NetworkStatus::Error,
+        let mut revision = self
+            .set_network_condition_if_active(NetworkCondition::healthy(NetworkStatus::Starting));
+        let condition = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
+            Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
+            Err(error) => {
+                NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class()))
+            }
         };
-        revision = self.set_network_status(status).or(revision);
+        revision = self.set_network_condition_if_active(condition).or(revision);
         revision
     }
 
     async fn refresh_network_for_invalidation(&self) {
         let mut network = self.network.lock().await;
         if !network.is_configured() {
-            self.network_status
-                .store(NetworkStatus::Unconfigured as u8, Ordering::Release);
+            self.store_network_condition_if_active(NetworkCondition::healthy(
+                NetworkStatus::Unconfigured,
+            ));
             return;
         }
-        self.network_status
-            .store(NetworkStatus::Starting as u8, Ordering::Release);
-        let status = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
-            Ok(true) => NetworkStatus::Ready,
-            Ok(false) => NetworkStatus::Unconfigured,
-            Err(_) => NetworkStatus::Error,
+        self.store_network_condition_if_active(NetworkCondition::healthy(NetworkStatus::Starting));
+        let condition = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
+            Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
+            Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
+            Err(error) => {
+                NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class()))
+            }
         };
-        self.network_status.store(status as u8, Ordering::Release);
+        self.store_network_condition_if_active(condition);
     }
 
     pub async fn ignore_contact(
@@ -1424,18 +1636,13 @@ impl DesktopState {
             return Err(DesktopStateError::PairingUnavailable);
         }
 
-        let (result, network_running, network_configured) = {
+        let result = {
             let mut network = self.network.lock().await;
             let result = network.approve_pairing(Arc::clone(&self.app), &qr).await;
-            (result, network.is_running(), network.is_configured())
+            let failure = pairing_network_failure(result.as_ref().err());
+            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
+            result
         };
-        self.set_network_status(if !network_configured {
-            NetworkStatus::Unconfigured
-        } else if network_running {
-            NetworkStatus::Ready
-        } else {
-            NetworkStatus::Error
-        });
         let report = result.map_err(|error| {
             self.revision.fetch_add(1, Ordering::AcqRel);
             match error {
@@ -1526,6 +1733,19 @@ impl DesktopState {
         self.app.close_content_operations();
         self.shutting_down.store(true, Ordering::Release);
         self.begin_network_generation();
+        let _lifecycle = self.lifecycle_serialization.lock().await;
+        let cached = self
+            .terminal_shutdown_outcome
+            .lock()
+            .ok()
+            .and_then(|outcome| *outcome);
+        if let Some(outcome) = cached {
+            return outcome;
+        }
+        let mut cancellation = ShutdownCancellationGuard {
+            state: self,
+            armed: true,
+        };
         self.shutdown_joiner_pairing().await;
 
         let content_operations_drained = self
@@ -1550,21 +1770,35 @@ impl DesktopState {
             .await;
         let content_clean =
             content_operations_drained && cleanup_runtime_clean && content_cleanup_drained;
-        if !content_clean {
-            self.record_shutdown_degraded();
-        }
-
         let _operation = self.operations.lock().await;
-        let (status, network_clean) = {
+        let (network_condition, network_clean) = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
             let configured = network.is_configured();
             match network.shutdown().await {
-                Ok(_) if configured => (NetworkStatus::Stopped, true),
-                Ok(_) => (NetworkStatus::Unconfigured, true),
-                Err(_) => (NetworkStatus::Error, false),
+                Ok(_) if configured => (NetworkCondition::healthy(NetworkStatus::Stopped), true),
+                Ok(_) => (NetworkCondition::healthy(NetworkStatus::Unconfigured), true),
+                Err(crate::network::DesktopNetworkShutdownError::Supervisor(error)) => (
+                    NetworkCondition::failed(DesktopNetworkFailure::Supervisor(
+                        error.failure_class(),
+                    )),
+                    false,
+                ),
+                Err(
+                    crate::network::DesktopNetworkShutdownError::Recovery(_)
+                    | crate::network::DesktopNetworkShutdownError::Join(_),
+                ) => (
+                    NetworkCondition::failed(DesktopNetworkFailure::NetworkShutdown),
+                    false,
+                ),
             }
         };
+        if !network_clean {
+            let failure = network_condition
+                .failure
+                .unwrap_or(DesktopNetworkFailure::NetworkShutdown);
+            let _ = self.record_shutdown_failure(failure, false);
+        }
         let mailbox_clean = match self.embedded_mailbox.lock().await.take() {
             Some(service) => service.shutdown().await.is_ok(),
             None => true,
@@ -1577,32 +1811,88 @@ impl DesktopState {
             } as u8,
             Ordering::Release,
         );
+        if !mailbox_clean {
+            let _ = self.record_shutdown_failure(DesktopNetworkFailure::MailboxShutdown, false);
+        }
         let blob_storage_clean = if content_operations_drained {
             self.shutdown_content_storage().await.is_ok()
         } else {
             false
         };
-        let clean = content_clean && network_clean && mailbox_clean && blob_storage_clean;
-        let status = if clean { status } else { NetworkStatus::Error };
-        DesktopShutdownOutcome {
-            revision: self.set_network_status(status),
+        if content_operations_drained && (!cleanup_runtime_clean || !blob_storage_clean) {
+            let _ = self.record_shutdown_failure(DesktopNetworkFailure::ContentShutdown, true);
+        }
+        let recorded_failure = self.recorded_shutdown_failure();
+        let clean = content_clean
+            && network_clean
+            && mailbox_clean
+            && blob_storage_clean
+            && recorded_failure.is_none();
+        let condition = if let Some(failure) = recorded_failure {
+            NetworkCondition::failed(failure)
+        } else if !content_clean || !blob_storage_clean {
+            NetworkCondition::failed(DesktopNetworkFailure::ContentShutdown)
+        } else {
+            network_condition
+        };
+        let outcome = DesktopShutdownOutcome {
+            revision: self
+                .set_shutdown_condition(condition, Some(!content_clean || !blob_storage_clean)),
             clean,
             content_operations_drained,
             content_cleanup_drained,
+        };
+        if content_operations_drained && content_cleanup_drained {
+            self.cache_terminal_shutdown_outcome(outcome);
         }
+        cancellation.armed = false;
+        outcome
     }
 
     pub(crate) fn consume_shutdown_outcome(&self, outcome: Option<DesktopShutdownOutcome>) -> bool {
-        let clean = outcome.is_some_and(DesktopShutdownOutcome::is_clean);
-        if !clean {
-            self.record_shutdown_degraded();
-        }
-        clean
+        let Some(outcome) = outcome else {
+            let _ = self.record_shutdown_failure(DesktopNetworkFailure::ShutdownInterrupted, true);
+            return false;
+        };
+        outcome.is_clean()
     }
 
-    fn record_shutdown_degraded(&self) {
-        self.set_content_storage_degraded(true);
-        self.set_network_status(NetworkStatus::Error);
+    fn record_shutdown_failure(
+        &self,
+        failure: DesktopNetworkFailure,
+        content_storage_degraded: bool,
+    ) -> Option<u64> {
+        let selected = {
+            let mut recorded = self
+                .shutdown_failure
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if recorded.is_none_or(|current| {
+                shutdown_failure_priority(failure) > shutdown_failure_priority(current)
+            }) {
+                *recorded = Some(failure);
+            }
+            recorded.unwrap_or(failure)
+        };
+        self.set_shutdown_condition(
+            NetworkCondition::failed(selected),
+            content_storage_degraded.then_some(true),
+        )
+    }
+
+    fn recorded_shutdown_failure(&self) -> Option<DesktopNetworkFailure> {
+        *self
+            .shutdown_failure
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn cache_terminal_shutdown_outcome(&self, outcome: DesktopShutdownOutcome) {
+        if let Ok(mut cached) = self.terminal_shutdown_outcome.lock()
+            && cached.is_none()
+        {
+            *cached = Some(outcome);
+        }
     }
 
     async fn shutdown_content_storage(&self) -> Result<(), hub_net::BlobStoreError> {
@@ -1626,7 +1916,7 @@ impl DesktopState {
                 supported_schema_version: hub_store::Store::supported_schema_version(),
                 prerelease_data_archived: self.prerelease_data_archived,
                 content_storage_degraded: self.content_storage_degraded.load(Ordering::Acquire),
-                network: self.network_status().into(),
+                network: self.network_condition().status.into(),
                 mailbox: self.mailbox_status().into(),
             },
             account: account_snapshot(
@@ -1642,17 +1932,25 @@ impl DesktopState {
         })
     }
 
-    fn network_status(&self) -> NetworkStatus {
-        match self.network_status.load(Ordering::Acquire) {
-            value if value == NetworkStatus::Unconfigured as u8 => NetworkStatus::Unconfigured,
-            value if value == NetworkStatus::WaitingForAccount as u8 => {
-                NetworkStatus::WaitingForAccount
-            }
-            value if value == NetworkStatus::Starting as u8 => NetworkStatus::Starting,
-            value if value == NetworkStatus::Ready as u8 => NetworkStatus::Ready,
-            value if value == NetworkStatus::Stopped as u8 => NetworkStatus::Stopped,
-            _ => NetworkStatus::Error,
-        }
+    fn network_condition(&self) -> NetworkCondition {
+        self.network_condition.lock().map_or_else(
+            |_| NetworkCondition::failed(DesktopNetworkFailure::AccountStateUnavailable),
+            |condition| *condition,
+        )
+    }
+
+    pub(crate) fn network_failure_code(&self) -> Option<&'static str> {
+        self.network_condition()
+            .failure
+            .map(DesktopNetworkFailure::as_code)
+    }
+
+    pub(crate) fn network_diagnostic_condition(&self) -> (&'static str, Option<&'static str>) {
+        let condition = self.network_condition();
+        (
+            condition.status.as_code(),
+            condition.failure.map(DesktopNetworkFailure::as_code),
+        )
     }
 
     fn mailbox_status(&self) -> MailboxStatus {
@@ -1665,12 +1963,87 @@ impl DesktopState {
         }
     }
 
-    fn set_network_status(&self, status: NetworkStatus) -> Option<u64> {
-        let previous = self.network_status.swap(status as u8, Ordering::AcqRel);
-        if previous == status as u8 {
+    fn set_runtime_network_status(
+        &self,
+        configured: bool,
+        running: bool,
+        failure: Option<AccountNetworkFailureClass>,
+    ) {
+        let Ok(mut current) = self.network_condition.lock() else {
+            return;
+        };
+        if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let condition = if let Some(failure) = failure {
+            NetworkCondition::failed(DesktopNetworkFailure::Supervisor(failure))
+        } else if !configured {
+            NetworkCondition::healthy(NetworkStatus::Unconfigured)
+        } else if running {
+            NetworkCondition::healthy(NetworkStatus::Ready)
+        } else if current.status == NetworkStatus::Error {
+            *current
+        } else {
+            NetworkCondition::failed(DesktopNetworkFailure::RuntimeUnavailable)
+        };
+        self.commit_network_condition(&mut current, condition);
+    }
+
+    fn set_network_error(&self, failure: DesktopNetworkFailure) -> Option<u64> {
+        self.set_network_condition(NetworkCondition::failed(failure))
+    }
+
+    fn set_network_condition(&self, next: NetworkCondition) -> Option<u64> {
+        let Ok(mut current) = self.network_condition.lock() else {
+            return None;
+        };
+        self.commit_network_condition(&mut current, next)
+    }
+
+    fn set_network_condition_if_active(&self, next: NetworkCondition) -> Option<u64> {
+        let Ok(mut current) = self.network_condition.lock() else {
+            return None;
+        };
+        if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
+        self.commit_network_condition(&mut current, next)
+    }
+
+    fn set_network_condition_for_generation(
+        &self,
+        generation: u64,
+        next: NetworkCondition,
+    ) -> Option<u64> {
+        let Ok(mut current) = self.network_condition.lock() else {
+            return None;
+        };
+        if self.shutting_down.load(Ordering::Acquire)
+            || !self.network_generation_is_current(generation)
+        {
+            return None;
+        }
+        self.commit_network_condition(&mut current, next)
+    }
+
+    fn commit_network_condition(
+        &self,
+        current: &mut NetworkCondition,
+        next: NetworkCondition,
+    ) -> Option<u64> {
+        if *current == next {
+            return None;
+        }
+        *current = next;
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    fn store_network_condition_if_active(&self, next: NetworkCondition) {
+        if let Ok(mut current) = self.network_condition.lock()
+            && !self.shutting_down.load(Ordering::Acquire)
+        {
+            *current = next;
+        }
     }
 
     fn set_content_storage_degraded(&self, degraded: bool) -> Option<u64> {
@@ -1681,6 +2054,75 @@ impl DesktopState {
             return None;
         }
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
+    }
+
+    fn set_content_storage_degraded_if_active(&self, degraded: bool) -> Option<u64> {
+        let Ok(_condition) = self.network_condition.lock() else {
+            return None;
+        };
+        if self.shutting_down.load(Ordering::Acquire) {
+            return None;
+        }
+        self.set_content_storage_degraded(degraded)
+    }
+
+    fn set_content_storage_degraded_for_generation(
+        &self,
+        generation: u64,
+        degraded: bool,
+    ) -> Option<u64> {
+        let Ok(_condition) = self.network_condition.lock() else {
+            return None;
+        };
+        if self.shutting_down.load(Ordering::Acquire)
+            || !self.network_generation_is_current(generation)
+        {
+            return None;
+        }
+        self.set_content_storage_degraded(degraded)
+    }
+
+    fn set_shutdown_condition(
+        &self,
+        next: NetworkCondition,
+        content_storage_degraded: Option<bool>,
+    ) -> Option<u64> {
+        let Ok(mut current) = self.network_condition.lock() else {
+            return None;
+        };
+        let content_revision = content_storage_degraded
+            .and_then(|degraded| self.set_content_storage_degraded(degraded));
+        self.commit_network_condition(&mut current, next)
+            .or(content_revision)
+    }
+}
+
+const fn shutdown_failure_priority(failure: DesktopNetworkFailure) -> u8 {
+    match failure {
+        DesktopNetworkFailure::Supervisor(_) | DesktopNetworkFailure::NetworkShutdown => 4,
+        DesktopNetworkFailure::MailboxShutdown => 3,
+        DesktopNetworkFailure::ShutdownInterrupted => 2,
+        DesktopNetworkFailure::ContentShutdown => 1,
+        _ => 4,
+    }
+}
+
+fn pairing_network_failure(
+    error: Option<&DesktopPairingNetworkError>,
+) -> Option<AccountNetworkFailureClass> {
+    match error {
+        Some(DesktopPairingNetworkError::Supervisor(error)) => Some(error.failure_class()),
+        Some(DesktopPairingNetworkError::Approval(AccountPairingApprovalError::Network(error))) => {
+            Some(error.failure_class())
+        }
+        Some(DesktopPairingNetworkError::Approval(
+            AccountPairingApprovalError::AccountStateRefreshFailed(error),
+        )) => Some(error.failure_class()),
+        Some(DesktopPairingNetworkError::Approval(
+            AccountPairingApprovalError::AuthorizationRefreshFailed { refresh, .. }
+            | AccountPairingApprovalError::ActivationRefreshFailed { refresh, .. },
+        )) => Some(refresh.failure_class()),
+        _ => None,
     }
 }
 
@@ -1757,6 +2199,19 @@ const fn initial_network_status(
         NetworkStatus::Stopped
     } else {
         NetworkStatus::WaitingForAccount
+    }
+}
+
+impl NetworkStatus {
+    const fn as_code(self) -> &'static str {
+        match self {
+            Self::Unconfigured => "unconfigured",
+            Self::WaitingForAccount => "waiting_for_account",
+            Self::Starting => "starting",
+            Self::Ready => "ready",
+            Self::Error => "error",
+            Self::Stopped => "stopped",
+        }
     }
 }
 

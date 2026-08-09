@@ -126,7 +126,7 @@ pub use account_backup::{
 pub use account_core_recovery::AccountCoreRecoveryError;
 pub use account_friendship::{
     AccountFriendCodeReport, AccountFriendControlError, AccountFriendControlReport,
-    AccountFriendInviteReport,
+    AccountFriendInviteReport, AccountNetworkRefreshOutcome,
 };
 pub use account_initialization::{
     AccountInitializationError, AccountInitializationOutcome, InitialVaultProtector,
@@ -137,7 +137,8 @@ pub use account_network_runtime::{
     AccountNetworkRuntime, AccountNetworkRuntimeConfig, AccountNetworkRuntimeError,
 };
 pub use account_network_supervisor::{
-    AccountNetworkRefresh, AccountNetworkSupervisor, AccountNetworkSupervisorError,
+    AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
+    AccountNetworkSupervisorError,
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{AccountPairingApprovalError, AccountPairingApprovalReport};

@@ -96,7 +96,8 @@ impl DesktopState {
         let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let refresh_revision = self.refresh_network_after_mutation().await;
         let revision = refresh_revision.unwrap_or(mutation_revision);
-        let network_refresh_failed = matches!(self.network_status(), super::NetworkStatus::Error);
+        let network_refresh_failed =
+            matches!(self.network_condition().status, super::NetworkStatus::Error);
         let snapshot = self.build_snapshot(account, revision);
         let snapshot_refresh_failed = snapshot.is_err();
         Ok(DeviceRevokeResponse {

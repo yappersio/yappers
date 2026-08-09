@@ -56,6 +56,7 @@ enum DesktopNetworkOwner {
         account_id: AccountId,
         runtime: RelationshipPublicationRuntime,
     },
+    ShuttingDown(tokio::task::JoinHandle<Result<(), DesktopNetworkShutdownError>>),
 }
 
 impl DesktopNetwork {
@@ -122,6 +123,9 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Recovery { .. }) => {
                 return Err(DesktopRecoveryNetworkError::AccountMismatch);
             }
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+                return Err(DesktopRecoveryNetworkError::ShuttingDown);
+            }
             None => {}
         }
 
@@ -152,12 +156,18 @@ impl DesktopNetwork {
             }) if *active_account != account_id => {
                 return Err(DesktopRecoveryNetworkError::AccountMismatch);
             }
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+                return Err(DesktopRecoveryNetworkError::ShuttingDown);
+            }
             _ => {}
         }
         Ok(match self.owner.take() {
             Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(runtime),
             None => None,
             Some(DesktopNetworkOwner::Full(_)) => unreachable!("full owner checked above"),
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+                unreachable!("shutdown owner checked above")
+            }
         })
     }
 
@@ -181,6 +191,9 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Full(_)) => {
                 Err(DesktopRecoveryNetworkError::FullNetworkActive)
             }
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+                Err(DesktopRecoveryNetworkError::ShuttingDown)
+            }
             None => Err(DesktopRecoveryNetworkError::RecoveryNotRunning),
         }
     }
@@ -190,6 +203,7 @@ impl DesktopNetwork {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(_)) => Some("full"),
             Some(DesktopNetworkOwner::Recovery { .. }) => Some("recovery"),
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => Some("shutting_down"),
             None => None,
         }
     }
@@ -274,6 +288,9 @@ impl DesktopNetwork {
                 Ok(true)
             }
             Some(DesktopNetworkOwner::Recovery { .. }) => {
+                Err(AccountNetworkSupervisorError::Stopped)
+            }
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
                 Err(AccountNetworkSupervisorError::Stopped)
             }
             None => {
@@ -469,13 +486,35 @@ impl DesktopNetwork {
     }
 
     pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
-        let Some(owner) = self.owner.take() else {
+        let Some(owner) = self.owner.as_ref() else {
             return Ok(false);
         };
-        match owner {
-            DesktopNetworkOwner::Full(supervisor) => supervisor.shutdown().await?,
-            DesktopNetworkOwner::Recovery { runtime, .. } => runtime.shutdown().await?,
+        if !matches!(owner, DesktopNetworkOwner::ShuttingDown(_)) {
+            let owner = self.owner.take().expect("network owner was checked");
+            let task = tokio::spawn(async move {
+                match owner {
+                    DesktopNetworkOwner::Full(supervisor) => {
+                        supervisor.shutdown().await.map_err(Into::into)
+                    }
+                    DesktopNetworkOwner::Recovery { runtime, .. } => {
+                        runtime.shutdown().await.map_err(Into::into)
+                    }
+                    DesktopNetworkOwner::ShuttingDown(_) => {
+                        unreachable!("shutdown task cannot contain another shutdown task")
+                    }
+                }
+            });
+            self.owner = Some(DesktopNetworkOwner::ShuttingDown(task));
         }
+        let result = match self.owner.as_mut() {
+            Some(DesktopNetworkOwner::ShuttingDown(task)) => task
+                .await
+                .map_err(DesktopNetworkShutdownError::Join)
+                .and_then(std::convert::identity),
+            _ => unreachable!("network owner must be a shutdown task"),
+        };
+        self.owner = None;
+        result?;
         Ok(true)
     }
 
@@ -500,6 +539,8 @@ pub enum DesktopRecoveryNetworkError {
     FullNetworkActive,
     #[error("relationship recovery belongs to another account")]
     AccountMismatch,
+    #[error("desktop network owner is shutting down")]
+    ShuttingDown,
     #[cfg(test)]
     #[error("relationship recovery is not running")]
     RecoveryNotRunning,
@@ -513,6 +554,8 @@ pub enum DesktopNetworkShutdownError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Recovery(#[from] RelationshipPublicationRuntimeError),
+    #[error("desktop network shutdown task failed: {0}")]
+    Join(tokio::task::JoinError),
 }
 
 #[cfg(test)]
@@ -618,6 +661,29 @@ pub enum DesktopSpaceAttachmentNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn shutdown_task_survives_caller_cancellation() {
+        let (release, blocked) = tokio::sync::oneshot::channel();
+        let mut network = DesktopNetwork::new(None);
+        network.owner = Some(DesktopNetworkOwner::ShuttingDown(tokio::spawn(
+            async move {
+                blocked.await.expect("shutdown release sender");
+                Ok(())
+            },
+        )));
+
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(1), network.shutdown())
+                .await
+                .is_err()
+        );
+        assert_eq!(network.owner_kind(), Some("shutting_down"));
+
+        release.send(()).expect("release shutdown task");
+        assert!(network.shutdown().await.unwrap());
+        assert_eq!(network.owner_kind(), None);
+    }
 
     #[cfg(windows)]
     #[test]

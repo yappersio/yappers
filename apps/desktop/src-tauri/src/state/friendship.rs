@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 use crate::network::DesktopFriendNetworkError;
 
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, NetworkStatus, StartupAccount, encode_id, now_ms,
+    AppSnapshot, DesktopState, DesktopStateError, StartupAccount, encode_id, now_ms,
     parse_request_id,
 };
 
@@ -86,7 +86,7 @@ impl DesktopState {
         }
         self.ensure_embedded_mailbox().await?;
         let account = self.ready_account()?;
-        let (result, network_running, network_configured) = {
+        let result = {
             let mut network = self.network.lock().await;
             let now_ms = now_ms()?;
             let result = if allow_network_start {
@@ -97,9 +97,14 @@ impl DesktopState {
             } else {
                 network.prepare_friend_invite_if_running(now_ms).await
             };
-            (result, network.is_running(), network.is_configured())
+            let failure = match result.as_ref() {
+                Ok(Some(report)) => report.network_refresh.failure(),
+                Ok(None) => None,
+                Err(error) => friend_network_failure(Some(error)),
+            };
+            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
+            result
         };
-        self.set_runtime_network_status(network_configured, network_running);
         let Some(report) = result.map_err(|error| {
             if let Ok(mut invite) = self.friend_invite.lock() {
                 *invite = None;
@@ -171,7 +176,7 @@ impl DesktopState {
         }
         self.ensure_embedded_mailbox().await?;
         let account = self.ready_account()?;
-        let (result, network_running, network_configured) = {
+        let result = {
             let mut network = self.network.lock().await;
             let result = network
                 .request_friend_invite(
@@ -181,15 +186,19 @@ impl DesktopState {
                     now_ms()?,
                 )
                 .await;
-            (result, network.is_running(), network.is_configured())
+            let failure = result.as_ref().map_or_else(
+                |error| friend_network_failure(Some(error)),
+                |report| report.network_refresh.failure(),
+            );
+            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
+            result
         };
-        self.set_runtime_network_status(network_configured, network_running);
         let report = result.map_err(|error| self.map_friend_network_error(error))?;
         self.friend_control_response(
             account,
             report.delivery,
             report.local_friend_code_published,
-            report.network_refresh.is_none(),
+            report.network_refresh.failure().is_some(),
         )
     }
 
@@ -207,20 +216,24 @@ impl DesktopState {
         }
         self.ensure_embedded_mailbox().await?;
         let account = self.ready_account()?;
-        let (result, network_running, network_configured) = {
+        let result = {
             let mut network = self.network.lock().await;
             let result = network
                 .accept_friend(Arc::clone(&self.app), request_id, now_ms()?)
                 .await;
-            (result, network.is_running(), network.is_configured())
+            let failure = result.as_ref().map_or_else(
+                |error| friend_network_failure(Some(error)),
+                |report| report.network_refresh.failure(),
+            );
+            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
+            result
         };
-        self.set_runtime_network_status(network_configured, network_running);
         let report = result.map_err(|error| self.map_friend_network_error(error))?;
         self.friend_control_response(
             account,
             report.delivery,
             report.local_friend_code_published,
-            report.network_refresh.is_none(),
+            report.network_refresh.failure().is_some(),
         )
     }
 
@@ -266,15 +279,20 @@ impl DesktopState {
             network_refresh_failed,
         })
     }
+}
 
-    pub(super) fn set_runtime_network_status(&self, configured: bool, running: bool) {
-        self.set_network_status(if !configured {
-            NetworkStatus::Unconfigured
-        } else if running {
-            NetworkStatus::Ready
-        } else {
-            NetworkStatus::Error
-        });
+fn friend_network_failure(
+    error: Option<&DesktopFriendNetworkError>,
+) -> Option<hub_app::AccountNetworkFailureClass> {
+    match error {
+        Some(DesktopFriendNetworkError::Supervisor(error)) => Some(error.failure_class()),
+        Some(DesktopFriendNetworkError::Friend(
+            AccountFriendControlError::OperationAndRefreshFailed { refresh, .. },
+        )) => Some(refresh.failure_class()),
+        Some(DesktopFriendNetworkError::Friend(AccountFriendControlError::Network(error))) => {
+            Some(error.failure_class())
+        }
+        _ => None,
     }
 }
 
@@ -338,6 +356,23 @@ mod publication_error_tests {
             friend_invite_preparation_error(&error),
             DesktopStateError::FriendInvitePreparation
         ));
+    }
+
+    #[test]
+    fn compound_friend_failure_preserves_refresh_cause() {
+        let error = DesktopFriendNetworkError::Friend(
+            AccountFriendControlError::OperationAndRefreshFailed {
+                operation: Box::new(AccountFriendControlError::Network(
+                    hub_app::AccountNetworkSupervisorError::AuthorityUnstable,
+                )),
+                refresh: Box::new(hub_app::AccountNetworkSupervisorError::Stopped),
+            },
+        );
+
+        assert_eq!(
+            friend_network_failure(Some(&error)),
+            Some(hub_app::AccountNetworkFailureClass::SupervisorStopped)
+        );
     }
 }
 

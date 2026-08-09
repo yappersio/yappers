@@ -176,7 +176,7 @@ impl DesktopState {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
         let account = self.ready_account()?;
-        let (result, network_running, network_configured) = {
+        let result = {
             let mut network = self.network.lock().await;
             let result = network
                 .send_packet(
@@ -187,9 +187,13 @@ impl DesktopState {
                     now_ms()?,
                 )
                 .await;
-            (result, network.is_running(), network.is_configured())
+            self.set_runtime_network_status(
+                network.is_configured(),
+                network.is_running(),
+                packet_network_failure(result.as_ref().err()),
+            );
+            result
         };
-        self.set_runtime_network_status(network_configured, network_running);
         let delivery = result.map_err(|error| self.map_packet_network_error(error))?;
         Ok(self.packet_delivery_response(account, delivery))
     }
@@ -257,14 +261,18 @@ impl DesktopState {
         }
         let _operation = self.operations.lock().await;
         self.ready_account()?;
-        let (result, network_running, network_configured) = {
+        let result = {
             let mut network = self.network.lock().await;
             let result = network
                 .retry_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms()?)
                 .await;
-            (result, network.is_running(), network.is_configured())
+            self.set_runtime_network_status(
+                network.is_configured(),
+                network.is_running(),
+                packet_network_failure(result.as_ref().err()),
+            );
+            result
         };
-        self.set_runtime_network_status(network_configured, network_running);
         let report = result.map_err(|error| self.map_delivery_action_error(error))?;
         if report.unsupported > 0 {
             return Err(DesktopStateError::DeliveryNotRetryable);
@@ -288,24 +296,26 @@ impl DesktopState {
             unreachable!("ready_account returned a non-ready account")
         };
         let now_ms = now_ms()?;
-        let (report, network_running, network_configured) = {
+        let report = {
             let mut network = self.network.lock().await;
             let configured = network.is_configured();
             let network_cancel = network
                 .cancel_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms)
                 .await;
+            let network_failure = packet_network_failure(network_cancel.as_ref().err());
             let report = match network_cancel {
-                Ok(report) => report,
+                Ok(report) => Ok(report),
                 Err(_) => self
                     .app
                     .delivery_retry()
                     .cancel_local(identity.account_id(), peer_account, delivery_id, now_ms)
                     .await
-                    .map_err(|_| DesktopStateError::DeliveryAction)?,
+                    .map_err(|_| DesktopStateError::DeliveryAction),
             };
-            (report, network.is_running(), configured)
+            self.set_runtime_network_status(configured, network.is_running(), network_failure);
+            report
         };
-        self.set_runtime_network_status(network_configured, network_running);
+        let report = report?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(DeliveryActionResponse::from_cancel((revision, report)))
     }
@@ -335,6 +345,18 @@ impl DesktopState {
         } else {
             DesktopStateError::DeliveryAction
         }
+    }
+}
+
+fn packet_network_failure(
+    error: Option<&DesktopPacketNetworkError>,
+) -> Option<hub_app::AccountNetworkFailureClass> {
+    match error {
+        Some(DesktopPacketNetworkError::Supervisor(error)) => Some(error.failure_class()),
+        Some(DesktopPacketNetworkError::Packet(hub_app::AccountPacketError::Network(error))) => {
+            Some(error.failure_class())
+        }
+        _ => None,
     }
 }
 
@@ -447,10 +469,22 @@ impl From<NetworkActivityState> for ActivityStateSnapshot {
 
 #[cfg(test)]
 mod tests {
-    use hub_app::{FriendDeliveryPath, FriendPacketDelivery};
+    use hub_app::{AccountNetworkFailureClass, FriendDeliveryPath, FriendPacketDelivery};
     use hub_core::ids::{AccountId, DeliveryId, PacketId};
 
     use super::*;
+
+    #[test]
+    fn packet_network_failure_preserves_nested_supervisor_cause() {
+        let error = DesktopPacketNetworkError::Packet(hub_app::AccountPacketError::Network(
+            hub_app::AccountNetworkSupervisorError::Stopped,
+        ));
+
+        assert_eq!(
+            packet_network_failure(Some(&error)),
+            Some(AccountNetworkFailureClass::SupervisorStopped)
+        );
+    }
 
     #[test]
     fn post_authoring_snapshot_failure_preserves_delivery_ids() {

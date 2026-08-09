@@ -100,6 +100,7 @@ try {
           failureKind: "query_failed",
           aggregateRouteState: "routes_available",
           networkState: "error",
+          networkFailure: "room_live",
           mailboxState: "ready",
           contentStorageDegraded: false,
           lastRefreshFailure: "room_live",
@@ -133,6 +134,7 @@ try {
         failureKind: "query_failed",
         aggregateRouteState: "routes_available",
         networkState: "error",
+        networkFailure: "room_live",
         mailboxState: "ready",
         contentStorageDegraded: false,
         lastRefreshFailure: "room_live",
@@ -207,6 +209,7 @@ try {
   for (const invalidEvidence of [
     { failureDiagnostics: [{ clientId: "a2", aggregateRouteState: "routes_other" }] },
     { failureDiagnostics: [{ clientId: "a2", networkState: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", networkFailure: "invalid-code" }] },
     { failureDiagnostics: [{ clientId: "a2", mailboxState: "unknown" }] },
     { failureDiagnostics: [{ clientId: "a2", contentStorageDegraded: "false" }] },
     { failureDiagnostics: [{ clientId: "a2", lastRefreshFailure: "invalid-code" }] },

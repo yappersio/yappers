@@ -62,7 +62,7 @@ async fn recovery_success_joins_before_full_network_start_boundary() {
     *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
     let starts = Arc::new(AtomicUsize::new(0));
     let hook_starts = Arc::clone(&starts);
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     set_before_full_network_start_hook(
         identity.account_id(),
         session,
@@ -90,7 +90,7 @@ async fn fatal_recovery_state_never_starts_any_network_owner() {
     *state.account.lock().unwrap() = StartupAccount::RecoveryRequired(Some(identity));
     let starts = Arc::new(AtomicUsize::new(0));
     let hook_starts = Arc::clone(&starts);
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     set_before_full_network_start_hook(
         identity.account_id(),
         session,
@@ -143,7 +143,7 @@ async fn stale_recovery_monitor_cannot_replace_newer_account_state() {
     *state.account.lock().unwrap() = StartupAccount::Recovering(identity);
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     set_before_full_network_start_hook(
         identity.account_id(),
         session,
@@ -174,14 +174,16 @@ async fn stale_recovery_monitor_cannot_replace_newer_account_state() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_change_between_check_and_wait_cannot_be_lost() {
+    let (_mailbox_directory, mailbox, config) = local_network_config().await;
     let account_directory = tempfile::tempdir().unwrap();
     let initial = DesktopState::open_with_network(Some(account_directory.path()), None).unwrap();
     initial.create_account().await.unwrap();
     let staged = stage_missing_peer_governance(&initial, 139).await;
     drop(initial);
-    let state =
-        Arc::new(DesktopState::open_with_network(Some(account_directory.path()), None).unwrap());
-    let session = *state.network_generation.borrow() + 1;
+    let state = Arc::new(
+        DesktopState::open_with_network(Some(account_directory.path()), Some(config)).unwrap(),
+    );
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     let (entered_tx, entered_rx) = std::sync::mpsc::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
     set_before_generation_wait_hook(
@@ -212,6 +214,7 @@ async fn generation_change_between_check_and_wait_cannot_be_lost() {
     assert_eq!(state.network.lock().await.owner_kind(), Some("recovery"));
     state.shutdown_network().await;
     assert_eq!(state.network.lock().await.owner_kind(), None);
+    mailbox.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -251,7 +254,7 @@ async fn persisted_missing_governance_recovers_same_process_then_starts_full_onc
     ));
     let starts = Arc::new(AtomicUsize::new(0));
     let hook_starts = Arc::clone(&starts);
-    let session = *state.network_generation.borrow() + 1;
+    let session = state.network_generation_value.load(Ordering::Acquire) + 1;
     set_before_full_network_start_hook(
         staged.local_account,
         session,

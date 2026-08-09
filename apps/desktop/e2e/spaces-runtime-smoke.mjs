@@ -812,9 +812,6 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
   const snapshotResult = await captureInvoke(current, "get_app_snapshot");
   if (snapshotResult.ok) {
     const backend = snapshotResult.value?.backend;
-    if (typeof backend?.network?.state === "string") {
-      record.networkState = backend.network.state;
-    }
     if (typeof backend?.mailbox?.state === "string") {
       record.mailboxState = backend.mailbox.state;
     }
@@ -825,6 +822,12 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
   const result = await captureInvoke(current, "get_space_network_diagnostic");
   if (result.ok) {
     const diagnostic = result.value;
+    if (typeof diagnostic.networkState === "string") {
+      record.networkState = diagnostic.networkState;
+    }
+    if (typeof diagnostic.networkFailure === "string") {
+      record.networkFailure = diagnostic.networkFailure;
+    }
     if (typeof diagnostic.lastRefreshFailure === "string") {
       record.lastRefreshFailure = diagnostic.lastRefreshFailure;
     }
