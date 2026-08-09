@@ -36,7 +36,8 @@ const ALLOWED_EVIDENCE_STRING_KEY =
 const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
-const ALLOWED_EVIDENCE_CONTAINER_KEY = /^(?:clients|delivery|failureDiagnostics|roomSync|routes|steps)$/u;
+const ALLOWED_EVIDENCE_CONTAINER_KEY =
+  /^(?:clients|delivery|failureDiagnostics|roomSync|routes|steps|terminalGovernance)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const ROUTE_COUNTER_KEYS = new Set([
   "deliveryRoutes",
@@ -85,6 +86,41 @@ const DELIVERY_RETRY_COUNTER_KEYS = new Set([
   "roomJoinGrantsFailed",
   "roomJoinGrantsMailboxAcknowledged",
   "roomJoinGrantsMailboxFailed",
+]);
+const TERMINAL_GOVERNANCE_U32_KEYS = new Set([
+  "recordsConsidered",
+  "deferred",
+  "claimed",
+  "casConflicts",
+  "succeeded",
+  "failed",
+  "routeAuthorityFailed",
+  "connectFailed",
+  "sessionSyncAdmissionFailed",
+  "receiptSettlementFailed",
+  "timedOut",
+  "taskFailed",
+  "outgoingConsidered",
+  "acceptanceConsidered",
+  "outgoingTimedOut",
+  "acceptanceTimedOut",
+  "outgoingTaskFailed",
+  "acceptanceTaskFailed",
+]);
+const TERMINAL_GOVERNANCE_DRIVER_CODE_KEYS = new Set([
+  "outgoingFailureCode",
+  "acceptanceFailureCode",
+]);
+const TERMINAL_GOVERNANCE_STAGE_KEYS = new Set([
+  "outgoingFailureStage",
+  "acceptanceFailureStage",
+]);
+const TERMINAL_GOVERNANCE_TRIGGERS = new Set(["startup", "interval", "wake", "manual"]);
+const TERMINAL_GOVERNANCE_STAGES = new Set([
+  "route_authority",
+  "connect",
+  "session_sync_admission",
+  "receipt_settlement",
 ]);
 const EVIDENCE_ENUMS = Object.freeze({
   action: new Set([
@@ -952,6 +988,26 @@ function validateEvidence(value, location, diagnosticScope = null) {
       assert.ok(value <= 4_294_967_295, `${location} retry counter exceeds u32 bound`);
       return;
     }
+    if (diagnosticScope === "terminalGovernance") {
+      if (TERMINAL_GOVERNANCE_U32_KEYS.has(key)) {
+        assert.ok(value <= 4_294_967_295, `${location} retry counter exceeds u32 bound`);
+        return;
+      }
+      if (TERMINAL_GOVERNANCE_DRIVER_CODE_KEYS.has(key)) {
+        assert.ok(
+          value >= 1 && value <= 65_535,
+          `${location} driver failure code is outside nonzero u16 bound`,
+        );
+        return;
+      }
+      if (key === "runtimeFailureCode") {
+        assert.ok(value >= 1 && value <= 7, `${location} runtime failure code is not approved`);
+        return;
+      }
+      assert.equal(key, "peakConcurrency", `${location} terminal governance number is not approved`);
+      assert.ok(value <= 65_535, `${location} peak concurrency exceeds u16 bound`);
+      return;
+    }
     assert.match(key, ALLOWED_EVIDENCE_NUMBER_KEY, `${location} number field is not approved`);
     if (key === "failureCode") {
       assert.ok(value <= 65_535, `${location} failure code exceeds u16 bound`);
@@ -965,6 +1021,26 @@ function validateEvidence(value, location, diagnosticScope = null) {
     );
     if (diagnosticScope === "delivery") {
       assert.equal(key, "trigger", `${location} delivery string is not approved`);
+    } else if (diagnosticScope === "terminalGovernance") {
+      if (key === "trigger") {
+        assert.equal(
+          TERMINAL_GOVERNANCE_TRIGGERS.has(value),
+          true,
+          `${location} trigger is not approved`,
+        );
+      } else {
+        assert.equal(
+          TERMINAL_GOVERNANCE_STAGE_KEYS.has(key),
+          true,
+          `${location} terminal governance string is not approved`,
+        );
+        assert.equal(
+          TERMINAL_GOVERNANCE_STAGES.has(value),
+          true,
+          `${location} failure stage is not approved`,
+        );
+      }
+      return;
     } else {
       assert.match(key, ALLOWED_EVIDENCE_STRING_KEY, `${location} string field is not approved`);
     }
@@ -995,7 +1071,7 @@ function validateEvidence(value, location, diagnosticScope = null) {
     if (key !== "clientId") {
       assert.doesNotMatch(key, FORBIDDEN_EVIDENCE_KEY, `${location}.${key} is forbidden`);
     }
-    if (key === "routes" || key === "delivery") {
+    if (key === "routes" || key === "delivery" || key === "terminalGovernance") {
       assert.match(
         location,
         /^evidence\.failureDiagnostics\[\d+\]$/u,
@@ -1014,7 +1090,21 @@ function validateEvidence(value, location, diagnosticScope = null) {
     validateEvidence(
       item,
       `${location}.${key}`,
-      key === "routes" || key === "delivery" ? key : diagnosticScope,
+      key === "routes" || key === "delivery" || key === "terminalGovernance"
+        ? key
+        : diagnosticScope,
+    );
+  }
+  if (diagnosticScope === "terminalGovernance") {
+    assert.equal(
+      Object.hasOwn(value, "outgoingFailureStage"),
+      Object.hasOwn(value, "outgoingFailureCode"),
+      `${location} outgoing failure stage and code must be paired`,
+    );
+    assert.equal(
+      Object.hasOwn(value, "acceptanceFailureStage"),
+      Object.hasOwn(value, "acceptanceFailureCode"),
+      `${location} acceptance failure stage and code must be paired`,
     );
   }
 }

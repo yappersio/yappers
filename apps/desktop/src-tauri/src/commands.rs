@@ -258,6 +258,7 @@ fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> Netwo
 pub struct SpaceNetworkDiagnostic {
     routes: Option<NetworkRouteDiagnostic>,
     delivery: Option<DeliveryRetryDiagnostic>,
+    terminal_governance: Option<TerminalGovernanceRetryDiagnostic>,
     network_state: &'static str,
     network_failure: Option<&'static str>,
     last_refresh_failure: Option<&'static str>,
@@ -313,6 +314,91 @@ pub struct DeliveryRetryDiagnostic {
 
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TerminalGovernanceRetryDiagnostic {
+    trigger: &'static str,
+    records_considered: u32,
+    deferred: u32,
+    claimed: u32,
+    cas_conflicts: u32,
+    succeeded: u32,
+    failed: u32,
+    route_authority_failed: u32,
+    connect_failed: u32,
+    session_sync_admission_failed: u32,
+    receipt_settlement_failed: u32,
+    timed_out: u32,
+    task_failed: u32,
+    outgoing_considered: u32,
+    acceptance_considered: u32,
+    outgoing_timed_out: u32,
+    acceptance_timed_out: u32,
+    outgoing_task_failed: u32,
+    acceptance_task_failed: u32,
+    outgoing_failure_stage: Option<&'static str>,
+    outgoing_failure_code: Option<u16>,
+    acceptance_failure_stage: Option<&'static str>,
+    acceptance_failure_code: Option<u16>,
+    runtime_failure_code: Option<u16>,
+    peak_concurrency: u16,
+}
+
+fn terminal_governance_failure_stage(
+    stage: hub_app::RoomTerminalGovernanceRetryFailureStage,
+) -> &'static str {
+    match stage {
+        hub_app::RoomTerminalGovernanceRetryFailureStage::RouteAuthority => "route_authority",
+        hub_app::RoomTerminalGovernanceRetryFailureStage::Connect => "connect",
+        hub_app::RoomTerminalGovernanceRetryFailureStage::SessionSyncAdmission => {
+            "session_sync_admission"
+        }
+        hub_app::RoomTerminalGovernanceRetryFailureStage::ReceiptSettlement => "receipt_settlement",
+    }
+}
+
+fn terminal_governance_diagnostic(
+    snapshot: hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot,
+) -> TerminalGovernanceRetryDiagnostic {
+    let report = snapshot.report;
+    TerminalGovernanceRetryDiagnostic {
+        trigger: match snapshot.trigger {
+            hub_app::RoomTerminalGovernanceRetryTrigger::Startup => "startup",
+            hub_app::RoomTerminalGovernanceRetryTrigger::Interval => "interval",
+            hub_app::RoomTerminalGovernanceRetryTrigger::Wake => "wake",
+            hub_app::RoomTerminalGovernanceRetryTrigger::Manual => "manual",
+        },
+        records_considered: report.records_considered,
+        deferred: report.deferred,
+        claimed: report.claimed,
+        cas_conflicts: report.cas_conflicts,
+        succeeded: report.succeeded,
+        failed: report.failed,
+        route_authority_failed: report.route_authority_failed,
+        connect_failed: report.connect_failed,
+        session_sync_admission_failed: report.session_sync_admission_failed,
+        receipt_settlement_failed: report.receipt_settlement_failed,
+        timed_out: report.timed_out,
+        task_failed: report.task_failed,
+        outgoing_considered: report.outgoing_considered,
+        acceptance_considered: report.acceptance_considered,
+        outgoing_timed_out: report.outgoing_timed_out,
+        acceptance_timed_out: report.acceptance_timed_out,
+        outgoing_task_failed: report.outgoing_task_failed,
+        acceptance_task_failed: report.acceptance_task_failed,
+        outgoing_failure_stage: report
+            .outgoing_failure_stage
+            .map(terminal_governance_failure_stage),
+        outgoing_failure_code: report.outgoing_failure_code,
+        acceptance_failure_stage: report
+            .acceptance_failure_stage
+            .map(terminal_governance_failure_stage),
+        acceptance_failure_code: report.acceptance_failure_code,
+        runtime_failure_code: report.runtime_failure_code,
+        peak_concurrency: report.peak_concurrency,
+    }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct JoinedSpaceStateDiagnostic {
     room_id: String,
     state: &'static str,
@@ -323,10 +409,8 @@ pub struct JoinedSpaceStateDiagnostic {
 pub async fn get_space_network_diagnostic(
     state: State<'_, DesktopState>,
 ) -> Result<SpaceNetworkDiagnostic, CommandError> {
-    let routes = state
-        .network_route_report()
-        .await
-        .map(network_route_diagnostic);
+    let network_diagnostic = state.space_network_diagnostic_snapshot().await;
+    let routes = network_diagnostic.routes.map(network_route_diagnostic);
     let room_sync = state
         .room_sync_diagnostics()
         .await?
@@ -339,9 +423,9 @@ pub async fn get_space_network_diagnostic(
         .into_iter()
         .map(sync_diagnostic)
         .collect();
-    let last_refresh_failure = state.last_network_refresh_failure().await;
+    let last_refresh_failure = network_diagnostic.last_refresh_failure;
     let (network_state, network_failure) = state.network_diagnostic_condition();
-    let delivery = state.delivery_retry_diagnostic().await.map(|snapshot| {
+    let delivery = network_diagnostic.delivery.map(|snapshot| {
         let report = snapshot.report;
         DeliveryRetryDiagnostic {
             trigger: match snapshot.trigger {
@@ -388,10 +472,14 @@ pub async fn get_space_network_diagnostic(
             room_join_grants_mailbox_failed: report.room_join_grants_mailbox_failed,
         }
     });
+    let terminal_governance = network_diagnostic
+        .terminal_governance
+        .map(terminal_governance_diagnostic);
     let recovery = state.sibling_recovery_diagnostic();
     Ok(SpaceNetworkDiagnostic {
         routes,
         delivery,
+        terminal_governance,
         network_state,
         network_failure,
         last_refresh_failure,
@@ -1548,10 +1636,14 @@ mod tests {
     };
 
     use super::{
-        CommandError, DesktopStateError, ExportSpaceAttachmentResponse,
-        export_selected_space_attachment,
+        CommandError, DesktopStateError, ExportSpaceAttachmentResponse, SpaceNetworkDiagnostic,
+        export_selected_space_attachment, terminal_governance_diagnostic,
     };
-    use hub_app::AccountProjectionError;
+    use hub_app::{
+        AccountProjectionError, RoomTerminalGovernanceRetryFailureStage,
+        RoomTerminalGovernanceRetryRuntimeReport, RoomTerminalGovernanceRetryRuntimeSnapshot,
+        RoomTerminalGovernanceRetryTrigger,
+    };
 
     #[test]
     fn main_capability_keeps_minimal_runtime_permissions() {
@@ -1566,6 +1658,90 @@ mod tests {
                 "core:window:allow-is-visible",
                 "deep-link:allow-get-current"
             ])
+        );
+    }
+
+    #[test]
+    fn terminal_governance_diagnostic_serializes_exact_contract() {
+        let terminal_governance =
+            terminal_governance_diagnostic(RoomTerminalGovernanceRetryRuntimeSnapshot {
+                trigger: RoomTerminalGovernanceRetryTrigger::Wake,
+                report: RoomTerminalGovernanceRetryRuntimeReport {
+                    records_considered: 1,
+                    deferred: 2,
+                    claimed: 3,
+                    cas_conflicts: 4,
+                    succeeded: 5,
+                    failed: 6,
+                    route_authority_failed: 7,
+                    connect_failed: 8,
+                    session_sync_admission_failed: 9,
+                    receipt_settlement_failed: 10,
+                    timed_out: 11,
+                    task_failed: 12,
+                    outgoing_timed_out: 13,
+                    acceptance_timed_out: 14,
+                    outgoing_task_failed: 15,
+                    acceptance_task_failed: 16,
+                    outgoing_considered: 17,
+                    acceptance_considered: 18,
+                    outgoing_failure_stage: Some(RoomTerminalGovernanceRetryFailureStage::Connect),
+                    outgoing_failure_code: Some(31),
+                    acceptance_failure_stage: Some(
+                        RoomTerminalGovernanceRetryFailureStage::ReceiptSettlement,
+                    ),
+                    acceptance_failure_code: Some(41),
+                    runtime_failure_code: Some(7),
+                    peak_concurrency: 2,
+                },
+            });
+        let value = serde_json::to_value(SpaceNetworkDiagnostic {
+            routes: None,
+            delivery: None,
+            terminal_governance: Some(terminal_governance),
+            network_state: "ready",
+            network_failure: None,
+            last_refresh_failure: None,
+            account_created_rooms: None,
+            sibling_recovery_sources: None,
+            sibling_recovery_candidates: None,
+            sibling_recovery_failure: None,
+            joined_space_states: Vec::new(),
+            sibling_bootstrap: Vec::new(),
+            room_sync: Vec::new(),
+        })
+        .unwrap();
+
+        assert!(value.get("terminal_governance").is_none());
+        assert_eq!(
+            value["terminalGovernance"],
+            serde_json::json!({
+                "trigger": "wake",
+                "recordsConsidered": 1,
+                "deferred": 2,
+                "claimed": 3,
+                "casConflicts": 4,
+                "succeeded": 5,
+                "failed": 6,
+                "routeAuthorityFailed": 7,
+                "connectFailed": 8,
+                "sessionSyncAdmissionFailed": 9,
+                "receiptSettlementFailed": 10,
+                "timedOut": 11,
+                "taskFailed": 12,
+                "outgoingConsidered": 17,
+                "acceptanceConsidered": 18,
+                "outgoingTimedOut": 13,
+                "acceptanceTimedOut": 14,
+                "outgoingTaskFailed": 15,
+                "acceptanceTaskFailed": 16,
+                "outgoingFailureStage": "connect",
+                "outgoingFailureCode": 31,
+                "acceptanceFailureStage": "receipt_settlement",
+                "acceptanceFailureCode": 41,
+                "runtimeFailureCode": 7,
+                "peakConcurrency": 2
+            })
         );
     }
 

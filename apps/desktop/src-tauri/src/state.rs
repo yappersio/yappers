@@ -32,6 +32,7 @@ use zeroize::Zeroizing;
 
 use crate::network::{
     DesktopNetwork, DesktopNetworkConfig, DesktopNetworkConfigError, DesktopPairingNetworkError,
+    DesktopSpaceNetworkDiagnosticSnapshot,
 };
 use crate::projection::{ReadyAccountSnapshot, ready_account_snapshot};
 
@@ -631,10 +632,6 @@ impl DesktopState {
         self.network.lock().await.route_report()
     }
 
-    pub async fn last_network_refresh_failure(&self) -> Option<&'static str> {
-        self.network.lock().await.last_refresh_failure()
-    }
-
     pub fn sibling_recovery_diagnostic(&self) -> SiblingRecoveryDiagnostic {
         let Ok(Some(identity)) = self.app.store().local_identity() else {
             return SiblingRecoveryDiagnostic {
@@ -696,8 +693,8 @@ impl DesktopState {
         self.network.lock().await.account_sync_snapshot()
     }
 
-    pub async fn delivery_retry_diagnostic(&self) -> Option<hub_app::DeliveryRetryRuntimeSnapshot> {
-        self.network.lock().await.delivery_retry_snapshot()
+    pub async fn space_network_diagnostic_snapshot(&self) -> DesktopSpaceNetworkDiagnosticSnapshot {
+        self.network.lock().await.space_diagnostic_snapshot()
     }
 
     pub async fn device_sync_diagnostics(

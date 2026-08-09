@@ -22,6 +22,14 @@ use hub_net::{EndpointMode, FilesystemBlobStore};
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DesktopSpaceNetworkDiagnosticSnapshot {
+    pub routes: Option<hub_app::AccountNetworkRouteReport>,
+    pub delivery: Option<hub_app::DeliveryRetryRuntimeSnapshot>,
+    pub terminal_governance: Option<hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot>,
+    pub last_refresh_failure: Option<&'static str>,
+}
+
 #[derive(Clone)]
 pub struct DesktopNetworkConfig {
     mode: EndpointMode,
@@ -241,17 +249,15 @@ impl DesktopNetwork {
         }
     }
 
-    pub fn delivery_retry_snapshot(&self) -> Option<hub_app::DeliveryRetryRuntimeSnapshot> {
-        match self.owner.as_ref() {
-            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.delivery_retry_snapshot(),
-            _ => None,
-        }
-    }
-
-    pub fn last_refresh_failure(&self) -> Option<&'static str> {
-        match self.owner.as_ref() {
-            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.last_refresh_failure(),
-            _ => None,
+    pub fn space_diagnostic_snapshot(&self) -> DesktopSpaceNetworkDiagnosticSnapshot {
+        let Some(DesktopNetworkOwner::Full(supervisor)) = self.owner.as_ref() else {
+            return DesktopSpaceNetworkDiagnosticSnapshot::default();
+        };
+        DesktopSpaceNetworkDiagnosticSnapshot {
+            routes: supervisor.route_report(),
+            delivery: supervisor.delivery_retry_snapshot(),
+            terminal_governance: supervisor.room_terminal_governance_retry_snapshot(),
+            last_refresh_failure: supervisor.last_refresh_failure(),
         }
     }
 

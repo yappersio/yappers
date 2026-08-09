@@ -837,6 +837,15 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
     if (diagnostic.delivery !== null && typeof diagnostic.delivery === "object") {
       record.delivery = diagnostic.delivery;
     }
+    if (
+      diagnostic.terminalGovernance !== null &&
+      typeof diagnostic.terminalGovernance === "object" &&
+      !Array.isArray(diagnostic.terminalGovernance)
+    ) {
+      record.terminalGovernance = Object.fromEntries(
+        Object.entries(diagnostic.terminalGovernance).filter(([, value]) => value !== null),
+      );
+    }
     const joinedRoutes = diagnostic.routes?.joinedSpacePeerRoutes;
     if (Number.isSafeInteger(joinedRoutes) && joinedRoutes >= 0) {
       record.aggregateRouteState = joinedRoutes === 0 ? "routes_unavailable" : "routes_available";
@@ -1200,29 +1209,33 @@ async function waitForJoinedMembership(current, spaceId, label) {
 
 async function waitForSpaceAccessDenied(current, spaceId, label) {
   let lastObservation = null;
+  let failureKind = "query_failed";
   return poll(`${label} retained Space read access`, async () => {
-    const [result, list] = await Promise.all([
+    const [detailResult, listResult] = await Promise.all([
       captureInvoke(current, "get_space_detail", { spaceId }),
-      invoke(current, "get_spaces_page", { cursor: null, limit: 32 }),
+      captureInvoke(current, "get_spaces_page", { cursor: null, limit: 32 }),
     ]);
-    lastObservation = {
-      clientId: current.client.clientId,
-      detail: result.ok
-        ? {
-            ok: true,
-            revision: result.value.space.revision,
-            isMember: result.value.space.isMember,
-            syncState: result.value.space.syncState,
-          }
-        : { ok: false, code: errorCode(result.error) },
-      listed: list.spaces.some((space) => space.spaceId === spaceId),
-    };
-    return !result.ok &&
-      ["space_access_denied", "space_not_found"].includes(errorCode(result.error)) &&
-      list.spaces.every((space) => space.spaceId !== spaceId)
-      ? true
+    const detailDenied =
+      !detailResult.ok &&
+      ["space_access_denied", "space_not_found"].includes(errorCode(detailResult.error));
+    const listed = listResult.ok
+      ? listResult.value.spaces.some((space) => space.spaceId === spaceId)
       : null;
-  }).catch((error) => {
+    const detailQueryFailed = !detailResult.ok && !detailDenied;
+    failureKind = detailQueryFailed || !listResult.ok ? "query_failed" : "state_mismatch";
+    lastObservation = {
+      detail: detailResult.ok
+        ? {
+            state: "available",
+            isMember: detailResult.value.space.isMember,
+            syncState: detailResult.value.space.syncState,
+          }
+        : { state: detailDenied ? "denied" : "query_failed" },
+      list: listResult.ok ? { state: "available", listed } : { state: "query_failed" },
+    };
+    return detailDenied && listResult.ok && listed === false ? true : null;
+  }).catch(async (error) => {
+    await recordFailureDiagnostic(current, spaceId, "membership", failureKind);
     throw new Error(
       `${label} retained Space read access; last=${JSON.stringify(lastObservation)}; ${String(error)}`,
     );

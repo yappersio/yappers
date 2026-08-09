@@ -132,6 +132,33 @@ try {
             roomJoinRequestsMailboxAcknowledged: 0,
             roomJoinRequestsMailboxFailed: 0,
           },
+          terminalGovernance: {
+            trigger: "wake",
+            recordsConsidered: 2,
+            deferred: 0,
+            claimed: 2,
+            casConflicts: 0,
+            succeeded: 0,
+            failed: 2,
+            routeAuthorityFailed: 0,
+            connectFailed: 1,
+            sessionSyncAdmissionFailed: 0,
+            receiptSettlementFailed: 1,
+            timedOut: 0,
+            taskFailed: 0,
+            outgoingConsidered: 1,
+            acceptanceConsidered: 1,
+            outgoingTimedOut: 0,
+            acceptanceTimedOut: 0,
+            outgoingTaskFailed: 0,
+            acceptanceTaskFailed: 0,
+            outgoingFailureStage: "connect",
+            outgoingFailureCode: 31,
+            acceptanceFailureStage: "receipt_settlement",
+            acceptanceFailureCode: 41,
+            runtimeFailureCode: 7,
+            peakConcurrency: 0,
+          },
           roomSync: [
             {
               direction: "outbound",
@@ -191,6 +218,33 @@ try {
           roomJoinRequestsFailed: 0,
           roomJoinRequestsMailboxAcknowledged: 0,
           roomJoinRequestsMailboxFailed: 0,
+        },
+        terminalGovernance: {
+          trigger: "wake",
+          recordsConsidered: 2,
+          deferred: 0,
+          claimed: 2,
+          casConflicts: 0,
+          succeeded: 0,
+          failed: 2,
+          routeAuthorityFailed: 0,
+          connectFailed: 1,
+          sessionSyncAdmissionFailed: 0,
+          receiptSettlementFailed: 1,
+          timedOut: 0,
+          taskFailed: 0,
+          outgoingConsidered: 1,
+          acceptanceConsidered: 1,
+          outgoingTimedOut: 0,
+          acceptanceTimedOut: 0,
+          outgoingTaskFailed: 0,
+          acceptanceTaskFailed: 0,
+          outgoingFailureStage: "connect",
+          outgoingFailureCode: 31,
+          acceptanceFailureStage: "receipt_settlement",
+          acceptanceFailureCode: 41,
+          runtimeFailureCode: 7,
+          peakConcurrency: 0,
         },
         roomSync: [
           {
@@ -252,12 +306,16 @@ try {
   for (const invalidDiagnosticContainer of [
     { routes: { deliveryRoutes: 1 } },
     { delivery: { trigger: "startup" } },
+    { terminalGovernance: { trigger: "wake" } },
     { failureDiagnostics: [{ clientId: "a2", routes: [] }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: [] }] },
+    { failureDiagnostics: [{ clientId: "a2", terminalGovernance: [] }] },
     { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: {} } }] },
     { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: [] } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: {} } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: [] } }] },
+    { failureDiagnostics: [{ clientId: "a2", terminalGovernance: { recordsConsidered: {} } }] },
+    { failureDiagnostics: [{ clientId: "a2", terminalGovernance: { recordsConsidered: [] } }] },
   ]) {
     await assert.rejects(
       writeSanitizedEvidence(
@@ -271,9 +329,17 @@ try {
   const customPrototypeDelivery = Object.assign(Object.create({ inherited: true }), {
     trigger: "startup",
   });
+  const customPrototypeTerminalGovernance = Object.assign(Object.create({ inherited: true }), {
+    trigger: "wake",
+  });
   for (const diagnosticObject of [
     { failureDiagnostics: [{ clientId: "a2", routes: nullPrototypeRoutes }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: customPrototypeDelivery }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: customPrototypeTerminalGovernance },
+      ],
+    },
   ]) {
     await assert.rejects(
       writeSanitizedEvidence(
@@ -316,6 +382,81 @@ try {
     { failureDiagnostics: [{ clientId: "a2", delivery: { trigger: "unknown" } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { accountId: "account-probe" } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { secretKey: "secret-probe" } }] },
+    { failureDiagnostics: [{ clientId: "a2", terminalGovernance: { unknownCounter: 1 } }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { recordsConsidered: 4_294_967_296 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { peakConcurrency: 65_536 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { outgoingFailureCode: 0 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { outgoingFailureCode: 65_536 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { runtimeFailureCode: 0 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { runtimeFailureCode: 8 } },
+      ],
+    },
+    { failureDiagnostics: [{ clientId: "a2", terminalGovernance: { trigger: "recovery_coalesced" } }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { outgoingFailureStage: "transport" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { outgoingFailureStage: "connect" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { outgoingFailureCode: 31 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: { acceptanceFailureStage: "receipt_settlement" },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { acceptanceFailureCode: 41 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { accountId: "account-probe" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { secretKey: "secret-probe" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { nested: { failed: 1 } } },
+      ],
+    },
   ]) {
     await assert.rejects(
       writeSanitizedEvidence(evidencePath, invalidEvidence, { secretValues: ["not-present-probe"] }),
