@@ -125,6 +125,7 @@ pub(crate) use room_network::{
 pub(crate) use room_provider::{
     RoomAuthorityRoute, apply_room_provider_hint, author_room_provider_hint,
     revalidate_room_provider_route, room_authority_route, room_provider_routes,
+    room_sibling_authority_route,
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub use room_registry::{
