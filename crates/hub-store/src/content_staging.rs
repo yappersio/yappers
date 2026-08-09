@@ -175,12 +175,132 @@ impl ContentStagingFile {
             cancelled,
         )
     }
+
+    /// Verifies a local export and fixes its exact same-parent destination before publication.
+    pub fn verify_export_cancellable(
+        mut self,
+        destination: &Path,
+        verified: &VerifiedContent,
+        cancelled: &AtomicBool,
+    ) -> Result<VerifiedContentStagingFile, ContentStagingError> {
+        let result = (|| {
+            require_not_cancelled(cancelled)?;
+            if verified.content_id() != self.content_id {
+                return Err(ContentStagingError::VerificationMismatch);
+            }
+            let destination_parent = destination
+                .parent()
+                .ok_or(ContentStagingError::InvalidDestination)?;
+            let destination_parent = fs::canonicalize(destination_parent).map_err(|source| {
+                io_error(
+                    "canonicalize destination parent",
+                    destination_parent,
+                    source,
+                )
+            })?;
+            if destination_parent != self.parent || destination.file_name().is_none() {
+                return Err(ContentStagingError::DifferentVolumeOrParent);
+            }
+            verify_staged(&mut self.file, &self.path, verified, cancelled)?;
+            require_not_cancelled(cancelled)?;
+            Ok(destination_parent.join(
+                destination
+                    .file_name()
+                    .expect("validated export destination has a file name"),
+            ))
+        })();
+        match result {
+            Ok(destination) => Ok(VerifiedContentStagingFile {
+                staging: Some(self),
+                destination,
+            }),
+            Err(error) => {
+                let parent = self.parent.clone();
+                let token = self.token;
+                let _ = self.discard();
+                let _ = ContentStagingFile::discard_token(&parent, token);
+                Err(error)
+            }
+        }
+    }
+}
+
+/// Fully verified plaintext staging with an exact no-replace publication destination.
+pub struct VerifiedContentStagingFile {
+    staging: Option<ContentStagingFile>,
+    destination: PathBuf,
+}
+
+impl VerifiedContentStagingFile {
+    /// Publishes an already verified export. The hard link is the final commit barrier.
+    ///
+    /// No file content is read here. Once the no-replace link succeeds, cancellation cannot turn
+    /// publication back into a failure. Hidden-stage cleanup remains owned by the returned
+    /// publication and never removes the destination.
+    pub fn publish_export(mut self) -> Result<PublishedContent, ContentStagingError> {
+        let staging = self
+            .staging
+            .as_ref()
+            .expect("verified content staging owns its stage");
+        publish_no_replace(&staging.path, &self.destination)
+            .map_err(|source| io_error("publish staging file", &self.destination, source))?;
+
+        let ContentStagingFile {
+            content_id,
+            token,
+            parent,
+            path,
+            file,
+        } = self
+            .staging
+            .take()
+            .expect("verified content staging owns its published stage");
+        let cleanup = PublishedContentCleanup {
+            staging_path: path,
+            parent,
+        };
+        drop(file);
+        let cleanup = cleanup.try_complete().err();
+        Ok(PublishedContent {
+            content_id,
+            staging_token: token,
+            file: None,
+            cleanup,
+        })
+    }
+}
+
+impl Drop for VerifiedContentStagingFile {
+    fn drop(&mut self) {
+        if let Some(staging) = self.staging.take() {
+            let parent = staging.parent.clone();
+            let token = staging.token;
+            let _ = staging.discard();
+            let _ = ContentStagingFile::discard_token(&parent, token);
+        }
+    }
 }
 
 pub struct PublishedContent {
     pub(crate) content_id: ContentId,
     pub(crate) staging_token: ContentStagingToken,
-    _file: File,
+    file: Option<File>,
+    cleanup: Option<PublishedContentCleanup>,
+}
+
+struct PublishedContentCleanup {
+    staging_path: PathBuf,
+    parent: PathBuf,
+}
+
+impl PublishedContentCleanup {
+    fn try_complete(self) -> Result<(), Self> {
+        if remove_if_present(&self.staging_path).is_err() || sync_parent(&self.parent).is_err() {
+            Err(self)
+        } else {
+            Ok(())
+        }
+    }
 }
 
 impl PublishedContent {
@@ -217,8 +337,18 @@ impl PublishedContent {
         Ok(Self {
             content_id,
             staging_token,
-            _file: file,
+            file: Some(file),
+            cleanup: None,
         })
+    }
+}
+
+impl Drop for PublishedContent {
+    fn drop(&mut self) {
+        drop(self.file.take());
+        if let Some(cleanup) = self.cleanup.take() {
+            let _ = cleanup.try_complete();
+        }
     }
 }
 

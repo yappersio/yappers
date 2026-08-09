@@ -1,4 +1,5 @@
 use serde::Serialize;
+use std::{future::Future, path::PathBuf};
 use tauri::{AppHandle, Manager, State};
 
 use crate::state::{
@@ -1241,16 +1242,20 @@ pub async fn export_space_attachment(
                 .map_err(|_| {
                     CommandError::from(DesktopStateError::SpaceAttachmentPickerUnavailable)
                 })?;
-        let Some(selected) = selected else {
-            return Ok(ExportSpaceAttachmentResponse::cancelled());
-        };
         let destination_parent = selected
-            .into_path()
-            .map_err(|_| CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable))?;
-        return state
-            .export_space_attachment(room_id, attachment_id, destination_parent)
-            .await
-            .map_err(Into::into);
+            .map(|selected| {
+                selected.into_path().map_err(|_| {
+                    CommandError::from(DesktopStateError::SpaceAttachmentSourceUnavailable)
+                })
+            })
+            .transpose()?;
+        return export_selected_space_attachment(destination_parent, |destination_parent| async {
+            state
+                .export_space_attachment(room_id, attachment_id, destination_parent)
+                .await
+                .map_err(Into::into)
+        })
+        .await;
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -1258,6 +1263,20 @@ pub async fn export_space_attachment(
         let _ = (room_id, attachment_id, app, state);
         Err(DesktopStateError::SpaceAttachmentPickerUnavailable.into())
     }
+}
+
+async fn export_selected_space_attachment<F, W>(
+    destination_parent: Option<PathBuf>,
+    export: F,
+) -> Result<ExportSpaceAttachmentResponse, CommandError>
+where
+    F: FnOnce(PathBuf) -> W,
+    W: Future<Output = Result<ExportSpaceAttachmentResponse, CommandError>>,
+{
+    let Some(destination_parent) = destination_parent else {
+        return Ok(ExportSpaceAttachmentResponse::cancelled());
+    };
+    export(destination_parent).await
 }
 
 #[tauri::command]
@@ -1455,7 +1474,15 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{CommandError, DesktopStateError};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    use super::{
+        CommandError, DesktopStateError, ExportSpaceAttachmentResponse,
+        export_selected_space_attachment,
+    };
     use hub_app::AccountProjectionError;
 
     #[test]
@@ -1624,6 +1651,24 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CommandError::from(error)).unwrap(),
             serde_json::json!({ "code": "account_projection_failed" })
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelled_export_picker_skips_attachment_export() {
+        let called = Arc::new(AtomicBool::new(false));
+        let observed = Arc::clone(&called);
+        let response = export_selected_space_attachment(None, move |_| async move {
+            observed.store(true, Ordering::Release);
+            Ok(ExportSpaceAttachmentResponse::cancelled())
+        })
+        .await
+        .unwrap();
+
+        assert!(!called.load(Ordering::Acquire));
+        assert_eq!(
+            serde_json::to_value(response).unwrap()["cancelled"],
+            serde_json::json!(true)
         );
     }
 }

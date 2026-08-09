@@ -443,7 +443,8 @@ pub use space_attachment_fetch::{
     SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
 };
 pub use space_attachment_open::{
-    SpaceAttachmentOpenError, SpaceAttachmentOpenOutcome, open_space_attachment,
+    AuthorizedSpaceAttachmentOpen, SpaceAttachmentOpenError, SpaceAttachmentOpenOutcome,
+    authorize_space_attachment_open, export_authorized_space_attachment, open_space_attachment,
 };
 pub use space_attachment_reconcile::{
     SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
@@ -834,6 +835,17 @@ impl HubApp {
         let coordinator = Arc::clone(&self.physical_blob_operations);
         PhysicalBlobOperationPermit {
             guard: Some(coordinator.operation().lock_owned().await),
+            coordinator,
+            _lifetime: std::marker::PhantomData,
+        }
+    }
+
+    pub(crate) fn acquire_owned_physical_blob_operation_blocking(
+        self: &Arc<Self>,
+    ) -> PhysicalBlobOperationPermit<'static> {
+        let coordinator = Arc::clone(&self.physical_blob_operations);
+        PhysicalBlobOperationPermit {
+            guard: Some(coordinator.operation().blocking_lock_owned()),
             coordinator,
             _lifetime: std::marker::PhantomData,
         }

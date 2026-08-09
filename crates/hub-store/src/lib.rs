@@ -108,6 +108,7 @@ pub use content_resource_policy::{
 };
 pub use content_staging::{
     ContentSourceFile, ContentStagingError, ContentStagingFile, PublishedContent,
+    VerifiedContentStagingFile,
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
