@@ -99,6 +99,10 @@ try {
           failureStage: "membership",
           failureKind: "query_failed",
           aggregateRouteState: "routes_available",
+          networkState: "error",
+          mailboxState: "ready",
+          contentStorageDegraded: false,
+          lastRefreshFailure: "room_live",
           lifecycleState: "locally_verified_stale",
           authorityState: "current",
           roomSync: [
@@ -128,6 +132,10 @@ try {
         failureStage: "membership",
         failureKind: "query_failed",
         aggregateRouteState: "routes_available",
+        networkState: "error",
+        mailboxState: "ready",
+        contentStorageDegraded: false,
+        lastRefreshFailure: "room_live",
         lifecycleState: "locally_verified_stale",
         authorityState: "current",
         roomSync: [
@@ -198,6 +206,10 @@ try {
   );
   for (const invalidEvidence of [
     { failureDiagnostics: [{ clientId: "a2", aggregateRouteState: "routes_other" }] },
+    { failureDiagnostics: [{ clientId: "a2", networkState: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", mailboxState: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", contentStorageDegraded: "false" }] },
+    { failureDiagnostics: [{ clientId: "a2", lastRefreshFailure: "invalid-code" }] },
     { failureDiagnostics: [{ clientId: "a2", failureStage: "unknown" }] },
     { failureDiagnostics: [{ clientId: "a2", failureKind: "unknown" }] },
     { failureDiagnostics: [{ clientId: "a2", lifecycleState: "unknown" }] },
