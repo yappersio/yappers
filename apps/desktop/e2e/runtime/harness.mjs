@@ -36,8 +36,56 @@ const ALLOWED_EVIDENCE_STRING_KEY =
 const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
-const ALLOWED_EVIDENCE_CONTAINER_KEY = /^(?:clients|failureDiagnostics|roomSync|steps)$/u;
+const ALLOWED_EVIDENCE_CONTAINER_KEY = /^(?:clients|delivery|failureDiagnostics|roomSync|routes|steps)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
+const ROUTE_COUNTER_KEYS = new Set([
+  "deliveryRoutes",
+  "roomJoinBootstrapRoutes",
+  "directOnlyPeers",
+  "unresolvedDeliveryPeers",
+  "manifestRefreshRoutes",
+  "unresolvedManifestDevices",
+  "accountSyncRoutes",
+  "unresolvedAccountSyncDevices",
+  "joinedSpacePeerRoutes",
+]);
+const DELIVERY_RETRY_COUNTER_KEYS = new Set([
+  "routesConsidered",
+  "attempted",
+  "delivered",
+  "deferred",
+  "unsupported",
+  "mailboxAcknowledged",
+  "mailboxFailed",
+  "failedRoutes",
+  "roomInvitesPlanned",
+  "roomInvitesReady",
+  "roomInvitesTerminal",
+  "roomInvitesDeferred",
+  "roomInvitesAttempted",
+  "roomInvitesDelivered",
+  "roomInvitesFailed",
+  "roomInvitesMailboxAcknowledged",
+  "roomInvitesMailboxFailed",
+  "roomJoinRequestsPlanned",
+  "roomJoinRequestsReady",
+  "roomJoinRequestsTerminal",
+  "roomJoinRequestsDeferred",
+  "roomJoinRequestsAttempted",
+  "roomJoinRequestsDelivered",
+  "roomJoinRequestsFailed",
+  "roomJoinRequestsMailboxAcknowledged",
+  "roomJoinRequestsMailboxFailed",
+  "roomJoinGrantsPlanned",
+  "roomJoinGrantsReady",
+  "roomJoinGrantsTerminal",
+  "roomJoinGrantsDeferred",
+  "roomJoinGrantsAttempted",
+  "roomJoinGrantsDelivered",
+  "roomJoinGrantsFailed",
+  "roomJoinGrantsMailboxAcknowledged",
+  "roomJoinGrantsMailboxFailed",
+]);
 const EVIDENCE_ENUMS = Object.freeze({
   action: new Set([
     "accept", "approve", "archive_channel", "ban_member", "bootstrap", "create",
@@ -63,6 +111,9 @@ const EVIDENCE_ENUMS = Object.freeze({
   failureStage: new Set(["convergence", "membership", "readiness", "workflow"]),
   failureKind: new Set(["state_mismatch", "query_failed", "not_ready", "workflow_failed"]),
   retryReason: new Set(["retry_scheduled"]),
+  trigger: new Set([
+    "startup", "interval", "endpoint_address_changed", "recovery_coalesced", "manual",
+  ]),
   direction: new Set(["inbound", "outbound", "internal"]),
   outcome: new Set([
     "connected", "accepted", "rejected", "malformed", "invalid_signature", "timed_out",
@@ -880,7 +931,7 @@ function assertDistinctPaths(paths) {
   assert.equal(new Set(normalized).size, normalized.length, "runtime paths must be distinct");
 }
 
-function validateEvidence(value, location) {
+function validateEvidence(value, location, diagnosticScope = null) {
   const key = location.split(".").at(-1);
   if (value === null) {
     assert.fail(`${location} null field is not approved`);
@@ -891,6 +942,16 @@ function validateEvidence(value, location) {
   }
   if (typeof value === "number") {
     assert.ok(Number.isSafeInteger(value) && value >= 0, `${location} number is not bounded`);
+    if (diagnosticScope === "routes") {
+      assert.equal(ROUTE_COUNTER_KEYS.has(key), true, `${location} route counter is not approved`);
+      assert.ok(value <= 65_535, `${location} route counter exceeds u16 bound`);
+      return;
+    }
+    if (diagnosticScope === "delivery") {
+      assert.equal(DELIVERY_RETRY_COUNTER_KEYS.has(key), true, `${location} retry counter is not approved`);
+      assert.ok(value <= 4_294_967_295, `${location} retry counter exceeds u32 bound`);
+      return;
+    }
     assert.match(key, ALLOWED_EVIDENCE_NUMBER_KEY, `${location} number field is not approved`);
     if (key === "failureCode") {
       assert.ok(value <= 65_535, `${location} failure code exceeds u16 bound`);
@@ -902,7 +963,11 @@ function validateEvidence(value, location) {
       Buffer.byteLength(value, "utf8") <= MAX_EVIDENCE_STRING_BYTES,
       `${location} string exceeds byte limit`,
     );
-    assert.match(key, ALLOWED_EVIDENCE_STRING_KEY, `${location} string field is not approved`);
+    if (diagnosticScope === "delivery") {
+      assert.equal(key, "trigger", `${location} delivery string is not approved`);
+    } else {
+      assert.match(key, ALLOWED_EVIDENCE_STRING_KEY, `${location} string field is not approved`);
+    }
     assert.match(value, ALLOWED_EVIDENCE_STRING, `${location} string contains unapproved bytes`);
     const enumValues = EVIDENCE_ENUMS[key];
     if (enumValues !== undefined) {
@@ -918,7 +983,7 @@ function validateEvidence(value, location) {
     assert.equal(Object.keys(value).length, value.length, `${location} sparse array is not approved`);
     for (let index = 0; index < value.length; index += 1) {
       assert.equal(Object.hasOwn(value, index), true, `${location} sparse array is not approved`);
-      validateEvidence(value[index], `${location}[${index}]`);
+      validateEvidence(value[index], `${location}[${index}]`, diagnosticScope);
     }
     return;
   }
@@ -930,10 +995,27 @@ function validateEvidence(value, location) {
     if (key !== "clientId") {
       assert.doesNotMatch(key, FORBIDDEN_EVIDENCE_KEY, `${location}.${key} is forbidden`);
     }
+    if (key === "routes" || key === "delivery") {
+      assert.match(
+        location,
+        /^evidence\.failureDiagnostics\[\d+\]$/u,
+        `${location}.${key} diagnostic container is not approved`,
+      );
+      assert.ok(
+        item !== null && typeof item === "object" && !Array.isArray(item)
+          && Object.getPrototypeOf(item) === Object.prototype,
+        `${location}.${key} must be a plain diagnostic object`,
+      );
+    }
     if (item !== null && typeof item === "object") {
+      assert.equal(diagnosticScope, null, `${location}.${key} nested diagnostic container is not approved`);
       assert.match(key, ALLOWED_EVIDENCE_CONTAINER_KEY, `${location}.${key} container is not approved`);
     }
-    validateEvidence(item, `${location}.${key}`);
+    validateEvidence(
+      item,
+      `${location}.${key}`,
+      key === "routes" || key === "delivery" ? key : diagnosticScope,
+    );
   }
 }
 

@@ -106,6 +106,32 @@ try {
           lastRefreshFailure: "room_live",
           lifecycleState: "locally_verified_stale",
           authorityState: "current",
+          routes: {
+            deliveryRoutes: 2,
+            roomJoinBootstrapRoutes: 1,
+            directOnlyPeers: 0,
+            unresolvedDeliveryPeers: 1,
+            manifestRefreshRoutes: 2,
+            unresolvedManifestDevices: 0,
+            accountSyncRoutes: 2,
+            unresolvedAccountSyncDevices: 0,
+            joinedSpacePeerRoutes: 3,
+          },
+          delivery: {
+            trigger: "recovery_coalesced",
+            routesConsidered: 3,
+            attempted: 2,
+            delivered: 1,
+            roomJoinRequestsPlanned: 1,
+            roomJoinRequestsReady: 1,
+            roomJoinRequestsTerminal: 0,
+            roomJoinRequestsDeferred: 0,
+            roomJoinRequestsAttempted: 1,
+            roomJoinRequestsDelivered: 1,
+            roomJoinRequestsFailed: 0,
+            roomJoinRequestsMailboxAcknowledged: 0,
+            roomJoinRequestsMailboxFailed: 0,
+          },
           roomSync: [
             {
               direction: "outbound",
@@ -140,6 +166,32 @@ try {
         lastRefreshFailure: "room_live",
         lifecycleState: "locally_verified_stale",
         authorityState: "current",
+        routes: {
+          deliveryRoutes: 2,
+          roomJoinBootstrapRoutes: 1,
+          directOnlyPeers: 0,
+          unresolvedDeliveryPeers: 1,
+          manifestRefreshRoutes: 2,
+          unresolvedManifestDevices: 0,
+          accountSyncRoutes: 2,
+          unresolvedAccountSyncDevices: 0,
+          joinedSpacePeerRoutes: 3,
+        },
+        delivery: {
+          trigger: "recovery_coalesced",
+          routesConsidered: 3,
+          attempted: 2,
+          delivered: 1,
+          roomJoinRequestsPlanned: 1,
+          roomJoinRequestsReady: 1,
+          roomJoinRequestsTerminal: 0,
+          roomJoinRequestsDeferred: 0,
+          roomJoinRequestsAttempted: 1,
+          roomJoinRequestsDelivered: 1,
+          roomJoinRequestsFailed: 0,
+          roomJoinRequestsMailboxAcknowledged: 0,
+          roomJoinRequestsMailboxFailed: 0,
+        },
         roomSync: [
           {
             direction: "outbound",
@@ -197,6 +249,41 @@ try {
     ),
     /container is not approved/u,
   );
+  for (const invalidDiagnosticContainer of [
+    { routes: { deliveryRoutes: 1 } },
+    { delivery: { trigger: "startup" } },
+    { failureDiagnostics: [{ clientId: "a2", routes: [] }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: [] }] },
+    { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: {} } }] },
+    { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: [] } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: {} } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: [] } }] },
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(
+        evidencePath,
+        invalidDiagnosticContainer,
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
+  }
+  const nullPrototypeRoutes = Object.assign(Object.create(null), { deliveryRoutes: 1 });
+  const customPrototypeDelivery = Object.assign(Object.create({ inherited: true }), {
+    trigger: "startup",
+  });
+  for (const diagnosticObject of [
+    { failureDiagnostics: [{ clientId: "a2", routes: nullPrototypeRoutes }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: customPrototypeDelivery }] },
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(
+        evidencePath,
+        diagnosticObject,
+        { secretValues: ["not-present-probe"] },
+      ),
+      /plain diagnostic object/u,
+    );
+  }
   const sparseSteps = new Array(1);
   await assert.rejects(
     writeSanitizedEvidence(
@@ -223,6 +310,12 @@ try {
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: "122" }] }] },
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: -1 }] }] },
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: 65_536 }] }] },
+    { failureDiagnostics: [{ clientId: "a2", routes: { unknownRouteCount: 1 } }] },
+    { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: 65_536 } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: 4_294_967_296 } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { trigger: "unknown" } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { accountId: "account-probe" } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { secretKey: "secret-probe" } }] },
   ]) {
     await assert.rejects(
       writeSanitizedEvidence(evidencePath, invalidEvidence, { secretValues: ["not-present-probe"] }),
