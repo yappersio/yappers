@@ -114,8 +114,6 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionInvalidAutomergeMessage = 30,
     SessionForwardProviderMutation = 31,
     SessionIo = 32,
-    SessionDocument = 33,
-    SessionDocumentAdmission = 34,
     SessionRoomAuthority = 35,
     SessionInventory = 36,
     SessionRecord = 37,
@@ -219,11 +217,46 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SiblingEstablishServiceAuthorizeProvider = 153,
     SiblingEstablishServiceRevalidate = 154,
     SiblingEstablishServiceSignReceiver = 155,
+    SessionDocumentMissingDependencies = 156,
+    SessionDocumentRemoteHeadsMismatch = 157,
+    SessionDocumentConcurrentChange = 158,
+    SessionDocumentScope = 159,
+    SessionDocumentMalformed = 160,
+    SessionDocumentAuthority = 161,
+    SessionDocumentBudget = 162,
+    SessionDocumentStore = 163,
+    SessionDocumentEngine = 164,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        (self as u16) >= 120
+        matches!((self as u16), 120..=155)
+    }
+
+    const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
+        match self {
+            Self::SessionDocumentMissingDependencies
+            | Self::SessionDocumentRemoteHeadsMismatch
+            | Self::SessionDocumentConcurrentChange => {
+                matches!(outcome, LocalDiagnosticOutcome::RetryScheduled)
+            }
+            Self::SessionDocumentScope
+            | Self::SessionDocumentMalformed
+            | Self::SessionDocumentStore
+            | Self::SessionDocumentEngine => {
+                matches!(outcome, LocalDiagnosticOutcome::Rejected)
+            }
+            Self::SessionDocumentAuthority => matches!(
+                outcome,
+                LocalDiagnosticOutcome::AuthorityUnavailable
+                    | LocalDiagnosticOutcome::AuthorityConflict
+            ),
+            Self::SessionDocumentBudget => matches!(
+                outcome,
+                LocalDiagnosticOutcome::Rejected | LocalDiagnosticOutcome::TimedOut
+            ),
+            _ => true,
+        }
     }
 }
 
@@ -849,6 +882,7 @@ fn validate_observation(
                     LocalDiagnosticProtocol::RoomSync
                         | LocalDiagnosticProtocol::RoomSiblingBootstrap
                 )
+                || !failure.accepts_outcome(observation.outcome)
         })
     {
         return Err(LocalDiagnosticStoreError::InvalidObservation);
@@ -911,8 +945,6 @@ fn decode_room_sync_failure(
         30 => LocalDiagnosticRoomSyncFailure::SessionInvalidAutomergeMessage,
         31 => LocalDiagnosticRoomSyncFailure::SessionForwardProviderMutation,
         32 => LocalDiagnosticRoomSyncFailure::SessionIo,
-        33 => LocalDiagnosticRoomSyncFailure::SessionDocument,
-        34 => LocalDiagnosticRoomSyncFailure::SessionDocumentAdmission,
         35 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthority,
         36 => LocalDiagnosticRoomSyncFailure::SessionInventory,
         37 => LocalDiagnosticRoomSyncFailure::SessionRecord,
@@ -1016,6 +1048,15 @@ fn decode_room_sync_failure(
         153 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceAuthorizeProvider,
         154 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceRevalidate,
         155 => LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceSignReceiver,
+        156 => LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
+        157 => LocalDiagnosticRoomSyncFailure::SessionDocumentRemoteHeadsMismatch,
+        158 => LocalDiagnosticRoomSyncFailure::SessionDocumentConcurrentChange,
+        159 => LocalDiagnosticRoomSyncFailure::SessionDocumentScope,
+        160 => LocalDiagnosticRoomSyncFailure::SessionDocumentMalformed,
+        161 => LocalDiagnosticRoomSyncFailure::SessionDocumentAuthority,
+        162 => LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
+        163 => LocalDiagnosticRoomSyncFailure::SessionDocumentStore,
+        164 => LocalDiagnosticRoomSyncFailure::SessionDocumentEngine,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1214,20 +1255,77 @@ mod tests {
         let mut observation = LocalDiagnosticObservation {
             direction: LocalDiagnosticDirection::Outbound,
             protocol: LocalDiagnosticProtocol::RoomSync,
-            outcome: LocalDiagnosticOutcome::Rejected,
-            room_sync_failure: Some(LocalDiagnosticRoomSyncFailure::SessionDocumentAdmission),
+            outcome: LocalDiagnosticOutcome::RetryScheduled,
+            room_sync_failure: Some(
+                LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
+            ),
             byte_count: 0,
             provider_detail: None,
             stream_detail: None,
         };
-        let encoded = encode_record(9, observation);
-        assert_eq!(&encoded[14..16], &34_u16.to_be_bytes());
-        assert_eq!(
-            decode_record(account_id, &diagnostic_key(account_id, 1), &encoded)
-                .unwrap()
-                .observation,
-            observation
-        );
+        let document_failures = [
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
+                LocalDiagnosticOutcome::RetryScheduled,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentRemoteHeadsMismatch,
+                LocalDiagnosticOutcome::RetryScheduled,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentConcurrentChange,
+                LocalDiagnosticOutcome::RetryScheduled,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentScope,
+                LocalDiagnosticOutcome::Rejected,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentMalformed,
+                LocalDiagnosticOutcome::Rejected,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentAuthority,
+                LocalDiagnosticOutcome::AuthorityConflict,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
+                LocalDiagnosticOutcome::TimedOut,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentStore,
+                LocalDiagnosticOutcome::Rejected,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentEngine,
+                LocalDiagnosticOutcome::Rejected,
+            ),
+        ];
+        for (offset, (failure, outcome)) in document_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            observation.outcome = outcome;
+            let sequence = u64::try_from(offset + 1).unwrap();
+            let encoded = encode_record(9, observation);
+            assert_eq!(&encoded[14..16], &(156_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(account_id, &diagnostic_key(account_id, sequence), &encoded)
+                    .unwrap()
+                    .observation,
+                observation
+            );
+        }
+
+        for retired in [33_u16, 34] {
+            let mut encoded = encode_record(9, observation);
+            encoded[14..16].copy_from_slice(&retired.to_be_bytes());
+            refresh_checksum(&mut encoded);
+            assert!(matches!(
+                decode_record(account_id, &diagnostic_key(account_id, 10), &encoded),
+                Err(LocalDiagnosticStoreError::Corrupt(
+                    "room-sync diagnostic failure is invalid"
+                ))
+            ));
+        }
 
         observation.room_sync_failure =
             Some(LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation);
@@ -1241,6 +1339,7 @@ mod tests {
         );
 
         observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionProtocol);
+        observation.outcome = LocalDiagnosticOutcome::Rejected;
         let encoded = encode_record(11, observation);
         assert_eq!(&encoded[14..16], &8_u16.to_be_bytes());
         assert_eq!(
@@ -1279,11 +1378,87 @@ mod tests {
             observation
         );
 
+        observation.room_sync_failure =
+            Some(LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies);
+        observation.outcome = LocalDiagnosticOutcome::RetryScheduled;
+        let encoded = encode_record(14, observation);
+        assert_eq!(&encoded[14..16], &156_u16.to_be_bytes());
+        assert!(matches!(
+            decode_record(account_id, &diagnostic_key(account_id, 6), &encoded),
+            Err(LocalDiagnosticStoreError::Corrupt(
+                "diagnostic provider detail is invalid"
+            ))
+        ));
+
         observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionTransport);
         assert!(matches!(
             validate_observation(observation),
             Err(LocalDiagnosticStoreError::InvalidObservation)
         ));
+    }
+
+    #[test]
+    fn document_failure_outcome_pairs_are_fail_closed_on_append_and_decode() {
+        let account_id = AccountId::from_bytes([8; 32]);
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let invalid_pairs = [
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies,
+                LocalDiagnosticOutcome::Rejected,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentScope,
+                LocalDiagnosticOutcome::RetryScheduled,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentAuthority,
+                LocalDiagnosticOutcome::Rejected,
+            ),
+            (
+                LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
+                LocalDiagnosticOutcome::AuthorityConflict,
+            ),
+        ];
+
+        for (offset, (failure, outcome)) in invalid_pairs.into_iter().enumerate() {
+            let observation = LocalDiagnosticObservation {
+                direction: LocalDiagnosticDirection::Outbound,
+                protocol: LocalDiagnosticProtocol::RoomSync,
+                outcome,
+                room_sync_failure: Some(failure),
+                byte_count: 0,
+                provider_detail: None,
+                stream_detail: None,
+            };
+            assert!(matches!(
+                store.local_diagnostics().append(
+                    account_id,
+                    u64::try_from(offset + 1).unwrap(),
+                    observation,
+                ),
+                Err(LocalDiagnosticStoreError::InvalidObservation)
+            ));
+
+            let encoded = encode_record(9, observation);
+            assert!(matches!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 1).unwrap()),
+                    &encoded,
+                ),
+                Err(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic provider detail is invalid"
+                ))
+            ));
+        }
+        assert!(
+            store
+                .local_diagnostics()
+                .recent(account_id, 1)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ use hub_store::{
     PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLeaseToken, PhysicalBlobOwner,
     PhysicalBlobOwnerKind, RoomBrandingBinding, RoomBrandingPreparationId, Store, StoreError,
 };
-use redb::{ReadableDatabase, TableDefinition, TableHandle};
+use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
 const EXPECTED_TABLES: [&str; 130] = [
     "meta",
@@ -150,7 +150,7 @@ const EXPECTED_TABLES: [&str; 130] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 21);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 22);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -584,7 +584,7 @@ fn stale_room_member_profile_cache_baseline_is_rejected() {
 }
 
 #[test]
-fn prerelease_recovery_archives_old_baseline_and_opens_fresh_baseline() {
+fn prerelease_recovery_archives_retired_room_sync_diagnostics() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -595,7 +595,35 @@ fn prerelease_recovery_archives_old_baseline_and_opens_fresh_baseline() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", CURRENT_SCHEMA_VERSION - 1)
+        .insert("schema_version", 21)
+        .unwrap();
+    let account_id = [7_u8; 32];
+    let mut diagnostic_key = [0_u8; 40];
+    diagnostic_key[..32].copy_from_slice(&account_id);
+    diagnostic_key[32..].copy_from_slice(&1_u64.to_be_bytes());
+    let mut diagnostic = [0_u8; 112];
+    diagnostic[..2].copy_from_slice(&1_u16.to_be_bytes());
+    diagnostic[2..10].copy_from_slice(&1_u64.to_be_bytes());
+    diagnostic[10] = 2;
+    diagnostic[11] = 11;
+    diagnostic[12] = 3;
+    diagnostic[14..16].copy_from_slice(&33_u16.to_be_bytes());
+    let checksum = blake3::derive_key("hub-store/local-diagnostic-record/v1", &diagnostic[..80]);
+    diagnostic[80..].copy_from_slice(&checksum);
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
+        .unwrap()
+        .insert(diagnostic_key.as_slice(), diagnostic.as_slice())
+        .unwrap();
+    let mut allocator = [0_u8; 10];
+    allocator[..2].copy_from_slice(&1_u16.to_be_bytes());
+    allocator[2..].copy_from_slice(&1_u64.to_be_bytes());
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "local_diagnostic_allocators",
+        ))
+        .unwrap()
+        .insert(account_id.as_slice(), allocator.as_slice())
         .unwrap();
     write.commit().unwrap();
     drop(database);
@@ -603,6 +631,14 @@ fn prerelease_recovery_archives_old_baseline_and_opens_fresh_baseline() {
     std::fs::write(temp.path().join("vault").join("device.vault"), b"old").unwrap();
     std::fs::write(temp.path().join("identity.current"), b"old").unwrap();
     std::fs::write(temp.path().join("paired-identity.pending"), b"old").unwrap();
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 21,
+            supported: 22,
+        })
+    ));
 
     let (store, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
     let archive = archive.expect("stale data should be archived");
@@ -618,8 +654,30 @@ fn prerelease_recovery_archives_old_baseline_and_opens_fresh_baseline() {
     assert!(temp.path().join(".hub.lock").exists());
     drop(store);
 
-    let (_, second_archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    let archived = redb::Database::open(archive.join("hub.redb")).unwrap();
+    let read = archived.begin_read().unwrap();
+    assert_eq!(
+        read.open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
+            .unwrap()
+            .len()
+            .unwrap(),
+        1
+    );
+    let diagnostics = read
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
+        .unwrap();
+    let archived_record = diagnostics
+        .get(diagnostic_key.as_slice())
+        .unwrap()
+        .expect("archived diagnostic record");
+    assert_eq!(&archived_record.value()[14..16], &33_u16.to_be_bytes());
+    drop(read);
+    drop(archived);
+
+    let (reopened, second_archive) =
+        Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
     assert!(second_archive.is_none());
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
 }
 
 #[test]
