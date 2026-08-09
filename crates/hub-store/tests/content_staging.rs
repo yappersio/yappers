@@ -200,6 +200,68 @@ fn cancelled_publication_leaves_destination_hidden() {
     ContentStagingFile::discard_token(temp.path(), token).unwrap();
 }
 
+#[test]
+fn cancelled_export_verification_returns_hidden_stage_cleanup_owner() {
+    let temp = tempfile::tempdir().unwrap();
+    let verified = verified_for(PLAINTEXT, 12);
+    let token = ContentStagingToken::from_bytes([12; 16]);
+    let mut staging =
+        ContentStagingFile::create(temp.path(), verified.content_id(), token).unwrap();
+    staging.writer().write_all(PLAINTEXT).unwrap();
+    let destination = temp.path().join("cancelled-export.bin");
+    let cancelled = AtomicBool::new(true);
+
+    let failure = match staging.verify_export_cancellable(&destination, &verified, &cancelled) {
+        Ok(_) => panic!("cancelled export verification must fail"),
+        Err(failure) => failure,
+    };
+    let (error, cleanup) = failure.into_parts();
+    assert!(matches!(error, ContentStagingError::Cancelled));
+    cleanup.retry().expect("hidden stage cleanup must succeed");
+    assert!(!destination.exists());
+    assert!(
+        ContentStagingFile::resume(
+            temp.path(),
+            verified.content_id(),
+            token,
+            PLAINTEXT.len() as u64,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn no_clobber_failure_returns_hidden_stage_cleanup_without_touching_destination() {
+    let temp = tempfile::tempdir().unwrap();
+    let verified = verified_for(PLAINTEXT, 13);
+    let token = ContentStagingToken::from_bytes([13; 16]);
+    let mut staging =
+        ContentStagingFile::create(temp.path(), verified.content_id(), token).unwrap();
+    staging.writer().write_all(PLAINTEXT).unwrap();
+    let destination = temp.path().join("existing.bin");
+    std::fs::write(&destination, b"preserve me").unwrap();
+    let verified_staging = staging
+        .verify_export_cancellable(&destination, &verified, &AtomicBool::new(false))
+        .expect("verification may target an existing no-clobber destination");
+
+    let failure = match verified_staging.publish_export() {
+        Ok(_) => panic!("no-clobber publication must fail"),
+        Err(failure) => failure,
+    };
+    let (_, cleanup) = failure.into_parts();
+    cleanup.retry().expect("hidden stage cleanup must succeed");
+    assert_eq!(std::fs::read(&destination).unwrap(), b"preserve me");
+    assert!(
+        ContentStagingFile::resume(
+            temp.path(),
+            verified.content_id(),
+            token,
+            PLAINTEXT.len() as u64,
+        )
+        .is_err()
+    );
+}
+
 struct RepeatedEntropy(u8);
 
 impl EntropySource for RepeatedEntropy {

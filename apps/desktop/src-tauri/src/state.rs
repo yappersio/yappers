@@ -5,7 +5,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use hub_app::{
@@ -39,6 +39,8 @@ const MAX_BACKUP_WORD_INPUT_BYTES: usize = 32;
 const MAX_PAIRING_CODE_INPUT_BYTES: usize = 2 * 1024;
 const CONTENT_BLOB_DIRECTORY: &str = "content-blobs";
 const EMBEDDED_MAILBOX_DIRECTORY: &str = "embedded-mailbox";
+const CONTENT_OPERATION_DRAIN_TIMEOUT: Duration = Duration::from_secs(4);
+const CONTENT_CLEANUP_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
@@ -62,6 +64,8 @@ pub use packet::{
 };
 mod content;
 pub use content::{ContentResourcePolicyInput, ContentResourceSettingsResponse};
+mod content_lifecycle;
+use content_lifecycle::DesktopContentCleanupRuntime;
 mod attachment_selections;
 use attachment_selections::AttachmentSelectionRegistry;
 mod device;
@@ -97,6 +101,9 @@ pub struct DesktopState {
     embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
     network_owner_transition: AsyncMutex<()>,
     content_blobs: AsyncMutex<Option<FilesystemBlobStore>>,
+    content_cleanup_runtime: AsyncMutex<Option<DesktopContentCleanupRuntime>>,
+    #[cfg(test)]
+    content_test_gates: AsyncMutex<rooms::DesktopContentTestGates>,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_status: AtomicU8,
@@ -105,6 +112,46 @@ pub struct DesktopState {
     friend_invite: Mutex<Option<String>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DesktopShutdownOutcome {
+    revision: Option<u64>,
+    clean: bool,
+    content_operations_drained: bool,
+    content_cleanup_drained: bool,
+}
+
+impl DesktopShutdownOutcome {
+    #[must_use]
+    pub const fn is_clean(self) -> bool {
+        self.clean
+    }
+
+    #[must_use]
+    pub const fn revision(self) -> Option<u64> {
+        self.revision
+    }
+
+    #[must_use]
+    pub const fn content_operations_drained(self) -> bool {
+        self.content_operations_drained
+    }
+
+    #[must_use]
+    pub const fn content_cleanup_drained(self) -> bool {
+        self.content_cleanup_drained
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn for_test(clean: bool) -> Self {
+        Self {
+            revision: None,
+            clean,
+            content_operations_drained: clean,
+            content_cleanup_drained: clean,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -682,6 +729,9 @@ impl DesktopState {
             embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),
             content_blobs: AsyncMutex::new(None),
+            content_cleanup_runtime: AsyncMutex::new(None),
+            #[cfg(test)]
+            content_test_gates: AsyncMutex::new(rooms::DesktopContentTestGates::default()),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             content_resource_signals,
             network_status: AtomicU8::new(network_status as u8),
@@ -726,6 +776,11 @@ impl DesktopState {
                     ),
                 );
                 *content_blobs = Some(blobs);
+                let mut cleanup_runtime = self.content_cleanup_runtime.lock().await;
+                if cleanup_runtime.is_none() {
+                    *cleanup_runtime =
+                        Some(DesktopContentCleanupRuntime::start(Arc::clone(&self.app)));
+                }
                 Ok(report)
             }
             Err(error) => {
@@ -1455,19 +1510,59 @@ impl DesktopState {
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
     }
 
-    pub async fn shutdown_network(&self) -> Option<u64> {
+    pub async fn shutdown_network(&self) -> DesktopShutdownOutcome {
+        self.shutdown_network_with_content_deadlines(
+            CONTENT_OPERATION_DRAIN_TIMEOUT,
+            CONTENT_CLEANUP_DRAIN_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn shutdown_network_with_content_deadlines(
+        &self,
+        operation_drain_timeout: Duration,
+        cleanup_drain_timeout: Duration,
+    ) -> DesktopShutdownOutcome {
+        self.app.close_content_operations();
         self.shutting_down.store(true, Ordering::Release);
         self.begin_network_generation();
         self.shutdown_joiner_pairing().await;
+
+        let content_operations_drained = self
+            .app
+            .wait_for_content_operations(tokio::time::Instant::now() + operation_drain_timeout)
+            .await;
+        let cleanup_runtime_clean = if content_operations_drained {
+            match self.content_cleanup_runtime.lock().await.take() {
+                Some(runtime) => {
+                    runtime
+                        .shutdown(tokio::time::Instant::now() + cleanup_drain_timeout)
+                        .await
+                }
+                None => true,
+            }
+        } else {
+            false
+        };
+        let content_cleanup_drained = self
+            .app
+            .drain_pending_content_cleanups(tokio::time::Instant::now() + cleanup_drain_timeout)
+            .await;
+        let content_clean =
+            content_operations_drained && cleanup_runtime_clean && content_cleanup_drained;
+        if !content_clean {
+            self.record_shutdown_degraded();
+        }
+
         let _operation = self.operations.lock().await;
-        let status = {
+        let (status, network_clean) = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
             let configured = network.is_configured();
             match network.shutdown().await {
-                Ok(_) if configured => NetworkStatus::Stopped,
-                Ok(_) => NetworkStatus::Unconfigured,
-                Err(_) => NetworkStatus::Error,
+                Ok(_) if configured => (NetworkStatus::Stopped, true),
+                Ok(_) => (NetworkStatus::Unconfigured, true),
+                Err(_) => (NetworkStatus::Error, false),
             }
         };
         let mailbox_clean = match self.embedded_mailbox.lock().await.take() {
@@ -1482,12 +1577,32 @@ impl DesktopState {
             } as u8,
             Ordering::Release,
         );
-        let status = if self.shutdown_content_storage().await.is_ok() && mailbox_clean {
-            status
+        let blob_storage_clean = if content_operations_drained {
+            self.shutdown_content_storage().await.is_ok()
         } else {
-            NetworkStatus::Error
+            false
         };
-        self.set_network_status(status)
+        let clean = content_clean && network_clean && mailbox_clean && blob_storage_clean;
+        let status = if clean { status } else { NetworkStatus::Error };
+        DesktopShutdownOutcome {
+            revision: self.set_network_status(status),
+            clean,
+            content_operations_drained,
+            content_cleanup_drained,
+        }
+    }
+
+    pub(crate) fn consume_shutdown_outcome(&self, outcome: Option<DesktopShutdownOutcome>) -> bool {
+        let clean = outcome.is_some_and(DesktopShutdownOutcome::is_clean);
+        if !clean {
+            self.record_shutdown_degraded();
+        }
+        clean
+    }
+
+    fn record_shutdown_degraded(&self) {
+        self.set_content_storage_degraded(true);
+        self.set_network_status(NetworkStatus::Error);
     }
 
     async fn shutdown_content_storage(&self) -> Result<(), hub_net::BlobStoreError> {

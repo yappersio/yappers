@@ -347,7 +347,7 @@ async fn failed_network_start_requires_explicit_friend_invite_retry_and_shuts_do
     }
     assert_eq!(starts.load(Ordering::SeqCst), 1);
 
-    state.shutdown_network().await.unwrap();
+    assert!(state.shutdown_network().await.is_clean());
     assert!(matches!(
         state.snapshot().unwrap().backend.network,
         NetworkSnapshot::Stopped
@@ -965,6 +965,63 @@ async fn pairing_rejects_oversized_or_malformed_code_before_network_work() {
 }
 
 #[tokio::test]
+async fn shutdown_timeout_reports_degraded_and_keeps_blob_store_owned() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.initialize_content_storage().await.unwrap();
+    let content_operation = state.app.begin_content_operation().unwrap();
+
+    let outcome = state
+        .shutdown_network_with_content_deadlines(
+            std::time::Duration::from_millis(1),
+            std::time::Duration::from_millis(1),
+        )
+        .await;
+    assert!(!outcome.is_clean());
+    assert!(!outcome.content_operations_drained());
+    assert!(outcome.content_cleanup_drained());
+    assert!(state.content_blobs.lock().await.is_some());
+    assert!(state.content_storage_degraded.load(Ordering::Acquire));
+
+    drop(content_operation);
+    let recovered = state
+        .shutdown_network_with_content_deadlines(
+            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(1),
+        )
+        .await;
+    assert!(recovered.is_clean());
+    assert!(state.content_blobs.lock().await.is_none());
+}
+
+#[test]
+fn shutdown_outcome_consumer_persists_degraded_and_timeout_state() {
+    let degraded_directory = tempfile::tempdir().unwrap();
+    let degraded = DesktopState::open(Some(degraded_directory.path())).unwrap();
+    assert!(!degraded.consume_shutdown_outcome(Some(DesktopShutdownOutcome::for_test(false))));
+    assert!(
+        degraded
+            .snapshot()
+            .unwrap()
+            .backend
+            .content_storage_degraded
+    );
+    assert!(matches!(
+        degraded.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+
+    let timeout_directory = tempfile::tempdir().unwrap();
+    let timeout = DesktopState::open(Some(timeout_directory.path())).unwrap();
+    assert!(!timeout.consume_shutdown_outcome(None));
+    assert!(timeout.snapshot().unwrap().backend.content_storage_degraded);
+    assert!(matches!(
+        timeout.snapshot().unwrap().backend.network,
+        NetworkSnapshot::Error
+    ));
+}
+
+#[tokio::test]
 async fn queued_joiner_pairing_cannot_start_after_shutdown_begins() {
     let directory = tempfile::tempdir().unwrap();
     let state = DesktopState::open(Some(directory.path())).unwrap();
@@ -1088,7 +1145,7 @@ async fn shutdown_waits_for_pending_joiner_task_registration() {
         () = tokio::task::yield_now() => {}
     }
     task_registration.send(task).unwrap();
-    shutdown.await.unwrap();
+    assert!(shutdown.await.is_clean());
     assert!(matches!(
         state.snapshot().unwrap().account,
         AccountSnapshot::Uninitialized { pairing: None }
@@ -1319,7 +1376,9 @@ async fn account_network_starts_after_onboarding_and_stops_explicitly() {
     drop(transition);
 
     assert_eq!(queued_change.await, None);
-    let stopped_revision = shutdown.await.unwrap();
+    let shutdown = shutdown.await;
+    assert!(shutdown.is_clean());
+    let stopped_revision = shutdown.revision().unwrap();
     let stopped = state.snapshot().unwrap();
     assert_eq!(stopped.revision, stopped_revision);
     assert!(matches!(stopped.backend.network, NetworkSnapshot::Stopped));
@@ -1426,7 +1485,7 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
     };
     assert!(account.friend_invite.is_some());
 
-    reopened.shutdown_network().await.unwrap();
+    assert!(reopened.shutdown_network().await.is_clean());
     mailbox_a.shutdown().await.unwrap();
 }
 
@@ -1471,7 +1530,7 @@ async fn created_account_can_publish_local_hub_card_after_backup_confirmation() 
     };
     assert!(account.friend_invite.is_some());
 
-    state.shutdown_network().await.unwrap();
+    assert!(state.shutdown_network().await.is_clean());
     mailbox.shutdown().await.unwrap();
 }
 
@@ -1564,7 +1623,7 @@ async fn created_account_can_approve_real_local_pairing() {
         assert_eq!(approved.paired_device_generation, joined.device_generation);
 
         joiner.shutdown_network().await;
-        owner.shutdown_network().await.unwrap();
+        assert!(owner.shutdown_network().await.is_clean());
         mailbox.shutdown().await.unwrap();
     })
     .await
@@ -1644,7 +1703,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
             serde_json::to_value(owner_account).unwrap()["contacts"][0]["state"],
             "accepted"
         );
-        peer_state.shutdown_network().await.unwrap();
+        assert!(peer_state.shutdown_network().await.is_clean());
 
         let joiner_directory = tempfile::tempdir().unwrap();
         let joiner_state = Arc::new(
@@ -1805,7 +1864,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
         };
         assert!(elevated.is_admin);
         joiner_state.app.unlock_local_root_windows().unwrap().lock();
-        joiner_state.shutdown_network().await.unwrap();
+        assert!(joiner_state.shutdown_network().await.is_clean());
         drop(joiner_state);
 
         state.start_network().await.unwrap();
@@ -1840,7 +1899,7 @@ async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
                 })
         );
 
-        state.shutdown_network().await.unwrap();
+        assert!(state.shutdown_network().await.is_clean());
         mailbox.shutdown().await.unwrap();
     })
     .await
@@ -2054,8 +2113,8 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             "hello from desktop A"
         );
 
-        state_a.shutdown_network().await.unwrap();
-        state_b.shutdown_network().await.unwrap();
+        assert!(state_a.shutdown_network().await.is_clean());
+        assert!(state_b.shutdown_network().await.is_clean());
     })
     .await
     .expect("desktop friendship flow must not hang");

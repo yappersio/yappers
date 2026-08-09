@@ -23,6 +23,7 @@ mod content_cancel;
 mod content_download;
 mod content_finalize;
 mod content_gc;
+mod content_lifecycle;
 mod content_prepare;
 mod content_provider;
 mod content_provider_lifecycle;
@@ -194,6 +195,10 @@ pub use content_finalize::{
 pub use content_gc::{
     ContentGcError, ContentGcRecoveryFailure, ContentGcRecoveryReport, ContentGcReport,
     collect_next_content_gc, recover_content_gc_claims,
+};
+pub use content_lifecycle::{
+    ContentAdmissionError, ContentCleanupCapacityError, ContentOperationLease,
+    MAX_PENDING_CONTENT_CLEANUPS,
 };
 pub use content_prepare::{
     ContentPreparationError, ContentPreparationRequest, PreparedOutgoingContent,
@@ -442,9 +447,16 @@ pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileS
 pub use space_attachment_fetch::{
     SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
 };
+#[cfg(test)]
+pub(crate) use space_attachment_open::open_space_attachment;
 pub use space_attachment_open::{
     AuthorizedSpaceAttachmentOpen, SpaceAttachmentOpenError, SpaceAttachmentOpenOutcome,
-    authorize_space_attachment_open, export_authorized_space_attachment, open_space_attachment,
+    authorize_space_attachment_open, export_authorized_space_attachment,
+};
+#[cfg(feature = "internal-test-hooks")]
+#[doc(hidden)]
+pub use space_attachment_open::{
+    SpaceAttachmentExportTestGate, export_authorized_space_attachment_with_test_gates,
 };
 pub use space_attachment_reconcile::{
     SpaceAttachmentReconciliationError, SpaceAttachmentReconciliationReport,
@@ -554,6 +566,7 @@ pub struct HubApp {
     delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry,
     content_transfer_coordination:
         Mutex<BTreeMap<hub_core::ids::ContentId, Weak<ContentTransferCoordination>>>,
+    content_lifecycle: Arc<content_lifecycle::ContentLifecycle>,
     account_backup_operations: Mutex<()>,
     physical_blob_operations: Arc<PhysicalBlobOperationCoordinator>,
     physical_gc_recovery_cursor: Mutex<Option<hub_store::PhysicalBlobKey>>,
@@ -821,6 +834,7 @@ impl HubApp {
                 room_join_bootstrap_runtime::RoomJoinBootstrapWakeRegistry::new(),
             delivery_retry_wakes: delivery_retry_runtime::DeliveryRetryWakeRegistry::new(),
             content_transfer_coordination: Mutex::new(BTreeMap::new()),
+            content_lifecycle: content_lifecycle::ContentLifecycle::new(),
             account_backup_operations: Mutex::new(()),
             physical_blob_operations,
             physical_gc_recovery_cursor: Mutex::new(None),
@@ -838,6 +852,52 @@ impl HubApp {
             coordinator,
             _lifetime: std::marker::PhantomData,
         }
+    }
+
+    /// Admits one operation that may retain content storage or plaintext staging ownership.
+    pub fn begin_content_operation(&self) -> Result<ContentOperationLease, ContentAdmissionError> {
+        self.content_lifecycle.begin()
+    }
+
+    pub(crate) fn owns_content_operation(&self, lease: &ContentOperationLease) -> bool {
+        lease.belongs_to(&self.content_lifecycle)
+    }
+
+    /// Permanently closes managed content admission for this application instance.
+    pub fn close_content_operations(&self) {
+        self.content_lifecycle.close();
+    }
+
+    /// Waits until every pre-close content lease, including worker-owned clones, is released.
+    pub async fn wait_for_content_operations(&self, deadline: tokio::time::Instant) -> bool {
+        self.content_lifecycle.wait_for_drain(deadline).await
+    }
+
+    pub(crate) fn reserve_content_cleanup(
+        &self,
+    ) -> Result<content_lifecycle::ContentCleanupReservation, ContentCleanupCapacityError> {
+        self.content_lifecycle.reserve_cleanup()
+    }
+
+    /// Retries a bounded batch of due hidden-stage cleanup owners.
+    pub async fn retry_pending_content_cleanups(&self) {
+        self.content_lifecycle
+            .retry_cleanup_batch(MAX_PENDING_CONTENT_CLEANUPS, false)
+            .await;
+    }
+
+    /// Forces final cleanup attempts until no owner remains or the deadline expires.
+    pub async fn drain_pending_content_cleanups(&self, deadline: tokio::time::Instant) -> bool {
+        self.content_lifecycle.drain_cleanup(deadline).await
+    }
+
+    #[must_use]
+    pub fn pending_content_cleanup_count(&self) -> usize {
+        self.content_lifecycle.pending_cleanup_count()
+    }
+
+    pub fn subscribe_content_cleanup_wakes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.content_lifecycle.subscribe_cleanup()
     }
 
     pub(crate) fn acquire_owned_physical_blob_operation_blocking(

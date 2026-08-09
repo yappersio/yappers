@@ -1,6 +1,7 @@
 //! Protected same-volume plaintext staging and no-overwrite publication.
 
 use std::{
+    fmt,
     fs::{self, File, OpenOptions},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -116,6 +117,19 @@ impl ContentStagingFile {
         remove_if_present(&path)
     }
 
+    /// Transfers opaque ownership of this hidden stage without attempting deletion.
+    #[must_use]
+    pub fn into_cleanup(self) -> ContentStagingCleanup {
+        let Self {
+            parent, path, file, ..
+        } = self;
+        drop(file);
+        ContentStagingCleanup {
+            staging_path: path,
+            parent,
+        }
+    }
+
     pub fn discard_token(
         destination_parent: &Path,
         token: ContentStagingToken,
@@ -182,7 +196,7 @@ impl ContentStagingFile {
         destination: &Path,
         verified: &VerifiedContent,
         cancelled: &AtomicBool,
-    ) -> Result<VerifiedContentStagingFile, ContentStagingError> {
+    ) -> Result<VerifiedContentStagingFile, ContentStagingFailure> {
         let result = (|| {
             require_not_cancelled(cancelled)?;
             if verified.content_id() != self.content_id {
@@ -214,13 +228,7 @@ impl ContentStagingFile {
                 staging: Some(self),
                 destination,
             }),
-            Err(error) => {
-                let parent = self.parent.clone();
-                let token = self.token;
-                let _ = self.discard();
-                let _ = ContentStagingFile::discard_token(&parent, token);
-                Err(error)
-            }
+            Err(error) => Err(ContentStagingFailure::new(error, self.into_cleanup())),
         }
     }
 }
@@ -237,13 +245,15 @@ impl VerifiedContentStagingFile {
     /// No file content is read here. Once the no-replace link succeeds, cancellation cannot turn
     /// publication back into a failure. Hidden-stage cleanup remains owned by the returned
     /// publication and never removes the destination.
-    pub fn publish_export(mut self) -> Result<PublishedContent, ContentStagingError> {
+    pub fn publish_export(mut self) -> Result<PublishedContent, ContentStagingFailure> {
         let staging = self
             .staging
             .as_ref()
             .expect("verified content staging owns its stage");
-        publish_no_replace(&staging.path, &self.destination)
-            .map_err(|source| io_error("publish staging file", &self.destination, source))?;
+        if let Err(source) = publish_no_replace(&staging.path, &self.destination) {
+            let error = io_error("publish staging file", &self.destination, source);
+            return Err(ContentStagingFailure::new(error, self.into_cleanup()));
+        }
 
         let ContentStagingFile {
             content_id,
@@ -255,12 +265,12 @@ impl VerifiedContentStagingFile {
             .staging
             .take()
             .expect("verified content staging owns its published stage");
-        let cleanup = PublishedContentCleanup {
+        let cleanup = ContentStagingCleanup {
             staging_path: path,
             parent,
         };
         drop(file);
-        let cleanup = cleanup.try_complete().err();
+        let cleanup = cleanup.retry().err();
         Ok(PublishedContent {
             content_id,
             staging_token: token,
@@ -268,15 +278,21 @@ impl VerifiedContentStagingFile {
             cleanup,
         })
     }
+
+    /// Transfers opaque ownership of the verified hidden stage without publishing it.
+    #[must_use]
+    pub fn into_cleanup(mut self) -> ContentStagingCleanup {
+        self.staging
+            .take()
+            .expect("verified content staging owns its stage")
+            .into_cleanup()
+    }
 }
 
 impl Drop for VerifiedContentStagingFile {
     fn drop(&mut self) {
         if let Some(staging) = self.staging.take() {
-            let parent = staging.parent.clone();
-            let token = staging.token;
-            let _ = staging.discard();
-            let _ = ContentStagingFile::discard_token(&parent, token);
+            let _ = staging.into_cleanup().retry();
         }
     }
 }
@@ -285,16 +301,27 @@ pub struct PublishedContent {
     pub(crate) content_id: ContentId,
     pub(crate) staging_token: ContentStagingToken,
     file: Option<File>,
-    cleanup: Option<PublishedContentCleanup>,
+    cleanup: Option<ContentStagingCleanup>,
 }
 
-struct PublishedContentCleanup {
+/// Opaque ownership of hidden plaintext staging cleanup before or after publication.
+///
+/// This token never owns the published destination. Retrying it can only remove the opaque
+/// same-parent staging name and synchronize that parent directory.
+pub struct ContentStagingCleanup {
     staging_path: PathBuf,
     parent: PathBuf,
 }
 
-impl PublishedContentCleanup {
-    fn try_complete(self) -> Result<(), Self> {
+impl fmt::Debug for ContentStagingCleanup {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("ContentStagingCleanup([REDACTED])")
+    }
+}
+
+impl ContentStagingCleanup {
+    /// Retries hidden-stage cleanup while preserving ownership on failure.
+    pub fn retry(self) -> Result<(), Self> {
         if remove_if_present(&self.staging_path).is_err() || sync_parent(&self.parent).is_err() {
             Err(self)
         } else {
@@ -303,7 +330,56 @@ impl PublishedContentCleanup {
     }
 }
 
+/// Export failure that preserves cleanup ownership for its hidden plaintext stage.
+pub struct ContentStagingFailure {
+    error: ContentStagingError,
+    cleanup: ContentStagingCleanup,
+}
+
+impl fmt::Debug for ContentStagingFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("ContentStagingFailure")
+            .field("error", &self.error)
+            .field("cleanup", &"[REDACTED]")
+            .finish()
+    }
+}
+
+impl fmt::Display for ContentStagingFailure {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.error, formatter)
+    }
+}
+
+impl std::error::Error for ContentStagingFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.error)
+    }
+}
+
+impl ContentStagingFailure {
+    fn new(error: ContentStagingError, cleanup: ContentStagingCleanup) -> Self {
+        Self { error, cleanup }
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (ContentStagingError, ContentStagingCleanup) {
+        (self.error, self.cleanup)
+    }
+}
+
 impl PublishedContent {
+    /// Separates any pending hidden-stage cleanup from the published destination.
+    ///
+    /// The returned token never removes the destination. Callers supervising managed shutdown
+    /// must retain it until [`ContentStagingCleanup::retry`] succeeds.
+    #[must_use]
+    pub fn into_cleanup(mut self) -> Option<ContentStagingCleanup> {
+        drop(self.file.take());
+        self.cleanup.take()
+    }
+
     pub fn recover(
         destination: &Path,
         content_id: ContentId,
@@ -347,7 +423,7 @@ impl Drop for PublishedContent {
     fn drop(&mut self) {
         drop(self.file.take());
         if let Some(cleanup) = self.cleanup.take() {
-            let _ = cleanup.try_complete();
+            let _ = cleanup.retry();
         }
     }
 }

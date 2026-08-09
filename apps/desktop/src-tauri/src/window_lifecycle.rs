@@ -10,13 +10,15 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
 
-use crate::state::DesktopState;
+use crate::state::{DesktopShutdownOutcome, DesktopState};
 
 const MAIN_WINDOW_LABEL: &str = "main";
 const OPEN_MENU_ID: &str = "hub-tray-open";
 const QUIT_MENU_ID: &str = "hub-tray-quit";
 const TRAY_ID: &str = "hub-main";
 const QUIT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const CLEAN_EXIT_CODE: i32 = 0;
+const DEGRADED_EXIT_CODE: i32 = 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -119,13 +121,16 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit if app.state::<QuitCoordinator>().phase() != QuitPhase::ReadyToExit => {
-            let _ = tauri::async_runtime::block_on(async {
+            let outcome = tauri::async_runtime::block_on(async {
                 tokio::time::timeout(
                     QUIT_SHUTDOWN_TIMEOUT,
                     app.state::<DesktopState>().shutdown_network(),
                 )
                 .await
+                .ok()
             });
+            app.state::<DesktopState>()
+                .consume_shutdown_outcome(outcome);
         }
         _ => {}
     }
@@ -156,23 +161,38 @@ fn request_quit(app: &AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _clean = finish_shutdown(
+        let outcome = finish_shutdown(
             &app.state::<QuitCoordinator>(),
             QUIT_SHUTDOWN_TIMEOUT,
             app.state::<DesktopState>().shutdown_network(),
         )
         .await;
-        app.exit(0);
+        let clean = app
+            .state::<DesktopState>()
+            .consume_shutdown_outcome(outcome);
+        app.exit(shutdown_exit_code(clean));
     });
 }
 
-async fn finish_shutdown<F>(coordinator: &QuitCoordinator, timeout: Duration, shutdown: F) -> bool
+async fn finish_shutdown<F>(
+    coordinator: &QuitCoordinator,
+    timeout: Duration,
+    shutdown: F,
+) -> Option<DesktopShutdownOutcome>
 where
-    F: Future<Output = Option<u64>>,
+    F: Future<Output = DesktopShutdownOutcome>,
 {
-    let clean = tokio::time::timeout(timeout, shutdown).await.is_ok();
+    let outcome = tokio::time::timeout(timeout, shutdown).await.ok();
     coordinator.mark_ready_to_exit();
-    clean
+    outcome
+}
+
+const fn shutdown_exit_code(clean: bool) -> i32 {
+    if clean {
+        CLEAN_EXIT_CODE
+    } else {
+        DEGRADED_EXIT_CODE
+    }
 }
 
 #[cfg(test)]
@@ -218,13 +238,30 @@ mod tests {
     async fn shutdown_timeout_still_reaches_ready_to_exit() {
         let coordinator = QuitCoordinator::default();
         assert!(coordinator.begin_shutdown());
-        let clean = finish_shutdown(
+        let outcome = finish_shutdown(
             &coordinator,
             Duration::from_millis(1),
-            std::future::pending(),
+            std::future::pending::<DesktopShutdownOutcome>(),
         )
         .await;
-        assert!(!clean);
+        assert!(outcome.is_none());
         assert_eq!(coordinator.phase(), QuitPhase::ReadyToExit);
+        assert_eq!(shutdown_exit_code(false), DEGRADED_EXIT_CODE);
+    }
+
+    #[tokio::test]
+    async fn completed_but_degraded_shutdown_is_not_reported_clean() {
+        let coordinator = QuitCoordinator::default();
+        assert!(coordinator.begin_shutdown());
+        let outcome = finish_shutdown(
+            &coordinator,
+            Duration::from_secs(1),
+            std::future::ready(DesktopShutdownOutcome::for_test(false)),
+        )
+        .await;
+        assert!(outcome.is_some_and(|outcome| !outcome.is_clean()));
+        assert_eq!(coordinator.phase(), QuitPhase::ReadyToExit);
+        assert_eq!(shutdown_exit_code(false), DEGRADED_EXIT_CODE);
+        assert_eq!(shutdown_exit_code(true), CLEAN_EXIT_CODE);
     }
 }
