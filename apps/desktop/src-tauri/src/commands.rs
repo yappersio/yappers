@@ -228,10 +228,29 @@ pub struct AccountSyncDiagnostic {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NetworkRouteDiagnostic {
+    delivery_routes: u16,
+    room_join_bootstrap_routes: u16,
+    direct_only_peers: u16,
+    unresolved_delivery_peers: u16,
+    manifest_refresh_routes: u16,
+    unresolved_manifest_devices: u16,
     account_sync_routes: u16,
     unresolved_account_sync_devices: u16,
     joined_space_peer_routes: u16,
-    unresolved_delivery_peers: u16,
+}
+
+fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> NetworkRouteDiagnostic {
+    NetworkRouteDiagnostic {
+        delivery_routes: routes.delivery_routes,
+        room_join_bootstrap_routes: routes.room_join_bootstrap_routes,
+        direct_only_peers: routes.direct_only_peers,
+        unresolved_delivery_peers: routes.unresolved_delivery_peers,
+        manifest_refresh_routes: routes.manifest_refresh_routes,
+        unresolved_manifest_devices: routes.unresolved_manifest_devices,
+        account_sync_routes: routes.account_sync_routes,
+        unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
+        joined_space_peer_routes: routes.joined_space_peer_routes,
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -256,6 +275,31 @@ pub struct SpaceNetworkDiagnostic {
 pub struct DeliveryRetryDiagnostic {
     trigger: &'static str,
     routes_considered: u32,
+    attempted: u32,
+    delivered: u32,
+    deferred: u32,
+    unsupported: u32,
+    mailbox_acknowledged: u32,
+    mailbox_failed: u32,
+    failed_routes: u32,
+    room_invites_planned: u32,
+    room_invites_ready: u32,
+    room_invites_terminal: u32,
+    room_invites_deferred: u32,
+    room_invites_attempted: u32,
+    room_invites_delivered: u32,
+    room_invites_failed: u32,
+    room_invites_mailbox_acknowledged: u32,
+    room_invites_mailbox_failed: u32,
+    room_join_requests_planned: u32,
+    room_join_requests_ready: u32,
+    room_join_requests_terminal: u32,
+    room_join_requests_deferred: u32,
+    room_join_requests_attempted: u32,
+    room_join_requests_delivered: u32,
+    room_join_requests_failed: u32,
+    room_join_requests_mailbox_acknowledged: u32,
+    room_join_requests_mailbox_failed: u32,
     room_join_grants_planned: u32,
     room_join_grants_ready: u32,
     room_join_grants_terminal: u32,
@@ -263,6 +307,8 @@ pub struct DeliveryRetryDiagnostic {
     room_join_grants_attempted: u32,
     room_join_grants_delivered: u32,
     room_join_grants_failed: u32,
+    room_join_grants_mailbox_acknowledged: u32,
+    room_join_grants_mailbox_failed: u32,
 }
 
 #[derive(serde::Serialize)]
@@ -280,12 +326,7 @@ pub async fn get_space_network_diagnostic(
     let routes = state
         .network_route_report()
         .await
-        .map(|routes| NetworkRouteDiagnostic {
-            account_sync_routes: routes.account_sync_routes,
-            unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
-            joined_space_peer_routes: routes.joined_space_peer_routes,
-            unresolved_delivery_peers: routes.unresolved_delivery_peers,
-        });
+        .map(network_route_diagnostic);
     let room_sync = state
         .room_sync_diagnostics()
         .await?
@@ -311,6 +352,31 @@ pub async fn get_space_network_diagnostic(
                 hub_app::DeliveryRetryTrigger::Manual => "manual",
             },
             routes_considered: report.routes_considered,
+            attempted: report.attempted,
+            delivered: report.delivered,
+            deferred: report.deferred,
+            unsupported: report.unsupported,
+            mailbox_acknowledged: report.mailbox_acknowledged,
+            mailbox_failed: report.mailbox_failed,
+            failed_routes: report.failed_routes,
+            room_invites_planned: report.room_invites_planned,
+            room_invites_ready: report.room_invites_ready,
+            room_invites_terminal: report.room_invites_terminal,
+            room_invites_deferred: report.room_invites_deferred,
+            room_invites_attempted: report.room_invites_attempted,
+            room_invites_delivered: report.room_invites_delivered,
+            room_invites_failed: report.room_invites_failed,
+            room_invites_mailbox_acknowledged: report.room_invites_mailbox_acknowledged,
+            room_invites_mailbox_failed: report.room_invites_mailbox_failed,
+            room_join_requests_planned: report.room_join_requests_planned,
+            room_join_requests_ready: report.room_join_requests_ready,
+            room_join_requests_terminal: report.room_join_requests_terminal,
+            room_join_requests_deferred: report.room_join_requests_deferred,
+            room_join_requests_attempted: report.room_join_requests_attempted,
+            room_join_requests_delivered: report.room_join_requests_delivered,
+            room_join_requests_failed: report.room_join_requests_failed,
+            room_join_requests_mailbox_acknowledged: report.room_join_requests_mailbox_acknowledged,
+            room_join_requests_mailbox_failed: report.room_join_requests_mailbox_failed,
             room_join_grants_planned: report.room_join_grants_planned,
             room_join_grants_ready: report.room_join_grants_ready,
             room_join_grants_terminal: report.room_join_grants_terminal,
@@ -318,6 +384,8 @@ pub async fn get_space_network_diagnostic(
             room_join_grants_attempted: report.room_join_grants_attempted,
             room_join_grants_delivered: report.room_join_grants_delivered,
             room_join_grants_failed: report.room_join_grants_failed,
+            room_join_grants_mailbox_acknowledged: report.room_join_grants_mailbox_acknowledged,
+            room_join_grants_mailbox_failed: report.room_join_grants_mailbox_failed,
         }
     });
     let recovery = state.sibling_recovery_diagnostic();
@@ -402,12 +470,7 @@ pub async fn get_account_sync_diagnostic(
     let routes = state
         .network_route_report()
         .await
-        .map(|routes| NetworkRouteDiagnostic {
-            account_sync_routes: routes.account_sync_routes,
-            unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
-            joined_space_peer_routes: routes.joined_space_peer_routes,
-            unresolved_delivery_peers: routes.unresolved_delivery_peers,
-        });
+        .map(network_route_diagnostic);
     Ok(Some(AccountSyncDiagnostic {
         trigger: match snapshot.trigger {
             hub_app::AccountSyncTrigger::Startup => "startup",

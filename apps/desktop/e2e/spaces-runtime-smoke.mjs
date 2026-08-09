@@ -831,6 +831,12 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
     if (typeof diagnostic.lastRefreshFailure === "string") {
       record.lastRefreshFailure = diagnostic.lastRefreshFailure;
     }
+    if (diagnostic.routes !== null && typeof diagnostic.routes === "object") {
+      record.routes = diagnostic.routes;
+    }
+    if (diagnostic.delivery !== null && typeof diagnostic.delivery === "object") {
+      record.delivery = diagnostic.delivery;
+    }
     const joinedRoutes = diagnostic.routes?.joinedSpacePeerRoutes;
     if (Number.isSafeInteger(joinedRoutes) && joinedRoutes >= 0) {
       record.aggregateRouteState = joinedRoutes === 0 ? "routes_unavailable" : "routes_available";
