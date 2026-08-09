@@ -393,7 +393,7 @@ impl AccountNetworkRuntime {
         let identity = server.identity();
         let device = server.signing_device();
         let authority = app.current_manifest_authority(identity.account_id())?;
-        let routes = build_routes(&app, identity, Arc::clone(&device), &authority)?;
+        let routes = build_routes_after_race(&app, identity, Arc::clone(&device), &authority)?;
         let authority_manifest_id = server.authority_manifest_id();
         if routes.authority_manifest_id != authority_manifest_id {
             return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {

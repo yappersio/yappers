@@ -7,14 +7,16 @@ use std::{
 };
 
 use hub_core::friend::FriendDisplayName;
+use hub_core::{bounded::BoundedString, domain::ProfileDisplayName};
 use hub_crypto::{EntropyError, EntropySource};
 use hub_net::{EndpointConfig, EndpointMode, FriendControlBody, FriendRequestClient};
 use iroh::SecretKey;
 
 use super::*;
 use crate::{
-    InitialVaultProtector, StateInvalidationScope,
+    InitialVaultProtector, ProfileTextUpdate, StateInvalidationScope,
     account_protocol_server::{clear_protocol_bind_hook, set_protocol_bind_hook},
+    account_view_publication::set_rebuilt_view_pre_publish_hook,
     friend_ingress::fail_next_live_publication,
     relationship_publication_runtime::fail_next_store_recovery_page,
 };
@@ -298,6 +300,68 @@ async fn active_network_owner_without_marker_allows_account_activation() {
             .account_id(),
         runtime.identity().account_id()
     );
+
+    runtime.shutdown().await.unwrap();
+    mailbox.close().await;
+}
+
+#[tokio::test]
+async fn startup_retries_changed_account_view_candidate_after_profile_write() {
+    let account = TestAccount::new();
+    let account_id = account
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let device = account.app.unlock_local_device_windows().unwrap();
+    let bind_count = Arc::new(AtomicUsize::new(0));
+    let bind_count_for_hook = Arc::clone(&bind_count);
+    set_protocol_bind_hook(
+        account_id,
+        Box::new(move |_| {
+            set_rebuilt_view_pre_publish_hook(
+                account_id,
+                Box::new(move |app| {
+                    let write = app
+                        .profile_authoring()
+                        .set_text(
+                            device.signing_device(),
+                            ProfileTextUpdate {
+                                display_name: ProfileDisplayName::new("Startup race".to_owned())
+                                    .unwrap(),
+                                about: Some(BoundedString::new("fresh state".to_owned()).unwrap()),
+                                status: None,
+                            },
+                            1,
+                        )
+                        .unwrap();
+                    assert_eq!(write.write, crate::ProfileWrite::Inserted);
+                    device.lock();
+                }),
+            );
+            bind_count_for_hook.fetch_add(1, Ordering::SeqCst);
+            true
+        }),
+    );
+    let (mailbox, route) = mailbox(188).await;
+
+    let runtime =
+        AccountNetworkRuntime::start(Arc::clone(&account.app), EndpointMode::LocalOnly, &route)
+            .await
+            .unwrap();
+    assert_eq!(bind_count.load(Ordering::SeqCst), 1);
+    let checkpoint = account
+        .app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account_id)
+        .unwrap()
+        .unwrap();
+    let profile = checkpoint.snapshot.id_body.profile.unwrap();
+    assert_eq!(profile.display_name.as_str(), "Startup race");
+    assert_eq!(profile.about.unwrap().as_str(), "fresh state");
 
     runtime.shutdown().await.unwrap();
     mailbox.close().await;

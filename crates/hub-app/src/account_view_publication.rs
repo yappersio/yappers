@@ -58,6 +58,7 @@ impl HubApp {
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account_id)?;
         let checkpoint = prepared.checkpoint.checkpoint().clone();
+        run_rebuilt_view_pre_publish_hook(self, account_id);
         self.store()
             .account_views()
             .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
@@ -107,6 +108,41 @@ impl HubApp {
         Ok(checkpoint)
     }
 }
+
+#[cfg(test)]
+type RebuiltViewPrePublishHook = Box<dyn FnOnce(&HubApp) + Send + 'static>;
+
+#[cfg(test)]
+static REBUILT_VIEW_PRE_PUBLISH_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<BTreeMap<AccountId, RebuiltViewPrePublishHook>>,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+pub(crate) fn set_rebuilt_view_pre_publish_hook(
+    account_id: AccountId,
+    hook: RebuiltViewPrePublishHook,
+) {
+    REBUILT_VIEW_PRE_PUBLISH_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("rebuilt view test hook lock")
+        .insert(account_id, hook);
+}
+
+#[cfg(test)]
+fn run_rebuilt_view_pre_publish_hook(app: &HubApp, account_id: AccountId) {
+    let hook = REBUILT_VIEW_PRE_PUBLISH_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(BTreeMap::new()))
+        .lock()
+        .expect("rebuilt view test hook lock")
+        .remove(&account_id);
+    if let Some(hook) = hook {
+        hook(app);
+    }
+}
+
+#[cfg(not(test))]
+fn run_rebuilt_view_pre_publish_hook(_app: &HubApp, _account_id: AccountId) {}
 
 pub(crate) fn prepare_account_view_publication(
     store: &Store,
