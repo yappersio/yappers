@@ -30,12 +30,13 @@ const WEBDRIVER_SCRIPT_TIMEOUT_MS = 300_000;
 const RUNTIME_MARKER = ".hub-runtime-owner";
 const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "job-supervisor.ps1");
 const FORBIDDEN_EVIDENCE_KEY =
-  /(mnemonic|seed.?words?|backup.?words?|password|private.?key|secret.?key|nonce|token)/iu;
+  /^(?:account(?:Id|_id)?|client_id|device(?:Id|_id)?|room(?:Id|_id)?|channel(?:Id|_id)?|message(?:Id|_id)?|endpoint(?:Id|_id)?|address|(?:output)?Path|mnemonic|seed(?:Words)?|backup(?:Words)?|password|private(?:Key)?|secret(?:Key)?|nonce|token|key|log|(?:backend)?Error|digest)$/iu;
 const ALLOWED_EVIDENCE_STRING_KEY =
-  /^(?:action|accountId|account_id|channelId|channel_id|clientId|client_id|deviceId|device_id|digest|messageId|message_id|phase|roomId|room_id|status)$/u;
+  /^(?:action|aggregateRouteState|authorityState|clientId|direction|failureKind|failureStage|lifecycleState|outcome|phase|retryReason|status)$/u;
 const ALLOWED_EVIDENCE_NUMBER_KEY =
-  /^(?:attempt|count|durationMs|finishedAtMs|launches|revision|startedAtMs)$/u;
+  /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|success)$/u;
+const ALLOWED_EVIDENCE_CONTAINER_KEY = /^(?:clients|failureDiagnostics|roomSync|steps)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const EVIDENCE_ENUMS = Object.freeze({
   action: new Set([
@@ -46,6 +47,27 @@ const EVIDENCE_ENUMS = Object.freeze({
   ]),
   phase: new Set(["offline", "online", "reconnect", "restart", "setup", "teardown"]),
   status: new Set(["converged", "denied", "failed", "passed", "pending", "ready", "synced", "unavailable"]),
+  lifecycleState: new Set([
+    "known", "bootstrap_pending", "locally_verified_stale", "catching_up", "ready", "degraded",
+    "unavailable", "revoked",
+  ]),
+  authorityState: new Set([
+    "current", "stale_account_authority", "missing_room", "installing", "quarantined",
+    "revision_changed", "unavailable",
+  ]),
+  aggregateRouteState: new Set(["routes_available", "routes_unavailable", "routes_unknown"]),
+  failureStage: new Set(["convergence", "membership", "readiness", "workflow"]),
+  failureKind: new Set(["state_mismatch", "query_failed", "not_ready", "workflow_failed"]),
+  retryReason: new Set(["retry_scheduled"]),
+  direction: new Set(["inbound", "outbound", "internal"]),
+  outcome: new Set([
+    "connected", "accepted", "rejected", "malformed", "invalid_signature", "timed_out",
+    "rate_limited", "retry_scheduled", "transport_error", "progress", "completed", "cancelled",
+    "authority_recovery_required", "authority_unavailable", "authority_conflict",
+  ]),
+});
+const EVIDENCE_VALUE_PATTERNS = Object.freeze({
+  clientId: /^[a-z][a-z0-9-]{0,31}$/u,
 });
 const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();
@@ -800,8 +822,7 @@ function assertDistinctPaths(paths) {
 function validateEvidence(value, location) {
   const key = location.split(".").at(-1);
   if (value === null) {
-    assert.match(key, ALLOWED_EVIDENCE_STRING_KEY, `${location} null field is not approved`);
-    return;
+    assert.fail(`${location} null field is not approved`);
   }
   if (typeof value === "boolean") {
     assert.match(key, ALLOWED_EVIDENCE_BOOLEAN_KEY, `${location} boolean field is not approved`);
@@ -810,6 +831,9 @@ function validateEvidence(value, location) {
   if (typeof value === "number") {
     assert.ok(Number.isSafeInteger(value) && value >= 0, `${location} number is not bounded`);
     assert.match(key, ALLOWED_EVIDENCE_NUMBER_KEY, `${location} number field is not approved`);
+    if (key === "failureCode") {
+      assert.ok(value <= 65_535, `${location} failure code exceeds u16 bound`);
+    }
     return;
   }
   if (typeof value === "string") {
@@ -823,10 +847,18 @@ function validateEvidence(value, location) {
     if (enumValues !== undefined) {
       assert.equal(enumValues.has(value), true, `${location} value is not approved`);
     }
+    const valuePattern = EVIDENCE_VALUE_PATTERNS[key];
+    if (valuePattern !== undefined) {
+      assert.match(value, valuePattern, `${location} value is not approved`);
+    }
     return;
   }
   if (Array.isArray(value)) {
-    value.forEach((item, index) => validateEvidence(item, `${location}[${index}]`));
+    assert.equal(Object.keys(value).length, value.length, `${location} sparse array is not approved`);
+    for (let index = 0; index < value.length; index += 1) {
+      assert.equal(Object.hasOwn(value, index), true, `${location} sparse array is not approved`);
+      validateEvidence(value[index], `${location}[${index}]`);
+    }
     return;
   }
   assert.ok(
@@ -834,7 +866,12 @@ function validateEvidence(value, location) {
     `${location} must contain plain JSON values`,
   );
   for (const [key, item] of Object.entries(value)) {
-    assert.doesNotMatch(key, FORBIDDEN_EVIDENCE_KEY, `${location}.${key} is secret-bearing`);
+    if (key !== "clientId") {
+      assert.doesNotMatch(key, FORBIDDEN_EVIDENCE_KEY, `${location}.${key} is forbidden`);
+    }
+    if (item !== null && typeof item === "object") {
+      assert.match(key, ALLOWED_EVIDENCE_CONTAINER_KEY, `${location}.${key} container is not approved`);
+    }
     validateEvidence(item, `${location}.${key}`);
   }
 }

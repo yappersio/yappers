@@ -39,6 +39,24 @@ try {
     evidencePath,
     {
       clients: clients.map(({ clientId, launches }) => ({ clientId, launches })),
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          failureStage: "membership",
+          failureKind: "query_failed",
+          aggregateRouteState: "routes_available",
+          lifecycleState: "locally_verified_stale",
+          authorityState: "current",
+          roomSync: [
+            {
+              direction: "outbound",
+              outcome: "retry_scheduled",
+              retryReason: "retry_scheduled",
+              failureCode: 122,
+            },
+          ],
+        },
+      ],
       complete: false,
     },
     { secretValues: ["not-present-probe"] },
@@ -50,15 +68,37 @@ try {
       { clientId: "b1", launches: 0 },
       { clientId: "c1", launches: 0 },
     ],
+    failureDiagnostics: [
+      {
+        clientId: "a2",
+        failureStage: "membership",
+        failureKind: "query_failed",
+        aggregateRouteState: "routes_available",
+        lifecycleState: "locally_verified_stale",
+        authorityState: "current",
+        roomSync: [
+          {
+            direction: "outbound",
+            outcome: "retry_scheduled",
+            retryReason: "retry_scheduled",
+            failureCode: 122,
+          },
+        ],
+      },
+    ],
     complete: false,
   });
+  const serializedEvidence = await readFile(evidencePath, "utf8");
+  for (const probe of ["account-probe", "endpoint-probe", "C:\\probe-path", "backend-probe"]) {
+    assert.equal(serializedEvidence.includes(probe), false, `serialized evidence retained ${probe}`);
+  }
   await assert.rejects(
     writeSanitizedEvidence(
       evidencePath,
       { seedWords: ["never"] },
       { secretValues: ["not-present-probe"] },
     ),
-    /secret-bearing/u,
+    /forbidden/u,
   );
   await assert.rejects(
     writeSanitizedEvidence(
@@ -68,6 +108,57 @@ try {
     ),
     /contains a secret probe/u,
   );
+  for (const invalidEvidence of [
+    { failureDiagnostics: [{ clientId: "a2", accountId: "account-probe" }] },
+    { failureDiagnostics: [{ clientId: "a2", deviceId: "device-probe" }] },
+    { failureDiagnostics: [{ clientId: "a2", roomId: "room-probe" }] },
+    { failureDiagnostics: [{ clientId: "a2", channelId: "channel-probe" }] },
+    { failureDiagnostics: [{ clientId: "a2", messageId: "message-probe" }] },
+    { failureDiagnostics: [{ clientId: "a2", endpointId: "endpoint-probe" }] },
+    { failureDiagnostics: [{ clientId: "a2", address: "127.0.0.1" }] },
+    { failureDiagnostics: [{ clientId: "a2", outputPath: "C:\\probe-path" }] },
+    { failureDiagnostics: [{ clientId: "a2", backendError: "backend-probe" }] },
+    { failureDiagnostics: [{ client_id: "identity-alias-probe" }] },
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(evidencePath, invalidEvidence, { secretValues: ["not-present-probe"] }),
+      /forbidden/u,
+    );
+  }
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      { unexpectedContainer: { status: "passed" } },
+      { secretValues: ["not-present-probe"] },
+    ),
+    /container is not approved/u,
+  );
+  const sparseSteps = new Array(1);
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      { steps: sparseSteps, complete: false },
+      { secretValues: ["not-present-probe"] },
+    ),
+    /sparse array is not approved/u,
+  );
+  for (const invalidEvidence of [
+    { failureDiagnostics: [{ clientId: "a2", aggregateRouteState: "routes_other" }] },
+    { failureDiagnostics: [{ clientId: "a2", failureStage: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", failureKind: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", lifecycleState: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", authorityState: "unknown" }] },
+    { failureDiagnostics: [{ clientId: "a2", roomSync: [{ direction: "sideways" }] }] },
+    { failureDiagnostics: [{ clientId: "a2", roomSync: [{ outcome: "unknown" }] }] },
+    { failureDiagnostics: [{ clientId: "a2", roomSync: [{ retryReason: "unknown" }] }] },
+    { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: "122" }] }] },
+    { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: -1 }] }] },
+    { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: 65_536 }] }] },
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(evidencePath, invalidEvidence, { secretValues: ["not-present-probe"] }),
+    );
+  }
 
   const grandchildPidPath = path.join(root, "grandchild.pid");
   const parentScript = [

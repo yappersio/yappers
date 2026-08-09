@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { access, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,8 +71,10 @@ const clientById = new Map(clients.map((client) => [client.clientId, client]));
 const apps = new Map();
 const accounts = new Map();
 const secrets = new SecretRegistry();
-const evidence = { clients: [], processes: { count: 0, digest: null }, steps: [], complete: false };
+const evidence = { clients: [], steps: [], complete: false };
+const failureDiagnostics = new Map();
 let primaryFailure = null;
+let activeSpaceId = null;
 
 try {
   for (const app of await launchDesktopClients({
@@ -87,7 +88,6 @@ try {
   const ownedPids = [...apps.values()].map((current) => current.appPid);
   assert.ok(ownedPids.every((pid) => Number.isInteger(pid) && pid > 0));
   assert.equal(new Set(ownedPids).size, ownedPids.length, "owned process ids are not unique");
-  evidence.processes = { count: ownedPids.length, digest: digest([...ownedPids].sort((a, b) => a - b)) };
   const created = await Promise.all([
     createReadyAccount(app("owner-a1"), "Owner A", secrets),
     createReadyAccount(app("member-b1"), "Member B", secrets),
@@ -116,7 +116,7 @@ try {
   );
   accounts.set("owner-a2", paired);
   await waitForNetworkReady(app("owner-a2"), "owner-a2");
-  step("setup", "pair", "ready", { accountId: paired.accountId, deviceId: paired.deviceId });
+  step("setup", "pair", "ready");
 
   for (const targetId of ["member-b1", "member-c1", "invitee-d1"]) {
     await connectAccounts(app("owner-a1"), app(targetId), account("owner-a1"), account(targetId), secrets);
@@ -129,6 +129,7 @@ try {
   });
   assertMutationWrite(createdSpace, "inserted");
   const spaceId = createdSpace.spaceId;
+  activeSpaceId = spaceId;
   const defaultChannel = await invoke(app("owner-a1"), "create_space_channel", {
     spaceId,
     name: "general",
@@ -137,8 +138,8 @@ try {
   });
   assertMutationWrite(defaultChannel, "inserted", createdSpace.roomRevision);
   const channelId = defaultChannel.channel.channelId;
-  step("setup", "create", "passed", { roomId: spaceId });
-  step("setup", "create_channel", "passed", { roomId: spaceId, channelId });
+  step("setup", "create", "passed");
+  step("setup", "create_channel", "passed");
 
   await waitForSpaceReady(app("owner-a2"), spaceId, "paired owner device");
   await waitForConvergence(
@@ -147,7 +148,7 @@ try {
     channelId,
     "paired owner initial convergence",
   );
-  step("setup", "sync", "converged", { roomId: spaceId, channelId });
+  step("setup", "sync", "converged");
 
   for (const targetId of ["member-b1", "member-c1"]) {
     await joinSpace({
@@ -157,14 +158,11 @@ try {
       targetAccount: account(targetId),
       spaceId,
     });
-    step("online", "approve", "ready", {
-      roomId: spaceId,
-      accountId: account(targetId).accountId,
-    });
+    step("online", "approve", "ready");
   }
 
   await waitForConvergence(memberApps(), spaceId, channelId, "initial joined convergence");
-  step("online", "sync", "converged", { roomId: spaceId, channelId });
+  step("online", "sync", "converged");
 
   const beforeLiveChannel = await spaceDetail(app("owner-a1"), spaceId);
   const liveChannel = await invoke(app("owner-a1"), "create_space_channel", {
@@ -176,7 +174,7 @@ try {
   assertMutationWrite(liveChannel, "inserted", beforeLiveChannel.space.revision);
   const liveChannelId = liveChannel.channel.channelId;
   await waitForConvergence(memberApps(), spaceId, channelId, "live channel create convergence");
-  step("online", "create_channel", "converged", { roomId: spaceId, channelId: liveChannelId });
+  step("online", "create_channel", "converged");
 
   await updateSpaceChannel(app("owner-a1"), spaceId, channelId, {
     name: null,
@@ -202,7 +200,7 @@ try {
     ],
     "accepted channel product order did not converge",
   );
-  step("online", "update_channel", "converged", { roomId: spaceId, channelId: liveChannelId });
+  step("online", "update_channel", "converged");
 
   const ownerMessage = await sendMessage(app("owner-a1"), spaceId, channelId, "live-owner");
   await waitForConvergence(
@@ -214,11 +212,7 @@ try {
   await sendMessage(app("member-b1"), spaceId, channelId, "live-member-b");
   await sendMessage(app("owner-a2"), spaceId, channelId, "live-owner-paired");
   await waitForConvergence(memberApps(), spaceId, channelId, "live message convergence");
-  step("online", "send_message", "converged", {
-    roomId: spaceId,
-    channelId,
-    messageId: ownerMessage.messageId,
-  });
+  step("online", "send_message", "converged");
 
   await stopClient("member-c1");
   const beforeOfflineMutation = await waitForReadableSpaceDetail(
@@ -241,19 +235,15 @@ try {
     position: 0,
   });
   assertMutationWrite(offlineChannelUpdate, "inserted", archivedLiveChannel.roomRevision);
-  const offlineMessage = await sendMessage(
+  await sendMessage(
     app("owner-a1"),
     spaceId,
     channelId,
     "offline-member-c",
   );
-  step("offline", "update_channel", "passed", { roomId: spaceId, channelId });
-  step("offline", "archive_channel", "passed", { roomId: spaceId, channelId: liveChannelId });
-  step("offline", "send_message", "passed", {
-    roomId: spaceId,
-    channelId,
-    messageId: offlineMessage.messageId,
-  });
+  step("offline", "update_channel", "passed");
+  step("offline", "archive_channel", "passed");
+  step("offline", "send_message", "passed");
 
   await relaunchClient("member-c1");
   await assertReadyIdentity("member-c1");
@@ -270,7 +260,7 @@ try {
     false,
     "offline client retained archived channel",
   );
-  step("reconnect", "sync", "converged", { roomId: spaceId, channelId });
+  step("reconnect", "sync", "converged");
 
   await stopClients([...apps.keys()]);
   for (const clientId of clientIds) await relaunchClient(clientId);
@@ -282,7 +272,7 @@ try {
     ),
   );
   await waitForConvergence(memberApps(), spaceId, channelId, "all-client restart convergence");
-  step("restart", "restart", "converged", { roomId: spaceId, channelId });
+  step("restart", "restart", "converged");
 
   await assertAllowedAction(
     app("owner-a1"),
@@ -306,11 +296,7 @@ try {
   assert.equal(editedMessage.text, "live-owner-edited", "edited text did not converge");
   assert.equal(editedMessage.edited, true, "edit marker did not converge");
   assert.equal(editedMessage.deleted, false, "edit unexpectedly deleted message");
-  step("online", "edit_message", "converged", {
-    roomId: spaceId,
-    channelId,
-    messageId: ownerMessage.messageId,
-  });
+  step("online", "edit_message", "converged");
 
   await assertAllowedAction(
     app("member-b1"),
@@ -334,11 +320,7 @@ try {
     [{ accountId: account("member-b1").accountId, reaction: "+1" }],
     "reaction actor/value did not converge",
   );
-  step("online", "react", "converged", {
-    roomId: spaceId,
-    channelId,
-    messageId: ownerMessage.messageId,
-  });
+  step("online", "react", "converged");
 
   await assertAllowedAction(
     app("owner-a1"),
@@ -359,11 +341,7 @@ try {
     true,
     "pin state did not converge",
   );
-  step("online", "pin", "converged", {
-    roomId: spaceId,
-    channelId,
-    messageId: ownerMessage.messageId,
-  });
+  step("online", "pin", "converged");
 
   const deletedMessage = await sendMessage(
     app("owner-a1"),
@@ -393,11 +371,7 @@ try {
   assert.equal(tombstone.text, null, "delete tombstone retained message text");
   assert.deepEqual(tombstone.mentionedAccountIds, [], "delete tombstone retained mentions");
   assert.deepEqual(tombstone.reactions, [], "delete tombstone retained reactions");
-  step("online", "delete_message", "converged", {
-    roomId: spaceId,
-    channelId,
-    messageId: deletedMessage.messageId,
-  });
+  step("online", "delete_message", "converged");
 
   const dInvite = await inviteMember(
     app("owner-a1"),
@@ -485,10 +459,7 @@ try {
     mentionedAccountIds: [],
     attachmentSelectionToken: null,
   }, ["space_access_denied", "space_not_found"]);
-  step("online", "revoke_invite", "passed", {
-    roomId: spaceId,
-    accountId: account("invitee-d1").accountId,
-  });
+  step("online", "revoke_invite", "passed");
 
   await changeGovernance(app("owner-a1"), spaceId, {
     kind: "remove",
@@ -508,10 +479,7 @@ try {
     channelId,
     "post-removal convergence",
   );
-  step("online", "remove_member", "denied", {
-    roomId: spaceId,
-    accountId: account("member-b1").accountId,
-  });
+  step("online", "remove_member", "denied");
 
   await changeGovernance(app("owner-a1"), spaceId, {
     kind: "ban",
@@ -531,61 +499,24 @@ try {
     channelId,
     "paired-owner terminal convergence",
   );
-  step("online", "ban_member", "denied", {
-    roomId: spaceId,
-    accountId: account("member-c1").accountId,
-  });
+  step("online", "ban_member", "denied");
 
   await assertNoPageErrors();
   await assertEphemeralSecretsAbsentFromPages();
-  const terminal = await canonicalState(app("owner-a1"), spaceId, channelId);
-  evidence.steps.push({
-    phase: "teardown",
-    action: "sync",
-    status: "passed",
-    roomId: spaceId,
-    channelId,
-    digest: digest(terminal),
-    count: terminal.messages.length,
-  });
-  evidence.complete = true;
+  await canonicalState(app("owner-a1"), spaceId, channelId);
+  step("teardown", "sync", "passed");
 } catch (error) {
   primaryFailure = error;
-  const diagnosticResults = await Promise.allSettled(
-    [...apps.entries()].map(async ([clientId, current]) => {
-      const [accountSyncResult, networkResult] = await Promise.all([
-        captureInvoke(current, "get_account_sync_diagnostic"),
-        captureInvoke(current, "get_space_network_diagnostic"),
-      ]);
-      return {
-        clientId,
-        digest: digest(JSON.stringify({
-          accountSync: diagnosticValue(accountSyncResult),
-          network: diagnosticValue(networkResult),
-        })),
-      };
-    }),
+  await Promise.allSettled(
+    [...apps.values()].map((current) =>
+      recordFailureDiagnostic(current, activeSpaceId, "workflow", "workflow_failed"),
+    ),
   );
-  evidence.failureDiagnostics = diagnosticResults.map((result, index) =>
-    result.status === "fulfilled"
-      ? result.value
-      : {
-          clientId: [...apps.keys()][index],
-          digest: digest("diagnostic-unavailable"),
-        },
-  );
-  evidence.steps.push({
-    phase: "teardown",
-    action: "sync",
-    status: "failed",
-    digest: digest(String(error)),
-  });
+  step("teardown", "sync", "failed");
 }
 
 evidence.clients = clients.map((client) => ({
   clientId: client.clientId,
-  accountId: accounts.get(client.clientId)?.accountId ?? null,
-  deviceId: accounts.get(client.clientId)?.deviceId ?? null,
   launches: client.launches,
 }));
 
@@ -595,19 +526,12 @@ try {
 } catch (error) {
   finalizationFailures.push(error);
 }
-if (primaryFailure === null && finalizationFailures.length === 0) {
+if (finalizationFailures.length === 0) {
   try {
     await assertEphemeralSecretsAbsentFromRuntime();
   } catch (error) {
     finalizationFailures.push(error);
   }
-}
-try {
-  await writeSanitizedEvidence(evidenceFile, evidence, {
-    secretValues: secrets.values(),
-  });
-} catch (error) {
-  finalizationFailures.push(error);
 }
 try {
   await restoreLinuxVaultBaseline(
@@ -619,6 +543,17 @@ try {
 }
 try {
   await removeRuntimeRoot(runtimeOwner);
+} catch (error) {
+  finalizationFailures.push(error);
+}
+evidence.complete = primaryFailure === null && finalizationFailures.length === 0;
+if (failureDiagnostics.size > 0) {
+  evidence.failureDiagnostics = [...failureDiagnostics.values()];
+}
+try {
+  await writeSanitizedEvidence(evidenceFile, evidence, {
+    secretValues: secrets.values(),
+  });
 } catch (error) {
   finalizationFailures.push(error);
 }
@@ -755,7 +690,7 @@ async function inviteMember(owner, target, ownerAccount, targetAccount, spaceId)
     ownerAccount.accountId,
     targetAccount.accountId,
   );
-  step("online", "invite", "passed", { roomId: spaceId, accountId: targetAccount.accountId });
+  step("online", "invite", "passed");
   return incoming;
 }
 
@@ -766,7 +701,7 @@ async function joinSpace({ owner, target, ownerAccount, targetAccount, spaceId }
     inviteOperationId: incoming.inviteOperationId,
   });
   assert.ok(["inserted", "already_accepted"].includes(accepted.write));
-  step("online", "accept", "passed", { roomId: spaceId, accountId: targetAccount.accountId });
+  step("online", "accept", "passed");
   const { approved, roomRevision } = await approvePendingJoinRequest(
     owner,
     spaceId,
@@ -857,6 +792,56 @@ async function approvePendingJoinRequest(owner, spaceId, requesterAccountId) {
 
 function diagnosticValue(result) {
   return result.ok ? result.value : { error: errorCode(result.error) };
+}
+
+async function recordFailureDiagnostic(current, spaceId, failureStage, failureKind) {
+  const clientId = current.client.clientId;
+  const retained = failureDiagnostics.get(clientId);
+  if (retained !== undefined) return retained;
+  const record = {
+    clientId,
+    failureStage,
+    failureKind,
+    aggregateRouteState: "routes_unknown",
+  };
+  const result = await captureInvoke(current, "get_space_network_diagnostic");
+  if (result.ok) {
+    const diagnostic = result.value;
+    const joinedRoutes = diagnostic.routes?.joinedSpacePeerRoutes;
+    if (Number.isSafeInteger(joinedRoutes) && joinedRoutes >= 0) {
+      record.aggregateRouteState = joinedRoutes === 0 ? "routes_unavailable" : "routes_available";
+    }
+
+    const joined = Array.isArray(diagnostic.joinedSpaceStates)
+      ? diagnostic.joinedSpaceStates.find((state) => state.roomId === spaceId)
+      : undefined;
+    if (joined !== undefined) {
+      if (typeof joined.state === "string") record.lifecycleState = joined.state;
+      if (typeof joined.authority === "string") record.authorityState = joined.authority;
+    }
+
+    const roomSync = Array.isArray(diagnostic.roomSync)
+      ? diagnostic.roomSync.slice(-8).flatMap((entry) => {
+          const semantic = {};
+          if (typeof entry.direction === "string") semantic.direction = entry.direction;
+          if (typeof entry.outcome === "string") {
+            semantic.outcome = entry.outcome;
+            if (entry.outcome === "retry_scheduled") semantic.retryReason = entry.outcome;
+          }
+          if (
+            Number.isSafeInteger(entry.failureCode) &&
+            entry.failureCode >= 0 &&
+            entry.failureCode <= 65_535
+          ) {
+            semantic.failureCode = entry.failureCode;
+          }
+          return Object.keys(semantic).length === 0 ? [] : [semantic];
+        })
+      : [];
+    if (roomSync.length > 0) record.roomSync = roomSync;
+  }
+  if (!failureDiagnostics.has(clientId)) failureDiagnostics.set(clientId, record);
+  return failureDiagnostics.get(clientId);
 }
 
 function roomControlActivity(activity) {
@@ -1003,64 +988,39 @@ async function invokeFreshRoomMutation(current, spaceId, label, command, args) {
 }
 
 async function waitForConvergence(participants, spaceId, channelId, label) {
-  let lastError = null;
+  let failureKind = "query_failed";
   return poll(`${label} timed out`, async () => {
-    try {
-      const states = await Promise.all(
-        participants.map(async (current) => {
-          try {
-            return {
-              clientId: current.client.clientId,
-              state: await canonicalState(current, spaceId, channelId),
-            };
-          } catch (error) {
-            throw new Error(`${current.client.clientId}: ${String(error)}`);
-          }
-        }),
-      );
-      for (const current of states.slice(1)) {
-        try {
-          assert.deepEqual(current.state, states[0].state);
-        } catch (error) {
-          const diagnostics = await Promise.all(
-            participants.map(async (participant) => {
-              const [detailResult, syncResult] = await Promise.all([
-                captureInvoke(participant, "get_space_detail", { spaceId }),
-                captureInvoke(participant, "get_space_network_diagnostic"),
-              ]);
-              const detail = diagnosticValue(detailResult);
-              const sync = diagnosticValue(syncResult);
-              return {
-                clientId: participant.client.clientId,
-                detailError: detailResult.ok ? null : errorCode(detailResult.error),
-                revision: detailResult.ok ? detail.space.revision : null,
-                syncState: detailResult.ok ? detail.space.syncState : null,
-                routes: sync?.routes ?? null,
-                lastRefreshFailure: sync?.lastRefreshFailure ?? null,
-                accountCreatedRooms: sync?.accountCreatedRooms ?? null,
-                siblingRecoverySources: sync?.siblingRecoverySources ?? null,
-                siblingRecoveryCandidates: sync?.siblingRecoveryCandidates ?? null,
-                siblingRecoveryFailure: sync?.siblingRecoveryFailure ?? null,
-                joinedSpaceStates: sync?.joinedSpaceStates ?? [],
-                siblingBootstrap: sync?.siblingBootstrap ?? [],
-                roomSync: sync?.roomSync ?? [],
-                delivery: sync?.delivery ?? null,
-              };
-            }),
-          );
-          throw new Error(
-            `${current.clientId} differs from ${states[0].clientId}; lifecycle=${JSON.stringify(diagnostics)}: ${String(error)}`,
-          );
-        }
-      }
-      lastError = null;
-      return states[0].state;
-    } catch (error) {
-      lastError = error;
+    const stateResults = await Promise.all(
+      participants.map(async (current) => ({
+        current,
+        state: await canonicalState(current, spaceId, channelId).catch(() => null),
+      })),
+    );
+    if (stateResults.some(({ state }) => state === null)) {
+      failureKind = "query_failed";
       return null;
     }
-  }).catch((error) => {
-    throw new Error(`${label} timed out; ${String(lastError ?? error)}`);
+    const states = stateResults.map(({ current, state }) => ({
+      clientId: current.client.clientId,
+      state,
+    }));
+    for (const current of states.slice(1)) {
+      try {
+        assert.deepEqual(current.state, states[0].state, "canonical state differs");
+      } catch {
+        failureKind = "state_mismatch";
+        return null;
+      }
+    }
+    return states[0].state;
+  }).catch(() => {
+    return Promise.allSettled(
+      participants.map((current) =>
+        recordFailureDiagnostic(current, spaceId, "convergence", failureKind),
+      ),
+    ).then(() => {
+      throw new Error(`${label} timed out`);
+    });
   });
 }
 
@@ -1139,74 +1099,20 @@ async function canonicalState(current, spaceId, channelId) {
 }
 
 async function waitForSpaceReady(current, spaceId, label) {
-  let lastObservation = null;
-  let lastError = null;
+  let failureKind = "query_failed";
   return poll(`${label} Space did not reach Ready`, async () => {
     try {
-      const electedPeer = apps.get("owner-a1");
-      const [list, detailResult, invites, snapshot, accountSync, network, electedPeerSnapshot, electedPeerSync, electedPeerNetwork] = await Promise.all([
+      const [list, detailResult] = await Promise.all([
         invoke(current, "get_spaces_page", { cursor: null, limit: 32 }),
         captureInvoke(current, "get_space_detail", { spaceId }),
-        invoke(current, "get_incoming_space_invites_page", { cursor: null, limit: 32 }),
-        invoke(current, "get_app_snapshot"),
-        invoke(current, "get_account_sync_diagnostic"),
-        invoke(current, "get_space_network_diagnostic"),
-        electedPeer === undefined ? null : invoke(electedPeer, "get_app_snapshot"),
-        electedPeer === undefined ? null : invoke(electedPeer, "get_account_sync_diagnostic"),
-        electedPeer === undefined ? null : invoke(electedPeer, "get_space_network_diagnostic"),
       ]);
-      const listed = list.spaces.find((space) => space.spaceId === spaceId);
-      const incoming = invites.records.find((invite) => invite.spaceId === spaceId);
-      lastObservation = {
-        listed: listed === undefined
-          ? null
-          : { revision: listed.revision, syncState: listed.syncState },
-        detail: detailResult.ok
-          ? {
-              revision: detailResult.value.space.revision,
-              syncState: detailResult.value.space.syncState,
-              isMember: detailResult.value.space.isMember,
-            }
-          : { error: errorCode(detailResult.error) },
-        incoming: incoming === undefined
-          ? null
-          : {
-              inviteState: incoming.inviteState,
-              joinDeliveryState: incoming.joinDeliveryState,
-              membershipState: incoming.membershipState,
-            },
-        account: snapshot.account.state === "ready"
-          ? {
-              manifestId: snapshot.account.devices.manifestId,
-              devices: snapshot.account.devices.items.map((device) => ({
-                deviceId: device.deviceId,
-                generation: device.deviceGeneration,
-                endpointId: device.irohEndpointId,
-                isLocal: device.isLocal,
-                status: device.status,
-              })),
-            }
-          : { state: snapshot.account.state },
-        accountSync,
-        network: network ?? null,
-        electedPeer: electedPeerSnapshot?.account.state === "ready"
-          ? {
-              manifestId: electedPeerSnapshot.account.devices.manifestId,
-              devices: electedPeerSnapshot.account.devices.items.map((device) => ({
-                deviceId: device.deviceId,
-                generation: device.deviceGeneration,
-                endpointId: device.irohEndpointId,
-                isLocal: device.isLocal,
-                status: device.status,
-              })),
-              accountSync: electedPeerSync,
-              network: electedPeerNetwork ?? null,
-            }
-          : null,
-      };
-      lastError = null;
-      if (!detailResult.ok) return null;
+      if (!detailResult.ok) {
+        failureKind = "query_failed";
+        return null;
+      }
       const detail = detailResult.value;
+      const listed = list.spaces.find((space) => space.spaceId === spaceId);
+      failureKind = "not_ready";
       return listed !== undefined &&
         listed.revision === detail.space.revision &&
         listed.syncState === "ready" &&
@@ -1214,34 +1120,48 @@ async function waitForSpaceReady(current, spaceId, label) {
         detail.space.syncState === "ready"
         ? detail
         : null;
-    } catch (error) {
-      lastError = error;
+    } catch {
+      failureKind = "query_failed";
       return null;
     }
-  }).catch((error) => {
-    throw new Error(
-      `${label} Space did not reach Ready; last=${JSON.stringify(lastObservation)}; ${String(lastError ?? error)}`,
-    );
+  }).catch(() => {
+    return recordFailureDiagnostic(current, spaceId, "readiness", failureKind).then(() => {
+      throw new Error(`${label} Space did not reach Ready`);
+    });
   });
 }
 
 async function waitForJoinedMembership(current, spaceId, label) {
+  let failureKind = "query_failed";
   return poll(`${label} membership bootstrap did not complete`, async () => {
-    const [list, detailResult, invites] = await Promise.all([
-      invoke(current, "get_spaces_page", { cursor: null, limit: 32 }),
-      captureInvoke(current, "get_space_detail", { spaceId }),
-      invoke(current, "get_incoming_space_invites_page", { cursor: null, limit: 32 }),
-    ]);
-    if (!detailResult.ok) return null;
-    const listed = list.spaces.find((space) => space.spaceId === spaceId);
-    const incoming = invites.records.find((invite) => invite.spaceId === spaceId);
-    return listed !== undefined &&
-      listed.revision === detailResult.value.space.revision &&
-      detailResult.value.space.isMember &&
-      incoming?.joinDeliveryState === "received" &&
-      incoming.membershipState === "ready"
-      ? detailResult.value
-      : null;
+    try {
+      const [list, detailResult, invites] = await Promise.all([
+        invoke(current, "get_spaces_page", { cursor: null, limit: 32 }),
+        captureInvoke(current, "get_space_detail", { spaceId }),
+        invoke(current, "get_incoming_space_invites_page", { cursor: null, limit: 32 }),
+      ]);
+      if (!detailResult.ok) {
+        failureKind = "query_failed";
+        return null;
+      }
+      const listed = list.spaces.find((space) => space.spaceId === spaceId);
+      const incoming = invites.records.find((invite) => invite.spaceId === spaceId);
+      failureKind = "not_ready";
+      return listed !== undefined &&
+        listed.revision === detailResult.value.space.revision &&
+        detailResult.value.space.isMember &&
+        incoming?.joinDeliveryState === "received" &&
+        incoming.membershipState === "ready"
+        ? detailResult.value
+        : null;
+    } catch {
+      failureKind = "query_failed";
+      return null;
+    }
+  }).catch(() => {
+    return recordFailureDiagnostic(current, spaceId, "membership", failureKind).then(() => {
+      throw new Error(`${label} membership bootstrap did not complete`);
+    });
   });
 }
 
@@ -1477,10 +1397,6 @@ function assertRevisionAdvanced(actual, previous) {
   assert.ok(BigInt(actual) > BigInt(previous), "mutation did not advance room revision");
 }
 
-function digest(value) {
-  return createHash("sha256").update(JSON.stringify(value)).digest("hex");
-}
-
 function parseWorkflowTimeout(value) {
   if (value === undefined) return 300_000;
   const timeout = Number(value);
@@ -1491,6 +1407,6 @@ function parseWorkflowTimeout(value) {
   return timeout;
 }
 
-function step(phase, action, status, fields = {}) {
-  evidence.steps.push({ phase, action, status, ...fields });
+function step(phase, action, status) {
+  evidence.steps.push({ phase, action, status });
 }
