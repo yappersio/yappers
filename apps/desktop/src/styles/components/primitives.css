@@ -375,9 +375,26 @@
 }
 
 .hub-context-menu {
+  --hub-context-menu-viewport-gutter: var(--hub-space-2);
+
   position: fixed;
   top: auto;
   right: auto;
+  min-inline-size: 0;
+  max-inline-size: calc(
+    100dvw - var(--hub-context-menu-viewport-gutter) -
+      var(--hub-context-menu-viewport-gutter)
+  );
+  max-block-size: calc(
+    100dvh - var(--hub-context-menu-viewport-gutter) -
+      var(--hub-context-menu-viewport-gutter)
+  );
+  overflow: auto;
+}
+
+.hub-context-menu [role="menuitem"] > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .hub-menu [role="menuitem"] {

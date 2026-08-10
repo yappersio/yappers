@@ -1,10 +1,12 @@
 import {
-  useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
+  type KeyboardEventHandler,
   type MouseEvent,
+  type MouseEventHandler,
   type ReactNode,
   type RefObject,
 } from "react";
@@ -24,6 +26,49 @@ export interface HubMenuItem {
   icon?: ReactNode;
   disabled?: boolean;
   onSelect(): void;
+}
+
+export interface ContextMenuPosition {
+  x: number;
+  y: number;
+}
+
+export interface ContextMenuSize {
+  width: number;
+  height: number;
+}
+
+export interface ContextMenuViewport {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+export interface HubContextMenuTargetProps {
+  "aria-label": string;
+  "aria-haspopup"?: "menu";
+  "aria-expanded"?: boolean;
+  "aria-controls"?: string;
+  onContextMenu?: MouseEventHandler<HTMLElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLElement>;
+}
+
+export function clampContextMenuPosition(
+  position: ContextMenuPosition,
+  menu: ContextMenuSize,
+  viewport: ContextMenuViewport,
+  gutter: number,
+): ContextMenuPosition {
+  const safeGutter = Number.isFinite(gutter) && gutter >= 0 ? gutter : 0;
+  const left = viewport.left + safeGutter;
+  const top = viewport.top + safeGutter;
+  const right = viewport.left + viewport.width - safeGutter;
+  const bottom = viewport.top + viewport.height - safeGutter;
+  return {
+    x: Math.min(Math.max(position.x, left), Math.max(left, right - menu.width)),
+    y: Math.min(Math.max(position.y, top), Math.max(top, bottom - menu.height)),
+  };
 }
 
 export function HubMenu({
@@ -67,49 +112,87 @@ export function HubContextMenu({
   label,
   items,
   children,
+  renderTarget,
+  focusFallback,
+  disabled = false,
 }: {
   label: string;
   items: readonly HubMenuItem[];
-  children: ReactNode;
+  children?: ReactNode;
+  renderTarget?(props: HubContextMenuTargetProps): ReactNode;
+  focusFallback?(): HTMLElement | null;
+  disabled?: boolean;
 }) {
-  const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
-  const target = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<ContextMenuPosition | null>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
 
   function openAt(x: number, y: number) {
+    if (disabled) return;
     setPosition({ x, y });
   }
 
-  function handleContextMenu(event: MouseEvent<HTMLDivElement>) {
+  function handleContextMenu(event: MouseEvent<HTMLElement>) {
+    if (disabled) return;
+    if (prefersNativeContextMenu(event.target)) return;
     event.preventDefault();
+    const eventTarget =
+      event.target instanceof Element
+        ? event.target.closest<HTMLElement>(
+            'button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+          )
+        : null;
+    const fallback = focusFallback?.() ?? null;
+    const focusTarget =
+      eventTarget !== null && event.currentTarget.contains(eventTarget)
+        ? eventTarget
+        : fallback !== null && event.currentTarget.contains(fallback)
+          ? fallback
+        : event.currentTarget;
+    focusTarget.focus({ preventScroll: true });
     openAt(event.clientX, event.clientY);
   }
 
-  function handleTargetKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+  function handleTargetKeyDown(event: KeyboardEvent<HTMLElement>) {
+    if (disabled) return;
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
       return;
     }
+    if (prefersNativeContextMenu(event.target)) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
     openAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
   }
 
+  useLayoutEffect(() => {
+    if (disabled && position !== null) setPosition(null);
+  }, [disabled, position]);
+
+  const targetProps: HubContextMenuTargetProps = disabled
+    ? { "aria-label": label }
+    : {
+        "aria-label": label,
+        "aria-haspopup": "menu",
+        "aria-expanded": position !== null,
+        "aria-controls": position === null ? undefined : menuId,
+        onContextMenu: handleContextMenu,
+        onKeyDown: handleTargetKeyDown,
+      };
+
   return (
     <>
-      <div
-        ref={target}
-        className="hub-context-target"
-        tabIndex={0}
-        aria-label={label}
-        aria-haspopup="menu"
-        aria-controls={position === null ? undefined : menuId}
-        onContextMenu={handleContextMenu}
-        onKeyDown={handleTargetKeyDown}
-      >
-        {children}
-      </div>
-      {position !== null && (
+      {renderTarget === undefined ? (
+        <div
+          className="hub-context-target"
+          {...targetProps}
+          tabIndex={0}
+        >
+          {children}
+        </div>
+      ) : (
+        renderTarget(targetProps)
+      )}
+      {!disabled && position !== null && (
         <HubPortal>
           <MenuLayer
             id={menuId}
@@ -122,6 +205,24 @@ export function HubContextMenu({
       )}
     </>
   );
+}
+
+function prefersNativeContextMenu(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest("input, textarea, select") !== null) return true;
+  const editable = target.closest("[contenteditable]");
+  return (
+    editable !== null &&
+    contentEditableUsesNativeContextMenu(
+      editable.getAttribute("contenteditable"),
+    )
+  );
+}
+
+export function contentEditableUsesNativeContextMenu(
+  value: string | null,
+): boolean {
+  return value !== null && value.trim().toLowerCase() !== "false";
 }
 
 interface MenuLayerProps {
@@ -139,19 +240,74 @@ function MenuLayer({
   layerRef,
   onClose,
 }: MenuLayerProps) {
+  const [resolvedPosition, setResolvedPosition] = useState(position);
+  const restoreFocus = useRef(true);
+
   useDismissibleLayer({
     container: layerRef,
-    onDismiss: onClose,
+    onDismiss: (reason) => {
+      restoreFocus.current = reason === "escape";
+      onClose();
+    },
+    restoreFocus,
   });
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const buttons = [
+      ...(layerRef.current?.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitem"]',
+      ) ?? []),
+    ];
+    const active = document.activeElement;
+    if (buttons.some((button) => button === active && !button.disabled)) return;
     const first = edgeEnabledMenuIndex(items, "first");
-    if (first >= 0) {
-      layerRef.current
-        ?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-        [first]?.focus();
-    }
+    if (first >= 0) buttons[first]?.focus();
   }, [items, layerRef]);
+
+  useLayoutEffect(() => {
+    if (position === undefined) return;
+    const element = layerRef.current;
+    if (element === null) return;
+    const viewport = window.visualViewport;
+    let frame: number | null = null;
+
+    const measure = () => {
+      const rect = element.getBoundingClientRect();
+      const next = clampContextMenuPosition(
+        position,
+        { width: rect.width, height: rect.height },
+        visualViewportBounds(),
+        contextMenuViewportGutter(element),
+      );
+      setResolvedPosition((current) =>
+        current?.x === next.x && current.y === next.y ? current : next,
+      );
+    };
+    const scheduleMeasure = () => {
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = null;
+        measure();
+      });
+    };
+
+    measure();
+    window.addEventListener("resize", scheduleMeasure);
+    viewport?.addEventListener("resize", scheduleMeasure);
+    viewport?.addEventListener("scroll", scheduleMeasure);
+    const observer =
+      typeof ResizeObserver === "undefined"
+        ? null
+        : new ResizeObserver(scheduleMeasure);
+    observer?.observe(element);
+    return () => {
+      window.removeEventListener("resize", scheduleMeasure);
+      viewport?.removeEventListener("resize", scheduleMeasure);
+      viewport?.removeEventListener("scroll", scheduleMeasure);
+      observer?.disconnect();
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
+  }, [layerRef, position]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const buttons = [
@@ -168,6 +324,7 @@ function MenuLayer({
     } else if (event.key === "End") {
       next = edgeEnabledMenuIndex(items, "last");
     } else if (event.key === "Tab") {
+      restoreFocus.current = false;
       onClose();
       return;
     } else {
@@ -184,7 +341,14 @@ function MenuLayer({
       material="floating"
       className={position === undefined ? "hub-menu" : "hub-menu hub-context-menu"}
       role="menu"
-      style={position === undefined ? undefined : { left: position.x, top: position.y }}
+      style={
+        position === undefined
+          ? undefined
+          : {
+              left: (resolvedPosition ?? position).x,
+              top: (resolvedPosition ?? position).y,
+            }
+      }
       onKeyDown={handleKeyDown}
     >
       {items.map((item) => (
@@ -204,4 +368,23 @@ function MenuLayer({
       ))}
     </GlassSurface>
   );
+}
+
+function visualViewportBounds(): ContextMenuViewport {
+  const viewport = window.visualViewport;
+  return {
+    left: viewport?.offsetLeft ?? 0,
+    top: viewport?.offsetTop ?? 0,
+    width: viewport?.width ?? window.innerWidth,
+    height: viewport?.height ?? window.innerHeight,
+  };
+}
+
+function contextMenuViewportGutter(element: HTMLElement): number {
+  const value = Number.parseFloat(
+    getComputedStyle(element).getPropertyValue(
+      "--hub-context-menu-viewport-gutter",
+    ),
+  );
+  return Number.isFinite(value) && value >= 0 ? value : 0;
 }
