@@ -133,6 +133,8 @@ const DELIVERY_RETRY_TRIGGERS = new Set([
 const TERMINAL_GOVERNANCE_U32_KEYS = new Set([
   "recordsConsidered",
   "deferred",
+  "backoffWaiting",
+  "representativeBackoffAttemptCount",
   "claimed",
   "casConflicts",
   "succeeded",
@@ -153,10 +155,29 @@ const TERMINAL_GOVERNANCE_U32_KEYS = new Set([
 const TERMINAL_GOVERNANCE_DRIVER_CODE_KEYS = new Set([
   "outgoingFailureCode",
   "acceptanceFailureCode",
+  "retainedFailureCode",
 ]);
 const TERMINAL_GOVERNANCE_STAGE_KEYS = new Set([
   "outgoingFailureStage",
   "acceptanceFailureStage",
+  "retainedFailureStage",
+]);
+const TERMINAL_GOVERNANCE_LANE_KEYS = new Set([
+  "representativeBackoffLane",
+  "retainedFailureLane",
+]);
+const TERMINAL_GOVERNANCE_LANES = new Set(["outgoing", "acceptance"]);
+const TERMINAL_GOVERNANCE_DEADLINES = new Set([
+  "within_30_seconds",
+  "within_2_minutes",
+  "within_5_minutes",
+  "later",
+]);
+const TERMINAL_GOVERNANCE_RETAINED_FAILURE_KINDS = new Set([
+  "driver",
+  "timed_out",
+  "task_failed",
+  "runtime",
 ]);
 const TERMINAL_GOVERNANCE_TRIGGERS = new Set(["startup", "interval", "wake", "manual"]);
 const TERMINAL_GOVERNANCE_STAGES = new Set([
@@ -1117,6 +1138,24 @@ function validateEvidence(value, location, diagnosticScope = null) {
           true,
           `${location} trigger is not approved`,
         );
+      } else if (TERMINAL_GOVERNANCE_LANE_KEYS.has(key)) {
+        assert.equal(
+          TERMINAL_GOVERNANCE_LANES.has(value),
+          true,
+          `${location} terminal governance lane is not approved`,
+        );
+      } else if (key === "representativeBackoffDeadline") {
+        assert.equal(
+          TERMINAL_GOVERNANCE_DEADLINES.has(value),
+          true,
+          `${location} terminal governance deadline is not approved`,
+        );
+      } else if (key === "retainedFailureKind") {
+        assert.equal(
+          TERMINAL_GOVERNANCE_RETAINED_FAILURE_KINDS.has(value),
+          true,
+          `${location} retained failure kind is not approved`,
+        );
       } else {
         assert.equal(
           TERMINAL_GOVERNANCE_STAGE_KEYS.has(key),
@@ -1195,6 +1234,60 @@ function validateEvidence(value, location, diagnosticScope = null) {
       Object.hasOwn(value, "acceptanceFailureCode"),
       `${location} acceptance failure stage and code must be paired`,
     );
+    const backoffGroup = [
+      "representativeBackoffLane",
+      "representativeBackoffAttemptCount",
+      "representativeBackoffDeadline",
+    ];
+    const backoffPresent = backoffGroup.filter((field) => Object.hasOwn(value, field)).length;
+    assert.ok(
+      backoffPresent === 0 || backoffPresent === backoffGroup.length,
+      `${location} terminal governance backoff group is partial`,
+    );
+    assert.equal(
+      value.backoffWaiting > 0,
+      backoffPresent === backoffGroup.length,
+      `${location} terminal governance backoff count and representative disagree`,
+    );
+    if (Object.hasOwn(value, "backoffWaiting")) {
+      assert.ok(
+        value.backoffWaiting <= value.deferred,
+        `${location} terminal governance backoff waiting exceeds deferred`,
+      );
+    }
+    const retainedKind = value.retainedFailureKind;
+    const retainedLane = Object.hasOwn(value, "retainedFailureLane");
+    const retainedStage = Object.hasOwn(value, "retainedFailureStage");
+    const retainedCode = Object.hasOwn(value, "retainedFailureCode");
+    if (retainedKind === undefined) {
+      assert.equal(
+        retainedLane || retainedStage || retainedCode,
+        false,
+        `${location} retained failure fields require kind`,
+      );
+    } else if (retainedKind === "driver") {
+      assert.equal(
+        retainedLane && retainedStage && retainedCode,
+        true,
+        `${location} retained driver shape is incomplete`,
+      );
+    } else if (retainedKind === "timed_out" || retainedKind === "task_failed") {
+      assert.equal(
+        retainedLane && !retainedStage && !retainedCode,
+        true,
+        `${location} retained lane failure shape is invalid`,
+      );
+    } else if (retainedKind === "runtime") {
+      assert.equal(
+        !retainedLane && !retainedStage && retainedCode,
+        true,
+        `${location} retained runtime failure shape is invalid`,
+      );
+      assert.ok(
+        value.retainedFailureCode <= 7,
+        `${location} retained runtime failure code is not approved`,
+      );
+    }
   } else if (diagnosticScope === "delivery") {
     for (const group of [
       [

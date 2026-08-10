@@ -436,6 +436,13 @@ pub struct TerminalGovernanceRetryDiagnostic {
     trigger: &'static str,
     records_considered: u32,
     deferred: u32,
+    backoff_waiting: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_backoff_lane: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_backoff_attempt_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_backoff_deadline: Option<&'static str>,
     claimed: u32,
     cas_conflicts: u32,
     succeeded: u32,
@@ -457,7 +464,41 @@ pub struct TerminalGovernanceRetryDiagnostic {
     acceptance_failure_stage: Option<&'static str>,
     acceptance_failure_code: Option<u16>,
     runtime_failure_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_lane: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_code: Option<u16>,
     peak_concurrency: u16,
+}
+
+#[derive(Default)]
+struct TerminalGovernanceRetainedFailureDiagnostic {
+    kind: Option<&'static str>,
+    lane: Option<&'static str>,
+    stage: Option<&'static str>,
+    code: Option<u16>,
+}
+
+fn terminal_governance_lane(lane: hub_app::RoomTerminalGovernanceRetryLane) -> &'static str {
+    match lane {
+        hub_app::RoomTerminalGovernanceRetryLane::Outgoing => "outgoing",
+        hub_app::RoomTerminalGovernanceRetryLane::Acceptance => "acceptance",
+    }
+}
+
+fn terminal_governance_deadline(
+    deadline: hub_app::RoomTerminalGovernanceRetryDeadlineBucket,
+) -> &'static str {
+    match deadline {
+        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Within30Seconds => "within_30_seconds",
+        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Within2Minutes => "within_2_minutes",
+        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Within5Minutes => "within_5_minutes",
+        hub_app::RoomTerminalGovernanceRetryDeadlineBucket::Later => "later",
+    }
 }
 
 fn terminal_governance_failure_stage(
@@ -473,10 +514,58 @@ fn terminal_governance_failure_stage(
     }
 }
 
+fn terminal_governance_retained_driver_diagnostic(
+    lane: hub_app::RoomTerminalGovernanceRetryLane,
+    stage: hub_app::RoomTerminalGovernanceRetryFailureStage,
+    code: u16,
+) -> TerminalGovernanceRetainedFailureDiagnostic {
+    TerminalGovernanceRetainedFailureDiagnostic {
+        kind: Some("driver"),
+        lane: Some(terminal_governance_lane(lane)),
+        stage: Some(terminal_governance_failure_stage(stage)),
+        code: Some(code),
+    }
+}
+
+fn terminal_governance_retained_failure_diagnostic(
+    failure: Option<hub_app::RoomTerminalGovernanceRetainedFailure>,
+) -> TerminalGovernanceRetainedFailureDiagnostic {
+    match failure {
+        Some(hub_app::RoomTerminalGovernanceRetainedFailure::Driver { lane, failure }) => {
+            terminal_governance_retained_driver_diagnostic(lane, failure.stage, failure.code())
+        }
+        Some(hub_app::RoomTerminalGovernanceRetainedFailure::TimedOut { lane }) => {
+            TerminalGovernanceRetainedFailureDiagnostic {
+                kind: Some("timed_out"),
+                lane: Some(terminal_governance_lane(lane)),
+                ..Default::default()
+            }
+        }
+        Some(hub_app::RoomTerminalGovernanceRetainedFailure::TaskFailed { lane }) => {
+            TerminalGovernanceRetainedFailureDiagnostic {
+                kind: Some("task_failed"),
+                lane: Some(terminal_governance_lane(lane)),
+                ..Default::default()
+            }
+        }
+        Some(hub_app::RoomTerminalGovernanceRetainedFailure::Runtime { code }) => {
+            TerminalGovernanceRetainedFailureDiagnostic {
+                kind: Some("runtime"),
+                code: Some(code.get()),
+                ..Default::default()
+            }
+        }
+        None => TerminalGovernanceRetainedFailureDiagnostic::default(),
+    }
+}
+
 fn terminal_governance_diagnostic(
     snapshot: hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot,
 ) -> TerminalGovernanceRetryDiagnostic {
     let report = snapshot.report;
+    let representative_backoff = report.representative_backoff;
+    let retained_failure =
+        terminal_governance_retained_failure_diagnostic(snapshot.retained_failure);
     TerminalGovernanceRetryDiagnostic {
         trigger: match snapshot.trigger {
             hub_app::RoomTerminalGovernanceRetryTrigger::Startup => "startup",
@@ -486,6 +575,13 @@ fn terminal_governance_diagnostic(
         },
         records_considered: report.records_considered,
         deferred: report.deferred,
+        backoff_waiting: report.backoff_waiting,
+        representative_backoff_lane: representative_backoff
+            .map(|value| terminal_governance_lane(value.lane)),
+        representative_backoff_attempt_count: representative_backoff
+            .map(|value| value.attempt_count),
+        representative_backoff_deadline: representative_backoff
+            .map(|value| terminal_governance_deadline(value.deadline_bucket)),
         claimed: report.claimed,
         cas_conflicts: report.cas_conflicts,
         succeeded: report.succeeded,
@@ -511,6 +607,10 @@ fn terminal_governance_diagnostic(
             .map(terminal_governance_failure_stage),
         acceptance_failure_code: report.acceptance_failure_code,
         runtime_failure_code: report.runtime_failure_code,
+        retained_failure_kind: retained_failure.kind,
+        retained_failure_lane: retained_failure.lane,
+        retained_failure_stage: retained_failure.stage,
+        retained_failure_code: retained_failure.code,
         peak_concurrency: report.peak_concurrency,
     }
 }
@@ -1713,13 +1813,16 @@ mod tests {
     use super::{
         CommandError, DesktopStateError, ExportSpaceAttachmentResponse, SpaceNetworkDiagnostic,
         delivery_retry_diagnostic, export_selected_space_attachment,
-        terminal_governance_diagnostic,
+        terminal_governance_diagnostic, terminal_governance_retained_driver_diagnostic,
+        terminal_governance_retained_failure_diagnostic,
     };
     use hub_app::{
         AccountProjectionError, DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot,
         DeliveryRetryTrigger, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket,
         ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane,
-        ExactDeliveryRetryDiagnostics, RoomTerminalGovernanceRetryFailureStage,
+        ExactDeliveryRetryDiagnostics, RoomTerminalGovernanceRetainedFailure,
+        RoomTerminalGovernanceRetryBackoff, RoomTerminalGovernanceRetryDeadlineBucket,
+        RoomTerminalGovernanceRetryFailureStage, RoomTerminalGovernanceRetryLane,
         RoomTerminalGovernanceRetryRuntimeReport, RoomTerminalGovernanceRetryRuntimeSnapshot,
         RoomTerminalGovernanceRetryTrigger,
     };
@@ -1748,6 +1851,12 @@ mod tests {
                 report: RoomTerminalGovernanceRetryRuntimeReport {
                     records_considered: 1,
                     deferred: 2,
+                    backoff_waiting: 19,
+                    representative_backoff: Some(RoomTerminalGovernanceRetryBackoff {
+                        lane: RoomTerminalGovernanceRetryLane::Outgoing,
+                        attempt_count: 3,
+                        deadline_bucket: RoomTerminalGovernanceRetryDeadlineBucket::Within2Minutes,
+                    }),
                     claimed: 3,
                     cas_conflicts: 4,
                     succeeded: 5,
@@ -1773,6 +1882,9 @@ mod tests {
                     runtime_failure_code: Some(7),
                     peak_concurrency: 2,
                 },
+                retained_failure: Some(RoomTerminalGovernanceRetainedFailure::TimedOut {
+                    lane: RoomTerminalGovernanceRetryLane::Acceptance,
+                }),
             });
         let value = serde_json::to_value(SpaceNetworkDiagnostic {
             routes: None,
@@ -1798,6 +1910,10 @@ mod tests {
                 "trigger": "wake",
                 "recordsConsidered": 1,
                 "deferred": 2,
+                "backoffWaiting": 19,
+                "representativeBackoffLane": "outgoing",
+                "representativeBackoffAttemptCount": 3,
+                "representativeBackoffDeadline": "within_2_minutes",
                 "claimed": 3,
                 "casConflicts": 4,
                 "succeeded": 5,
@@ -1819,8 +1935,93 @@ mod tests {
                 "acceptanceFailureStage": "receipt_settlement",
                 "acceptanceFailureCode": 41,
                 "runtimeFailureCode": 7,
+                "retainedFailureKind": "timed_out",
+                "retainedFailureLane": "acceptance",
                 "peakConcurrency": 2
             })
+        );
+
+        let absent = serde_json::to_value(terminal_governance_diagnostic(
+            RoomTerminalGovernanceRetryRuntimeSnapshot {
+                trigger: RoomTerminalGovernanceRetryTrigger::Interval,
+                report: RoomTerminalGovernanceRetryRuntimeReport::default(),
+                retained_failure: None,
+            },
+        ))
+        .unwrap();
+        for field in [
+            "representativeBackoffLane",
+            "representativeBackoffAttemptCount",
+            "representativeBackoffDeadline",
+            "retainedFailureKind",
+            "retainedFailureLane",
+            "retainedFailureStage",
+            "retainedFailureCode",
+        ] {
+            assert!(absent.get(field).is_none(), "unexpected field {field}");
+        }
+    }
+
+    #[test]
+    fn terminal_governance_retained_failure_maps_exact_fields() {
+        let assert_fields =
+            |value: super::TerminalGovernanceRetainedFailureDiagnostic, kind, lane, stage, code| {
+                assert_eq!(value.kind, kind);
+                assert_eq!(value.lane, lane);
+                assert_eq!(value.stage, stage);
+                assert_eq!(value.code, code);
+            };
+
+        assert_fields(
+            terminal_governance_retained_driver_diagnostic(
+                RoomTerminalGovernanceRetryLane::Outgoing,
+                RoomTerminalGovernanceRetryFailureStage::Connect,
+                31,
+            ),
+            Some("driver"),
+            Some("outgoing"),
+            Some("connect"),
+            Some(31),
+        );
+        assert_fields(
+            terminal_governance_retained_failure_diagnostic(Some(
+                RoomTerminalGovernanceRetainedFailure::TimedOut {
+                    lane: RoomTerminalGovernanceRetryLane::Acceptance,
+                },
+            )),
+            Some("timed_out"),
+            Some("acceptance"),
+            None,
+            None,
+        );
+        assert_fields(
+            terminal_governance_retained_failure_diagnostic(Some(
+                RoomTerminalGovernanceRetainedFailure::TaskFailed {
+                    lane: RoomTerminalGovernanceRetryLane::Outgoing,
+                },
+            )),
+            Some("task_failed"),
+            Some("outgoing"),
+            None,
+            None,
+        );
+        assert_fields(
+            terminal_governance_retained_failure_diagnostic(Some(
+                RoomTerminalGovernanceRetainedFailure::Runtime {
+                    code: NonZeroU16::new(7).unwrap(),
+                },
+            )),
+            Some("runtime"),
+            None,
+            None,
+            Some(7),
+        );
+        assert_fields(
+            terminal_governance_retained_failure_diagnostic(None),
+            None,
+            None,
+            None,
+            None,
         );
     }
 

@@ -144,8 +144,12 @@ try {
           },
           terminalGovernance: {
             trigger: "wake",
-            recordsConsidered: 2,
-            deferred: 0,
+            recordsConsidered: 3,
+            deferred: 1,
+            backoffWaiting: 1,
+            representativeBackoffLane: "outgoing",
+            representativeBackoffAttemptCount: 2,
+            representativeBackoffDeadline: "within_2_minutes",
             claimed: 2,
             casConflicts: 0,
             succeeded: 0,
@@ -156,7 +160,7 @@ try {
             receiptSettlementFailed: 1,
             timedOut: 0,
             taskFailed: 0,
-            outgoingConsidered: 1,
+            outgoingConsidered: 2,
             acceptanceConsidered: 1,
             outgoingTimedOut: 0,
             acceptanceTimedOut: 0,
@@ -167,6 +171,10 @@ try {
             acceptanceFailureStage: "receipt_settlement",
             acceptanceFailureCode: 41,
             runtimeFailureCode: 7,
+            retainedFailureKind: "driver",
+            retainedFailureLane: "acceptance",
+            retainedFailureStage: "receipt_settlement",
+            retainedFailureCode: 51,
             peakConcurrency: 0,
           },
           roomSync: [
@@ -241,8 +249,12 @@ try {
         },
         terminalGovernance: {
           trigger: "wake",
-          recordsConsidered: 2,
-          deferred: 0,
+          recordsConsidered: 3,
+          deferred: 1,
+          backoffWaiting: 1,
+          representativeBackoffLane: "outgoing",
+          representativeBackoffAttemptCount: 2,
+          representativeBackoffDeadline: "within_2_minutes",
           claimed: 2,
           casConflicts: 0,
           succeeded: 0,
@@ -253,7 +265,7 @@ try {
           receiptSettlementFailed: 1,
           timedOut: 0,
           taskFailed: 0,
-          outgoingConsidered: 1,
+          outgoingConsidered: 2,
           acceptanceConsidered: 1,
           outgoingTimedOut: 0,
           acceptanceTimedOut: 0,
@@ -264,6 +276,10 @@ try {
           acceptanceFailureStage: "receipt_settlement",
           acceptanceFailureCode: 41,
           runtimeFailureCode: 7,
+          retainedFailureKind: "driver",
+          retainedFailureLane: "acceptance",
+          retainedFailureStage: "receipt_settlement",
+          retainedFailureCode: 51,
           peakConcurrency: 0,
         },
         roomSync: [
@@ -281,6 +297,19 @@ try {
   const serializedEvidence = await readFile(evidencePath, "utf8");
   for (const probe of ["account-probe", "endpoint-probe", "C:\\probe-path", "backend-probe"]) {
     assert.equal(serializedEvidence.includes(probe), false, `serialized evidence retained ${probe}`);
+  }
+  for (const terminalGovernance of [
+    { retainedFailureKind: "timed_out", retainedFailureLane: "outgoing" },
+    { retainedFailureKind: "task_failed", retainedFailureLane: "acceptance" },
+    { retainedFailureKind: "runtime", retainedFailureCode: 7 },
+  ]) {
+    await assert.doesNotReject(
+      writeSanitizedEvidence(
+        evidencePath,
+        { failureDiagnostics: [{ clientId: "a2", terminalGovernance }] },
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
   }
   await assert.rejects(
     writeSanitizedEvidence(
@@ -504,6 +533,150 @@ try {
         { clientId: "a2", terminalGovernance: { acceptanceFailureCode: 41 } },
       ],
     },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { backoffWaiting: 4_294_967_296 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: { representativeBackoffAttemptCount: 4_294_967_296 },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { representativeBackoffLane: "control" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { representativeBackoffDeadline: "soon" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { representativeBackoffLane: "outgoing" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { backoffWaiting: 1 } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            deferred: 0,
+            backoffWaiting: 1,
+            representativeBackoffLane: "outgoing",
+            representativeBackoffAttemptCount: 2,
+            representativeBackoffDeadline: "within_2_minutes",
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            backoffWaiting: 0,
+            representativeBackoffLane: "outgoing",
+            representativeBackoffAttemptCount: 2,
+            representativeBackoffDeadline: "within_2_minutes",
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { retainedFailureLane: "outgoing" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            retainedFailureKind: "driver",
+            retainedFailureLane: "outgoing",
+            retainedFailureStage: "connect",
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            retainedFailureKind: "timed_out",
+            retainedFailureLane: "acceptance",
+            retainedFailureCode: 31,
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { retainedFailureKind: "task_failed" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            retainedFailureKind: "runtime",
+            retainedFailureLane: "outgoing",
+            retainedFailureCode: 7,
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { retainedFailureKind: "runtime" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { retainedFailureKind: "transport" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            retainedFailureKind: "runtime",
+            retainedFailureCode: 0,
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          terminalGovernance: {
+            retainedFailureKind: "runtime",
+            retainedFailureCode: 8,
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", terminalGovernance: { retainedFailureKind: [] } },
+      ],
+    },
+    { failureDiagnostics: [{ clientId: "a2", terminalGovernance: { success: true } }] },
     {
       failureDiagnostics: [
         { clientId: "a2", terminalGovernance: { accountId: "account-probe" } },
