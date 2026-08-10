@@ -137,9 +137,10 @@ export function renameMessagesCanvas(
 export function commitMessagesCanvas(
   document: UiLayoutDocument,
   canvasId: string,
+  expectedCanvas: CanvasRecord,
   canvas: CanvasRecord,
 ): UiLayoutDocument {
-  if (document.messages.canvases[canvasId] === undefined) return document;
+  if (document.messages.canvases[canvasId] !== expectedCanvas) return document;
   const messages = {
     ...document.messages,
     canvases: { ...document.messages.canvases, [canvasId]: canvas },

@@ -313,8 +313,9 @@ describe("layout eligibility reconciliation", () => {
       "canvas-a",
       "Alpha",
     );
-    document = commitMessagesCanvas(document, "canvas-a", {
-      ...document.messages.canvases["canvas-a"],
+    const canvas = document.messages.canvases["canvas-a"];
+    document = commitMessagesCanvas(document, "canvas-a", canvas, {
+      ...canvas,
       focusedPanelId: "panel-space",
       panels: {
         "panel-space": {
@@ -343,8 +344,9 @@ describe("layout eligibility reconciliation", () => {
     );
     document = createMessagesCanvas(document, "canvas-b", "Beta");
     for (const canvasId of ["canvas-a", "canvas-b"]) {
-      document = commitMessagesCanvas(document, canvasId, {
-        ...document.messages.canvases[canvasId],
+      const canvas = document.messages.canvases[canvasId];
+      document = commitMessagesCanvas(document, canvasId, canvas, {
+        ...canvas,
         focusedPanelId: `panel-${canvasId}`,
         panels: {
           [`panel-${canvasId}`]: {
@@ -422,8 +424,9 @@ describe("layout eligibility reconciliation", () => {
       "canvas-a",
       "Alpha",
     );
-    document = commitMessagesCanvas(document, "canvas-a", {
-      ...document.messages.canvases["canvas-a"],
+    const canvas = document.messages.canvases["canvas-a"];
+    document = commitMessagesCanvas(document, "canvas-a", canvas, {
+      ...canvas,
       focusedPanelId: "panel-deniz",
       panels: {
         "panel-ayse": conversationPanel("ayse"),
@@ -567,6 +570,39 @@ describe("account-scoped layout store", () => {
     await expect(
       store.getState().createCanvas("canvas-a", "Alpha"),
     ).resolves.toEqual({ status: "noop", reason: "already_applied" });
+  });
+
+  it("rejects a stale Canvas replacement instead of overwriting a newer mutation", async () => {
+    const store = createUiLayoutStore(createMemoryStorage());
+    await store.getState().hydrate("account-a");
+    await store.getState().createCanvas("canvas-a", "Alpha");
+    const expected = store.getState().document!.messages.canvases["canvas-a"];
+    const appearance = store.getState().commitAppearance(
+      { scope: "canvas", accountId: "account-a", canvasId: "canvas-a" },
+      { ...expected.appearance, material: "soft-glass" },
+    );
+    const staleLayout = store.getState().commitCanvas(
+      "canvas-a",
+      expected,
+      {
+        ...expected,
+        focusedPanelId: "panel-a",
+        panels: { "panel-a": conversationPanel("peer-a") },
+        root: { type: "panel", instanceId: "panel-a" },
+      },
+    );
+
+    await expect(appearance).resolves.toEqual({ status: "committed" });
+    await expect(staleLayout).resolves.toEqual({
+      status: "noop",
+      reason: "already_applied",
+    });
+    expect(store.getState().document?.messages.canvases["canvas-a"]).toMatchObject({
+      appearance: { material: "soft-glass" },
+      focusedPanelId: null,
+      panels: {},
+      root: null,
+    });
   });
 
   it("clears the previous account before a switched account read resolves", async () => {

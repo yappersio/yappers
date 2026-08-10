@@ -12,10 +12,12 @@ export function ManagedBackgroundLayer({
   accountId,
   background,
   onRemove,
+  removeDisabled = false,
 }: {
   accountId: string;
   background: AppearanceBackground;
   onRemove(): void;
+  removeDisabled?: boolean;
 }) {
   const { messages } = useI18n();
   const state = useManagedBackgroundAsset(accountId, background);
@@ -34,7 +36,7 @@ export function ManagedBackgroundLayer({
     return (
       <div className="messages-managed-background-fallback" role="status">
         <span>{messages.messages.appearanceBackgroundUnavailable}</span>
-        <button type="button" onClick={onRemove}>
+        <button type="button" disabled={removeDisabled} onClick={onRemove}>
           {messages.messages.appearanceRemoveBackground}
         </button>
       </div>

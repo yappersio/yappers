@@ -116,7 +116,7 @@ describe("Messages layout mutations", () => {
       "Alpha",
     );
     const canvas = created.messages.canvases["canvas-a"];
-    const committed = commitMessagesCanvas(created, "canvas-a", {
+    const committed = commitMessagesCanvas(created, "canvas-a", canvas, {
       ...canvas,
       focusedPanelId: "panel-a",
       root: { type: "panel", instanceId: "panel-a" },
@@ -130,11 +130,18 @@ describe("Messages layout mutations", () => {
     });
     expect(committed.layoutRevision).toBe(created.layoutRevision + 1);
     expect(
-      commitMessagesCanvas(created, "canvas-a", {
+      commitMessagesCanvas(created, "canvas-a", canvas, {
         ...canvas,
         focusedPanelId: "missing",
       }),
     ).toBe(created);
+    const renamed = renameMessagesCanvas(created, "canvas-a", "Renamed");
+    expect(
+      commitMessagesCanvas(renamed, "canvas-a", canvas, {
+        ...canvas,
+        focusedPanelId: null,
+      }),
+    ).toBe(renamed);
   });
 
   it("commits bounded appearance layers and resets panel inheritance", () => {
@@ -143,8 +150,9 @@ describe("Messages layout mutations", () => {
       "canvas-a",
       "Alpha",
     );
-    document = commitMessagesCanvas(document, "canvas-a", {
-      ...document.messages.canvases["canvas-a"],
+    const blankCanvas = document.messages.canvases["canvas-a"];
+    document = commitMessagesCanvas(document, "canvas-a", blankCanvas, {
+      ...blankCanvas,
       focusedPanelId: "panel-a",
       root: { type: "panel", instanceId: "panel-a" },
       panels: {

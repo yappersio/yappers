@@ -37,6 +37,10 @@ export const messagesMessages = {
   splitPanelRight: "Split right",
   splitPanelAbove: "Split above",
   splitPanelBelow: "Split below",
+  splitPanelWith: (
+    edge: "left" | "right" | "above" | "below",
+    name: string,
+  ) => `Split ${edge} with ${name}`,
   focusPanel: (name: string) => `Focus ${name} panel`,
   panelActions: (name: string) => `Actions for ${name} panel`,
   movePanelLeft: "Move panel left",
@@ -64,6 +68,7 @@ export const messagesMessages = {
   dragCommitted: "Panel move committed.",
   dragCancelled: "Panel move cancelled. The committed layout was restored.",
   resizePanels: "Resize adjacent Canvas panels",
+  resizePanelValue: (value: string) => `Divider at ${value}`,
   resizeStarted: "Resizing adjacent Canvas panels.",
   resizeCancelled:
     "Canvas resize cancelled. The committed proportions were restored.",

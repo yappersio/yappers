@@ -57,6 +57,22 @@ describe("Canvas contact handoff", () => {
     );
   });
 
+  it("keeps a registered Canvas as owner while its handler is busy", () => {
+    const navigate = vi.fn();
+    const handle = vi.fn();
+    const close = registerCanvasContactHandoff("account-a", handle);
+
+    expect(
+      executeMessagesContactIntent("account-a", "peer-a", navigate),
+    ).toBe("canvas");
+    expect(handle).toHaveBeenCalledWith({
+      kind: "open-message",
+      accountId: "peer-a",
+    });
+    expect(navigate).not.toHaveBeenCalled();
+    close();
+  });
+
   it("keeps contact drag dispatch account-scoped and session-owned", () => {
     const drag = {
       start: vi.fn(() => true),
@@ -75,15 +91,35 @@ describe("Canvas contact handoff", () => {
     expect(startCanvasContactDrag("account-b", intent, point)).toBe(false);
     expect(startCanvasContactDrag("account-a", intent, point)).toBe(true);
     moveCanvasContactDrag("account-b", point);
+    moveCanvasContactDrag("account-a", { ...point, pointerId: 8 });
     moveCanvasContactDrag("account-a", point);
+    endCanvasContactDrag("account-a", { ...point, pointerId: 8 });
     endCanvasContactDrag("account-a", point);
     cancelCanvasContactDrag("account-a", point);
 
     expect(drag.start).toHaveBeenCalledOnce();
     expect(drag.move).toHaveBeenCalledOnce();
     expect(drag.end).toHaveBeenCalledOnce();
-    expect(drag.cancel).toHaveBeenCalledOnce();
+    expect(drag.cancel).not.toHaveBeenCalled();
     close();
     expect(startCanvasContactDrag("account-a", intent, point)).toBe(false);
+  });
+
+  it("cancels one owned drag when owner is replaced or unregistered", () => {
+    const drag = {
+      start: vi.fn(() => true),
+      move: vi.fn(),
+      end: vi.fn(),
+      cancel: vi.fn(),
+    };
+    const first = registerCanvasContactHandoff("account-a", () => false, drag);
+    const point = { pointerId: 7, x: 10, y: 20, timestamp: 30 };
+    const intent = { kind: "open-message", accountId: "peer-a" } as const;
+    expect(startCanvasContactDrag("account-a", intent, point)).toBe(true);
+    expect(startCanvasContactDrag("account-a", intent, { ...point, pointerId: 8 })).toBe(false);
+    const second = registerCanvasContactHandoff("account-a", () => false);
+    expect(drag.cancel).toHaveBeenCalledWith(point);
+    first();
+    second();
   });
 });

@@ -330,7 +330,8 @@
   overflow: auto;
 }
 
-.canvas-viewport::after {
+.canvas-viewport::after,
+.canvas-panel-host::after {
   content: "";
   position: absolute;
   z-index: var(--hub-layer-drag);
@@ -340,32 +341,40 @@
 }
 
 .canvas-viewport[data-drag-edge="left"]::after,
-.canvas-viewport[data-drag-edge="right"]::after {
+.canvas-viewport[data-drag-edge="right"]::after,
+.canvas-panel-host[data-drag-edge="left"]::after,
+.canvas-panel-host[data-drag-edge="right"]::after {
   top: 0;
   bottom: 0;
   width: var(--hub-space-1);
 }
 
-.canvas-viewport[data-drag-edge="left"]::after {
+.canvas-viewport[data-drag-edge="left"]::after,
+.canvas-panel-host[data-drag-edge="left"]::after {
   left: 0;
 }
 
-.canvas-viewport[data-drag-edge="right"]::after {
+.canvas-viewport[data-drag-edge="right"]::after,
+.canvas-panel-host[data-drag-edge="right"]::after {
   right: 0;
 }
 
 .canvas-viewport[data-drag-edge="above"]::after,
-.canvas-viewport[data-drag-edge="below"]::after {
+.canvas-viewport[data-drag-edge="below"]::after,
+.canvas-panel-host[data-drag-edge="above"]::after,
+.canvas-panel-host[data-drag-edge="below"]::after {
   right: 0;
   left: 0;
   height: var(--hub-space-1);
 }
 
-.canvas-viewport[data-drag-edge="above"]::after {
+.canvas-viewport[data-drag-edge="above"]::after,
+.canvas-panel-host[data-drag-edge="above"]::after {
   top: 0;
 }
 
-.canvas-viewport[data-drag-edge="below"]::after {
+.canvas-viewport[data-drag-edge="below"]::after,
+.canvas-panel-host[data-drag-edge="below"]::after {
   bottom: 0;
 }
 
@@ -485,6 +494,28 @@
 
 .canvas-resize-handle:focus-visible::after {
   background: var(--hub-border-focus);
+}
+
+.canvas-viewport[data-resizing="true"] .canvas-panel-host {
+  transition: none;
+}
+
+.canvas-resize-handle[data-resizing="true"]::after {
+  background: var(--hub-accent-primary);
+}
+
+.canvas-resize-handle[data-resize-axis="row"][data-resizing="true"]::after {
+  width: var(--hub-space-1);
+  transform: translateX(-50%);
+}
+
+.canvas-resize-handle[data-resize-axis="column"][data-resizing="true"]::after {
+  height: var(--hub-space-1);
+  transform: translateY(-50%);
+}
+
+.canvas-resize-handle:disabled {
+  cursor: default;
 }
 
 .canvas-drag-placeholder {

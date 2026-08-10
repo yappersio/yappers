@@ -120,6 +120,7 @@ export interface UiLayoutState {
   deleteCanvas(canvasId: string): Promise<UiLayoutCommitResult>;
   commitCanvas(
     canvasId: string,
+    expectedCanvas: CanvasRecord,
     canvas: CanvasRecord,
   ): Promise<UiLayoutCommitResult>;
   setMessagesDestination(
@@ -340,8 +341,10 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) => moveMessagesCanvas(document, canvasId, direction)),
       deleteCanvas: (canvasId) =>
         commit((document) => deleteMessagesCanvas(document, canvasId)),
-      commitCanvas: (canvasId, canvas) =>
-        commit((document) => commitMessagesCanvas(document, canvasId, canvas)),
+      commitCanvas: (canvasId, expectedCanvas, canvas) =>
+        commit((document) =>
+          commitMessagesCanvas(document, canvasId, expectedCanvas, canvas),
+        ),
       setMessagesDestination: (destination) =>
         commit((document) =>
           selectMessagesDestination(document, destination),
