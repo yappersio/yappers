@@ -13,11 +13,12 @@ describe("Dock target registry", () => {
       "home",
       "people",
       "messages",
+      "spaces",
       "devices",
       "settings",
       "activity",
     ]);
-    expect(JSON.stringify(dockSystemTargets)).not.toMatch(/spaces|files|apps/i);
+    expect(JSON.stringify(dockSystemTargets)).not.toMatch(/files|apps/i);
   });
 
   it("registers accepted contacts and generation-bound devices only", () => {

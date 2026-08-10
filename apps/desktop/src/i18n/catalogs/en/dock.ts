@@ -7,6 +7,7 @@ export const dockMessages = {
   home: "Home",
   people: "People",
   messages: "Messages",
+  spaces: "Spaces",
   devicesDestination: "Devices",
   settings: "Settings",
   activity: "Network activity",
