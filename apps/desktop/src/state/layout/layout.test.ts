@@ -19,6 +19,7 @@ import {
   UI_LAYOUT_MAX_ENTITIES,
 } from "./schema";
 import type { UiLayoutStorage } from "./storageAdapter";
+import { lastSpaceChannel, rememberSpaceChannel } from "./spacesMutations";
 import { createUiLayoutStore } from "./uiLayoutStore";
 
 const ayse: PersistedEntityRef = { kind: "contact", accountId: "ayse" };
@@ -374,6 +375,24 @@ describe("layout eligibility reconciliation", () => {
         new Set(["../invalid"]),
       ),
     ).toBe(result);
+  });
+
+  it("forgets the last channel when a ready Space has no active channels", () => {
+    const document = rememberSpaceChannel(
+      createDefaultUiLayout("account-a"),
+      "space-a",
+      "archived",
+    );
+
+    const result = reconcileSpaceChannelEligibility(
+      document,
+      "space-a",
+      new Set(),
+    );
+
+    expect(lastSpaceChannel(result, "space-a")).toBeNull();
+    expect(result.layoutRevision).toBe(document.layoutRevision + 1);
+    expect(parseUiLayoutDocument(result, "account-a")).toEqual(result);
   });
 
   it("keeps reconciliation output bounded and reparseable", () => {

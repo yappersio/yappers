@@ -139,7 +139,7 @@ export function reconcileSpaceChannelEligibility(
   ) {
     return document;
   }
-  let changed = false;
+  let canvasesChanged = false;
   const canvases = Object.fromEntries(
     Object.entries(document.messages.canvases).map(([canvasId, canvas]) => {
       const panels = Object.fromEntries(
@@ -148,7 +148,7 @@ export function reconcileSpaceChannelEligibility(
             panel.kind !== "space-channel" ||
             panel.source.spaceId !== spaceId ||
             eligibleChannelIds.has(panel.source.channelId);
-          changed ||= !keep;
+          canvasesChanged ||= !keep;
           return keep;
         }),
       );
@@ -160,13 +160,25 @@ export function reconcileSpaceChannelEligibility(
       ];
     }),
   );
-  if (!changed || document.layoutRevision >= Number.MAX_SAFE_INTEGER) {
+  const recentChannels = document.spaces.recentChannels.filter(
+    (entry) =>
+      entry.spaceId !== spaceId || eligibleChannelIds.has(entry.channelId),
+  );
+  const spacesChanged =
+    recentChannels.length !== document.spaces.recentChannels.length;
+  if (
+    (!canvasesChanged && !spacesChanged) ||
+    document.layoutRevision >= Number.MAX_SAFE_INTEGER
+  ) {
     return document;
   }
   return {
     ...document,
     layoutRevision: document.layoutRevision + 1,
-    messages: { ...document.messages, canvases },
+    messages: canvasesChanged
+      ? { ...document.messages, canvases }
+      : document.messages,
+    spaces: spacesChanged ? { recentChannels } : document.spaces,
   };
 }
 
