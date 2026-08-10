@@ -846,6 +846,9 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
         Object.entries(diagnostic.terminalGovernance).filter(([, value]) => value !== null),
       );
     }
+    if (Array.isArray(diagnostic.friendPacketRejections)) {
+      record.friendPacketRejections = diagnostic.friendPacketRejections;
+    }
     const joinedRoutes = diagnostic.routes?.joinedSpacePeerRoutes;
     if (Number.isSafeInteger(joinedRoutes) && joinedRoutes >= 0) {
       record.aggregateRouteState = joinedRoutes === 0 ? "routes_unavailable" : "routes_available";

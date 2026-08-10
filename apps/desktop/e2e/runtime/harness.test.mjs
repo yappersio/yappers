@@ -185,6 +185,10 @@ try {
               failureCode: 122,
             },
           ],
+          friendPacketRejections: [
+            { failureFamily: "sender_authority" },
+            { failureFamily: "transport_binding" },
+          ],
         },
       ],
       complete: false,
@@ -289,6 +293,10 @@ try {
             retryReason: "retry_scheduled",
             failureCode: 122,
           },
+        ],
+        friendPacketRejections: [
+          { failureFamily: "sender_authority" },
+          { failureFamily: "transport_binding" },
         ],
       },
     ],
@@ -409,6 +417,8 @@ try {
     /sparse array is not approved/u,
   );
   for (const invalidEvidence of [
+    { failureFamily: "carrier" },
+    { failureDiagnostics: [{ clientId: "a2", failureFamily: "carrier" }] },
     { failureDiagnostics: [{ clientId: "a2", aggregateRouteState: "routes_other" }] },
     { failureDiagnostics: [{ clientId: "a2", networkState: "unknown" }] },
     { failureDiagnostics: [{ clientId: "a2", networkFailure: "invalid-code" }] },
@@ -425,6 +435,29 @@ try {
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: "122" }] }] },
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: -1 }] }] },
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: 65_536 }] }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", friendPacketRejections: [{ failureFamily: "unknown" }] },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          friendPacketRejections: [{ failureFamily: "carrier", outcome: "rejected" }],
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          friendPacketRejections: Array.from({ length: 9 }, () => ({
+            failureFamily: "payload",
+          })),
+        },
+      ],
+    },
     { failureDiagnostics: [{ clientId: "a2", routes: { unknownRouteCount: 1 } }] },
     { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: 65_536 } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: 4_294_967_296 } }] },

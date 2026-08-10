@@ -12,9 +12,9 @@ use hub_app::{
     ContentStoragePolicy, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
     FriendIngressError, FriendPacketAuthoringError, FriendPacketIngress, FriendPacketIngressError,
     FriendPrivateDecisionWrite, FriendRequestIngress, HubApp, LocalDiagnosticDirection,
-    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticRuntime,
-    ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState, RetryPolicy, RoomCreate,
-    RoomJoinApprovalError, RoomJoinApprovalWrite, RoomJoinRequestAction,
+    LocalDiagnosticFriendPacketFailure, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    LocalDiagnosticRuntime, ManifestRefreshIngress, ManifestRefreshRoute, NetworkActivityState,
+    RetryPolicy, RoomCreate, RoomJoinApprovalError, RoomJoinApprovalWrite, RoomJoinRequestAction,
     RoomJoinRequestQueryCursor, RoomJoinRequestQueryState, StateInvalidationScope,
     prepare_content_download, prepare_outgoing_content, reconcile_content_pins,
 };
@@ -1009,6 +1009,10 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     assert_eq!(
         diagnostic.observation.outcome,
         LocalDiagnosticOutcome::Rejected
+    );
+    assert_eq!(
+        diagnostic.friend_packet_failure,
+        Some(LocalDiagnosticFriendPacketFailure::SenderAuthority)
     );
 }
 
@@ -3739,6 +3743,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
             && record.observation.outcome == LocalDiagnosticOutcome::Accepted
             && record.observation.byte_count == packet_ciphertext_bytes
+            && record.friend_packet_failure.is_none()
     }));
     let outbound_diagnostics = sender_app
         .activity()
@@ -3773,6 +3778,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         record.observation.direction == LocalDiagnosticDirection::Outbound
             && record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
             && record.observation.byte_count == packet_ciphertext_bytes
+            && record.friend_packet_failure.is_none()
     }));
     runtime.shutdown().await.unwrap();
     sender_router.shutdown().await.unwrap();

@@ -485,9 +485,9 @@ pub use audio_session::{
     AudioSessionStoreError, MAX_AUDIO_SESSION_RECORDS,
 };
 pub use local_diagnostics::{
-    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticRecord,
-    LocalDiagnosticRepository, LocalDiagnosticRoomSyncFailure, LocalDiagnosticStoreError,
-    LocalDiagnosticStreamDetail, LocalDiagnosticStreamTransportPath,
+    LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
+    LocalDiagnosticRecord, LocalDiagnosticRepository, LocalDiagnosticRoomSyncFailure,
+    LocalDiagnosticStoreError, LocalDiagnosticStreamDetail, LocalDiagnosticStreamTransportPath,
     MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };

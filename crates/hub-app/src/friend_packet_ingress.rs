@@ -33,8 +33,9 @@ use hub_net::{
     AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError, FriendReceipt,
 };
 use hub_store::{
-    InboxReceiveKind, LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
+    InboxReceiveKind, LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure,
+    LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
+    MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
 use hub_viewbase::validate_complete_governance;
 
@@ -164,7 +165,7 @@ impl FriendPacketIngress {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
         let result = self.receive_inner(Some(peer.endpoint_id()), body, authority_pages, now_ms);
-        self.record_diagnostic(now_ms, byte_count, result.is_ok());
+        self.record_diagnostic(now_ms, byte_count, &result);
         result
     }
 
@@ -185,7 +186,7 @@ impl FriendPacketIngress {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
         let result = self.receive_inner(None, body, authority_pages, now_ms);
-        self.record_diagnostic(now_ms, byte_count, result.is_ok());
+        self.record_diagnostic(now_ms, byte_count, &result);
         result
     }
 
@@ -481,24 +482,36 @@ impl FriendPacketIngress {
         Ok(authority_guard)
     }
 
-    fn record_diagnostic(&self, occurred_at_ms: u64, byte_count: u64, accepted: bool) {
-        let _ = self.app.activity().record_local_diagnostic(
-            self.recipient_manifest.id_body.account_id,
-            occurred_at_ms,
-            LocalDiagnosticObservation {
-                direction: LocalDiagnosticDirection::Inbound,
-                protocol: LocalDiagnosticProtocol::FriendPacket,
-                outcome: if accepted {
-                    LocalDiagnosticOutcome::Accepted
-                } else {
-                    LocalDiagnosticOutcome::Rejected
-                },
-                room_sync_failure: None,
-                byte_count,
-                provider_detail: None,
-                stream_detail: None,
+    fn record_diagnostic(
+        &self,
+        occurred_at_ms: u64,
+        byte_count: u64,
+        result: &Result<FriendReceipt, FriendPacketIngressError>,
+    ) {
+        let observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Inbound,
+            protocol: LocalDiagnosticProtocol::FriendPacket,
+            outcome: if result.is_ok() {
+                LocalDiagnosticOutcome::Accepted
+            } else {
+                LocalDiagnosticOutcome::Rejected
             },
-        );
+            room_sync_failure: None,
+            byte_count,
+            provider_detail: None,
+            stream_detail: None,
+        };
+        let activity = self.app.activity();
+        let account_id = self.recipient_manifest.id_body.account_id;
+        let _ = match result {
+            Ok(_) => activity.record_local_diagnostic(account_id, occurred_at_ms, observation),
+            Err(error) => activity.record_friend_packet_rejection(
+                account_id,
+                occurred_at_ms,
+                observation,
+                error.diagnostic_failure(),
+            ),
+        };
     }
 }
 
@@ -566,4 +579,235 @@ pub enum FriendPacketIngressError {
     InvalidReceiptCarrier,
     #[error(transparent)]
     LocalAuthority(#[from] crate::ManifestAuthorityError),
+}
+
+impl FriendPacketIngressError {
+    const fn diagnostic_failure(&self) -> LocalDiagnosticFriendPacketFailure {
+        match self {
+            Self::Outer(_) => LocalDiagnosticFriendPacketFailure::Carrier,
+            Self::LocalAuthority(_) => LocalDiagnosticFriendPacketFailure::LocalAuthority,
+            Self::SenderDeviceInactive => LocalDiagnosticFriendPacketFailure::ManifestProof,
+            Self::PeerGovernance(_)
+            | Self::SenderAuthorityUnavailable
+            | Self::SenderAuthorityRefreshRequired
+            | Self::SenderAuthorityInvalid
+            | Self::SenderManifestNotCurrent
+            | Self::CurrentSenderDeviceInactive
+            | Self::SenderDeviceAuthorityMismatch
+            | Self::PeerGovernanceUnavailable => {
+                LocalDiagnosticFriendPacketFailure::SenderAuthority
+            }
+            Self::TransportBindingMismatch => LocalDiagnosticFriendPacketFailure::TransportBinding,
+            Self::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
+            Self::FriendIngress(error) => friend_ingress_diagnostic_failure(error),
+            Self::ContentOffer(_) | Self::Canonical(_) => {
+                LocalDiagnosticFriendPacketFailure::Payload
+            }
+            Self::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
+            Self::RecipientDeviceInactive | Self::RecipientKeyMismatch => {
+                LocalDiagnosticFriendPacketFailure::LocalAuthority
+            }
+            Self::InvalidReceiptCarrier => LocalDiagnosticFriendPacketFailure::Receipt,
+        }
+    }
+}
+
+const fn friend_ingress_diagnostic_failure(
+    error: &crate::FriendIngressError,
+) -> LocalDiagnosticFriendPacketFailure {
+    match error {
+        crate::FriendIngressError::Outer(_) => LocalDiagnosticFriendPacketFailure::Carrier,
+        crate::FriendIngressError::Governance(_)
+        | crate::FriendIngressError::Manifest(_)
+        | crate::FriendIngressError::Catalog(_)
+        | crate::FriendIngressError::AuthorityShape(_)
+        | crate::FriendIngressError::ManifestNotCurrent
+        | crate::FriendIngressError::SenderDeviceInactive => {
+            LocalDiagnosticFriendPacketFailure::ManifestProof
+        }
+        crate::FriendIngressError::LocalAuthority(_) => {
+            LocalDiagnosticFriendPacketFailure::LocalAuthority
+        }
+        crate::FriendIngressError::PeerGovernance(_)
+        | crate::FriendIngressError::PeerAuthorityUnavailable
+        | crate::FriendIngressError::PeerAuthorityRefreshRequired
+        | crate::FriendIngressError::PeerAuthorityInvalid
+        | crate::FriendIngressError::PeerManifestNotCurrent
+        | crate::FriendIngressError::CurrentPeerDeviceInactive
+        | crate::FriendIngressError::PeerDeviceAuthorityMismatch => {
+            LocalDiagnosticFriendPacketFailure::SenderAuthority
+        }
+        crate::FriendIngressError::TransportBindingMismatch => {
+            LocalDiagnosticFriendPacketFailure::TransportBinding
+        }
+        crate::FriendIngressError::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
+        crate::FriendIngressError::Canonical(_)
+        | crate::FriendIngressError::Payload(_)
+        | crate::FriendIngressError::HubCard(_)
+        | crate::FriendIngressError::BootstrapHubCard(_)
+        | crate::FriendIngressError::Lane(_)
+        | crate::FriendIngressError::PublicationBuild(_)
+        | crate::FriendIngressError::Limit(_)
+        | crate::FriendIngressError::InvalidRelationshipProof
+        | crate::FriendIngressError::RelationshipTargetRejected => {
+            LocalDiagnosticFriendPacketFailure::Payload
+        }
+        crate::FriendIngressError::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
+        crate::FriendIngressError::RecipientDeviceInactive
+        | crate::FriendIngressError::RecipientKeyMismatch => {
+            LocalDiagnosticFriendPacketFailure::LocalAuthority
+        }
+        crate::FriendIngressError::InvalidReceiptCarrier => {
+            LocalDiagnosticFriendPacketFailure::Receipt
+        }
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use super::*;
+
+    #[test]
+    fn every_friend_packet_ingress_error_variant_has_a_redacted_family() {
+        use LocalDiagnosticFriendPacketFailure as Failure;
+
+        let cases = [
+            (
+                FriendPacketIngressError::FriendIngress(
+                    crate::FriendIngressError::PeerAuthorityUnavailable,
+                ),
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::Outer(
+                    hub_core::friend::FriendCarrierError::InvalidPacket,
+                ),
+                Failure::Carrier,
+            ),
+            (
+                FriendPacketIngressError::Crypto(hub_crypto::CryptoError::InvalidSignature),
+                Failure::PacketCrypto,
+            ),
+            (
+                FriendPacketIngressError::ContentOffer(ContentOfferError::InvalidProtocolBody),
+                Failure::Payload,
+            ),
+            (
+                FriendPacketIngressError::Canonical(CanonicalWireError::NonCanonical),
+                Failure::Payload,
+            ),
+            (
+                FriendPacketIngressError::Inbox(hub_store::InboxStoreError::PacketConflict),
+                Failure::DurableIngress,
+            ),
+            (
+                FriendPacketIngressError::PeerGovernance(
+                    hub_store::PeerGovernanceStoreError::InvalidEvidence,
+                ),
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::RecipientDeviceInactive,
+                Failure::LocalAuthority,
+            ),
+            (
+                FriendPacketIngressError::RecipientKeyMismatch,
+                Failure::LocalAuthority,
+            ),
+            (
+                FriendPacketIngressError::SenderDeviceInactive,
+                Failure::ManifestProof,
+            ),
+            (
+                FriendPacketIngressError::SenderAuthorityUnavailable,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::SenderAuthorityRefreshRequired,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::SenderAuthorityInvalid,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::SenderManifestNotCurrent,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::CurrentSenderDeviceInactive,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::SenderDeviceAuthorityMismatch,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::TransportBindingMismatch,
+                Failure::TransportBinding,
+            ),
+            (
+                FriendPacketIngressError::PeerGovernanceUnavailable,
+                Failure::SenderAuthority,
+            ),
+            (
+                FriendPacketIngressError::InvalidReceiptCarrier,
+                Failure::Receipt,
+            ),
+            (
+                FriendPacketIngressError::LocalAuthority(
+                    crate::ManifestAuthorityError::GovernanceFrontierMismatch,
+                ),
+                Failure::LocalAuthority,
+            ),
+        ];
+
+        for (error, expected) in cases {
+            assert_eq!(error.diagnostic_failure(), expected);
+        }
+    }
+
+    #[test]
+    fn nested_friend_ingress_families_remain_typed() {
+        use LocalDiagnosticFriendPacketFailure as Failure;
+
+        let cases = [
+            (
+                crate::FriendIngressError::Outer(
+                    hub_core::friend::FriendCarrierError::InvalidPacket,
+                ),
+                Failure::Carrier,
+            ),
+            (
+                crate::FriendIngressError::Crypto(hub_crypto::CryptoError::InvalidSignature),
+                Failure::PacketCrypto,
+            ),
+            (
+                crate::FriendIngressError::PeerAuthorityUnavailable,
+                Failure::SenderAuthority,
+            ),
+            (
+                crate::FriendIngressError::TransportBindingMismatch,
+                Failure::TransportBinding,
+            ),
+            (
+                crate::FriendIngressError::RecipientDeviceInactive,
+                Failure::LocalAuthority,
+            ),
+            (
+                crate::FriendIngressError::LocalAuthority(
+                    crate::ManifestAuthorityError::GovernanceFrontierMismatch,
+                ),
+                Failure::LocalAuthority,
+            ),
+            (
+                crate::FriendIngressError::InvalidReceiptCarrier,
+                Failure::Receipt,
+            ),
+        ];
+
+        for (error, expected) in cases {
+            assert_eq!(friend_ingress_diagnostic_failure(&error), expected);
+        }
+    }
 }

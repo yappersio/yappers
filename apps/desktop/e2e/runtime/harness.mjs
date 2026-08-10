@@ -37,7 +37,7 @@ const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
 const ALLOWED_EVIDENCE_CONTAINER_KEY =
-  /^(?:clients|delivery|failureDiagnostics|roomSync|routes|steps|terminalGovernance)$/u;
+  /^(?:clients|delivery|failureDiagnostics|friendPacketRejections|roomSync|routes|steps|terminalGovernance)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const ROUTE_COUNTER_KEYS = new Set([
   "deliveryRoutes",
@@ -180,6 +180,17 @@ const TERMINAL_GOVERNANCE_RETAINED_FAILURE_KINDS = new Set([
   "runtime",
 ]);
 const TERMINAL_GOVERNANCE_TRIGGERS = new Set(["startup", "interval", "wake", "manual"]);
+const FRIEND_PACKET_FAILURE_FAMILIES = new Set([
+  "carrier",
+  "manifest_proof",
+  "sender_authority",
+  "transport_binding",
+  "packet_crypto",
+  "payload",
+  "durable_ingress",
+  "local_authority",
+  "receipt",
+]);
 const TERMINAL_GOVERNANCE_STAGES = new Set([
   "route_authority",
   "connect",
@@ -1099,6 +1110,18 @@ function validateEvidence(value, location, diagnosticScope = null) {
       Buffer.byteLength(value, "utf8") <= MAX_EVIDENCE_STRING_BYTES,
       `${location} string exceeds byte limit`,
     );
+    if (key === "failureFamily" && diagnosticScope !== "friendPacketRejections") {
+      assert.fail(`${location} failureFamily is outside FriendPacket rejection scope`);
+    }
+    if (diagnosticScope === "friendPacketRejections") {
+      assert.equal(key, "failureFamily", `${location} FriendPacket field is not approved`);
+      assert.equal(
+        FRIEND_PACKET_FAILURE_FAMILIES.has(value),
+        true,
+        `${location} FriendPacket failure family is not approved`,
+      );
+      return;
+    }
     if (diagnosticScope === "delivery") {
       if (key === "trigger") {
         assert.equal(
@@ -1185,6 +1208,9 @@ function validateEvidence(value, location, diagnosticScope = null) {
   }
   if (Array.isArray(value)) {
     assert.equal(Object.keys(value).length, value.length, `${location} sparse array is not approved`);
+    if (diagnosticScope === "friendPacketRejections") {
+      assert.ok(value.length <= 8, `${location} FriendPacket rejection list exceeds bound`);
+    }
     for (let index = 0; index < value.length; index += 1) {
       assert.equal(Object.hasOwn(value, index), true, `${location} sparse array is not approved`);
       validateEvidence(value[index], `${location}[${index}]`, diagnosticScope);
@@ -1199,14 +1225,25 @@ function validateEvidence(value, location, diagnosticScope = null) {
     if (key !== "clientId") {
       assert.doesNotMatch(key, FORBIDDEN_EVIDENCE_KEY, `${location}.${key} is forbidden`);
     }
-    if (key === "routes" || key === "delivery" || key === "terminalGovernance") {
+    if (key === "friendPacketRejections") {
       assert.match(
         location,
         /^evidence\.failureDiagnostics\[\d+\]$/u,
         `${location}.${key} diagnostic container is not approved`,
       );
       assert.ok(
-        item !== null && typeof item === "object" && !Array.isArray(item)
+        Array.isArray(item),
+        `${location}.${key} must be a diagnostic array`,
+      );
+    } else if (key === "routes" || key === "delivery" || key === "terminalGovernance") {
+      assert.match(
+        location,
+        /^evidence\.failureDiagnostics\[\d+\]$/u,
+        `${location}.${key} diagnostic container is not approved`,
+      );
+      assert.ok(
+        item !== null && typeof item === "object"
+          && !Array.isArray(item)
           && Object.getPrototypeOf(item) === Object.prototype,
         `${location}.${key} must be a plain diagnostic object`,
       );
@@ -1219,11 +1256,18 @@ function validateEvidence(value, location, diagnosticScope = null) {
       item,
       `${location}.${key}`,
       key === "routes" || key === "delivery" || key === "terminalGovernance"
+        || key === "friendPacketRejections"
         ? key
         : diagnosticScope,
     );
   }
-  if (diagnosticScope === "terminalGovernance") {
+  if (diagnosticScope === "friendPacketRejections") {
+    assert.deepEqual(
+      Object.keys(value),
+      ["failureFamily"],
+      `${location} FriendPacket rejection shape is invalid`,
+    );
+  } else if (diagnosticScope === "terminalGovernance") {
     assert.equal(
       Object.hasOwn(value, "outgoingFailureStage"),
       Object.hasOwn(value, "outgoingFailureCode"),

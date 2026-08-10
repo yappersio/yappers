@@ -269,6 +269,13 @@ pub struct SpaceNetworkDiagnostic {
     joined_space_states: Vec<JoinedSpaceStateDiagnostic>,
     sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
     room_sync: Vec<DeviceSyncDiagnostic>,
+    friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendPacketRejectionDiagnostic {
+    failure_family: &'static str,
 }
 
 #[derive(serde::Serialize)]
@@ -641,6 +648,15 @@ pub async fn get_space_network_diagnostic(
         .into_iter()
         .map(sync_diagnostic)
         .collect();
+    let friend_packet_rejections = state
+        .friend_packet_rejection_diagnostics()
+        .await?
+        .into_iter()
+        .filter_map(|record| record.friend_packet_failure)
+        .map(|failure| FriendPacketRejectionDiagnostic {
+            failure_family: friend_packet_failure_family(failure),
+        })
+        .collect();
     let last_refresh_failure = network_diagnostic.last_refresh_failure;
     let (network_state, network_failure) = state.network_diagnostic_condition();
     let delivery = network_diagnostic.delivery.map(delivery_retry_diagnostic);
@@ -670,7 +686,24 @@ pub async fn get_space_network_diagnostic(
             .collect(),
         sibling_bootstrap,
         room_sync,
+        friend_packet_rejections,
     })
+}
+
+const fn friend_packet_failure_family(
+    failure: hub_app::LocalDiagnosticFriendPacketFailure,
+) -> &'static str {
+    match failure {
+        hub_app::LocalDiagnosticFriendPacketFailure::Carrier => "carrier",
+        hub_app::LocalDiagnosticFriendPacketFailure::ManifestProof => "manifest_proof",
+        hub_app::LocalDiagnosticFriendPacketFailure::SenderAuthority => "sender_authority",
+        hub_app::LocalDiagnosticFriendPacketFailure::TransportBinding => "transport_binding",
+        hub_app::LocalDiagnosticFriendPacketFailure::PacketCrypto => "packet_crypto",
+        hub_app::LocalDiagnosticFriendPacketFailure::Payload => "payload",
+        hub_app::LocalDiagnosticFriendPacketFailure::DurableIngress => "durable_ingress",
+        hub_app::LocalDiagnosticFriendPacketFailure::LocalAuthority => "local_authority",
+        hub_app::LocalDiagnosticFriendPacketFailure::Receipt => "receipt",
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1811,9 +1844,10 @@ mod tests {
     };
 
     use super::{
-        CommandError, DesktopStateError, ExportSpaceAttachmentResponse, SpaceNetworkDiagnostic,
-        delivery_retry_diagnostic, export_selected_space_attachment,
-        terminal_governance_diagnostic, terminal_governance_retained_driver_diagnostic,
+        CommandError, DesktopStateError, ExportSpaceAttachmentResponse,
+        FriendPacketRejectionDiagnostic, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
+        export_selected_space_attachment, terminal_governance_diagnostic,
+        terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
     };
     use hub_app::{
@@ -1900,10 +1934,17 @@ mod tests {
             joined_space_states: Vec::new(),
             sibling_bootstrap: Vec::new(),
             room_sync: Vec::new(),
+            friend_packet_rejections: vec![FriendPacketRejectionDiagnostic {
+                failure_family: "sender_authority",
+            }],
         })
         .unwrap();
 
         assert!(value.get("terminal_governance").is_none());
+        assert_eq!(
+            value["friendPacketRejections"],
+            serde_json::json!([{ "failureFamily": "sender_authority" }])
+        );
         assert_eq!(
             value["terminalGovernance"],
             serde_json::json!({

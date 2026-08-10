@@ -718,6 +718,19 @@ impl DesktopState {
             .await
     }
 
+    pub async fn friend_packet_rejection_diagnostics(
+        &self,
+    ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account")
+        };
+        self.app
+            .activity()
+            .recent_friend_packet_rejections(identity.account_id(), 8)
+            .map_err(|_| DesktopStateError::ActivityProjection)
+    }
+
     async fn sync_diagnostics(
         &self,
         protocol: hub_app::LocalDiagnosticProtocol,

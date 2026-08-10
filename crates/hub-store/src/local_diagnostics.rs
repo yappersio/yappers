@@ -81,6 +81,27 @@ pub enum LocalDiagnosticOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
+pub enum LocalDiagnosticFriendPacketFailure {
+    Carrier = 1,
+    ManifestProof = 2,
+    SenderAuthority = 3,
+    TransportBinding = 4,
+    PacketCrypto = 5,
+    Payload = 6,
+    DurableIngress = 7,
+    LocalAuthority = 8,
+    Receipt = 9,
+}
+
+impl LocalDiagnosticFriendPacketFailure {
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self as u16
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u16)]
 pub enum LocalDiagnosticRoomSyncFailure {
     ConnectionAuthority = 1,
     ConnectionServiceRejected = 2,
@@ -308,6 +329,7 @@ pub struct LocalDiagnosticRecord {
     pub sequence: u64,
     pub occurred_at_ms: u64,
     pub observation: LocalDiagnosticObservation,
+    pub friend_packet_failure: Option<LocalDiagnosticFriendPacketFailure>,
 }
 
 pub struct LocalDiagnosticRepository<'store> {
@@ -325,7 +347,27 @@ impl<'store> LocalDiagnosticRepository<'store> {
         occurred_at_ms: u64,
         observation: LocalDiagnosticObservation,
     ) -> Result<LocalDiagnosticRecord, LocalDiagnosticStoreError> {
-        validate_observation(observation)?;
+        self.append_with_scoped_failure(account_id, occurred_at_ms, observation, None)
+    }
+
+    pub fn append_friend_packet_rejection(
+        &self,
+        account_id: AccountId,
+        occurred_at_ms: u64,
+        observation: LocalDiagnosticObservation,
+        failure: LocalDiagnosticFriendPacketFailure,
+    ) -> Result<LocalDiagnosticRecord, LocalDiagnosticStoreError> {
+        self.append_with_scoped_failure(account_id, occurred_at_ms, observation, Some(failure))
+    }
+
+    fn append_with_scoped_failure(
+        &self,
+        account_id: AccountId,
+        occurred_at_ms: u64,
+        observation: LocalDiagnosticObservation,
+        friend_packet_failure: Option<LocalDiagnosticFriendPacketFailure>,
+    ) -> Result<LocalDiagnosticRecord, LocalDiagnosticStoreError> {
+        validate_record(observation, friend_packet_failure)?;
         let mut write = self
             .store
             .database()
@@ -396,7 +438,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
                     "diagnostic allocator reused a sequence",
                 ));
             }
-            let encoded = encode_record(occurred_at_ms, observation);
+            let encoded = encode_record(occurred_at_ms, observation, friend_packet_failure);
             diagnostics
                 .insert(key.as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
@@ -406,6 +448,7 @@ impl<'store> LocalDiagnosticRepository<'store> {
             sequence,
             occurred_at_ms,
             observation,
+            friend_packet_failure,
         })
     }
 
@@ -487,6 +530,57 @@ impl<'store> LocalDiagnosticRepository<'store> {
             }
             let record = decode_record(account_id, key.value(), value.value())?;
             if record.observation.protocol == protocol {
+                records.push(record);
+            }
+        }
+        records.reverse();
+        records.truncate(limit);
+        Ok(records)
+    }
+
+    pub fn recent_friend_packet_rejections(
+        &self,
+        account_id: AccountId,
+        limit: usize,
+    ) -> Result<Vec<LocalDiagnosticRecord>, LocalDiagnosticStoreError> {
+        if limit > MAX_RECENT_LOCAL_DIAGNOSTICS {
+            return Err(LocalDiagnosticStoreError::InvalidLimit);
+        }
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let diagnostics = read
+            .open_table(schema::LOCAL_DIAGNOSTICS)
+            .map_err(StoreError::from)?;
+        let (start, end) = account_range(account_id);
+        let mut records = Vec::new();
+        let mut scanned = 0_usize;
+        for entry in diagnostics
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (key, value) = entry.map_err(StoreError::from)?;
+            scanned = scanned
+                .checked_add(1)
+                .ok_or(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic count exceeds retention limit",
+                ))?;
+            if scanned > MAX_LOCAL_DIAGNOSTIC_RECORDS_PER_ACCOUNT {
+                return Err(LocalDiagnosticStoreError::Corrupt(
+                    "diagnostic count exceeds retention limit",
+                ));
+            }
+            let record = decode_record(account_id, key.value(), value.value())?;
+            if record.observation.protocol == LocalDiagnosticProtocol::FriendPacket
+                && record.observation.direction == LocalDiagnosticDirection::Inbound
+                && record.observation.outcome == LocalDiagnosticOutcome::Rejected
+                && record.friend_packet_failure.is_some()
+            {
                 records.push(record);
             }
         }
@@ -681,6 +775,7 @@ fn decode_allocator(encoded: &[u8]) -> Result<u64, LocalDiagnosticStoreError> {
 fn encode_record(
     occurred_at_ms: u64,
     observation: LocalDiagnosticObservation,
+    friend_packet_failure: Option<LocalDiagnosticFriendPacketFailure>,
 ) -> [u8; RECORD_BYTES] {
     let mut encoded = [0_u8; RECORD_BYTES];
     encoded[..2].copy_from_slice(&VALUE_VERSION.to_be_bytes());
@@ -688,12 +783,11 @@ fn encode_record(
     encoded[10] = direction_tag(observation.direction);
     encoded[11] = protocol_tag(observation.protocol);
     encoded[12] = outcome_tag(observation.outcome);
-    encoded[14..16].copy_from_slice(
-        &observation
-            .room_sync_failure
-            .map_or(0, |failure| failure as u16)
-            .to_be_bytes(),
+    let scoped_failure_code = observation.room_sync_failure.map_or_else(
+        || friend_packet_failure.map_or(0, |failure| failure as u16),
+        |failure| failure as u16,
     );
+    encoded[14..16].copy_from_slice(&scoped_failure_code.to_be_bytes());
     encoded[16..24].copy_from_slice(&observation.byte_count.to_be_bytes());
     if let Some(detail) = observation.provider_detail {
         encoded[13] |= PROVIDER_DETAIL_PRESENT;
@@ -755,24 +849,24 @@ fn decode_record(
         ));
     }
     let (provider_detail, stream_detail) = decode_details(protocol, flags, body)?;
+    let scoped_failure = body[14..16].try_into().expect("protocol-scoped failure");
+    let friend_packet_failure = decode_friend_packet_failure(protocol, scoped_failure)?;
     let observation = LocalDiagnosticObservation {
         direction: decode_direction(body[10])?,
         protocol,
         outcome: decode_outcome(body[12])?,
-        room_sync_failure: decode_room_sync_failure(
-            protocol,
-            body[14..16].try_into().expect("room-sync failure"),
-        )?,
+        room_sync_failure: decode_room_sync_failure(protocol, scoped_failure)?,
         byte_count: u64::from_be_bytes(body[16..24].try_into().expect("diagnostic byte count")),
         provider_detail,
         stream_detail,
     };
-    validate_observation(observation)
+    validate_record(observation, friend_packet_failure)
         .map_err(|_| LocalDiagnosticStoreError::Corrupt("diagnostic provider detail is invalid"))?;
     Ok(LocalDiagnosticRecord {
         sequence,
         occurred_at_ms: u64::from_be_bytes(body[2..10].try_into().expect("diagnostic timestamp")),
         observation,
+        friend_packet_failure,
     })
 }
 
@@ -828,7 +922,9 @@ fn decode_details(
     }
     if !matches!(
         protocol,
-        LocalDiagnosticProtocol::RoomSync | LocalDiagnosticProtocol::RoomSiblingBootstrap
+        LocalDiagnosticProtocol::FriendPacket
+            | LocalDiagnosticProtocol::RoomSync
+            | LocalDiagnosticProtocol::RoomSiblingBootstrap
     ) && body[14..16] != [0; 2]
         || !content_present && body[24..32] != [0; PROVIDER_PREFIX_BYTES]
         || !detail_present && body[32..40] != [0; PROVIDER_PREFIX_BYTES]
@@ -898,6 +994,49 @@ fn validate_observation(
         return Err(LocalDiagnosticStoreError::InvalidObservation);
     }
     Ok(())
+}
+
+fn validate_record(
+    observation: LocalDiagnosticObservation,
+    friend_packet_failure: Option<LocalDiagnosticFriendPacketFailure>,
+) -> Result<(), LocalDiagnosticStoreError> {
+    validate_observation(observation)?;
+    if friend_packet_failure.is_some()
+        && (observation.protocol != LocalDiagnosticProtocol::FriendPacket
+            || observation.direction != LocalDiagnosticDirection::Inbound
+            || observation.outcome != LocalDiagnosticOutcome::Rejected
+            || observation.room_sync_failure.is_some())
+    {
+        return Err(LocalDiagnosticStoreError::InvalidObservation);
+    }
+    Ok(())
+}
+
+fn decode_friend_packet_failure(
+    protocol: LocalDiagnosticProtocol,
+    bytes: [u8; 2],
+) -> Result<Option<LocalDiagnosticFriendPacketFailure>, LocalDiagnosticStoreError> {
+    if protocol != LocalDiagnosticProtocol::FriendPacket {
+        return Ok(None);
+    }
+    let failure = match u16::from_be_bytes(bytes) {
+        0 => return Ok(None),
+        1 => LocalDiagnosticFriendPacketFailure::Carrier,
+        2 => LocalDiagnosticFriendPacketFailure::ManifestProof,
+        3 => LocalDiagnosticFriendPacketFailure::SenderAuthority,
+        4 => LocalDiagnosticFriendPacketFailure::TransportBinding,
+        5 => LocalDiagnosticFriendPacketFailure::PacketCrypto,
+        6 => LocalDiagnosticFriendPacketFailure::Payload,
+        7 => LocalDiagnosticFriendPacketFailure::DurableIngress,
+        8 => LocalDiagnosticFriendPacketFailure::LocalAuthority,
+        9 => LocalDiagnosticFriendPacketFailure::Receipt,
+        _ => {
+            return Err(LocalDiagnosticStoreError::Corrupt(
+                "friend-packet diagnostic failure is invalid",
+            ));
+        }
+    };
+    Ok(Some(failure))
 }
 
 fn decode_room_sync_failure(
@@ -1227,7 +1366,7 @@ mod tests {
             provider_detail: None,
             stream_detail: None,
         };
-        let encoded = encode_record(0x1112_1314_1516_1718, observation);
+        let encoded = encode_record(0x1112_1314_1516_1718, observation, None);
         assert_eq!(
             encoded,
             [
@@ -1245,6 +1384,7 @@ mod tests {
                 sequence: 9,
                 occurred_at_ms: 0x1112_1314_1516_1718,
                 observation,
+                friend_packet_failure: None,
             }
         );
     }
@@ -1305,7 +1445,7 @@ mod tests {
             observation.room_sync_failure = Some(failure);
             observation.outcome = outcome;
             let sequence = u64::try_from(offset + 1).unwrap();
-            let encoded = encode_record(9, observation);
+            let encoded = encode_record(9, observation, None);
             assert_eq!(&encoded[14..16], &(156_u16 + offset as u16).to_be_bytes());
             assert_eq!(
                 decode_record(account_id, &diagnostic_key(account_id, sequence), &encoded)
@@ -1316,7 +1456,7 @@ mod tests {
         }
 
         for retired in [33_u16, 34] {
-            let mut encoded = encode_record(9, observation);
+            let mut encoded = encode_record(9, observation, None);
             encoded[14..16].copy_from_slice(&retired.to_be_bytes());
             refresh_checksum(&mut encoded);
             assert!(matches!(
@@ -1329,7 +1469,7 @@ mod tests {
 
         observation.room_sync_failure =
             Some(LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation);
-        let encoded = encode_record(10, observation);
+        let encoded = encode_record(10, observation, None);
         assert_eq!(&encoded[14..16], &112_u16.to_be_bytes());
         assert_eq!(
             decode_record(account_id, &diagnostic_key(account_id, 2), &encoded)
@@ -1340,7 +1480,7 @@ mod tests {
 
         observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionProtocol);
         observation.outcome = LocalDiagnosticOutcome::Rejected;
-        let encoded = encode_record(11, observation);
+        let encoded = encode_record(11, observation, None);
         assert_eq!(&encoded[14..16], &8_u16.to_be_bytes());
         assert_eq!(
             decode_record(account_id, &diagnostic_key(account_id, 3), &encoded)
@@ -1358,7 +1498,7 @@ mod tests {
         observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
         observation.room_sync_failure =
             Some(LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect);
-        let encoded = encode_record(12, observation);
+        let encoded = encode_record(12, observation, None);
         assert_eq!(&encoded[14..16], &122_u16.to_be_bytes());
         assert_eq!(
             decode_record(account_id, &diagnostic_key(account_id, 4), &encoded)
@@ -1369,7 +1509,7 @@ mod tests {
 
         observation.room_sync_failure =
             Some(LocalDiagnosticRoomSyncFailure::SiblingEstablishServiceVerifyProvider);
-        let encoded = encode_record(13, observation);
+        let encoded = encode_record(13, observation, None);
         assert_eq!(&encoded[14..16], &152_u16.to_be_bytes());
         assert_eq!(
             decode_record(account_id, &diagnostic_key(account_id, 5), &encoded)
@@ -1381,7 +1521,7 @@ mod tests {
         observation.room_sync_failure =
             Some(LocalDiagnosticRoomSyncFailure::SessionDocumentMissingDependencies);
         observation.outcome = LocalDiagnosticOutcome::RetryScheduled;
-        let encoded = encode_record(14, observation);
+        let encoded = encode_record(14, observation, None);
         assert_eq!(&encoded[14..16], &156_u16.to_be_bytes());
         assert!(matches!(
             decode_record(account_id, &diagnostic_key(account_id, 6), &encoded),
@@ -1393,6 +1533,85 @@ mod tests {
         observation.room_sync_failure = Some(LocalDiagnosticRoomSyncFailure::ConnectionTransport);
         assert!(matches!(
             validate_observation(observation),
+            Err(LocalDiagnosticStoreError::InvalidObservation)
+        ));
+    }
+
+    #[test]
+    fn friend_packet_failure_round_trips_and_is_protocol_scoped() {
+        let account_id = AccountId::from_bytes([9; 32]);
+        let observation = LocalDiagnosticObservation {
+            direction: LocalDiagnosticDirection::Inbound,
+            protocol: LocalDiagnosticProtocol::FriendPacket,
+            outcome: LocalDiagnosticOutcome::Rejected,
+            room_sync_failure: None,
+            byte_count: 64,
+            provider_detail: None,
+            stream_detail: None,
+        };
+        let failures = [
+            LocalDiagnosticFriendPacketFailure::Carrier,
+            LocalDiagnosticFriendPacketFailure::ManifestProof,
+            LocalDiagnosticFriendPacketFailure::SenderAuthority,
+            LocalDiagnosticFriendPacketFailure::TransportBinding,
+            LocalDiagnosticFriendPacketFailure::PacketCrypto,
+            LocalDiagnosticFriendPacketFailure::Payload,
+            LocalDiagnosticFriendPacketFailure::DurableIngress,
+            LocalDiagnosticFriendPacketFailure::LocalAuthority,
+            LocalDiagnosticFriendPacketFailure::Receipt,
+        ];
+
+        for (offset, failure) in failures.into_iter().enumerate() {
+            let sequence = u64::try_from(offset + 1).unwrap();
+            let encoded = encode_record(17, observation, Some(failure));
+            assert_eq!(&encoded[14..16], &failure.code().to_be_bytes());
+            let record =
+                decode_record(account_id, &diagnostic_key(account_id, sequence), &encoded).unwrap();
+            assert_eq!(record.observation, observation);
+            assert_eq!(record.friend_packet_failure, Some(failure));
+        }
+
+        let mut invalid_code = encode_record(
+            17,
+            observation,
+            Some(LocalDiagnosticFriendPacketFailure::Receipt),
+        );
+        invalid_code[14..16].copy_from_slice(&10_u16.to_be_bytes());
+        refresh_checksum(&mut invalid_code);
+        assert!(matches!(
+            decode_record(account_id, &diagnostic_key(account_id, 10), &invalid_code),
+            Err(LocalDiagnosticStoreError::Corrupt(
+                "friend-packet diagnostic failure is invalid"
+            ))
+        ));
+
+        let mut wrong_protocol = encode_record(
+            17,
+            observation,
+            Some(LocalDiagnosticFriendPacketFailure::Carrier),
+        );
+        wrong_protocol[11] = protocol_tag(LocalDiagnosticProtocol::DeviceSync);
+        refresh_checksum(&mut wrong_protocol);
+        assert!(matches!(
+            decode_record(account_id, &diagnostic_key(account_id, 11), &wrong_protocol),
+            Err(LocalDiagnosticStoreError::Corrupt(
+                "diagnostic absent provider field is nonzero"
+            ))
+        ));
+
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let accepted = LocalDiagnosticObservation {
+            outcome: LocalDiagnosticOutcome::Accepted,
+            ..observation
+        };
+        assert!(matches!(
+            store.local_diagnostics().append_friend_packet_rejection(
+                account_id,
+                17,
+                accepted,
+                LocalDiagnosticFriendPacketFailure::Carrier,
+            ),
             Err(LocalDiagnosticStoreError::InvalidObservation)
         ));
     }
@@ -1440,7 +1659,7 @@ mod tests {
                 Err(LocalDiagnosticStoreError::InvalidObservation)
             ));
 
-            let encoded = encode_record(9, observation);
+            let encoded = encode_record(9, observation, None);
             assert!(matches!(
                 decode_record(
                     account_id,
@@ -1477,7 +1696,7 @@ mod tests {
             }),
             stream_detail: None,
         };
-        let encoded = encode_record(0x1112_1314_1516_1718, observation);
+        let encoded = encode_record(0x1112_1314_1516_1718, observation, None);
         assert_eq!(
             encoded,
             [
@@ -1496,6 +1715,7 @@ mod tests {
                 sequence: 9,
                 occurred_at_ms: 0x1112_1314_1516_1718,
                 observation,
+                friend_packet_failure: None,
             }
         );
     }
@@ -1517,7 +1737,7 @@ mod tests {
                 authorized_peer_account_id: AccountId::from_bytes([3; 32]),
             }),
         };
-        let encoded = encode_record(99, observation);
+        let encoded = encode_record(99, observation, None);
         let account_id = AccountId::from_bytes([7; 32]);
         assert_eq!(
             decode_record(account_id, &diagnostic_key(account_id, 9), &encoded).unwrap(),
@@ -1525,6 +1745,7 @@ mod tests {
                 sequence: 9,
                 occurred_at_ms: 99,
                 observation,
+                friend_packet_failure: None,
             }
         );
         assert_eq!(encoded[13], STREAM_DETAIL_PRESENT);
@@ -1575,7 +1796,7 @@ mod tests {
         let key = diagnostic_key(account_id, 1);
 
         for offset in [13, 14, 24] {
-            let mut encoded = encode_record(1, observation);
+            let mut encoded = encode_record(1, observation, None);
             encoded[offset] = if offset == 13 { 0x80 } else { 1 };
             refresh_checksum(&mut encoded);
             assert!(matches!(

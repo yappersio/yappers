@@ -26,9 +26,9 @@ pub use authoring::{ActivityAuthoringError, ActivityPublishKind, ActivityPublish
 pub use diagnostic_runtime::LocalDiagnosticRuntime;
 pub use diagnostics::LocalDiagnosticQueryError;
 pub use hub_store::{
-    LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticRecord,
-    LocalDiagnosticRoomSyncFailure, MAX_RECENT_LOCAL_DIAGNOSTICS,
+    LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation,
+    LocalDiagnosticOutcome, LocalDiagnosticProtocol, LocalDiagnosticProviderDetail,
+    LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure, MAX_RECENT_LOCAL_DIAGNOSTICS,
 };
 pub use query::{ActivityQueryCursor, ActivityQueryError, ActivityQueryPage};
 pub use recovery::{ActivityRecoveryCursor, ActivityRecoveryError, ActivityRecoveryPage};

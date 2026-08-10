@@ -164,12 +164,12 @@ pub use activity::{
     ActivityQueryError, ActivityQueryPage, ActivityRecoveryCursor, ActivityRecoveryError,
     ActivityRecoveryPage, ActivityRetentionError, ActivityRetentionKind, ActivityRetentionOutcome,
     DEFAULT_ACTIVITY_RETENTION_DAYS, LocalDeliveryDetails, LocalDiagnosticDirection,
-    LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    LocalDiagnosticProviderDetail, LocalDiagnosticQueryError, LocalDiagnosticRecord,
-    LocalDiagnosticRoomSyncFailure, LocalDiagnosticRuntime, MAX_RECENT_LOCAL_DIAGNOSTICS,
-    NetworkActivityError, NetworkActivityItem, NetworkActivityState, NetworkActivityUseCases,
-    StreamActivityError, StreamActivityItem, StreamActivityObservation, StreamActivityState,
-    StreamActivityTransportPath,
+    LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, LocalDiagnosticQueryError,
+    LocalDiagnosticRecord, LocalDiagnosticRoomSyncFailure, LocalDiagnosticRuntime,
+    MAX_RECENT_LOCAL_DIAGNOSTICS, NetworkActivityError, NetworkActivityItem, NetworkActivityState,
+    NetworkActivityUseCases, StreamActivityError, StreamActivityItem, StreamActivityObservation,
+    StreamActivityState, StreamActivityTransportPath,
 };
 pub use audio_control_authoring::{AudioControlAuthoring, AudioControlAuthoringError};
 pub use audio_runtime::{
