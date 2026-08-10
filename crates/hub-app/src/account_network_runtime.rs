@@ -1466,12 +1466,14 @@ const fn terminal_client_diagnostic_code(
     error: &hub_net::RoomTerminalGovernanceClientError,
 ) -> u16 {
     match error {
-        hub_net::RoomTerminalGovernanceClientError::Connect(_) => 1,
-        hub_net::RoomTerminalGovernanceClientError::Stream(_) => 2,
-        hub_net::RoomTerminalGovernanceClientError::Frame(_) => 3,
-        hub_net::RoomTerminalGovernanceClientError::Service(_) => 4,
-        hub_net::RoomTerminalGovernanceClientError::Protocol(_) => 5,
-        hub_net::RoomTerminalGovernanceClientError::Io(_) => 6,
+        hub_net::RoomTerminalGovernanceClientError::Connect(error) => {
+            terminal_connect_diagnostic_code(error)
+        }
+        hub_net::RoomTerminalGovernanceClientError::Stream(_) => 10,
+        hub_net::RoomTerminalGovernanceClientError::Frame(_) => 11,
+        hub_net::RoomTerminalGovernanceClientError::Service(_) => 12,
+        hub_net::RoomTerminalGovernanceClientError::Protocol(_) => 13,
+        hub_net::RoomTerminalGovernanceClientError::Io(_) => 14,
     }
 }
 
@@ -1479,12 +1481,25 @@ const fn terminal_acceptance_client_diagnostic_code(
     error: &hub_net::RoomTerminalGovernanceAcceptanceClientError,
 ) -> u16 {
     match error {
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Connect(_) => 1,
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Stream(_) => 2,
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Frame(_) => 3,
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Service(_) => 4,
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Protocol(_) => 5,
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Io(_) => 6,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Connect(error) => {
+            terminal_connect_diagnostic_code(error)
+        }
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Stream(_) => 10,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Frame(_) => 11,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Service(_) => 12,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Protocol(_) => 13,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Io(_) => 14,
+    }
+}
+
+const fn terminal_connect_diagnostic_code(error: &hub_net::HubConnectError) -> u16 {
+    match error {
+        hub_net::HubConnectError::Resource(_) => 1,
+        hub_net::HubConnectError::Timeout => 2,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect { .. }) => 3,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connecting { .. }) => 4,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connection { .. }) => 5,
+        hub_net::HubConnectError::Connect(_) => 6,
     }
 }
 
@@ -1658,17 +1673,58 @@ mod tests {
             RoomTerminalGovernanceRetryFailureStage::RouteAuthority
         );
         assert_eq!(outgoing_authority.code(), 101);
-        let outgoing_connect =
+        let outgoing_resource =
+            terminal_establish_failure(RoomTerminalGovernanceNetworkClientError::Client(
+                hub_net::RoomTerminalGovernanceClientError::Connect(
+                    hub_net::HubConnectError::Resource(hub_net::ProtocolResourceError::StreamLimit),
+                ),
+            ));
+        assert_eq!(
+            outgoing_resource.stage,
+            RoomTerminalGovernanceRetryFailureStage::Connect
+        );
+        assert_eq!(outgoing_resource.code(), 1);
+        let outgoing_timeout =
             terminal_establish_failure(RoomTerminalGovernanceNetworkClientError::Client(
                 hub_net::RoomTerminalGovernanceClientError::Connect(
                     hub_net::HubConnectError::Timeout,
                 ),
             ));
         assert_eq!(
-            outgoing_connect.stage,
+            outgoing_timeout.stage,
             RoomTerminalGovernanceRetryFailureStage::Connect
         );
-        assert_eq!(outgoing_connect.code(), 1);
+        assert_eq!(outgoing_timeout.code(), 2);
+        assert_eq!(
+            terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::Stream(
+                hub_net::HubStreamError::Resource(hub_net::ProtocolResourceError::StreamLimit),
+            )),
+            10
+        );
+        assert_eq!(
+            terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::Frame(
+                hub_net::FrameIoError::ReadTimeout,
+            )),
+            11
+        );
+        assert_eq!(
+            terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::Service(
+                hub_net::RoomTerminalGovernanceServiceError::Unavailable("test"),
+            )),
+            12
+        );
+        assert_eq!(
+            terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::Protocol(
+                hub_net::RoomTerminalGovernanceProtocolError::HandshakeTimeout,
+            )),
+            13
+        );
+        assert_eq!(
+            terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::Io(
+                hub_net::RoomTerminalGovernanceIoError::InvalidSession,
+            )),
+            14
+        );
 
         let acceptance_authority = terminal_acceptance_establish_failure(
             RoomTerminalGovernanceAcceptanceNetworkClientError::Network(
@@ -1680,7 +1736,19 @@ mod tests {
             RoomTerminalGovernanceRetryFailureStage::RouteAuthority
         );
         assert_eq!(acceptance_authority.code(), 106);
-        let acceptance_connect = terminal_acceptance_establish_failure(
+        let acceptance_resource = terminal_acceptance_establish_failure(
+            RoomTerminalGovernanceAcceptanceNetworkClientError::Client(
+                hub_net::RoomTerminalGovernanceAcceptanceClientError::Connect(
+                    hub_net::HubConnectError::Resource(hub_net::ProtocolResourceError::StreamLimit),
+                ),
+            ),
+        );
+        assert_eq!(
+            acceptance_resource.stage,
+            RoomTerminalGovernanceRetryFailureStage::Connect
+        );
+        assert_eq!(acceptance_resource.code(), 1);
+        let acceptance_timeout = terminal_acceptance_establish_failure(
             RoomTerminalGovernanceAcceptanceNetworkClientError::Client(
                 hub_net::RoomTerminalGovernanceAcceptanceClientError::Connect(
                     hub_net::HubConnectError::Timeout,
@@ -1688,10 +1756,50 @@ mod tests {
             ),
         );
         assert_eq!(
-            acceptance_connect.stage,
+            acceptance_timeout.stage,
             RoomTerminalGovernanceRetryFailureStage::Connect
         );
-        assert_eq!(acceptance_connect.code(), 1);
+        assert_eq!(acceptance_timeout.code(), 2);
+        assert_eq!(
+            terminal_acceptance_client_diagnostic_code(
+                &hub_net::RoomTerminalGovernanceAcceptanceClientError::Stream(
+                    hub_net::HubStreamError::Resource(hub_net::ProtocolResourceError::StreamLimit),
+                ),
+            ),
+            10
+        );
+        assert_eq!(
+            terminal_acceptance_client_diagnostic_code(
+                &hub_net::RoomTerminalGovernanceAcceptanceClientError::Frame(
+                    hub_net::FrameIoError::ReadTimeout,
+                ),
+            ),
+            11
+        );
+        assert_eq!(
+            terminal_acceptance_client_diagnostic_code(
+                &hub_net::RoomTerminalGovernanceAcceptanceClientError::Service(
+                    hub_net::RoomTerminalGovernanceServiceError::Unavailable("test"),
+                ),
+            ),
+            12
+        );
+        assert_eq!(
+            terminal_acceptance_client_diagnostic_code(
+                &hub_net::RoomTerminalGovernanceAcceptanceClientError::Protocol(
+                    hub_net::RoomTerminalGovernanceProtocolError::HandshakeTimeout,
+                ),
+            ),
+            13
+        );
+        assert_eq!(
+            terminal_acceptance_client_diagnostic_code(
+                &hub_net::RoomTerminalGovernanceAcceptanceClientError::Io(
+                    hub_net::RoomTerminalGovernanceAcceptanceIoError::InvalidSession,
+                ),
+            ),
+            14
+        );
     }
 
     #[tokio::test]
