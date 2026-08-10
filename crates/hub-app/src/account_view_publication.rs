@@ -454,14 +454,6 @@ pub(crate) fn validate_synced_relationship_records(
     if evidence.account_id() != local_account || descriptor.owner_account != local_account {
         return Err(AccountViewPublicationError::SyncedRelationshipDescriptorMismatch);
     }
-    if !evidence
-        .reservations()
-        .iter()
-        .any(|reservation| reservation.descriptor == *descriptor)
-    {
-        return Err(AccountViewPublicationError::SyncedRelationshipReservationMissing);
-    }
-
     let local_governance = validate_complete_governance(local_account, evidence.governance())?;
     if local_governance.reduction().governance_heads != evidence.governance_frontier() {
         return Err(AccountViewPublicationError::SyncedRelationshipGovernanceMismatch);
@@ -876,8 +868,6 @@ pub enum AccountViewPublicationError {
     EvidenceMismatch,
     #[error("synced relationship evidence targets a different account or descriptor owner")]
     SyncedRelationshipDescriptorMismatch,
-    #[error("synced relationship evidence has no matching local reservation")]
-    SyncedRelationshipReservationMissing,
     #[error("synced relationship evidence governance frontier changed during validation")]
     SyncedRelationshipGovernanceMismatch,
     #[error("synced relationship evidence has no authority for a peer-authored lane")]

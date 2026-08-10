@@ -187,17 +187,17 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     })
     .unwrap();
     let first_record = RelationshipDocumentRecord::relationship_event(&first).unwrap();
-    for app in [&fixture.app_a, &fixture.app_b] {
-        app.store()
-            .relationships()
-            .publish_authored_relationship(
-                account_id,
-                first.unsigned.event_id,
-                &first_reduction,
-                std::slice::from_ref(&first_record),
-            )
-            .unwrap();
-    }
+    fixture
+        .app_b
+        .store()
+        .relationships()
+        .publish_authored_relationship(
+            account_id,
+            first.unsigned.event_id,
+            &first_reduction,
+            std::slice::from_ref(&first_record),
+        )
+        .unwrap();
     let second = relationship_event(
         &fixture.device_a,
         account_id,

@@ -306,26 +306,6 @@ impl AccountSyncUseCases {
             }
             Err(error) => return Err(error),
         };
-        let relationships_aligned = if coordinate_background {
-            let remote = fetched
-                .entries()
-                .iter()
-                .filter(|entry| entry.descriptor.relationship.is_some())
-                .map(|entry| entry.document_id)
-                .collect::<std::collections::BTreeSet<_>>();
-            let local = self
-                .app
-                .store()
-                .documents()
-                .catalog_entries(identity.account_id())?
-                .into_iter()
-                .filter(|entry| entry.descriptor.relationship.is_some())
-                .map(|entry| entry.document_id)
-                .collect::<std::collections::BTreeSet<_>>();
-            local == remote
-        } else {
-            true
-        };
         let background_plan = coordinate_background.then(|| {
             background_sync_plan(
                 identity.device_id(),
@@ -406,15 +386,9 @@ impl AccountSyncUseCases {
             Some(BackgroundSyncPlan::GovernanceOnly) => {
                 Some(AccountSyncDisposition::GovernanceAdvanced)
             }
-            _ if !relationships_aligned => Some(AccountSyncDisposition::DeferredToPeer),
             _ => None,
         };
         if let Some(disposition) = deferred_disposition {
-            // A relationship document may be accepted only after this device has
-            // durably adopted its descriptor from signed catalog evidence. Normal
-            // account sync does not own that persistence boundary. Direction and
-            // governance coordination serialize only that authority-sensitive phase;
-            // account documents remain live in every background plan.
             return self.finish_report(
                 identity.account_id(),
                 peer_device_id,

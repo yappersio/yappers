@@ -29,7 +29,6 @@ pub enum AccountNetworkFailureClass {
     RelationshipPublicationStartupFatal,
     AuthorityRestartRequired,
     Protocol,
-    RebuildSyncedRelationshipReservationMissing,
     RebuildSyncedRelationshipDescriptorMismatch,
     RebuildSyncedRelationshipGovernanceMismatch,
     RebuildSyncedRelationshipPeerAuthorityMissing,
@@ -79,9 +78,6 @@ impl AccountNetworkFailureClass {
             Self::RelationshipPublicationStartupFatal => "relationship_publication_startup_fatal",
             Self::AuthorityRestartRequired => "authority_restart_required",
             Self::Protocol => "protocol",
-            Self::RebuildSyncedRelationshipReservationMissing => {
-                "rebuild_synced_relationship_reservation_missing"
-            }
             Self::RebuildSyncedRelationshipDescriptorMismatch => {
                 "rebuild_synced_relationship_descriptor_mismatch"
             }
@@ -538,9 +534,6 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
 fn classify_rebuild_failure(error: &crate::RebuildAccountViewError) -> AccountNetworkFailureClass {
     match error {
         crate::RebuildAccountViewError::Prepare(error) => match error.as_ref() {
-            crate::AccountViewPublicationError::SyncedRelationshipReservationMissing => {
-                AccountNetworkFailureClass::RebuildSyncedRelationshipReservationMissing
-            }
             crate::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
                 AccountNetworkFailureClass::RebuildSyncedRelationshipDescriptorMismatch
             }

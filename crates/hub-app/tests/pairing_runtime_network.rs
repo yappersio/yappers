@@ -14,7 +14,9 @@ use hub_app::{
 use hub_core::pairing_code::decode_pairing_qr;
 use hub_core::{
     codec::encode_canonical_body,
+    document::RelationshipDocumentIdBody,
     domain::ProfileDisplayName,
+    friend::FriendDisplayName,
     governance::GovernanceRefs,
     ids::{DeviceId, IrohEndpointId, MailboxInboxId},
     manifest::{
@@ -22,14 +24,19 @@ use hub_core::{
         TransportBindingUnsigned,
     },
     room::{RoomLimitProfile, RoomVisibility},
-    wire::WireVersion,
+    wire::{ContactState, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy, RootSigningKey,
     VaultRecordKind,
 };
-use hub_net::{EndpointConfig, EndpointMode, PairingClient};
-use hub_store::{LocalIdentityKind, PairingBootstrapStage, TransportBindingSelector, VaultKey};
+use hub_net::{
+    EndpointConfig, EndpointMode, FriendControlBody, FriendRequestClient, PairingClient,
+};
+use hub_store::{
+    LocalIdentityKind, PairingBootstrapStage, RelationshipDocumentDescriptor,
+    TransportBindingSelector, VaultKey,
+};
 use iroh::SecretKey;
 
 const MNEMONIC: &str =
@@ -695,6 +702,249 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
     })
     .await
     .expect("paired joiner account pull must not hang");
+}
+
+#[tokio::test]
+async fn paired_joiner_syncs_friendship_created_after_pairing() {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        let owner_directory = tempfile::tempdir().unwrap();
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let sender_directory = tempfile::tempdir().unwrap();
+        let owner = Arc::new(HubApp::open(Some(owner_directory.path())).unwrap());
+        owner
+            .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let mailbox =
+            EndpointConfig::new(SecretKey::from_bytes(&[95; 32]), EndpointMode::LocalOnly)
+                .bind()
+                .await
+                .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let config = AccountNetworkRuntimeConfig {
+            account_sync: AccountSyncRuntimeConfig::new(
+                Duration::from_millis(100),
+                Duration::from_secs(10),
+            )
+            .unwrap(),
+            ..AccountNetworkRuntimeConfig::default()
+        };
+        let mut owner_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&owner),
+            EndpointMode::LocalOnly,
+            mailbox_route.clone(),
+            config,
+        )
+        .await
+        .unwrap();
+
+        let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+        let joiner_task = tokio::spawn(pending.complete());
+        owner_network.approve_pairing(&qr).await.unwrap();
+        let joined = joiner_task.await.unwrap().unwrap();
+        let sender = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
+        sender
+            .create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let sender_server = AccountProtocolServer::start_with_mailbox_route(
+            Arc::clone(&sender),
+            EndpointMode::LocalOnly,
+            &mailbox_route,
+        )
+        .await
+        .unwrap();
+        let owner_identity = owner_network.identity().unwrap();
+        let owner_account = owner_identity.account_id();
+        let sender_account = sender_server.identity().account_id();
+        let authored = sender
+            .friend_authoring()
+            .request(
+                sender_server.shared_signing_device(),
+                sender.current_manifest_proof(sender_account).unwrap(),
+                sender
+                    .prepared_local_hub_card(10_000)
+                    .unwrap()
+                    .unwrap()
+                    .card(),
+                owner
+                    .prepared_local_hub_card(10_000)
+                    .unwrap()
+                    .unwrap()
+                    .card(),
+                FriendDisplayName::new("Post pairing friend".to_owned()).unwrap(),
+                None,
+                1_000,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        FriendRequestClient::new()
+            .send_with_authority_pages(
+                sender_server.endpoint(),
+                owner_network.endpoint_addr().unwrap(),
+                &FriendControlBody::Request(authored.request.clone()),
+                &authored.authority_pages,
+            )
+            .await
+            .unwrap();
+        let owner_device = owner.unlock_local_device_windows().unwrap();
+        owner
+            .friend_authoring()
+            .accept(
+                owner_device.signing_device(),
+                owner.current_manifest_proof(owner_account).unwrap(),
+                owner
+                    .prepared_local_hub_card(2_000)
+                    .unwrap()
+                    .unwrap()
+                    .card(),
+                sender_account,
+                authored.request_id,
+                2_000,
+                &mut OsEntropy,
+            )
+            .unwrap();
+        assert!(
+            owner
+                .rebuild_account_view(owner_account)
+                .unwrap()
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .any(|contact| contact.peer_account == sender_account
+                    && contact.state == ContactState::ACCEPTED)
+        );
+        owner_network.refresh_after_mutation().await.unwrap();
+
+        let joiner_node = joiner
+            .unlock_local_device_windows()
+            .unwrap()
+            .bind(EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        let relationship = RelationshipDocumentDescriptor::new(RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account,
+            peer_account: sender_account,
+            generation: 1,
+        })
+        .unwrap();
+        let joiner_device = joiner_node.shared_signing_device();
+        let error = hub_app::sync::DeviceSyncClient::new(
+            hub_app::sync::DeviceSyncRuntimeConfig::production(),
+        )
+        .sync_relationship_document(
+            &joiner,
+            joiner_node.endpoint(),
+            hub_app::sync::DeviceSyncTarget::new(
+                owner_identity.device_id(),
+                owner_identity.device_generation(),
+                owner_network.endpoint_addr().unwrap(),
+            )
+            .unwrap(),
+            joiner_device.as_ref(),
+            relationship.clone(),
+        )
+        .await
+        .expect_err("peer-authored relationship lane needs verified peer governance");
+        assert!(
+            error
+                .to_string()
+                .contains("synced relationship evidence has no authority for a peer-authored lane")
+        );
+        assert!(
+            joiner
+                .store()
+                .documents()
+                .get_relationship(&relationship)
+                .unwrap()
+                .is_none()
+        );
+        joiner_node.shutdown().await;
+        owner_network.shutdown().await.unwrap();
+
+        let owner_server = AccountProtocolServer::start_with_mailbox_route(
+            Arc::clone(&owner),
+            EndpointMode::LocalOnly,
+            &mailbox_route,
+        )
+        .await
+        .unwrap();
+        let serving_owner_identity = owner_server.identity();
+
+        let mut joiner_network = AccountNetworkSupervisor::start_with_config(
+            Arc::clone(&joiner),
+            EndpointMode::LocalOnly,
+            mailbox_route.clone(),
+            config,
+        )
+        .await
+        .unwrap();
+
+        // LocalOnly has no EndpointId discovery. Exchange the latest signed direct-address
+        // hints after the joiner's stable endpoint identity has rebound.
+        let owner_binding = owner
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id: owner_account,
+                device_id: serving_owner_identity.device_id(),
+                device_generation: serving_owner_identity.device_generation(),
+            })
+            .unwrap()
+            .unwrap();
+        let joiner_binding = joiner
+            .store()
+            .transport_bindings()
+            .get(TransportBindingSelector {
+                account_id: owner_account,
+                device_id: joined.identity.device_id(),
+                device_generation: joined.identity.device_generation(),
+            })
+            .unwrap()
+            .unwrap();
+        owner
+            .install_transport_binding(owner_account, &joiner_binding)
+            .unwrap();
+        joiner
+            .install_transport_binding(owner_account, &owner_binding)
+            .unwrap();
+        joiner_network.refresh_after_mutation().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let accepted = joiner
+                    .rebuild_account_view(joined.identity.account_id())
+                    .unwrap()
+                    .snapshot
+                    .id_body
+                    .contacts
+                    .as_slice()
+                    .iter()
+                    .any(|contact| {
+                        contact.peer_account == sender_account
+                            && contact.state == ContactState::ACCEPTED
+                    });
+                if accepted {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .expect("background account sync must project the accepted contact");
+
+        joiner_network.shutdown().await.unwrap();
+        sender_server.shutdown().await.unwrap();
+        owner_server.shutdown().await.unwrap();
+        mailbox.close().await;
+    })
+    .await
+    .expect("post-pair friendship sync must not hang");
 }
 
 #[tokio::test]

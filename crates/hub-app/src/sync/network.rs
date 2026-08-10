@@ -909,9 +909,6 @@ fn account_view_publication_error(
         crate::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
             "publication_synced_relationship_descriptor_mismatch"
         }
-        crate::AccountViewPublicationError::SyncedRelationshipReservationMissing => {
-            "publication_synced_relationship_reservation_missing"
-        }
         crate::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
             "publication_synced_relationship_governance_mismatch"
         }
@@ -1484,7 +1481,6 @@ pub enum AccountViewPublicationErrorDetail {
     Private,
     EvidenceMismatch,
     SyncedRelationshipDescriptorMismatch,
-    SyncedRelationshipReservationMissing,
     SyncedRelationshipGovernanceMismatch,
     SyncedRelationshipPeerAuthorityMissing,
 }
@@ -1515,9 +1511,6 @@ impl AccountViewPublicationErrorDetail {
             "publication_evidence_mismatch" => Self::EvidenceMismatch,
             "publication_synced_relationship_descriptor_mismatch" => {
                 Self::SyncedRelationshipDescriptorMismatch
-            }
-            "publication_synced_relationship_reservation_missing" => {
-                Self::SyncedRelationshipReservationMissing
             }
             "publication_synced_relationship_governance_mismatch" => {
                 Self::SyncedRelationshipGovernanceMismatch
@@ -1555,9 +1548,6 @@ impl AccountViewPublicationErrorDetail {
             Self::EvidenceMismatch => "publication_evidence_mismatch",
             Self::SyncedRelationshipDescriptorMismatch => {
                 "publication_synced_relationship_descriptor_mismatch"
-            }
-            Self::SyncedRelationshipReservationMissing => {
-                "publication_synced_relationship_reservation_missing"
             }
             Self::SyncedRelationshipGovernanceMismatch => {
                 "publication_synced_relationship_governance_mismatch"
