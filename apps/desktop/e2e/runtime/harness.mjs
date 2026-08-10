@@ -86,6 +86,49 @@ const DELIVERY_RETRY_COUNTER_KEYS = new Set([
   "roomJoinGrantsFailed",
   "roomJoinGrantsMailboxAcknowledged",
   "roomJoinGrantsMailboxFailed",
+  "exactBackoffWaiting",
+  "representativeBackoffAttemptCount",
+]);
+const DELIVERY_RETRY_CODE_KEYS = new Set([
+  "representativeFailureCode",
+  "retainedFailureCode",
+]);
+const DELIVERY_RETRY_LANE_KEYS = new Set([
+  "representativeBackoffLane",
+  "representativeFailureLane",
+  "retainedFailureLane",
+]);
+const DELIVERY_RETRY_STAGE_KEYS = new Set([
+  "representativeFailureStage",
+  "retainedFailureStage",
+]);
+const DELIVERY_RETRY_LANES = new Set([
+  "generic",
+  "room_invite",
+  "room_join_request",
+  "room_join_grant",
+]);
+const DELIVERY_RETRY_STAGES = new Set([
+  "route_authority",
+  "connect",
+  "stream",
+  "frame",
+  "resource",
+  "timeout",
+  "receipt_settlement",
+]);
+const DELIVERY_RETRY_DEADLINES = new Set([
+  "within_30_seconds",
+  "within_2_minutes",
+  "within_5_minutes",
+  "later",
+]);
+const DELIVERY_RETRY_TRIGGERS = new Set([
+  "startup",
+  "interval",
+  "endpoint_address_changed",
+  "recovery_coalesced",
+  "manual",
 ]);
 const TERMINAL_GOVERNANCE_U32_KEYS = new Set([
   "recordsConsidered",
@@ -973,6 +1016,11 @@ function validateEvidence(value, location, diagnosticScope = null) {
     assert.fail(`${location} null field is not approved`);
   }
   if (typeof value === "boolean") {
+    assert.equal(
+      diagnosticScope,
+      null,
+      `${location} scoped diagnostic boolean field is not approved`,
+    );
     assert.match(key, ALLOWED_EVIDENCE_BOOLEAN_KEY, `${location} boolean field is not approved`);
     return;
   }
@@ -984,8 +1032,19 @@ function validateEvidence(value, location, diagnosticScope = null) {
       return;
     }
     if (diagnosticScope === "delivery") {
-      assert.equal(DELIVERY_RETRY_COUNTER_KEYS.has(key), true, `${location} retry counter is not approved`);
-      assert.ok(value <= 4_294_967_295, `${location} retry counter exceeds u32 bound`);
+      if (DELIVERY_RETRY_COUNTER_KEYS.has(key)) {
+        assert.ok(value <= 4_294_967_295, `${location} retry counter exceeds u32 bound`);
+        return;
+      }
+      assert.equal(
+        DELIVERY_RETRY_CODE_KEYS.has(key),
+        true,
+        `${location} retry number is not approved`,
+      );
+      assert.ok(
+        value >= 1 && value <= 65_535,
+        `${location} retry code is outside nonzero u16 bound`,
+      );
       return;
     }
     if (diagnosticScope === "terminalGovernance") {
@@ -1020,7 +1079,37 @@ function validateEvidence(value, location, diagnosticScope = null) {
       `${location} string exceeds byte limit`,
     );
     if (diagnosticScope === "delivery") {
-      assert.equal(key, "trigger", `${location} delivery string is not approved`);
+      if (key === "trigger") {
+        assert.equal(
+          DELIVERY_RETRY_TRIGGERS.has(value),
+          true,
+          `${location} delivery trigger is not approved`,
+        );
+      } else if (DELIVERY_RETRY_LANE_KEYS.has(key)) {
+        assert.equal(
+          DELIVERY_RETRY_LANES.has(value),
+          true,
+          `${location} retry lane is not approved`,
+        );
+      } else if (DELIVERY_RETRY_STAGE_KEYS.has(key)) {
+        assert.equal(
+          DELIVERY_RETRY_STAGES.has(value),
+          true,
+          `${location} retry stage is not approved`,
+        );
+      } else {
+        assert.equal(
+          key,
+          "representativeBackoffDeadline",
+          `${location} delivery string is not approved`,
+        );
+        assert.equal(
+          DELIVERY_RETRY_DEADLINES.has(value),
+          true,
+          `${location} retry deadline is not approved`,
+        );
+      }
+      return;
     } else if (diagnosticScope === "terminalGovernance") {
       if (key === "trigger") {
         assert.equal(
@@ -1106,6 +1195,22 @@ function validateEvidence(value, location, diagnosticScope = null) {
       Object.hasOwn(value, "acceptanceFailureCode"),
       `${location} acceptance failure stage and code must be paired`,
     );
+  } else if (diagnosticScope === "delivery") {
+    for (const group of [
+      [
+        "representativeBackoffLane",
+        "representativeBackoffAttemptCount",
+        "representativeBackoffDeadline",
+      ],
+      ["representativeFailureLane", "representativeFailureStage", "representativeFailureCode"],
+      ["retainedFailureLane", "retainedFailureStage", "retainedFailureCode"],
+    ]) {
+      const present = group.filter((field) => Object.hasOwn(value, field)).length;
+      assert.ok(
+        present === 0 || present === group.length,
+        `${location} retry diagnostic group is partial`,
+      );
+    }
   }
 }
 

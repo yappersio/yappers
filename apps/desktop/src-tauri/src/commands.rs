@@ -310,6 +310,124 @@ pub struct DeliveryRetryDiagnostic {
     room_join_grants_failed: u32,
     room_join_grants_mailbox_acknowledged: u32,
     room_join_grants_mailbox_failed: u32,
+    exact_backoff_waiting: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_backoff_lane: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_backoff_attempt_count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_backoff_deadline: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_failure_lane: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_failure_stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_failure_code: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_lane: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_stage: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_failure_code: Option<u16>,
+}
+
+fn exact_delivery_lane(lane: hub_app::ExactDeliveryLane) -> &'static str {
+    match lane {
+        hub_app::ExactDeliveryLane::Generic => "generic",
+        hub_app::ExactDeliveryLane::RoomInvite => "room_invite",
+        hub_app::ExactDeliveryLane::RoomJoinRequest => "room_join_request",
+        hub_app::ExactDeliveryLane::RoomJoinGrant => "room_join_grant",
+    }
+}
+
+fn exact_delivery_failure_stage(stage: hub_app::ExactDeliveryFailureStage) -> &'static str {
+    match stage {
+        hub_app::ExactDeliveryFailureStage::RouteAuthority => "route_authority",
+        hub_app::ExactDeliveryFailureStage::Connect => "connect",
+        hub_app::ExactDeliveryFailureStage::Stream => "stream",
+        hub_app::ExactDeliveryFailureStage::Frame => "frame",
+        hub_app::ExactDeliveryFailureStage::Resource => "resource",
+        hub_app::ExactDeliveryFailureStage::Timeout => "timeout",
+        hub_app::ExactDeliveryFailureStage::ReceiptSettlement => "receipt_settlement",
+    }
+}
+
+fn exact_delivery_deadline(deadline: hub_app::ExactDeliveryDeadlineBucket) -> &'static str {
+    match deadline {
+        hub_app::ExactDeliveryDeadlineBucket::WithinThirtySeconds => "within_30_seconds",
+        hub_app::ExactDeliveryDeadlineBucket::WithinTwoMinutes => "within_2_minutes",
+        hub_app::ExactDeliveryDeadlineBucket::WithinFiveMinutes => "within_5_minutes",
+        hub_app::ExactDeliveryDeadlineBucket::Later => "later",
+    }
+}
+
+fn delivery_retry_diagnostic(
+    snapshot: hub_app::DeliveryRetryRuntimeSnapshot,
+) -> DeliveryRetryDiagnostic {
+    let report = snapshot.report;
+    let representative_backoff = report.exact.representative_backoff;
+    let representative_failure = report.exact.representative_failure;
+    let retained_failure = snapshot.retained_exact_failure;
+    DeliveryRetryDiagnostic {
+        trigger: match snapshot.trigger {
+            hub_app::DeliveryRetryTrigger::Startup => "startup",
+            hub_app::DeliveryRetryTrigger::Interval => "interval",
+            hub_app::DeliveryRetryTrigger::EndpointAddressChanged => "endpoint_address_changed",
+            hub_app::DeliveryRetryTrigger::RecoveryCoalesced => "recovery_coalesced",
+            hub_app::DeliveryRetryTrigger::Manual => "manual",
+        },
+        routes_considered: report.routes_considered,
+        attempted: report.attempted,
+        delivered: report.delivered,
+        deferred: report.deferred,
+        unsupported: report.unsupported,
+        mailbox_acknowledged: report.mailbox_acknowledged,
+        mailbox_failed: report.mailbox_failed,
+        failed_routes: report.failed_routes,
+        room_invites_planned: report.room_invites_planned,
+        room_invites_ready: report.room_invites_ready,
+        room_invites_terminal: report.room_invites_terminal,
+        room_invites_deferred: report.room_invites_deferred,
+        room_invites_attempted: report.room_invites_attempted,
+        room_invites_delivered: report.room_invites_delivered,
+        room_invites_failed: report.room_invites_failed,
+        room_invites_mailbox_acknowledged: report.room_invites_mailbox_acknowledged,
+        room_invites_mailbox_failed: report.room_invites_mailbox_failed,
+        room_join_requests_planned: report.room_join_requests_planned,
+        room_join_requests_ready: report.room_join_requests_ready,
+        room_join_requests_terminal: report.room_join_requests_terminal,
+        room_join_requests_deferred: report.room_join_requests_deferred,
+        room_join_requests_attempted: report.room_join_requests_attempted,
+        room_join_requests_delivered: report.room_join_requests_delivered,
+        room_join_requests_failed: report.room_join_requests_failed,
+        room_join_requests_mailbox_acknowledged: report.room_join_requests_mailbox_acknowledged,
+        room_join_requests_mailbox_failed: report.room_join_requests_mailbox_failed,
+        room_join_grants_planned: report.room_join_grants_planned,
+        room_join_grants_ready: report.room_join_grants_ready,
+        room_join_grants_terminal: report.room_join_grants_terminal,
+        room_join_grants_deferred: report.room_join_grants_deferred,
+        room_join_grants_attempted: report.room_join_grants_attempted,
+        room_join_grants_delivered: report.room_join_grants_delivered,
+        room_join_grants_failed: report.room_join_grants_failed,
+        room_join_grants_mailbox_acknowledged: report.room_join_grants_mailbox_acknowledged,
+        room_join_grants_mailbox_failed: report.room_join_grants_mailbox_failed,
+        exact_backoff_waiting: report.exact.backoff_waiting,
+        representative_backoff_lane: representative_backoff
+            .map(|value| exact_delivery_lane(value.lane)),
+        representative_backoff_attempt_count: representative_backoff
+            .map(|value| value.attempt_count),
+        representative_backoff_deadline: representative_backoff
+            .map(|value| exact_delivery_deadline(value.deadline_bucket)),
+        representative_failure_lane: representative_failure
+            .map(|value| exact_delivery_lane(value.lane)),
+        representative_failure_stage: representative_failure
+            .map(|value| exact_delivery_failure_stage(value.stage)),
+        representative_failure_code: representative_failure.map(|value| value.code.get()),
+        retained_failure_lane: retained_failure.map(|value| exact_delivery_lane(value.lane)),
+        retained_failure_stage: retained_failure
+            .map(|value| exact_delivery_failure_stage(value.stage)),
+        retained_failure_code: retained_failure.map(|value| value.code.get()),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -425,53 +543,7 @@ pub async fn get_space_network_diagnostic(
         .collect();
     let last_refresh_failure = network_diagnostic.last_refresh_failure;
     let (network_state, network_failure) = state.network_diagnostic_condition();
-    let delivery = network_diagnostic.delivery.map(|snapshot| {
-        let report = snapshot.report;
-        DeliveryRetryDiagnostic {
-            trigger: match snapshot.trigger {
-                hub_app::DeliveryRetryTrigger::Startup => "startup",
-                hub_app::DeliveryRetryTrigger::Interval => "interval",
-                hub_app::DeliveryRetryTrigger::EndpointAddressChanged => "endpoint_address_changed",
-                hub_app::DeliveryRetryTrigger::RecoveryCoalesced => "recovery_coalesced",
-                hub_app::DeliveryRetryTrigger::Manual => "manual",
-            },
-            routes_considered: report.routes_considered,
-            attempted: report.attempted,
-            delivered: report.delivered,
-            deferred: report.deferred,
-            unsupported: report.unsupported,
-            mailbox_acknowledged: report.mailbox_acknowledged,
-            mailbox_failed: report.mailbox_failed,
-            failed_routes: report.failed_routes,
-            room_invites_planned: report.room_invites_planned,
-            room_invites_ready: report.room_invites_ready,
-            room_invites_terminal: report.room_invites_terminal,
-            room_invites_deferred: report.room_invites_deferred,
-            room_invites_attempted: report.room_invites_attempted,
-            room_invites_delivered: report.room_invites_delivered,
-            room_invites_failed: report.room_invites_failed,
-            room_invites_mailbox_acknowledged: report.room_invites_mailbox_acknowledged,
-            room_invites_mailbox_failed: report.room_invites_mailbox_failed,
-            room_join_requests_planned: report.room_join_requests_planned,
-            room_join_requests_ready: report.room_join_requests_ready,
-            room_join_requests_terminal: report.room_join_requests_terminal,
-            room_join_requests_deferred: report.room_join_requests_deferred,
-            room_join_requests_attempted: report.room_join_requests_attempted,
-            room_join_requests_delivered: report.room_join_requests_delivered,
-            room_join_requests_failed: report.room_join_requests_failed,
-            room_join_requests_mailbox_acknowledged: report.room_join_requests_mailbox_acknowledged,
-            room_join_requests_mailbox_failed: report.room_join_requests_mailbox_failed,
-            room_join_grants_planned: report.room_join_grants_planned,
-            room_join_grants_ready: report.room_join_grants_ready,
-            room_join_grants_terminal: report.room_join_grants_terminal,
-            room_join_grants_deferred: report.room_join_grants_deferred,
-            room_join_grants_attempted: report.room_join_grants_attempted,
-            room_join_grants_delivered: report.room_join_grants_delivered,
-            room_join_grants_failed: report.room_join_grants_failed,
-            room_join_grants_mailbox_acknowledged: report.room_join_grants_mailbox_acknowledged,
-            room_join_grants_mailbox_failed: report.room_join_grants_mailbox_failed,
-        }
-    });
+    let delivery = network_diagnostic.delivery.map(delivery_retry_diagnostic);
     let terminal_governance = network_diagnostic
         .terminal_governance
         .map(terminal_governance_diagnostic);
@@ -1630,17 +1702,24 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+    use std::{
+        num::NonZeroU16,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
     };
 
     use super::{
         CommandError, DesktopStateError, ExportSpaceAttachmentResponse, SpaceNetworkDiagnostic,
-        export_selected_space_attachment, terminal_governance_diagnostic,
+        delivery_retry_diagnostic, export_selected_space_attachment,
+        terminal_governance_diagnostic,
     };
     use hub_app::{
-        AccountProjectionError, RoomTerminalGovernanceRetryFailureStage,
+        AccountProjectionError, DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot,
+        DeliveryRetryTrigger, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket,
+        ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane,
+        ExactDeliveryRetryDiagnostics, RoomTerminalGovernanceRetryFailureStage,
         RoomTerminalGovernanceRetryRuntimeReport, RoomTerminalGovernanceRetryRuntimeSnapshot,
         RoomTerminalGovernanceRetryTrigger,
     };
@@ -1743,6 +1822,88 @@ mod tests {
                 "peakConcurrency": 2
             })
         );
+    }
+
+    #[test]
+    fn delivery_retry_diagnostic_serializes_exact_delivery_contract() {
+        let diagnostic = delivery_retry_diagnostic(DeliveryRetryRuntimeSnapshot {
+            trigger: DeliveryRetryTrigger::RecoveryCoalesced,
+            report: DeliveryRetryRuntimeReport {
+                exact: ExactDeliveryRetryDiagnostics {
+                    backoff_waiting: 1,
+                    representative_backoff: Some(ExactDeliveryBackoff {
+                        lane: ExactDeliveryLane::RoomJoinRequest,
+                        attempt_count: 2,
+                        deadline_bucket: ExactDeliveryDeadlineBucket::WithinTwoMinutes,
+                    }),
+                    representative_failure: Some(ExactDeliveryFailure {
+                        lane: ExactDeliveryLane::RoomInvite,
+                        stage: ExactDeliveryFailureStage::Connect,
+                        code: NonZeroU16::new(31).unwrap(),
+                    }),
+                },
+                ..DeliveryRetryRuntimeReport::default()
+            },
+            retained_exact_failure: Some(ExactDeliveryFailure {
+                lane: ExactDeliveryLane::RoomJoinGrant,
+                stage: ExactDeliveryFailureStage::ReceiptSettlement,
+                code: NonZeroU16::new(41).unwrap(),
+            }),
+        });
+
+        let value = serde_json::to_value(diagnostic).unwrap();
+        let expected = [
+            ("trigger", serde_json::json!("recovery_coalesced")),
+            ("exactBackoffWaiting", serde_json::json!(1)),
+            (
+                "representativeBackoffLane",
+                serde_json::json!("room_join_request"),
+            ),
+            ("representativeBackoffAttemptCount", serde_json::json!(2)),
+            (
+                "representativeBackoffDeadline",
+                serde_json::json!("within_2_minutes"),
+            ),
+            (
+                "representativeFailureLane",
+                serde_json::json!("room_invite"),
+            ),
+            ("representativeFailureStage", serde_json::json!("connect")),
+            ("representativeFailureCode", serde_json::json!(31)),
+            ("retainedFailureLane", serde_json::json!("room_join_grant")),
+            (
+                "retainedFailureStage",
+                serde_json::json!("receipt_settlement"),
+            ),
+            ("retainedFailureCode", serde_json::json!(41)),
+        ];
+        for (field, expected) in expected {
+            assert_eq!(
+                value.get(field),
+                Some(&expected),
+                "unexpected field {field}"
+            );
+        }
+
+        let empty = serde_json::to_value(delivery_retry_diagnostic(DeliveryRetryRuntimeSnapshot {
+            trigger: DeliveryRetryTrigger::Interval,
+            report: DeliveryRetryRuntimeReport::default(),
+            retained_exact_failure: None,
+        }))
+        .unwrap();
+        for absent in [
+            "representativeBackoffLane",
+            "representativeBackoffAttemptCount",
+            "representativeBackoffDeadline",
+            "representativeFailureLane",
+            "representativeFailureStage",
+            "representativeFailureCode",
+            "retainedFailureLane",
+            "retainedFailureStage",
+            "retainedFailureCode",
+        ] {
+            assert!(empty.get(absent).is_none(), "unexpected field {absent}");
+        }
     }
 
     #[test]

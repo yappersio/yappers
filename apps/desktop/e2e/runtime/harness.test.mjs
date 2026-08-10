@@ -131,6 +131,16 @@ try {
             roomJoinRequestsFailed: 0,
             roomJoinRequestsMailboxAcknowledged: 0,
             roomJoinRequestsMailboxFailed: 0,
+            exactBackoffWaiting: 1,
+            representativeBackoffLane: "room_join_request",
+            representativeBackoffAttemptCount: 2,
+            representativeBackoffDeadline: "within_2_minutes",
+            representativeFailureLane: "room_invite",
+            representativeFailureStage: "connect",
+            representativeFailureCode: 31,
+            retainedFailureLane: "room_join_grant",
+            retainedFailureStage: "receipt_settlement",
+            retainedFailureCode: 41,
           },
           terminalGovernance: {
             trigger: "wake",
@@ -218,6 +228,16 @@ try {
           roomJoinRequestsFailed: 0,
           roomJoinRequestsMailboxAcknowledged: 0,
           roomJoinRequestsMailboxFailed: 0,
+          exactBackoffWaiting: 1,
+          representativeBackoffLane: "room_join_request",
+          representativeBackoffAttemptCount: 2,
+          representativeBackoffDeadline: "within_2_minutes",
+          representativeFailureLane: "room_invite",
+          representativeFailureStage: "connect",
+          representativeFailureCode: 31,
+          retainedFailureLane: "room_join_grant",
+          retainedFailureStage: "receipt_settlement",
+          retainedFailureCode: 41,
         },
         terminalGovernance: {
           trigger: "wake",
@@ -379,6 +399,48 @@ try {
     { failureDiagnostics: [{ clientId: "a2", routes: { unknownRouteCount: 1 } }] },
     { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: 65_536 } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: 4_294_967_296 } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { exactBackoffWaiting: 4_294_967_296 } }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", delivery: { representativeBackoffAttemptCount: 4_294_967_296 } },
+      ],
+    },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { representativeFailureCode: 0 } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { retainedFailureCode: 65_536 } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { representativeBackoffLane: "control" } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { representativeFailureStage: "transport" } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { representativeBackoffDeadline: "soon" } }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", delivery: { representativeBackoffLane: "room_join_request" } },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          delivery: {
+            representativeFailureLane: "room_invite",
+            representativeFailureStage: "connect",
+          },
+        },
+      ],
+    },
+    {
+      failureDiagnostics: [
+        {
+          clientId: "a2",
+          delivery: {
+            retainedFailureLane: "room_join_grant",
+            retainedFailureCode: 41,
+          },
+        },
+      ],
+    },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { exactBackoffWaiting: {} } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { retainedFailureLane: [] } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { unknownCounter: 1 } }] },
+    { failureDiagnostics: [{ clientId: "a2", delivery: { success: true } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { trigger: "unknown" } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { accountId: "account-probe" } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { secretKey: "secret-probe" } }] },
