@@ -25,6 +25,7 @@
 @import "./features/messages-conversation.css";
 @import "./features/spaces.css";
 @import "./features/space-channel-management.css";
+@import "./features/space-attachment-details.css";
 @import "./features/space-library.css";
 @import "./features/space-create.css";
 @import "./app/command.css";
