@@ -2714,30 +2714,30 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
   await page.getByRole("heading", { name: "People", exact: true }).waitFor();
 
   await page
-    .getByRole("button", { name: "Copy friend code", exact: true })
+    .getByRole("button", { name: "Copy friend invite", exact: true })
     .click();
   assert.equal(
     await page.evaluate(() => window.__HUB_TEST__.clipboardText()),
     "hub1-friend-code-demo",
-    "friend code copy did not use the explicit published code",
+    "friend invite copy did not use the explicit published invite",
   );
   await page
-    .getByRole("button", { name: "Show friend code QR", exact: true })
+    .getByRole("button", { name: "Show friend invite QR", exact: true })
     .click();
   await page
-    .getByRole("dialog", { name: "Friend code QR", exact: true })
+    .getByRole("dialog", { name: "Friend invite QR", exact: true })
     .waitFor();
   await page
-    .getByRole("dialog", { name: "Friend code QR", exact: true })
+    .getByRole("dialog", { name: "Friend invite QR", exact: true })
     .getByRole("button", { name: "Close", exact: true })
     .click();
 
   await page.evaluate(() => {
-    window.__HUB_TEST__.setFriendCode(null, 8);
+    window.__HUB_TEST__.setFriendInvite(null, 8);
     window.__HUB_TEST__.emitStateChanged(8);
   });
   const publishButton = page.getByRole("button", {
-    name: "Publish friend code",
+    name: "Retry friend invite",
     exact: true,
   });
   await publishButton.waitFor();
@@ -2762,7 +2762,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
         deliveryPath: "direct_receipt",
         receiptVerified: true,
         outboxPending: false,
-        localFriendCodePublished: true,
+        localFriendInvitePrepared: true,
         deliveryStateDegraded: false,
         networkRefreshFailed: false,
       },
@@ -2775,7 +2775,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
         deliveryPath: "mailbox_submitted",
         receiptVerified: false,
         outboxPending: true,
-        localFriendCodePublished: true,
+        localFriendInvitePrepared: true,
         deliveryStateDegraded: false,
         networkRefreshFailed: false,
       },
@@ -2788,7 +2788,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
         deliveryPath: "deferred",
         receiptVerified: false,
         outboxPending: true,
-        localFriendCodePublished: true,
+        localFriendInvitePrepared: true,
         deliveryStateDegraded: false,
         networkRefreshFailed: false,
       },
@@ -2801,7 +2801,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
         deliveryPath: "mailbox_submitted",
         receiptVerified: false,
         outboxPending: true,
-        localFriendCodePublished: false,
+        localFriendInvitePrepared: false,
         deliveryStateDegraded: true,
         networkRefreshFailed: true,
       },
@@ -2826,12 +2826,12 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
       .click();
     const codeInput = page
       .getByRole("dialog", { name: "Add person", exact: true })
-      .getByRole("textbox", { name: "Friend code", exact: true });
+      .getByRole("textbox", { name: "Friend invite", exact: true });
     await codeInput.fill(outcome.secret);
     assert.equal(
       await page.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
       callsBefore,
-      "recognizing a friend code auto-submitted it",
+      "recognizing a friend invite auto-submitted it",
     );
     await page
       .getByRole("button", { name: "Send request", exact: true })
@@ -2864,7 +2864,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
       deliveryPath: "deferred",
       receiptVerified: false,
       outboxPending: true,
-      localFriendCodePublished: true,
+      localFriendInvitePrepared: true,
       deliveryStateDegraded: false,
       networkRefreshFailed: false,
     });
@@ -2876,7 +2876,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
     exact: true,
   });
   const staleInput = staleDialog.getByRole("textbox", {
-    name: "Friend code",
+    name: "Friend invite",
     exact: true,
   });
   await staleInput.fill(staleSecret);
@@ -2966,7 +2966,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
       deliveryPath: "direct_receipt",
       receiptVerified: true,
       outboxPending: false,
-      localFriendCodePublished: true,
+      localFriendInvitePrepared: true,
       deliveryStateDegraded: false,
       networkRefreshFailed: false,
     });
@@ -2977,7 +2977,7 @@ async function captureFriendFlowEvidence({ browser, url, artifacts }) {
     exact: true,
   });
   await currentDialog
-    .getByRole("textbox", { name: "Friend code", exact: true })
+    .getByRole("textbox", { name: "Friend invite", exact: true })
     .fill(currentSecret);
   await currentDialog
     .getByRole("button", { name: "Send request", exact: true })
@@ -3058,11 +3058,11 @@ async function assertSecretAbsentFromStorageAndLogs(
     ];
     return JSON.stringify(storage).includes(candidate);
   }, secret);
-  assert.equal(stored, false, "friend code was written to browser storage");
+  assert.equal(stored, false, "friend invite was written to browser storage");
   assert.equal(
     consoleMessages.some((message) => message.includes(secret)),
     false,
-    "friend code was written to console output",
+    "friend invite was written to console output",
   );
 }
 
@@ -3279,6 +3279,44 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       await page.screenshot({
         path: path.join(artifacts, "messages-canvas-multi-panel.png"),
       });
+      const adaPanelFocus = page.getByRole("button", {
+        name: "Focus Ada panel",
+        exact: true,
+      });
+      await adaPanelFocus.focus();
+      await page.keyboard.press("Shift+F10");
+      await page
+        .getByRole("menuitem", { name: "Focus Ada panel", exact: true })
+        .waitFor();
+      await page.keyboard.press("Escape");
+      await assertFocused(
+        page,
+        adaPanelFocus,
+        "Canvas panel context-menu origin",
+      );
+      const beforeContextFocus = await currentLayoutDocument(page);
+      const adaPanelId = await adaPanelFocus.evaluate(
+        (element) =>
+          element.closest("[data-canvas-panel-container-id]")?.dataset
+            .canvasPanelContainerId,
+      );
+      assert.ok(adaPanelId, "Ada Canvas panel id missing");
+      await adaPanelFocus.click({ button: "right" });
+      await page
+        .getByRole("menuitem", { name: "Focus Ada panel", exact: true })
+        .click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        beforeContextFocus.layoutRevision + 1,
+      );
+      assert.equal(
+        (await currentLayoutDocument(page)).messages.canvases[
+          beforeContextFocus.messages.lastDestination.canvasId
+        ].focusedPanelId,
+        adaPanelId,
+        "panel context menu targeted a different Canvas panel",
+      );
       const resizeBaseline = await currentLayoutDocument(page);
       const planningCanvasId =
         resizeBaseline.messages.lastDestination.canvasId;
@@ -3288,6 +3326,18 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           elements.map((element) => element.dataset.renderCount),
         );
       await resizeCanvasBoundaryByPointer(page, 72, "preview");
+      assert.equal(
+        await page.locator(".canvas-viewport").getAttribute("data-resizing"),
+        "true",
+        "pointer resize did not expose active Canvas state",
+      );
+      assert.equal(
+        await page
+          .locator('.canvas-resize-handle[data-resizing="true"]')
+          .count(),
+        1,
+        "pointer resize did not expose the exact active separator",
+      );
       assert.deepEqual(
         await currentLayoutDocument(page),
         resizeBaseline,
@@ -3337,18 +3387,51 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           exact: true,
         })
         .first();
+      const resizeRange = {
+        minimum: Number(await resizeHandle.getAttribute("aria-valuemin")),
+        maximum: Number(await resizeHandle.getAttribute("aria-valuemax")),
+        current: Number(await resizeHandle.getAttribute("aria-valuenow")),
+        text: await resizeHandle.getAttribute("aria-valuetext"),
+      };
+      assert.ok(
+        resizeRange.minimum <= resizeRange.current &&
+          resizeRange.current <= resizeRange.maximum,
+        `resize separator exposed an incoherent range: ${JSON.stringify(resizeRange)}`,
+      );
+      assert.match(
+        resizeRange.text ?? "",
+        /%/u,
+        "resize separator omitted localized percentage text",
+      );
       await resizeHandle.focus();
-      await page.keyboard.press("ArrowLeft");
+      await page.keyboard.press("Home");
       await waitForPersistedLayoutRevision(
         page,
         accountId,
         pointerResize.layoutRevision + 1,
       );
+      assert.equal(
+        Number(await resizeHandle.getAttribute("aria-valuenow")),
+        Number(await resizeHandle.getAttribute("aria-valuemin")),
+        "Home did not move the Canvas separator to its exact minimum",
+      );
+      await resizeHandle.focus();
+      await page.keyboard.press("End");
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        pointerResize.layoutRevision + 2,
+      );
       const keyboardResize = await currentLayoutDocument(page);
       assert.equal(
+        Number(await resizeHandle.getAttribute("aria-valuenow")),
+        Number(await resizeHandle.getAttribute("aria-valuemax")),
+        "End did not move the Canvas separator to its exact maximum",
+      );
+      assert.equal(
         keyboardResize.layoutRevision,
-        pointerResize.layoutRevision + 1,
-        "keyboard resize did not use one semantic layout write",
+        pointerResize.layoutRevision + 2,
+        "keyboard Home and End did not create exactly two semantic layout writes",
       );
 
       const beforeFailedResize = structuredClone(keyboardResize);
@@ -4036,6 +4119,16 @@ async function exerciseMessagesCanvasLifecycle(browser) {
         "invalid",
         `edge preview did not stabilize: ${JSON.stringify(cancelPreview)}`,
       );
+      assert.equal(
+        cancelPreview.seam,
+        "",
+        "inner panel edge advertised its seam on the Canvas perimeter",
+      );
+      assert.notEqual(
+        cancelPreview.targetSeam,
+        "",
+        "inner panel edge did not advertise its seam on the exact target panel",
+      );
       await page.screenshot({
         path: path.join(artifacts, "messages-canvas-drag-preview-reduced.png"),
       });
@@ -4265,7 +4358,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
             resizePreviewWrites: 0,
             resizeEscapeRestoredExactTree: true,
             resizePointerWrites: 1,
-            resizeKeyboardWrites: 1,
+            resizeKeyboardWrites: 2,
             resizeFrameRerenders: 0,
             compactPreservedStandardWeights: true,
             restartRestoredGeometry: true,
@@ -4286,6 +4379,74 @@ async function exerciseMessagesCanvasLifecycle(browser) {
           2,
         )}\n`,
       );
+    } else if (name === "Operations") {
+      await page.getByRole("button", { name: "Add panel", exact: true }).click();
+      await page
+        .locator(".canvas-empty-picker select")
+        .selectOption({ label: "Ada" });
+      await page
+        .getByRole("button", { name: "Add panel", exact: true })
+        .click();
+      await page.getByRole("button", { name: "Focus Ada panel" }).waitFor();
+      await page.setViewportSize({ width: 390, height: 844 });
+      const compactSplitBaseline = await currentLayoutDocument(page);
+      await page
+        .getByRole("button", { name: "Focus Ada panel", exact: true })
+        .click({ button: "right" });
+      const compactSplit = page.getByRole("menuitem", {
+        name: "Split right with Lin",
+        exact: true,
+      });
+      await compactSplit.waitFor();
+      const compactMenuBounds = await page
+        .locator(".hub-context-menu")
+        .evaluate((menu) => {
+          const rect = menu.getBoundingClientRect();
+          const viewport = window.visualViewport;
+          return {
+            left: rect.left,
+            top: rect.top,
+            right: rect.right,
+            bottom: rect.bottom,
+            viewportLeft: viewport?.offsetLeft ?? 0,
+            viewportTop: viewport?.offsetTop ?? 0,
+            viewportRight:
+              (viewport?.offsetLeft ?? 0) +
+              (viewport?.width ?? window.innerWidth),
+            viewportBottom:
+              (viewport?.offsetTop ?? 0) +
+              (viewport?.height ?? window.innerHeight),
+          };
+        });
+      assert.ok(
+        compactMenuBounds.left >= compactMenuBounds.viewportLeft &&
+          compactMenuBounds.top >= compactMenuBounds.viewportTop &&
+          compactMenuBounds.right <= compactMenuBounds.viewportRight &&
+          compactMenuBounds.bottom <= compactMenuBounds.viewportBottom,
+        `compact context menu escaped the visual viewport: ${JSON.stringify(compactMenuBounds)}`,
+      );
+      await compactSplit.click();
+      await waitForPersistedLayoutRevision(
+        page,
+        accountId,
+        compactSplitBaseline.layoutRevision + 1,
+      );
+      const compactSplitLayout = await currentLayoutDocument(page);
+      assert.equal(
+        Object.keys(
+          compactSplitLayout.messages.canvases[
+            compactSplitLayout.messages.lastDestination.canvasId
+          ].panels,
+        ).length,
+        2,
+        "compact context split did not preserve the full Canvas tree",
+      );
+      assert.equal(
+        await page.locator("[data-canvas-panel-container-id]").count(),
+        1,
+        "compact context split mounted more than the selected panel",
+      );
+      await page.setViewportSize({ width: 1280, height: 800 });
     }
   }
   await page.screenshot({
@@ -4703,17 +4864,27 @@ async function dragCanvasPanel(
   await page.mouse.move(target.x, target.y, { steps: 2 });
   await page.waitForTimeout(90);
   await page.mouse.move(target.x + (intent === "invalid" ? 0 : 1), target.y);
-  const preview = await page.evaluate(() => ({
-    announcement:
-      document.querySelector(".canvas-drag-announcement")?.textContent,
-    intent: document.querySelector(".canvas-viewport")?.dataset.dragIntent,
-    edge: document.querySelector(".canvas-viewport")?.dataset.dragEdge,
-    seam: document
-      .querySelector(".canvas-viewport")
-      ?.style.getPropertyValue("--canvas-seam-progress"),
-    cancelReason:
-      document.querySelector(".canvas-viewport")?.dataset.dragCancelReason,
-  }));
+  const preview = await page.evaluate((targetName) => {
+    const target = [
+      ...document.querySelectorAll("[data-canvas-panel-container-id]"),
+    ].find((panel) =>
+      panel.querySelector(
+        `[aria-label="${CSS.escape(`Focus ${targetName} panel`)}"]`,
+      ),
+    );
+    return {
+      announcement:
+        document.querySelector(".canvas-drag-announcement")?.textContent,
+      intent: document.querySelector(".canvas-viewport")?.dataset.dragIntent,
+      edge: document.querySelector(".canvas-viewport")?.dataset.dragEdge,
+      seam: document
+        .querySelector(".canvas-viewport")
+        ?.style.getPropertyValue("--canvas-seam-progress"),
+      targetSeam: target?.style.getPropertyValue("--canvas-seam-progress"),
+      cancelReason:
+        document.querySelector(".canvas-viewport")?.dataset.dragCancelReason,
+    };
+  }, targetName);
   if (completion === "commit") await page.mouse.up();
   return preview;
 }
@@ -6333,7 +6504,7 @@ async function captureCommandEvidence({ browser, url, artifacts }) {
 }
 
 async function captureOpenIntentEvidence({ browser, url, artifacts }) {
-  const friendCode = "hub1-yret-nret-nret-nret-nret-nret-nre1-1da";
+  const friendInvite = "hubfriend2:OpenIntent_123";
   const readyContext = await browser.newContext({
     viewport: { width: 1280, height: 800 },
   });
@@ -6342,7 +6513,7 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
   await readyPage.goto(url);
   await readyPage.getByRole("heading", { name: "Home", exact: true }).waitFor();
 
-  const addResult = await readyPage.evaluate(async ({ friendCode }) => {
+  const addResult = await readyPage.evaluate(async ({ friendInvite }) => {
     const { parseOpenIntent } = await import(
       "/src/app/open-intents/parseOpenIntent.ts"
     );
@@ -6350,15 +6521,15 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
       "/src/app/open-intents/OpenIntentCoordinator.ts"
     );
     const parsed = parseOpenIntent(
-      `iroh-hub://people/add?code=${friendCode}`,
+      `iroh-hub://people/add?invite=${friendInvite}`,
     );
     if (!parsed.ok) throw new Error(parsed.error);
     return openIntentCoordinator.accept(parsed.intent, 10_000);
-  }, { friendCode });
+  }, { friendInvite });
   assert.equal(addResult, "dispatched");
   await readyPage.getByRole("dialog", { name: "Add person" }).waitFor();
-  const codeInput = readyPage.getByRole("textbox", { name: "Friend code" });
-  assert.equal(await codeInput.inputValue(), friendCode);
+  const codeInput = readyPage.getByRole("textbox", { name: "Friend invite" });
+  assert.equal(await codeInput.inputValue(), friendInvite);
   assert.equal(
     await readyPage.evaluate(() => window.__HUB_TEST__.friendRequestCalls()),
     0,
@@ -6378,16 +6549,16 @@ async function captureOpenIntentEvidence({ browser, url, artifacts }) {
       ]),
     ),
   }));
-  assert.equal(storageWhileOpen.local.includes(friendCode), false);
-  assert.equal(storageWhileOpen.session.includes(friendCode), false);
+  assert.equal(storageWhileOpen.local.includes(friendInvite), false);
+  assert.equal(storageWhileOpen.session.includes(friendInvite), false);
 
   await readyPage.keyboard.press("Escape");
   await readyPage.getByRole("dialog", { name: "Add person" }).waitFor({
     state: "detached",
   });
-  assert.equal((await readyPage.locator("body").innerText()).includes(friendCode), false);
+  assert.equal((await readyPage.locator("body").innerText()).includes(friendInvite), false);
   await readyPage.getByRole("button", { name: "Add person" }).click();
-  const reopenedInput = readyPage.getByRole("textbox", { name: "Friend code" });
+  const reopenedInput = readyPage.getByRole("textbox", { name: "Friend invite" });
   assert.equal(await reopenedInput.inputValue(), "", "friend-code prefill survived modal close");
   await readyPage.keyboard.press("Escape");
 

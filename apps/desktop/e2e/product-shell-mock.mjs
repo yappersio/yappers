@@ -145,7 +145,7 @@ export function installTauriMock(initial) {
     deviceId: "d".repeat(64),
     deviceGeneration: 1,
     profile: null,
-    friendCode: null,
+    friendInvite: null,
     contacts: [],
     devices: {
       manifestId: "created-manifest",
@@ -551,13 +551,13 @@ export function installTauriMock(initial) {
             },
           };
           return structuredClone(snapshot);
-        case "publish_friend_code":
+        case "prepare_friend_invite":
           snapshot = {
             ...snapshot,
             revision: snapshot.revision + 1,
             account: {
               ...snapshot.account,
-              friendCode: "hub1-published-friend-code",
+              friendInvite: "hub1-published-friend-code",
             },
           };
           return structuredClone(snapshot);
@@ -567,7 +567,7 @@ export function installTauriMock(initial) {
             deliveryPath: "direct_receipt",
             receiptVerified: true,
             outboxPending: false,
-            localFriendCodePublished: true,
+            localFriendInvitePrepared: true,
             deliveryStateDegraded: false,
             networkRefreshFailed: false,
           };
@@ -625,7 +625,7 @@ export function installTauriMock(initial) {
             deliveryPath: "direct_receipt",
             receiptVerified: true,
             outboxPending: false,
-            localFriendCodePublished: true,
+            localFriendInvitePrepared: true,
             deliveryStateDegraded: false,
             networkRefreshFailed: false,
           };
@@ -896,13 +896,13 @@ export function installTauriMock(initial) {
         },
       };
     },
-    setFriendCode(friendCode, revision) {
+    setFriendInvite(friendInvite, revision) {
       snapshot = {
         ...snapshot,
         revision,
         account: {
           ...snapshot.account,
-          friendCode,
+          friendInvite,
         },
       };
     },
@@ -979,7 +979,7 @@ export function mockState() {
           hasAvatar: false,
           revision: 2,
         },
-        friendCode: "hub1-friend-code-demo",
+        friendInvite: "hub1-friend-code-demo",
         contacts: [
           {
             accountId: accountB,

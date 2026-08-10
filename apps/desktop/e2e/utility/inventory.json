@@ -47,6 +47,20 @@
       "coverage": [["modal","src/features/profile/ProfileDialog.tsx","aria-modal=\"true\"",1],["portal","src/features/profile/ProfileDialog.tsx","<HubPortal>",1]]
     },
     {
+      "id": "modal.space-create",
+      "semanticKind": "modal",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/spaces/SpaceCreateDialog.tsx",
+      "styleOwners": ["src/styles/features/spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "GlassSurface",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": null,
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["Space creation workflow"],
+      "coverage": [["modal","src/features/spaces/SpaceCreateDialog.tsx","aria-modal=\"true\"",1],["portal","src/features/spaces/SpaceCreateDialog.tsx","<HubPortal>",1]]
+    },
+    {
       "id": "modal.governance-frame",
       "semanticKind": "modal",
       "descriptorKind": null,
@@ -237,10 +251,10 @@
       "classification": "semantic-exception",
       "targetPrimitive": "HubMenu",
       "compactBehavior": "local-popover",
-      "scrollOwner": null,
+      "scrollOwner": ".hub-context-menu",
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["menu semantics"],
-      "coverage": [["portal","src/shared/ui/primitive/HubMenu.tsx","<HubPortal>",1],["fixed","src/styles/components/primitives.css","position: fixed;",1]]
+      "coverage": [["portal","src/shared/ui/primitive/HubMenu.tsx","<HubPortal>",1],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
     },
     {
       "id": "portal.canvas-panel-tools",
@@ -465,6 +479,62 @@
       "phase002Invariant": "preserve-canvas-geometry",
       "nonGoals": ["same-axis wrapper"],
       "coverage": [["scroll","src/styles/features/messages-base.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.space-navigation-rails",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/spaces/SpacesRoute.tsx",
+      "styleOwners": ["src/styles/features/spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".space-sidebar and .space-member-rail",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["Space navigation ownership"],
+      "coverage": [["scroll","src/styles/features/spaces.css","overflow: auto;",2],["scroll","src/styles/features/spaces.css","overflow-y: auto;",1]]
+    },
+    {
+      "id": "scroll.space-search-results",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/spaces/SpaceMessageSearch.tsx",
+      "styleOwners": ["src/styles/features/spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".space-search-results",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["Space search query behavior"],
+      "coverage": [["scroll","src/styles/features/spaces.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.space-timeline",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/spaces/SpaceTimeline.tsx",
+      "styleOwners": ["src/styles/features/spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "ExistingDomOwner",
+      "compactBehavior": "unchanged",
+      "scrollOwner": ".space-timeline",
+      "phase002Invariant": "preserve-message-anchoring",
+      "nonGoals": ["Space history pagination"],
+      "coverage": [["scroll","src/styles/features/spaces.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.space-mention-popover",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/spaces/SpaceMentionInput.tsx",
+      "styleOwners": ["src/styles/features/spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "BoundedLocalScroll",
+      "compactBehavior": "local-popover",
+      "scrollOwner": ".space-mention-popover",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["mention identity semantics"],
+      "coverage": [["scroll","src/styles/features/spaces.css","overflow: auto;",1]]
     },
     {
       "id": "scroll.people-tabs",
