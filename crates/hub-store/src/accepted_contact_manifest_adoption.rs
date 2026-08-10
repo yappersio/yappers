@@ -122,7 +122,12 @@ fn prepare_accepted_contact_adoption(
 ) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
     let prepared_governance = store
         .peer_governance()
-        .prepare_merge(local_account, peer_account, governance)
+        .prepare_merge_with_responder(
+            local_account,
+            peer_account,
+            governance,
+            &verified_card.card().unsigned.transport_binding,
+        )
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
     let read = store.database().begin_read().map_err(StoreError::from)?;
     let current_contact =
@@ -358,8 +363,9 @@ mod tests {
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, verify_hub_card,
     };
     use hub_viewbase::{
-        ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
-        RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
+        DeviceSelector, ManifestCatalog, RelationshipDocument, RelationshipLaneInput,
+        RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
+        validate_complete_governance,
     };
 
     const PEER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -674,6 +680,22 @@ mod tests {
                 .operations,
             peer.governance
         );
+        let advertised = &peer.card.card().unsigned.transport_binding;
+        let selector = DeviceSelector {
+            device_id: advertised.unsigned.device_id,
+            device_generation: advertised.unsigned.device_generation,
+        };
+        let (selected, token) = reopened
+            .peer_transports()
+            .selected_current_card_with_token(
+                local,
+                peer.account,
+                selector,
+                advertised.unsigned.iroh_endpoint_id,
+            )
+            .expect("accepted contact adoption persists the verified current-card route");
+        assert_eq!(&selected, advertised);
+        assert_eq!(token.selected_binding(), advertised);
     }
 
     #[test]

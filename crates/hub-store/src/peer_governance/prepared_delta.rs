@@ -4,7 +4,7 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest},
-    manifest::DeviceManifest,
+    manifest::{DeviceManifest, TransportBinding},
     manifest_authority::ManifestAuthorityCommitment,
     peer_governance::{
         MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntry,
@@ -175,6 +175,31 @@ impl PeerGovernanceRepository<'_> {
         peer_account: AccountId,
         incoming: &[RootGovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_merge_inner(local_account, peer_account, incoming, None)
+    }
+
+    pub(crate) fn prepare_merge_with_responder(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        incoming: &[RootGovernanceEnvelope],
+        advertised_responder: &TransportBinding,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_merge_inner(
+            local_account,
+            peer_account,
+            incoming,
+            Some(advertised_responder),
+        )
+    }
+
+    fn prepare_merge_inner(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        incoming: &[RootGovernanceEnvelope],
+        advertised_responder: Option<&TransportBinding>,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account || incoming.is_empty() {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
         }
@@ -240,13 +265,14 @@ impl PeerGovernanceRepository<'_> {
             .unwrap_or(GovernanceCasSnapshot::Absent);
         let proposed_cas = commitment_snapshot(&proposed_commitment)?;
         drop(read);
-        self.prepare_delta_from_snapshots(
+        self.prepare_delta_from_snapshots_inner(
             local_account,
             peer_account,
             &proposed,
             &expected_cas,
             &proposed_cas,
             false,
+            advertised_responder,
         )
     }
 
@@ -335,6 +361,27 @@ impl PeerGovernanceRepository<'_> {
         expected_cas: &GovernanceCasSnapshot,
         proposed_cas: &GovernanceCasSnapshot,
         allow_refresh: bool,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        self.prepare_delta_from_snapshots_inner(
+            local_account,
+            peer_account,
+            proposed_governance,
+            expected_cas,
+            proposed_cas,
+            allow_refresh,
+            None,
+        )
+    }
+
+    fn prepare_delta_from_snapshots_inner(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        proposed_governance: &[RootGovernanceEnvelope],
+        expected_cas: &GovernanceCasSnapshot,
+        proposed_cas: &GovernanceCasSnapshot,
+        allow_refresh: bool,
+        advertised_responder: Option<&TransportBinding>,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -526,13 +573,25 @@ impl PeerGovernanceRepository<'_> {
             .ok_or(PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
         let prepared_manifest = crate::manifest::prepare_trusted_in_read(&read, &proposed_manifest)
             .map_err(map_manifest_prepare_error)?;
-        let prepared_transport = crate::peer_transport::prepare_governance_reconcile_in_read(
-            &read,
-            local_account,
-            peer_account,
-            expected_anchor.as_ref(),
-            &proposed_anchor,
-        )
+        let prepared_transport = match advertised_responder {
+            Some(responder) => {
+                crate::peer_transport::prepare_governance_reconcile_with_responder_in_read(
+                    &read,
+                    local_account,
+                    peer_account,
+                    expected_anchor.as_ref(),
+                    &proposed_anchor,
+                    responder,
+                )
+            }
+            None => crate::peer_transport::prepare_governance_reconcile_in_read(
+                &read,
+                local_account,
+                peer_account,
+                expected_anchor.as_ref(),
+                &proposed_anchor,
+            ),
+        }
         .map_err(map_transport_prepare_error)?;
         let (account_usage, directory_usage) = prepare_usage_guards(
             &read,

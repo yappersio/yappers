@@ -302,7 +302,12 @@ impl<'store> HubCardRepository<'store> {
         let prepared_governance = self
             .store
             .peer_governance()
-            .prepare_merge(local_account, peer_account, governance)
+            .prepare_merge_with_responder(
+                local_account,
+                peer_account,
+                governance,
+                &verified_card.card().unsigned.transport_binding,
+            )
             .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
         let read = self
             .store
