@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use hub_core::{
     device_sync::SyncBudget,
     ids::{AccountId, DeviceId, ManifestId},
-    manifest::{ActiveDeviceEntry, TransportBinding},
+    manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
     room_lifecycle::RoomScaleLimitProfile,
     wire::ContactState,
 };
@@ -14,10 +14,10 @@ use hub_net::{
 };
 use hub_store::{
     DueRoomTerminalGovernanceAcceptanceWork, LocalIdentity,
-    OutgoingRoomTerminalGovernanceObligation, PeerGovernanceFrontierGuard,
+    OutgoingRoomTerminalGovernanceObligation, PeerCurrentCardToken, PeerGovernanceFrontierGuard,
     TransportBindingSelector,
 };
-use hub_viewbase::validate_complete_governance;
+use hub_viewbase::{DeviceSelector, validate_complete_governance};
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
@@ -1056,6 +1056,7 @@ pub(crate) async fn deliver_room_terminal_governance_once(
             route.destination,
             route.obligation,
             route.target_guard,
+            route.peer_route_token,
         )
         .await
         .map_err(terminal_establish_failure)?;
@@ -1094,7 +1095,12 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
         )
     })?;
     let session = auth
-        .establish_terminal_acceptance_target(endpoint, route.destination, route.work)
+        .establish_terminal_acceptance_target(
+            endpoint,
+            route.destination,
+            route.work,
+            route.peer_route_token,
+        )
         .await
         .map_err(terminal_acceptance_establish_failure)?;
     run_room_terminal_governance_acceptance_target(session)
@@ -1111,6 +1117,7 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
 struct RoomTerminalGovernanceAcceptanceRoute {
     work: DueRoomTerminalGovernanceAcceptanceWork,
     destination: IrohEndpointAddr,
+    peer_route_token: PeerCurrentCardToken,
 }
 
 fn build_room_terminal_governance_acceptance_route(
@@ -1195,8 +1202,14 @@ fn build_room_terminal_governance_acceptance_route(
                 && entry.device_generation == incoming.provider_device_generation
         })
         .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority)?;
-    let binding = selected_terminal_binding(app, provider_account_id, provider)
-        .map_err(|()| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
+    let (binding, peer_route_token) = selected_terminal_peer_binding(
+        app,
+        local_account_id,
+        provider_account_id,
+        manifest,
+        provider,
+    )
+    .map_err(|()| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
     if binding.unsigned.account_id != provider_account_id
         || binding.unsigned.device_id != incoming.provider_device_id
         || binding.unsigned.device_generation != incoming.provider_device_generation
@@ -1208,7 +1221,11 @@ fn build_room_terminal_governance_acceptance_route(
     if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint);
     }
-    Ok(RoomTerminalGovernanceAcceptanceRoute { work, destination })
+    Ok(RoomTerminalGovernanceAcceptanceRoute {
+        work,
+        destination,
+        peer_route_token,
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -1216,6 +1233,7 @@ struct RoomTerminalGovernanceRoute {
     obligation: OutgoingRoomTerminalGovernanceObligation,
     target_guard: PeerGovernanceFrontierGuard,
     destination: IrohEndpointAddr,
+    peer_route_token: PeerCurrentCardToken,
 }
 
 fn build_room_terminal_governance_route(
@@ -1275,8 +1293,9 @@ fn build_room_terminal_governance_route(
                 && target.device_generation == obligation.target_device_generation
         })
         .ok_or(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority)?;
-    let binding = selected_terminal_binding(app, target_account_id, target)
-        .map_err(|()| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
+    let (binding, peer_route_token) =
+        selected_terminal_peer_binding(app, local_account_id, target_account_id, manifest, target)
+            .map_err(|()| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
     if binding.unsigned.account_id != target_account_id
         || binding.unsigned.device_id != obligation.target_device_id
         || binding.unsigned.device_generation != obligation.target_device_generation
@@ -1292,38 +1311,69 @@ fn build_room_terminal_governance_route(
         obligation,
         target_guard,
         destination,
+        peer_route_token,
     })
 }
 
-fn selected_terminal_binding(
+fn selected_terminal_peer_binding(
     app: &HubApp,
-    account_id: AccountId,
+    local_account_id: AccountId,
+    peer_account_id: AccountId,
+    manifest: &DeviceManifest,
     entry: &ActiveDeviceEntry,
-) -> Result<TransportBinding, ()> {
-    let selector = TransportBindingSelector {
-        account_id,
-        device_id: entry.device_id,
-        device_generation: entry.device_generation,
-    };
-    let selected = app
+) -> Result<(TransportBinding, PeerCurrentCardToken), ()> {
+    if local_account_id == peer_account_id || manifest.id_body.account_id != peer_account_id {
+        return Err(());
+    }
+    let snapshot = app
         .store()
-        .transport_bindings()
-        .get(selector)
+        .hub_cards()
+        .current(peer_account_id)
         .map_err(|_| ())?
-        .unwrap_or_else(|| entry.transport_binding.clone());
-    let current = &selected.unsigned;
-    let baseline = &entry.transport_binding.unsigned;
-    if current.account_id != account_id
-        || current.device_id != entry.device_id
-        || current.device_generation != entry.device_generation
-        || current.addressing_generation < baseline.addressing_generation
-        || (current.addressing_generation == baseline.addressing_generation
-            && selected != entry.transport_binding)
+        .ok_or(())?;
+    if snapshot.account_id() != peer_account_id
+        || snapshot.manifest_id() != manifest.manifest_id
+        || snapshot.manifest_generation() != manifest.id_body.generation
+        || snapshot.manifest() != manifest
     {
         return Err(());
     }
-    verify_transport_binding(entry.signing_public_key, &selected).map_err(|_| ())?;
-    Ok(selected)
+    let selector = DeviceSelector {
+        device_id: entry.device_id,
+        device_generation: entry.device_generation,
+    };
+    let mut candidates = snapshot.transport_bindings().iter().filter(|binding| {
+        binding.unsigned.device_id == selector.device_id
+            && binding.unsigned.device_generation == selector.device_generation
+    });
+    let candidate = candidates.next().ok_or(())?;
+    if candidates.next().is_some()
+        || candidate.unsigned.account_id != peer_account_id
+        || candidate.unsigned.addressing_generation
+            < entry.transport_binding.unsigned.addressing_generation
+    {
+        return Err(());
+    }
+    verify_transport_binding(entry.signing_public_key, candidate).map_err(|_| ())?;
+    let (selected, token) = app
+        .store()
+        .peer_transports()
+        .selected_current_card_with_token(
+            local_account_id,
+            peer_account_id,
+            selector,
+            candidate.unsigned.iroh_endpoint_id,
+        )
+        .map_err(|_| ())?;
+    if token.manifest_id() != manifest.manifest_id
+        || token.manifest_generation() != manifest.id_body.generation
+        || token.selector() != selector
+        || token.selected_binding() != candidate
+        || selected != *candidate
+    {
+        return Err(());
+    }
+    Ok((selected, token))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1496,10 +1546,38 @@ const fn terminal_connect_diagnostic_code(error: &hub_net::HubConnectError) -> u
     match error {
         hub_net::HubConnectError::Resource(_) => 1,
         hub_net::HubConnectError::Timeout => 2,
-        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect { .. }) => 3,
-        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connecting { .. }) => 4,
-        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connection { .. }) => 5,
-        hub_net::HubConnectError::Connect(_) => 6,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::SelfConnect { .. },
+            ..
+        }) => 3,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::NoAddress { .. },
+            ..
+        }) => 4,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::Noq { .. },
+            ..
+        }) => 5,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::InternalConsistencyError { .. },
+            ..
+        }) => 6,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::LocallyRejected { .. },
+            ..
+        }) => 7,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::EndpointClosed { .. },
+            ..
+        }) => 8,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect {
+            source: iroh::endpoint::ConnectWithOptsError::InvalidAlpn { .. },
+            ..
+        }) => 9,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connect { .. }) => 15,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connecting { .. }) => 16,
+        hub_net::HubConnectError::Connect(iroh::endpoint::ConnectError::Connection { .. }) => 17,
+        hub_net::HubConnectError::Connect(_) => 18,
     }
 }
 
@@ -1600,6 +1678,7 @@ mod tests {
     async fn terminal_route_fixture()
     -> (RoomNetworkFixture, OutgoingRoomTerminalGovernanceObligation) {
         let fixture = RoomNetworkFixture::new().await;
+        fixture.install_reciprocal_peer_routes();
         let current = fixture
             .app_a
             .current_room_authority(fixture.room_id)
