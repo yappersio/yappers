@@ -231,14 +231,17 @@ pub use content_resource_policy::{
 pub use content_serve::ContentServePolicyRuntime;
 pub use content_transfer::{ContentOfferOutboundError, send_content_offer};
 pub use delivery::{ApplyReceiptError, DeliveryUseCases};
+pub(crate) use delivery_retry::ExactDeliveryRetryOutcome;
 pub use delivery_retry::{
     DeliveryCancelReport, DeliveryMailboxDeleteTarget, DeliveryMailboxTarget, DeliveryRetry,
-    DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, MailboxDeleteResult, RetryPolicy,
+    DeliveryRetryError, DeliveryRetryReport, DeliveryRetryTarget, ExactDeliveryBackoff,
+    ExactDeliveryDeadlineBucket, ExactDeliveryFailure, ExactDeliveryFailureStage,
+    ExactDeliveryLane, MailboxDeleteResult, RetryPolicy,
 };
 pub use delivery_retry_runtime::{
     DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
     DeliveryRetryRuntimeError, DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot,
-    DeliveryRetryTrigger,
+    DeliveryRetryTrigger, ExactDeliveryRetryDiagnostics,
 };
 pub use device_catalog::{
     DeviceCatalogError, DeviceCatalogIngress, DeviceCatalogUseCases, FetchedDeviceCatalog,

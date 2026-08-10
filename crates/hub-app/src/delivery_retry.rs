@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc};
+use std::{future::Future, num::NonZeroU16, sync::Arc};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -23,8 +23,10 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy, verify_packet_signature};
 use hub_net::{
-    FriendControlBody, FriendPacketClient, FriendRequestClient, IrohEndpoint, IrohEndpointAddr,
-    IrohEndpointId, MailboxClient, MailboxItemFrame, endpoint_addr_from_hints,
+    FrameIoError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
+    FriendRequestClient, FriendRequestClientError, HubConnectError, HubStreamError, IrohEndpoint,
+    IrohEndpointAddr, IrohEndpointId, MailboxClient, MailboxItemFrame, ProtocolResourceError,
+    endpoint_addr_from_hints,
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
@@ -134,6 +136,79 @@ pub struct DeliveryRetryReport {
     pub unsupported: u32,
     pub mailbox_acknowledged: u32,
     pub mailbox_failed: u32,
+    pub(crate) exact_outcome: Option<ExactDeliveryRetryOutcome>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExactDeliveryLane {
+    Generic,
+    RoomInvite,
+    RoomJoinRequest,
+    RoomJoinGrant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExactDeliveryFailureStage {
+    RouteAuthority,
+    Connect,
+    Stream,
+    Frame,
+    Resource,
+    Timeout,
+    ReceiptSettlement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExactDeliveryFailure {
+    pub lane: ExactDeliveryLane,
+    pub stage: ExactDeliveryFailureStage,
+    pub code: NonZeroU16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ExactDeliveryDeadlineBucket {
+    WithinThirtySeconds,
+    WithinTwoMinutes,
+    WithinFiveMinutes,
+    Later,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ExactDeliveryBackoff {
+    pub lane: ExactDeliveryLane,
+    pub attempt_count: u32,
+    pub deadline_bucket: ExactDeliveryDeadlineBucket,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ExactDeliveryRetryOutcome {
+    Attempted,
+    BackoffWaiting(ExactDeliveryBackoff),
+    Deferred,
+    RelationshipClosed,
+    DeliveryChanged,
+    Resolved,
+    Failed(ExactDeliveryFailure),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ManifestRefreshExit {
+    Deferred,
+    RelationshipClosed,
+    DeliveryChanged,
+    Resolved,
+}
+
+fn exact_manifest_refresh_outcome(
+    lane: Option<ExactDeliveryLane>,
+    exit: ManifestRefreshExit,
+) -> Option<ExactDeliveryRetryOutcome> {
+    lane.map(|_| match exit {
+        ManifestRefreshExit::Deferred => ExactDeliveryRetryOutcome::Deferred,
+        ManifestRefreshExit::RelationshipClosed => ExactDeliveryRetryOutcome::RelationshipClosed,
+        ManifestRefreshExit::DeliveryChanged => ExactDeliveryRetryOutcome::DeliveryChanged,
+        ManifestRefreshExit::Resolved => ExactDeliveryRetryOutcome::Resolved,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -172,7 +247,11 @@ pub struct DeliveryRetry<'app> {
 #[cfg(test)]
 type DirectSendHook = Arc<
     dyn Fn() -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<hub_core::friend::ReceiptBody>> + Send>,
+            Box<
+                dyn std::future::Future<
+                        Output = Result<Option<hub_core::friend::ReceiptBody>, DirectSendFailure>,
+                    > + Send,
+            >,
         > + Send
         + Sync,
 >;
@@ -274,6 +353,15 @@ impl ExactDeliveryOwner {
             Self::RoomInvite | Self::RoomJoinRequest(_) | Self::RoomJoinGrant(_)
         )
     }
+
+    const fn lane(&self) -> ExactDeliveryLane {
+        match self {
+            Self::Generic => ExactDeliveryLane::Generic,
+            Self::RoomInvite => ExactDeliveryLane::RoomInvite,
+            Self::RoomJoinRequest(_) => ExactDeliveryLane::RoomJoinRequest,
+            Self::RoomJoinGrant(_) => ExactDeliveryLane::RoomJoinGrant,
+        }
+    }
 }
 
 impl DeliveryRetryBatch {
@@ -288,10 +376,14 @@ impl DeliveryRetryBatch {
     }
 
     pub(crate) const fn delivery(now_ms: u64, delivery_id: DeliveryId) -> Self {
+        Self::exact_delivery(now_ms, delivery_id, true)
+    }
+
+    const fn exact_delivery(now_ms: u64, delivery_id: DeliveryId, reset_backoff: bool) -> Self {
         Self {
             now_ms,
             limit: 1,
-            reset_backoff: true,
+            reset_backoff,
             delivery_id: Some(delivery_id),
             exact_owner: Some(ExactDeliveryOwner::Generic),
         }
@@ -339,6 +431,133 @@ impl DeliveryRetryBatch {
             delivery_id: Some(delivery_id),
             exact_owner: Some(ExactDeliveryOwner::RoomJoinGrant(intent.clone())),
         }
+    }
+}
+
+#[derive(Debug)]
+enum DirectSendFailure {
+    Authority,
+    FriendControl(Box<FriendRequestClientError>),
+    FriendPacket(Box<FriendPacketClientError>),
+    Unsupported,
+}
+
+impl DirectSendFailure {
+    fn diagnostic(&self, lane: ExactDeliveryLane) -> ExactDeliveryFailure {
+        let (stage, code) = match self {
+            Self::Authority => (ExactDeliveryFailureStage::RouteAuthority, 1),
+            Self::FriendControl(error) => classify_friend_control_error(error),
+            Self::FriendPacket(error) => classify_friend_packet_error(error),
+            Self::Unsupported => (ExactDeliveryFailureStage::RouteAuthority, 2),
+        };
+        ExactDeliveryFailure {
+            lane,
+            stage,
+            code: failure_code(code),
+        }
+    }
+}
+
+fn classify_friend_control_error(
+    error: &FriendRequestClientError,
+) -> (ExactDeliveryFailureStage, u16) {
+    match error {
+        FriendRequestClientError::Connect(error) => classify_connect_error(error),
+        FriendRequestClientError::Stream(error) => classify_stream_error(error),
+        FriendRequestClientError::Frame(error) => classify_frame_error(error),
+        FriendRequestClientError::Timeout => (ExactDeliveryFailureStage::Timeout, 41),
+    }
+}
+
+fn classify_friend_packet_error(
+    error: &FriendPacketClientError,
+) -> (ExactDeliveryFailureStage, u16) {
+    match error {
+        FriendPacketClientError::Connect(error) => classify_connect_error(error),
+        FriendPacketClientError::Stream(error) => classify_stream_error(error),
+        FriendPacketClientError::Frame(error) => classify_frame_error(error),
+        FriendPacketClientError::Resource(error) => classify_resource_error(error),
+        FriendPacketClientError::Timeout => (ExactDeliveryFailureStage::Timeout, 41),
+    }
+}
+
+fn classify_connect_error(error: &HubConnectError) -> (ExactDeliveryFailureStage, u16) {
+    match error {
+        HubConnectError::Resource(error) => classify_resource_error(error),
+        HubConnectError::Timeout => (ExactDeliveryFailureStage::Timeout, 11),
+        HubConnectError::Connect(_) => (ExactDeliveryFailureStage::Connect, 10),
+    }
+}
+
+fn classify_stream_error(error: &HubStreamError) -> (ExactDeliveryFailureStage, u16) {
+    match error {
+        HubStreamError::Resource(error) => classify_resource_error(error),
+        HubStreamError::FinishTimeout => (ExactDeliveryFailureStage::Timeout, 21),
+        HubStreamError::AcknowledgementTimeout => (ExactDeliveryFailureStage::Timeout, 22),
+        _ => (ExactDeliveryFailureStage::Stream, 20),
+    }
+}
+
+fn classify_frame_error(error: &FrameIoError) -> (ExactDeliveryFailureStage, u16) {
+    match error {
+        FrameIoError::ReadTimeout => (ExactDeliveryFailureStage::Timeout, 31),
+        FrameIoError::WriteTimeout => (ExactDeliveryFailureStage::Timeout, 32),
+        FrameIoError::Resource(error) => classify_resource_error(error),
+        _ => (ExactDeliveryFailureStage::Frame, 30),
+    }
+}
+
+const fn classify_resource_error(
+    _error: &ProtocolResourceError,
+) -> (ExactDeliveryFailureStage, u16) {
+    (ExactDeliveryFailureStage::Resource, 40)
+}
+
+fn failure_code(code: u16) -> NonZeroU16 {
+    NonZeroU16::new(code).expect("exact delivery failure codes are nonzero")
+}
+
+fn exact_attempt_failure(
+    lane: Option<ExactDeliveryLane>,
+    transport_failure: Option<ExactDeliveryFailure>,
+    receipt_failure_code: Option<u16>,
+) -> Option<ExactDeliveryFailure> {
+    transport_failure.or_else(|| {
+        lane.zip(receipt_failure_code)
+            .map(|(lane, code)| ExactDeliveryFailure {
+                lane,
+                stage: ExactDeliveryFailureStage::ReceiptSettlement,
+                code: failure_code(code),
+            })
+    })
+}
+
+fn replace_exact_attempt_failure(
+    diagnosis: &mut Option<ExactDeliveryFailure>,
+    lane: Option<ExactDeliveryLane>,
+    transport_failure: Option<ExactDeliveryFailure>,
+    receipt_failure_code: Option<u16>,
+) {
+    *diagnosis = exact_attempt_failure(lane, transport_failure, receipt_failure_code);
+}
+
+fn exact_backoff(
+    lane: ExactDeliveryLane,
+    attempt_count: u32,
+    now_ms: u64,
+    next_retry_at_ms: u64,
+) -> ExactDeliveryBackoff {
+    let remaining_ms = next_retry_at_ms.saturating_sub(now_ms);
+    let deadline_bucket = match remaining_ms {
+        0..=30_000 => ExactDeliveryDeadlineBucket::WithinThirtySeconds,
+        30_001..=120_000 => ExactDeliveryDeadlineBucket::WithinTwoMinutes,
+        120_001..=300_000 => ExactDeliveryDeadlineBucket::WithinFiveMinutes,
+        _ => ExactDeliveryDeadlineBucket::Later,
+    };
+    ExactDeliveryBackoff {
+        lane,
+        attempt_count,
+        deadline_bucket,
     }
 }
 
@@ -727,6 +946,7 @@ impl<'app> DeliveryRetry<'app> {
             local_account,
             peer_account,
         } = target;
+        let exact_lane = exact_owner.as_ref().map(ExactDeliveryOwner::lane);
         let due = match delivery_id {
             Some(delivery_id) => vec![
                 self.require_pending_exact_delivery_for_route(
@@ -756,9 +976,12 @@ impl<'app> DeliveryRetry<'app> {
                 .ok_or(DeliveryRetryError::CoordinationUnavailable)?;
             let guard = lock.lock().await;
             let Some(mut delivery) = self.app.store().outbox().get(delivery_id)? else {
+                report.exact_outcome =
+                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                 continue;
             };
             if delivery.state != OutboxState::Pending {
+                report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                 continue;
             }
             delivery = match exact_owner.as_ref() {
@@ -779,9 +1002,18 @@ impl<'app> DeliveryRetry<'app> {
                     )?,
             };
             if !reset_backoff && delivery.next_retry_at_ms > now_ms {
+                report.exact_outcome = exact_lane.map(|lane| {
+                    ExactDeliveryRetryOutcome::BackoffWaiting(exact_backoff(
+                        lane,
+                        delivery.attempt_count,
+                        now_ms,
+                        delivery.next_retry_at_ms,
+                    ))
+                });
                 continue;
             }
             if self.expire_session_control_if_due(&delivery, now_ms)? {
+                report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                 continue;
             }
             let mut snapshot = DeliverySnapshot::new(&delivery);
@@ -797,12 +1029,17 @@ impl<'app> DeliveryRetry<'app> {
                         .await?
                     {
                         let guard = lock.lock().await;
-                        if let Some(current) = self.current_if_exact(snapshot)? {
+                        let refresh_exit = if let Some(current) = self.current_if_exact(snapshot)? {
                             report.mailbox_failed = report.mailbox_failed.saturating_add(1);
                             self.record_deferred(&current, now_ms)?;
                             report.deferred = report.deferred.saturating_add(1);
-                        }
+                            ManifestRefreshExit::Deferred
+                        } else {
+                            ManifestRefreshExit::DeliveryChanged
+                        };
                         drop(guard);
+                        report.exact_outcome =
+                            exact_manifest_refresh_outcome(exact_lane, refresh_exit);
                         continue;
                     }
                     let mut entropy = OsEntropy;
@@ -815,17 +1052,25 @@ impl<'app> DeliveryRetry<'app> {
                         .await?
                         .is_none()
                     {
+                        report.exact_outcome =
+                            exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                         continue;
                     }
                     let guard = lock.lock().await;
                     let Some(current) = self.app.store().outbox().get(delivery_id)? else {
+                        report.exact_outcome =
+                            exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                         continue;
                     };
                     delivery = current;
                     if delivery.state != OutboxState::Pending {
+                        report.exact_outcome =
+                            exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                         continue;
                     }
                     if self.expire_session_control_if_due(&delivery, now_ms)? {
+                        report.exact_outcome =
+                            exact_lane.map(|_| ExactDeliveryRetryOutcome::Resolved);
                         continue;
                     }
                     snapshot = DeliverySnapshot::new(&delivery);
@@ -841,6 +1086,11 @@ impl<'app> DeliveryRetry<'app> {
                 PacketKind::FRIEND_REQUEST | PacketKind::FRIEND_DECISION | PacketKind::GENERIC
             ) {
                 report.unsupported = report.unsupported.saturating_add(1);
+                report.exact_outcome = exact_lane.map(|lane| {
+                    ExactDeliveryRetryOutcome::Failed(
+                        DirectSendFailure::Unsupported.diagnostic(lane),
+                    )
+                });
                 continue;
             }
             if exact_owner
@@ -863,6 +1113,8 @@ impl<'app> DeliveryRetry<'app> {
                         report.deferred = report.deferred.saturating_add(1);
                     }
                     drop(guard);
+                    report.exact_outcome =
+                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                     continue;
                 };
                 delivery = current;
@@ -879,19 +1131,30 @@ impl<'app> DeliveryRetry<'app> {
                     ),
                 )
                 .await;
-            let Some(mut receipt) = Self::finish_network_attempt(direct_attempt)? else {
+            let Some(direct_attempt) = Self::finish_network_attempt(direct_attempt)? else {
+                report.exact_outcome =
+                    exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
                 continue;
+            };
+            let (mut receipt, transport_failure) = match direct_attempt {
+                Ok(receipt) => (receipt, None),
+                Err(error) => (None, exact_lane.map(|lane| error.diagnostic(lane))),
             };
             report.attempted = report.attempted.saturating_add(1);
             let guard = lock.lock().await;
             let Some(current) = self.current_if_exact(snapshot)? else {
+                report.exact_outcome =
+                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                 continue;
             };
             delivery = current;
-            let (mut delivered, mut diagnostic_outcome) =
+            let (mut delivered, mut diagnostic_outcome, receipt_failure) =
                 self.apply_direct_receipt(receipt.as_ref(), now_ms);
+            let mut exact_failure =
+                exact_attempt_failure(exact_lane, transport_failure, receipt_failure);
             if delivered {
                 report.delivered = report.delivered.saturating_add(1);
+                report.exact_outcome = exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
                 self.record_direct_diagnostic(local_account, &envelope, now_ms, diagnostic_outcome);
                 drop(guard);
                 continue;
@@ -924,10 +1187,18 @@ impl<'app> DeliveryRetry<'app> {
                         )
                         .await;
                     let Some(refreshed) = Self::finish_network_attempt(refresh_attempt)? else {
+                        report.exact_outcome = exact_manifest_refresh_outcome(
+                            exact_lane,
+                            ManifestRefreshExit::RelationshipClosed,
+                        );
                         continue;
                     };
                     let guard = lock.lock().await;
                     let Some(current) = self.current_if_exact(snapshot)? else {
+                        report.exact_outcome = exact_manifest_refresh_outcome(
+                            exact_lane,
+                            ManifestRefreshExit::DeliveryChanged,
+                        );
                         continue;
                     };
                     delivery = current;
@@ -948,10 +1219,18 @@ impl<'app> DeliveryRetry<'app> {
                                 )
                                 .await?
                             else {
+                                report.exact_outcome = exact_manifest_refresh_outcome(
+                                    exact_lane,
+                                    ManifestRefreshExit::DeliveryChanged,
+                                );
                                 continue;
                             };
                             delivery = refreshed_delivery;
                             if delivery.state != OutboxState::Pending {
+                                report.exact_outcome = exact_manifest_refresh_outcome(
+                                    exact_lane,
+                                    ManifestRefreshExit::Resolved,
+                                );
                                 continue;
                             }
                             snapshot = DeliverySnapshot::new(&delivery);
@@ -969,22 +1248,42 @@ impl<'app> DeliveryRetry<'app> {
                                     ),
                                 )
                                 .await;
-                            let Some(refreshed_receipt) =
+                            let Some(refreshed_attempt) =
                                 Self::finish_network_attempt(direct_attempt)?
                             else {
+                                report.exact_outcome = exact_lane
+                                    .map(|_| ExactDeliveryRetryOutcome::RelationshipClosed);
                                 continue;
                             };
+                            let (refreshed_receipt, refreshed_transport_failure) =
+                                match refreshed_attempt {
+                                    Ok(receipt) => (receipt, None),
+                                    Err(error) => {
+                                        (None, exact_lane.map(|lane| error.diagnostic(lane)))
+                                    }
+                                };
                             receipt = refreshed_receipt;
                             report.attempted = report.attempted.saturating_add(1);
                             let guard = lock.lock().await;
                             let Some(current) = self.current_if_exact(snapshot)? else {
+                                report.exact_outcome =
+                                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                                 continue;
                             };
                             delivery = current;
-                            (delivered, diagnostic_outcome) =
+                            let receipt_failure;
+                            (delivered, diagnostic_outcome, receipt_failure) =
                                 self.apply_direct_receipt(receipt.as_ref(), now_ms);
+                            replace_exact_attempt_failure(
+                                &mut exact_failure,
+                                exact_lane,
+                                refreshed_transport_failure,
+                                receipt_failure,
+                            );
                             if delivered {
                                 report.delivered = report.delivered.saturating_add(1);
+                                report.exact_outcome =
+                                    exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted);
                                 self.record_direct_diagnostic(
                                     local_account,
                                     &envelope,
@@ -1028,6 +1327,8 @@ impl<'app> DeliveryRetry<'app> {
                         );
                     }
                     drop(guard);
+                    report.exact_outcome =
+                        exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                     continue;
                 };
                 delivery = current;
@@ -1037,11 +1338,19 @@ impl<'app> DeliveryRetry<'app> {
                 .maintain_after_failed_direct(endpoint, mailbox, &delivery, now_ms)
                 .await;
             let mailbox_result = match mailbox_result {
-                Err(DeliveryRetryError::RelationshipClosed(_)) => continue,
+                Err(DeliveryRetryError::RelationshipClosed(_)) => {
+                    report.exact_outcome = exact_failure.map_or_else(
+                        || exact_lane.map(|_| ExactDeliveryRetryOutcome::RelationshipClosed),
+                        |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
+                    );
+                    continue;
+                }
                 result => result,
             };
             let guard = lock.lock().await;
             let Some(current) = self.current_if_exact(snapshot)? else {
+                report.exact_outcome =
+                    exact_lane.map(|_| ExactDeliveryRetryOutcome::DeliveryChanged);
                 continue;
             };
             match mailbox_result {
@@ -1061,8 +1370,13 @@ impl<'app> DeliveryRetry<'app> {
             self.record_deferred(&current, now_ms)?;
             report.deferred = report.deferred.saturating_add(1);
             self.record_direct_diagnostic(local_account, &envelope, now_ms, diagnostic_outcome);
+            report.exact_outcome = exact_failure.map_or_else(
+                || exact_lane.map(|_| ExactDeliveryRetryOutcome::Attempted),
+                |failure| Some(ExactDeliveryRetryOutcome::Failed(failure)),
+            );
             drop(guard);
         }
+        debug_assert!(exact_lane.is_none() || report.exact_outcome.is_some());
         Ok(report)
     }
 
@@ -2098,20 +2412,22 @@ impl<'app> DeliveryRetry<'app> {
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
         envelope: &hub_core::packet::PacketEnvelope,
-    ) -> Option<hub_net::FriendReceipt> {
+    ) -> Result<Option<hub_net::FriendReceipt>, DirectSendFailure> {
         #[cfg(test)]
         if let Some(hook) = &self.direct_send_hook {
-            return hook().await.map(|body| hub_net::FriendReceipt {
-                body,
-                authority_pages: Vec::new(),
+            return hook().await.map(|receipt| {
+                receipt.map(|body| hub_net::FriendReceipt {
+                    body,
+                    authority_pages: Vec::new(),
+                })
             });
         }
         let authority = self
             .app
             .current_manifest_authority(envelope.from_account)
-            .ok()?
+            .map_err(|_| DirectSendFailure::Authority)?
             .for_packet(local_device, envelope)
-            .ok()?;
+            .map_err(|_| DirectSendFailure::Authority)?;
         match envelope.kind {
             PacketKind::FRIEND_REQUEST => self
                 .friend_control
@@ -2126,7 +2442,8 @@ impl<'app> DeliveryRetry<'app> {
                     &authority.pages,
                 )
                 .await
-                .ok(),
+                .map(Some)
+                .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
             PacketKind::FRIEND_DECISION => self
                 .friend_control
                 .send_with_authority_pages(
@@ -2140,7 +2457,8 @@ impl<'app> DeliveryRetry<'app> {
                     &authority.pages,
                 )
                 .await
-                .ok(),
+                .map(Some)
+                .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
             PacketKind::GENERIC => self
                 .friend_packet
                 .send_with_authority_pages(
@@ -2154,8 +2472,9 @@ impl<'app> DeliveryRetry<'app> {
                     &authority.pages,
                 )
                 .await
-                .ok(),
-            _ => None,
+                .map(Some)
+                .map_err(|error| DirectSendFailure::FriendPacket(Box::new(error))),
+            _ => Err(DirectSendFailure::Unsupported),
         }
     }
 
@@ -2163,24 +2482,28 @@ impl<'app> DeliveryRetry<'app> {
         &self,
         receipt: Option<&hub_net::FriendReceipt>,
         now_ms: u64,
-    ) -> (bool, LocalDiagnosticOutcome) {
+    ) -> (bool, LocalDiagnosticOutcome, Option<u16>) {
         match receipt {
             Some(receipt) => match self
                 .app
                 .deliveries()
                 .apply_receipt_exchange(receipt, now_ms)
             {
-                Ok(_) => (true, LocalDiagnosticOutcome::Accepted),
-                Err(ApplyReceiptError::Carrier(_)) => (false, LocalDiagnosticOutcome::Malformed),
+                Ok(_) => (true, LocalDiagnosticOutcome::Accepted, None),
+                Err(ApplyReceiptError::Carrier(_)) => {
+                    (false, LocalDiagnosticOutcome::Malformed, Some(60))
+                }
                 Err(ApplyReceiptError::ManifestProof(_) | ApplyReceiptError::Verification(_)) => {
-                    (false, LocalDiagnosticOutcome::InvalidSignature)
+                    (false, LocalDiagnosticOutcome::InvalidSignature, Some(61))
                 }
                 Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
-                    (false, LocalDiagnosticOutcome::Rejected)
+                    (false, LocalDiagnosticOutcome::Rejected, Some(62))
                 }
-                Err(ApplyReceiptError::Store(_)) => (false, LocalDiagnosticOutcome::RetryScheduled),
+                Err(ApplyReceiptError::Store(_)) => {
+                    (false, LocalDiagnosticOutcome::RetryScheduled, Some(63))
+                }
             },
-            None => (false, LocalDiagnosticOutcome::TransportError),
+            None => (false, LocalDiagnosticOutcome::TransportError, Some(50)),
         }
     }
 
@@ -3007,6 +3330,7 @@ impl From<hub_store::AccountViewCheckpointStoreError> for DeliveryRetryError {
 #[cfg(test)]
 mod tests {
     use std::{
+        num::NonZeroU16,
         sync::{
             Arc, Mutex,
             atomic::{AtomicUsize, Ordering},
@@ -3015,9 +3339,12 @@ mod tests {
     };
 
     use super::{
-        DeliveryRetryBatch, DeliveryRetryError, DeliveryRetryTarget, DirectSendHook,
-        ExactDeliveryOwner, RetryPolicy, RoomJoinRequestSenderManifestPolicy,
-        ensure_room_join_request_sender_authorized,
+        DeliveryRetryBatch, DeliveryRetryError, DeliveryRetryTarget, DirectSendFailure,
+        DirectSendHook, ExactDeliveryDeadlineBucket, ExactDeliveryFailure,
+        ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryOwner,
+        ExactDeliveryRetryOutcome, ManifestRefreshExit, RetryPolicy,
+        RoomJoinRequestSenderManifestPolicy, ensure_room_join_request_sender_authorized,
+        exact_attempt_failure, exact_manifest_refresh_outcome, replace_exact_attempt_failure,
     };
     use crate::HubApp;
     use hub_core::{
@@ -3200,7 +3527,7 @@ mod tests {
                     let _ = entered.send(());
                 }
                 release.acquire().await.unwrap().forget();
-                None
+                Ok(None)
             })
         })
     }
@@ -3210,7 +3537,17 @@ mod tests {
             let count = Arc::clone(&count);
             Box::pin(async move {
                 count.fetch_add(1, Ordering::Relaxed);
-                None
+                Ok(None)
+            })
+        })
+    }
+
+    fn friend_packet_timeout_hook() -> DirectSendHook {
+        Arc::new(|| {
+            Box::pin(async {
+                Err(DirectSendFailure::FriendPacket(Box::new(
+                    hub_net::FriendPacketClientError::Timeout,
+                )))
             })
         })
     }
@@ -3525,6 +3862,190 @@ mod tests {
         assert_eq!(current.envelope.delivery_revision, 1);
         assert_eq!(current.envelope.packet_id, refreshed.envelope.packet_id);
         endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn exact_future_backoff_is_typed_and_recovery_bypasses_it() {
+        let fixture = Arc::new(DeliveryFixture::new());
+        let delivery = fixture.enqueue(PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, None, 110);
+        fixture
+            .app
+            .deliveries()
+            .record_retry(delivery.envelope.delivery_id, 10, 20_010)
+            .unwrap();
+        let endpoint = test_endpoint(73).await;
+        let destination = endpoint.addr();
+        let sends = Arc::new(AtomicUsize::new(0));
+        let target = DeliveryRetryTarget {
+            destination: &destination,
+            mailbox: None,
+            local_device: &fixture.sender,
+            local_account: fixture.sender_account,
+            peer_account: fixture.recipient_account,
+        };
+        let retry = fixture
+            .app
+            .delivery_retry()
+            .with_direct_send_hook(counting_send_hook(Arc::clone(&sends)));
+
+        let waiting = retry
+            .flush_route_configured(
+                &endpoint,
+                target,
+                None,
+                DeliveryRetryBatch::exact_delivery(20, delivery.envelope.delivery_id, false),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sends.load(Ordering::Relaxed), 0);
+        assert_eq!(
+            waiting.exact_outcome,
+            Some(ExactDeliveryRetryOutcome::BackoffWaiting(
+                super::ExactDeliveryBackoff {
+                    lane: ExactDeliveryLane::Generic,
+                    attempt_count: 1,
+                    deadline_bucket: ExactDeliveryDeadlineBucket::WithinThirtySeconds,
+                }
+            ))
+        );
+
+        let attempted = retry
+            .flush_route_configured(
+                &endpoint,
+                target,
+                None,
+                DeliveryRetryBatch::exact_delivery(20, delivery.envelope.delivery_id, true),
+            )
+            .await
+            .unwrap();
+        assert_eq!(sends.load(Ordering::Relaxed), 1);
+        assert_eq!(attempted.attempted, 1);
+        let Some(ExactDeliveryRetryOutcome::Failed(failure)) = attempted.exact_outcome else {
+            panic!("exact retry must retain receipt-settlement failure");
+        };
+        assert_eq!(failure.lane, ExactDeliveryLane::Generic);
+        assert_eq!(failure.stage, ExactDeliveryFailureStage::ReceiptSettlement);
+        assert_eq!(failure.code, NonZeroU16::new(50).unwrap());
+        endpoint.close().await;
+    }
+
+    #[tokio::test]
+    async fn exact_friend_packet_failure_retains_redacted_stage_and_code() {
+        let fixture = Arc::new(DeliveryFixture::new());
+        let delivery = fixture.enqueue(PacketKind::GENERIC, PayloadClass::INLINE, None, 111);
+        let endpoint = test_endpoint(74).await;
+        let destination = endpoint.addr();
+        let report = fixture
+            .app
+            .delivery_retry()
+            .with_direct_send_hook(friend_packet_timeout_hook())
+            .with_contact_acceptance_hook(Arc::new(|_, _| true))
+            .flush_route_configured(
+                &endpoint,
+                DeliveryRetryTarget {
+                    destination: &destination,
+                    mailbox: None,
+                    local_device: &fixture.sender,
+                    local_account: fixture.sender_account,
+                    peer_account: fixture.recipient_account,
+                },
+                None,
+                DeliveryRetryBatch::delivery(20, delivery.envelope.delivery_id),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.attempted, 1);
+        assert_eq!(
+            report.exact_outcome,
+            Some(ExactDeliveryRetryOutcome::Failed(
+                super::ExactDeliveryFailure {
+                    lane: ExactDeliveryLane::Generic,
+                    stage: ExactDeliveryFailureStage::Timeout,
+                    code: NonZeroU16::new(41).unwrap(),
+                }
+            ))
+        );
+        endpoint.close().await;
+    }
+
+    #[test]
+    fn public_exact_diagnostics_are_bounded_scalars() {
+        assert!(std::mem::size_of::<super::ExactDeliveryFailure>() <= 8);
+        assert!(std::mem::size_of::<super::ExactDeliveryBackoff>() <= 16);
+        assert_ne!(
+            super::DirectSendFailure::Authority
+                .diagnostic(ExactDeliveryLane::Generic)
+                .code
+                .get(),
+            0
+        );
+    }
+
+    #[test]
+    fn exact_manifest_refresh_exits_always_classify_exact_delivery() {
+        let lane = Some(ExactDeliveryLane::RoomJoinRequest);
+        let cases = [
+            (
+                ManifestRefreshExit::Deferred,
+                ExactDeliveryRetryOutcome::Deferred,
+            ),
+            (
+                ManifestRefreshExit::RelationshipClosed,
+                ExactDeliveryRetryOutcome::RelationshipClosed,
+            ),
+            (
+                ManifestRefreshExit::DeliveryChanged,
+                ExactDeliveryRetryOutcome::DeliveryChanged,
+            ),
+            (
+                ManifestRefreshExit::Resolved,
+                ExactDeliveryRetryOutcome::Resolved,
+            ),
+        ];
+
+        for (exit, expected) in cases {
+            assert_eq!(exact_manifest_refresh_outcome(lane, exit), Some(expected));
+        }
+        assert_eq!(
+            exact_manifest_refresh_outcome(None, ManifestRefreshExit::Deferred),
+            None
+        );
+    }
+
+    #[test]
+    fn refreshed_attempt_diagnosis_replaces_prior_attempt_failure() {
+        let prior = ExactDeliveryFailure {
+            lane: ExactDeliveryLane::Generic,
+            stage: ExactDeliveryFailureStage::Timeout,
+            code: NonZeroU16::new(41).unwrap(),
+        };
+        let mut diagnosis = Some(prior);
+        replace_exact_attempt_failure(
+            &mut diagnosis,
+            Some(ExactDeliveryLane::Generic),
+            None,
+            Some(62),
+        );
+        assert_eq!(
+            diagnosis,
+            Some(ExactDeliveryFailure {
+                lane: ExactDeliveryLane::Generic,
+                stage: ExactDeliveryFailureStage::ReceiptSettlement,
+                code: NonZeroU16::new(62).unwrap(),
+            })
+        );
+
+        let refreshed_transport = ExactDeliveryFailure {
+            lane: ExactDeliveryLane::Generic,
+            stage: ExactDeliveryFailureStage::Connect,
+            code: NonZeroU16::new(10).unwrap(),
+        };
+        diagnosis = exact_attempt_failure(
+            Some(ExactDeliveryLane::Generic),
+            Some(refreshed_transport),
+            Some(50),
+        );
+        assert_eq!(diagnosis, Some(refreshed_transport));
     }
 
     #[test]

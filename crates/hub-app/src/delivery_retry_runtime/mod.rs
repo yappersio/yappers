@@ -279,6 +279,86 @@ pub struct DeliveryRetryRuntimeReport {
     pub room_join_grants_failed: u32,
     pub room_join_grants_mailbox_acknowledged: u32,
     pub room_join_grants_mailbox_failed: u32,
+    pub exact: ExactDeliveryRetryDiagnostics,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExactDeliveryRetryDiagnostics {
+    pub backoff_waiting: u32,
+    /// Deterministic current-sweep sample, preferring earliest deadline bucket.
+    pub representative_backoff: Option<crate::ExactDeliveryBackoff>,
+    /// Deterministic current-sweep sample; not the latest completion by time.
+    pub representative_failure: Option<crate::ExactDeliveryFailure>,
+}
+
+impl ExactDeliveryRetryDiagnostics {
+    pub(crate) fn absorb_report(&mut self, report: crate::DeliveryRetryReport) {
+        if let Some(outcome) = report.exact_outcome {
+            self.absorb_outcome(outcome);
+        }
+    }
+
+    pub(crate) fn merge(&mut self, other: Self) {
+        self.backoff_waiting = self.backoff_waiting.saturating_add(other.backoff_waiting);
+        retain_representative_backoff(
+            &mut self.representative_backoff,
+            other.representative_backoff,
+        );
+        retain_min(
+            &mut self.representative_failure,
+            other.representative_failure,
+        );
+    }
+
+    fn absorb_outcome(&mut self, outcome: crate::ExactDeliveryRetryOutcome) {
+        use crate::ExactDeliveryRetryOutcome;
+
+        match outcome {
+            ExactDeliveryRetryOutcome::BackoffWaiting(backoff) => {
+                self.backoff_waiting = self.backoff_waiting.saturating_add(1);
+                retain_representative_backoff(&mut self.representative_backoff, Some(backoff));
+            }
+            ExactDeliveryRetryOutcome::Failed(failure) => {
+                retain_min(&mut self.representative_failure, Some(failure));
+            }
+            ExactDeliveryRetryOutcome::Attempted
+            | ExactDeliveryRetryOutcome::Deferred
+            | ExactDeliveryRetryOutcome::RelationshipClosed
+            | ExactDeliveryRetryOutcome::DeliveryChanged
+            | ExactDeliveryRetryOutcome::Resolved => {}
+        }
+    }
+}
+
+fn retain_min<T: Copy + Ord>(current: &mut Option<T>, candidate: Option<T>) {
+    if let Some(candidate) = candidate
+        && current.as_ref().is_none_or(|current| candidate < *current)
+    {
+        *current = Some(candidate);
+    }
+}
+
+fn retain_representative_backoff(
+    current: &mut Option<crate::ExactDeliveryBackoff>,
+    candidate: Option<crate::ExactDeliveryBackoff>,
+) {
+    if let Some(candidate) = candidate
+        && current
+            .as_ref()
+            .is_none_or(|current| backoff_rank(candidate) < backoff_rank(*current))
+    {
+        *current = Some(candidate);
+    }
+}
+
+const fn backoff_rank(
+    backoff: crate::ExactDeliveryBackoff,
+) -> (
+    crate::ExactDeliveryDeadlineBucket,
+    crate::ExactDeliveryLane,
+    u32,
+) {
+    (backoff.deadline_bucket, backoff.lane, backoff.attempt_count)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,6 +380,8 @@ impl DeliveryRetryTrigger {
 pub struct DeliveryRetryRuntimeSnapshot {
     pub trigger: DeliveryRetryTrigger,
     pub report: DeliveryRetryRuntimeReport,
+    /// Historical bounded sample. Failure-free sweeps do not prove resolution.
+    pub retained_exact_failure: Option<crate::ExactDeliveryFailure>,
 }
 
 pub struct DeliveryRetryRuntime {

@@ -1,10 +1,19 @@
 use hub_core::ids::AccountId;
+use std::num::NonZeroU16;
 
-use super::super::{DeliveryRetryRuntimeReport, DeliveryRetryTrigger};
+use super::super::{
+    DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot, DeliveryRetryTrigger,
+    ExactDeliveryRetryDiagnostics,
+};
 use super::{
     PendingTriggerSelection, PendingTriggers, RetryRouteKey, ensure_cursor,
     join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
-    merge_room_join_request_report, remove_cursor, reset_cursor,
+    merge_room_join_request_report, publish_snapshot, remove_cursor, reset_cursor,
+};
+
+use crate::{
+    DeliveryRetryReport, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket, ExactDeliveryFailure,
+    ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryRetryOutcome,
 };
 
 #[test]
@@ -225,6 +234,7 @@ fn join_grant_report_updates_generic_and_typed_totals() {
             failed: 7,
             mailbox_acknowledged: 8,
             mailbox_failed: 9,
+            exact: Default::default(),
         },
     );
 
@@ -274,6 +284,7 @@ fn join_request_report_updates_generic_and_typed_totals() {
             failed: 7,
             mailbox_acknowledged: 8,
             mailbox_failed: 9,
+            exact: Default::default(),
         },
     );
 
@@ -304,4 +315,138 @@ fn interval_keeps_backoff_while_recovery_triggers_reset_it() {
     ] {
         assert!(trigger.resets_backoff());
     }
+}
+
+fn runtime_report(outcome: ExactDeliveryRetryOutcome) -> DeliveryRetryRuntimeReport {
+    let mut exact = ExactDeliveryRetryDiagnostics::default();
+    exact.absorb_report(DeliveryRetryReport {
+        exact_outcome: Some(outcome),
+        ..DeliveryRetryReport::default()
+    });
+    DeliveryRetryRuntimeReport {
+        exact,
+        ..DeliveryRetryRuntimeReport::default()
+    }
+}
+
+#[test]
+fn failure_free_snapshots_preserve_historical_failure_representative() {
+    let (snapshots, _) = tokio::sync::watch::channel::<Option<DeliveryRetryRuntimeSnapshot>>(None);
+    let failure = ExactDeliveryFailure {
+        lane: ExactDeliveryLane::RoomJoinRequest,
+        stage: ExactDeliveryFailureStage::Timeout,
+        code: NonZeroU16::new(41).unwrap(),
+    };
+    publish_snapshot(
+        &snapshots,
+        DeliveryRetryTrigger::RecoveryCoalesced,
+        runtime_report(ExactDeliveryRetryOutcome::Failed(failure)),
+    );
+    publish_snapshot(
+        &snapshots,
+        DeliveryRetryTrigger::Interval,
+        runtime_report(ExactDeliveryRetryOutcome::BackoffWaiting(
+            ExactDeliveryBackoff {
+                lane: ExactDeliveryLane::RoomJoinRequest,
+                attempt_count: 3,
+                deadline_bucket: ExactDeliveryDeadlineBucket::WithinFiveMinutes,
+            },
+        )),
+    );
+    assert_eq!(
+        snapshots.borrow().as_ref().unwrap().retained_exact_failure,
+        Some(failure)
+    );
+    publish_snapshot(
+        &snapshots,
+        DeliveryRetryTrigger::Interval,
+        DeliveryRetryRuntimeReport::default(),
+    );
+    assert_eq!(
+        snapshots.borrow().as_ref().unwrap().retained_exact_failure,
+        Some(failure)
+    );
+    publish_snapshot(
+        &snapshots,
+        DeliveryRetryTrigger::RecoveryCoalesced,
+        runtime_report(ExactDeliveryRetryOutcome::DeliveryChanged),
+    );
+    assert_eq!(
+        snapshots.borrow().as_ref().unwrap().retained_exact_failure,
+        Some(failure)
+    );
+    publish_snapshot(
+        &snapshots,
+        DeliveryRetryTrigger::RecoveryCoalesced,
+        runtime_report(ExactDeliveryRetryOutcome::Attempted),
+    );
+    assert_eq!(
+        snapshots.borrow().as_ref().unwrap().retained_exact_failure,
+        Some(failure)
+    );
+}
+
+#[test]
+fn failure_representative_is_deterministic_and_new_sweep_replaces_retained_one() {
+    let first = ExactDeliveryFailure {
+        lane: ExactDeliveryLane::RoomJoinGrant,
+        stage: ExactDeliveryFailureStage::Frame,
+        code: NonZeroU16::new(30).unwrap(),
+    };
+    let second = ExactDeliveryFailure {
+        lane: ExactDeliveryLane::RoomInvite,
+        stage: ExactDeliveryFailureStage::Connect,
+        code: NonZeroU16::new(10).unwrap(),
+    };
+    let mut left = runtime_report(ExactDeliveryRetryOutcome::Failed(first));
+    left.exact
+        .merge(runtime_report(ExactDeliveryRetryOutcome::Failed(second)).exact);
+    let mut right = runtime_report(ExactDeliveryRetryOutcome::Failed(second));
+    right
+        .exact
+        .merge(runtime_report(ExactDeliveryRetryOutcome::Failed(first)).exact);
+    assert_eq!(left.exact, right.exact);
+    assert_eq!(left.exact.representative_failure, Some(second));
+
+    let (snapshots, _) = tokio::sync::watch::channel::<Option<DeliveryRetryRuntimeSnapshot>>(None);
+    publish_snapshot(&snapshots, DeliveryRetryTrigger::Startup, left);
+    let replacement = ExactDeliveryFailure {
+        lane: ExactDeliveryLane::Generic,
+        stage: ExactDeliveryFailureStage::Resource,
+        code: NonZeroU16::new(40).unwrap(),
+    };
+    publish_snapshot(
+        &snapshots,
+        DeliveryRetryTrigger::Interval,
+        runtime_report(ExactDeliveryRetryOutcome::Failed(replacement)),
+    );
+    assert_eq!(
+        snapshots.borrow().as_ref().unwrap().retained_exact_failure,
+        Some(replacement)
+    );
+}
+
+#[test]
+fn backoff_representative_prefers_earliest_deadline_across_lanes() {
+    let later = ExactDeliveryBackoff {
+        lane: ExactDeliveryLane::Generic,
+        attempt_count: 1,
+        deadline_bucket: ExactDeliveryDeadlineBucket::Later,
+    };
+    let urgent = ExactDeliveryBackoff {
+        lane: ExactDeliveryLane::RoomJoinGrant,
+        attempt_count: 9,
+        deadline_bucket: ExactDeliveryDeadlineBucket::WithinThirtySeconds,
+    };
+    let mut left = runtime_report(ExactDeliveryRetryOutcome::BackoffWaiting(later));
+    left.exact
+        .merge(runtime_report(ExactDeliveryRetryOutcome::BackoffWaiting(urgent)).exact);
+    let mut right = runtime_report(ExactDeliveryRetryOutcome::BackoffWaiting(urgent));
+    right
+        .exact
+        .merge(runtime_report(ExactDeliveryRetryOutcome::BackoffWaiting(later)).exact);
+
+    assert_eq!(left.exact, right.exact);
+    assert_eq!(left.exact.backoff_waiting, 2);
+    assert_eq!(left.exact.representative_backoff, Some(urgent));
 }

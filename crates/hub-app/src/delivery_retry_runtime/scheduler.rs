@@ -623,6 +623,7 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
     total.room_join_grants_mailbox_failed = total
         .room_join_grants_mailbox_failed
         .saturating_add(report.room_join_grants_mailbox_failed);
+    total.exact.merge(report.exact);
 }
 
 async fn flush_routes(
@@ -754,6 +755,7 @@ async fn flush_routes(
                         report.mailbox_failed = report
                             .mailbox_failed
                             .saturating_add(route_report.mailbox_failed);
+                        report.exact.absorb_report(route_report);
                     }
                     Err(_) => {}
                 }
@@ -821,6 +823,7 @@ fn merge_room_invite_report(
     total.room_invites_mailbox_failed = total
         .room_invites_mailbox_failed
         .saturating_add(report.mailbox_failed);
+    total.exact.merge(report.exact);
 }
 
 fn merge_room_join_request_report(
@@ -859,6 +862,7 @@ fn merge_room_join_request_report(
     total.room_join_requests_mailbox_failed = total
         .room_join_requests_mailbox_failed
         .saturating_add(report.mailbox_failed);
+    total.exact.merge(report.exact);
 }
 
 fn merge_room_join_grant_report(
@@ -895,6 +899,7 @@ fn merge_room_join_grant_report(
     total.room_join_grants_mailbox_failed = total
         .room_join_grants_mailbox_failed
         .saturating_add(report.mailbox_failed);
+    total.exact.merge(report.exact);
 }
 
 fn join_grant_cursor_should_reset(error: &crate::rooms::RoomJoinGrantPlanningError) -> bool {
@@ -912,7 +917,18 @@ fn publish_snapshot(
     trigger: DeliveryRetryTrigger,
     report: DeliveryRetryRuntimeReport,
 ) {
-    snapshots.send_replace(Some(DeliveryRetryRuntimeSnapshot { trigger, report }));
+    let previous = snapshots
+        .borrow()
+        .as_ref()
+        .and_then(|snapshot| snapshot.retained_exact_failure);
+    // Historical bounded representative, not current health: newest sweep with
+    // a failure replaces it; every failure-free sweep preserves it.
+    let retained_exact_failure = report.exact.representative_failure.or(previous);
+    snapshots.send_replace(Some(DeliveryRetryRuntimeSnapshot {
+        trigger,
+        report,
+        retained_exact_failure,
+    }));
 }
 
 fn unix_time_ms() -> u64 {
