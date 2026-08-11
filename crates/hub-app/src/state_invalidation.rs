@@ -31,6 +31,9 @@ pub enum StateInvalidationScope {
     SpaceAuthority {
         room_id: RoomId,
     },
+    SpaceJoinRequests {
+        room_id: RoomId,
+    },
     SpaceAntiEntropy {
         room_id: RoomId,
     },
@@ -326,6 +329,26 @@ mod tests {
             publisher.current_room_authority_generation(other_room_id),
             Ok(0)
         );
+    }
+
+    #[test]
+    fn join_request_change_has_one_exact_scope() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let mut receiver = app.subscribe_state_invalidations();
+        let account_id = account(5);
+        let room_id = RoomId::from_bytes([6; RoomId::BYTE_LEN]);
+
+        app.publish_room_invalidation(
+            account_id,
+            crate::RoomInvalidation::JoinRequests { room_id },
+        );
+
+        assert_eq!(
+            receiver.try_recv().unwrap().scopes.as_slice(),
+            [StateInvalidationScope::SpaceJoinRequests { room_id }]
+        );
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
     }
 
     #[test]

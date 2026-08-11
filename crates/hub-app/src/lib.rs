@@ -456,13 +456,16 @@ pub use rooms::{
     OutgoingRoomJoinGrantPlan, OutgoingRoomJoinGrantPlanStatus,
     OutgoingRoomJoinGrantTargetPlanPage, PreparedAttachmentMessage, PreparedRoomAvatarUpdate,
     RoomActivationRecoveryError, RoomApprovalJoinDecisionError, RoomApprovalJoinDecisionOutcome,
-    RoomApprovalJoinDecisionWrite, RoomApprovalJoinLinkAuthoringError,
-    RoomApprovalJoinLinkRevokeOutcome, RoomApprovalJoinLinkWriteOutcome, RoomAttachmentCreate,
-    RoomAttachmentGrantError, RoomAttachmentGrantOutcome, RoomAttachmentGrantTarget,
-    RoomAvatarAuthoringFailure, RoomAvatarFinalizeOwner, RoomAvatarImportOwner, RoomAvatarRecovery,
-    RoomAvatarStage, RoomBanRecord, RoomCapability, RoomCategoryAction, RoomCategoryCreate,
-    RoomCategorySummary, RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome,
-    RoomChannelAction, RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
+    RoomApprovalJoinDecisionWrite, RoomApprovalJoinDenialOutcome, RoomApprovalJoinDenialWrite,
+    RoomApprovalJoinLinkAuthoringError, RoomApprovalJoinLinkRevokeOutcome,
+    RoomApprovalJoinLinkWriteOutcome, RoomApprovalJoinRequestAction, RoomApprovalJoinRequestError,
+    RoomApprovalJoinRequestQueryCursor, RoomApprovalJoinRequestQueryPage,
+    RoomApprovalJoinRequestQueryRecord, RoomAttachmentCreate, RoomAttachmentGrantError,
+    RoomAttachmentGrantOutcome, RoomAttachmentGrantTarget, RoomAvatarAuthoringFailure,
+    RoomAvatarFinalizeOwner, RoomAvatarImportOwner, RoomAvatarRecovery, RoomAvatarStage,
+    RoomBanRecord, RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
+    RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome, RoomChannelAction,
+    RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
     RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState,
     RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
@@ -807,6 +810,9 @@ pub(crate) enum RoomInvalidation {
     Authority {
         room_id: hub_core::ids::RoomId,
     },
+    JoinRequests {
+        room_id: hub_core::ids::RoomId,
+    },
     Channel {
         room_id: hub_core::ids::RoomId,
         channel_id: hub_core::ids::RoomChannelId,
@@ -1057,6 +1063,7 @@ impl HubApp {
             | RoomInvalidation::AntiEntropy { room_id }
             | RoomInvalidation::Core { room_id, .. }
             | RoomInvalidation::Authority { room_id }
+            | RoomInvalidation::JoinRequests { room_id }
             | RoomInvalidation::Channel { room_id, .. }
             | RoomInvalidation::AuthorityChannel { room_id, .. }
             | RoomInvalidation::LiveOutbox { room_id, .. }
@@ -1064,7 +1071,9 @@ impl HubApp {
             | RoomInvalidation::Lifecycle { room_id }
             | RoomInvalidation::LifecycleDelivery { room_id } => room_id,
         };
-        self.room_avatar_assets.clear_room(invalidated_room_id);
+        if !matches!(effect, RoomInvalidation::JoinRequests { .. }) {
+            self.room_avatar_assets.clear_room(invalidated_room_id);
+        }
         let scopes = match effect {
             RoomInvalidation::Room { room_id } => {
                 vec![StateInvalidationScope::Space { room_id }]
@@ -1088,6 +1097,9 @@ impl HubApp {
                 StateInvalidationScope::Space { room_id },
                 StateInvalidationScope::SpaceAuthority { room_id },
             ],
+            RoomInvalidation::JoinRequests { room_id } => {
+                vec![StateInvalidationScope::SpaceJoinRequests { room_id }]
+            }
             RoomInvalidation::Channel {
                 room_id,
                 channel_id,
