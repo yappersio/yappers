@@ -236,11 +236,16 @@ fn room_join_grant_ingress_is_atomic_and_restart_safe() {
     let fixture = Fixture::new();
     let grant = RoomJoinGranted {
         version: WireVersion::new(),
-        room_id: RoomId::from_bytes([31; 32]),
-        member_account_id: fixture.receiver_manifest.id_body.account_id,
-        member_grant_operation_id: RoomOperationId::from_bytes([32; 32]),
-        provider_account_id: fixture.sender_account,
-        bootstrap_nonce: [33; 32],
+        bootstrap_membership: hub_core::room_join::RoomBootstrapMembership {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([31; 32]),
+            member_account_id: fixture.receiver_manifest.id_body.account_id,
+            membership_witness: hub_core::room_join::RoomMembershipWitness::admin_grant(
+                RoomOperationId::from_bytes([32; 32]),
+            ),
+            provider_account_id: fixture.sender_account,
+            bootstrap_nonce: [33; 32],
+        },
     };
     let body = encode_canonical_body(&grant).unwrap();
     let packet = fixture.packet_with_payload(31, 32, 0, ROOM_JOIN_GRANTED_CONTENT_TYPE, &body);
@@ -257,7 +262,7 @@ fn room_join_grant_ingress_is_atomic_and_restart_safe() {
     assert_eq!(
         store
             .room_join_grants()
-            .incoming_for_account(grant.member_account_id, 10)
+            .incoming_for_account(grant.bootstrap_membership.member_account_id, 10)
             .unwrap()[0]
             .grant,
         grant
@@ -267,7 +272,7 @@ fn room_join_grant_ingress_is_atomic_and_restart_safe() {
     let reopened = Store::open(Some(temp.path())).unwrap();
     let records = reopened
         .room_join_grants()
-        .incoming_for_account(grant.member_account_id, 10)
+        .incoming_for_account(grant.bootstrap_membership.member_account_id, 10)
         .unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].grant, grant);
@@ -279,16 +284,24 @@ fn duplicate_delivery_cannot_project_a_different_room_join_grant() {
     let fixture = Fixture::new();
     let first_grant = RoomJoinGranted {
         version: WireVersion::new(),
-        room_id: RoomId::from_bytes([41; 32]),
-        member_account_id: fixture.receiver_manifest.id_body.account_id,
-        member_grant_operation_id: RoomOperationId::from_bytes([42; 32]),
-        provider_account_id: fixture.sender_account,
-        bootstrap_nonce: [43; 32],
+        bootstrap_membership: hub_core::room_join::RoomBootstrapMembership {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([41; 32]),
+            member_account_id: fixture.receiver_manifest.id_body.account_id,
+            membership_witness: hub_core::room_join::RoomMembershipWitness::admin_grant(
+                RoomOperationId::from_bytes([42; 32]),
+            ),
+            provider_account_id: fixture.sender_account,
+            bootstrap_nonce: [43; 32],
+        },
     };
     let mut second_grant = first_grant.clone();
-    second_grant.room_id = RoomId::from_bytes([44; 32]);
-    second_grant.member_grant_operation_id = RoomOperationId::from_bytes([45; 32]);
-    second_grant.bootstrap_nonce = [46; 32];
+    second_grant.bootstrap_membership.room_id = RoomId::from_bytes([44; 32]);
+    second_grant.bootstrap_membership.membership_witness =
+        hub_core::room_join::RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [45; 32],
+        ));
+    second_grant.bootstrap_membership.bootstrap_nonce = [46; 32];
     let first_body = encode_canonical_body(&first_grant).unwrap();
     let second_body = encode_canonical_body(&second_grant).unwrap();
     let first = fixture.packet_with_payload(41, 42, 0, ROOM_JOIN_GRANTED_CONTENT_TYPE, &first_body);
@@ -317,7 +330,7 @@ fn duplicate_delivery_cannot_project_a_different_room_join_grant() {
     ));
     let records = store
         .room_join_grants()
-        .incoming_for_account(first_grant.member_account_id, 10)
+        .incoming_for_account(first_grant.bootstrap_membership.member_account_id, 10)
         .unwrap();
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].grant, first_grant);
@@ -406,16 +419,40 @@ fn install_accepted_contact(store: &Store, fixture: &Fixture) {
         },
     };
     checkpoint.validate_integrity().unwrap();
+    let checkpoint_bytes = encode_canonical_body(&checkpoint).unwrap();
     let write = store.database().begin_write().unwrap();
     write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .unwrap()
         .insert(
             receiver_account.as_bytes().as_slice(),
-            encode_canonical_body(&checkpoint).unwrap().as_slice(),
+            checkpoint_bytes.as_slice(),
         )
         .unwrap();
     write.commit().unwrap();
+
+    let candidate = store
+        .account_views()
+        .load_checkpoint_candidate(receiver_account)
+        .unwrap();
+    let checkpoint_hash = blake3::derive_key(
+        "hub.account-view-validated-checkpoint.v1",
+        &checkpoint_bytes,
+    );
+    let mut validated_evidence = [0_u8; 64];
+    validated_evidence[..32].copy_from_slice(&candidate.evidence_token());
+    validated_evidence[32..].copy_from_slice(&checkpoint_hash);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)
+        .unwrap()
+        .insert(
+            receiver_account.as_bytes().as_slice(),
+            validated_evidence.as_slice(),
+        )
+        .unwrap();
+    write.commit().unwrap();
+    crate::account_view::audit(store.database()).unwrap();
 }
 
 fn provenance(

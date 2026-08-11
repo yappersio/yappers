@@ -246,11 +246,16 @@ pub fn bootstrap_session_fixture(
     );
     let grant = RoomJoinGranted {
         version: WireVersion::new(),
-        room_id: derive_room_id(&genesis).unwrap(),
-        member_account_id: member_root.account_id(),
-        member_grant_operation_id: RoomOperationId::from_bytes([91; 32]),
-        provider_account_id: provider_root.account_id(),
-        bootstrap_nonce: [92; 32],
+        bootstrap_membership: hub_core::room_join::RoomBootstrapMembership {
+            version: WireVersion::new(),
+            room_id: derive_room_id(&genesis).unwrap(),
+            member_account_id: member_root.account_id(),
+            membership_witness: hub_core::room_join::RoomMembershipWitness::admin_grant(
+                RoomOperationId::from_bytes([91; 32]),
+            ),
+            provider_account_id: provider_root.account_id(),
+            bootstrap_nonce: [92; 32],
+        },
     };
     let now = u64::try_from(
         SystemTime::now()
@@ -266,7 +271,7 @@ pub fn bootstrap_session_fixture(
                  heads: Vec<[u8; 32]>| {
         session_hello(
             RoomSessionProtocol::BOOTSTRAP,
-            grant.room_id,
+            grant.bootstrap_membership.room_id,
             device,
             endpoint_id,
             proof,

@@ -426,7 +426,7 @@ impl<'store> OutboxRepository<'store> {
         let (recipient, recipient_descriptor) = self
             .store
             .hub_cards()
-            .current_with_descriptor(intent.grant.member_account_id)?;
+            .current_with_descriptor(intent.grant.bootstrap_membership.member_account_id)?;
         let recipient = recipient.ok_or(OutboxStoreError::RecipientHubCardMissing)?;
         let sender = SenderSelector {
             account_id: intent.local_account_id,
@@ -439,7 +439,7 @@ impl<'store> OutboxRepository<'store> {
         };
         self.enqueue_new_inner(
             sender,
-            intent.grant.member_account_id,
+            intent.grant.bootstrap_membership.member_account_id,
             entropy,
             |_, _| unreachable!("typed room join grant path owns packet construction"),
             None,
@@ -476,15 +476,19 @@ impl<'store> OutboxRepository<'store> {
         let current = self
             .pending_room_join_grant_delivery(
                 intent.local_account_id,
-                intent.grant.room_id,
-                intent.grant.member_grant_operation_id,
+                intent.grant.bootstrap_membership.room_id,
+                intent
+                    .grant
+                    .bootstrap_membership
+                    .membership_witness
+                    .operation_id,
             )?
             .ok_or(OutboxStoreError::NotPending)?;
         require_refresh_mailbox_copy_retired(current.delivery.mailbox_copy)?;
         let (recipient, recipient_descriptor) = self
             .store
             .hub_cards()
-            .current_with_descriptor(intent.grant.member_account_id)?;
+            .current_with_descriptor(intent.grant.bootstrap_membership.member_account_id)?;
         let recipient = recipient.ok_or(OutboxStoreError::RecipientHubCardMissing)?;
         let hook = RoomJoinGrantRefreshHook {
             expected_room_revision,
@@ -519,7 +523,7 @@ impl<'store> OutboxRepository<'store> {
             require_accepted_contact(
                 &write,
                 intent.local_account_id,
-                intent.grant.member_account_id,
+                intent.grant.bootstrap_membership.member_account_id,
             )?;
             let outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
             let meta = outbox
@@ -2215,8 +2219,12 @@ impl<'store> OutboxRepository<'store> {
                     room_join_grant::load_by_identity(
                         &lifecycle,
                         hook.intent.local_account_id,
-                        hook.intent.grant.room_id,
-                        hook.intent.grant.member_grant_operation_id,
+                        hook.intent.grant.bootstrap_membership.room_id,
+                        hook.intent
+                            .grant
+                            .bootstrap_membership
+                            .membership_witness
+                            .operation_id,
                     )?
                     .ok_or(crate::RoomJoinGrantStoreError::Conflict)?
                 };

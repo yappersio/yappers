@@ -1676,14 +1676,20 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .await
         .unwrap();
     assert_eq!(approved.write, RoomJoinApprovalWrite::Inserted);
-    assert_eq!(approved.grant.room_id, room.room_id);
-    assert_eq!(approved.grant.member_account_id, sender_account);
+    assert_eq!(approved.grant.bootstrap_membership.room_id, room.room_id);
     assert_eq!(
-        approved.grant.member_grant_operation_id,
-        approved.grant_operation_id
+        approved.grant.bootstrap_membership.member_account_id,
+        sender_account
     );
-    assert_eq!(approved.grant.provider_account_id, receiver_account);
-    assert_ne!(approved.grant.bootstrap_nonce, [0; 32]);
+    assert_eq!(
+        approved.grant.bootstrap_membership.membership_witness,
+        hub_core::room_join::RoomMembershipWitness::admin_grant(approved.grant_operation_id)
+    );
+    assert_eq!(
+        approved.grant.bootstrap_membership.provider_account_id,
+        receiver_account
+    );
+    assert_ne!(approved.grant.bootstrap_membership.bootstrap_nonce, [0; 32]);
     assert_eq!(
         app.store()
             .room_join_grants()
@@ -1797,11 +1803,16 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
 
     let grant = RoomJoinGranted {
         version: WireVersion::new(),
-        room_id: hub_core::ids::RoomId::from_bytes([82; 32]),
-        member_account_id: member_account,
-        member_grant_operation_id: hub_core::ids::RoomOperationId::from_bytes([83; 32]),
-        provider_account_id: provider_account,
-        bootstrap_nonce: [84; 32],
+        bootstrap_membership: hub_core::room_join::RoomBootstrapMembership {
+            version: WireVersion::new(),
+            room_id: hub_core::ids::RoomId::from_bytes([82; 32]),
+            member_account_id: member_account,
+            membership_witness: hub_core::room_join::RoomMembershipWitness::admin_grant(
+                hub_core::ids::RoomOperationId::from_bytes([83; 32]),
+            ),
+            provider_account_id: provider_account,
+            bootstrap_nonce: [84; 32],
+        },
     };
     let body = room_join_grant_body(&provider, &member_manifest, &grant);
     let packet_id = body.packet.packet_id;
@@ -1822,10 +1833,10 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
         invalidation.scopes.as_slice(),
         [
             StateInvalidationScope::Space {
-                room_id: grant.room_id,
+                room_id: grant.bootstrap_membership.room_id,
             },
             StateInvalidationScope::SpaceLifecycle {
-                room_id: grant.room_id,
+                room_id: grant.bootstrap_membership.room_id,
             },
         ]
     );
@@ -1846,8 +1857,8 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
         .get(
             member_account,
             hub_store::RoomJoinGrantDirection::Incoming,
-            grant.room_id,
-            grant.member_grant_operation_id,
+            grant.bootstrap_membership.room_id,
+            grant.bootstrap_membership.membership_witness.operation_id,
         )
         .unwrap()
         .unwrap();
@@ -1857,11 +1868,14 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
     assert!(
         app.store()
             .room_core()
-            .get(grant.room_id)
+            .get(grant.bootstrap_membership.room_id)
             .unwrap()
             .is_none()
     );
-    assert!(app.current_room_authority(grant.room_id).is_err());
+    assert!(
+        app.current_room_authority(grant.bootstrap_membership.room_id)
+            .is_err()
+    );
 
     drop(packet_ingress);
     drop(request_ingress);
@@ -1874,8 +1888,8 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
             .get(
                 member_account,
                 hub_store::RoomJoinGrantDirection::Incoming,
-                grant.room_id,
-                grant.member_grant_operation_id,
+                grant.bootstrap_membership.room_id,
+                grant.bootstrap_membership.membership_witness.operation_id,
             )
             .unwrap()
             .unwrap()
@@ -1886,11 +1900,15 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
         reopened
             .store()
             .room_core()
-            .get(grant.room_id)
+            .get(grant.bootstrap_membership.room_id)
             .unwrap()
             .is_none()
     );
-    assert!(reopened.current_room_authority(grant.room_id).is_err());
+    assert!(
+        reopened
+            .current_room_authority(grant.bootstrap_membership.room_id)
+            .is_err()
+    );
 }
 
 #[test]

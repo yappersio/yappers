@@ -218,7 +218,9 @@ impl FriendPacketIngress {
                 decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(&plaintext)?.room_id,
             ),
             ROOM_JOIN_GRANTED_CONTENT_TYPE => Some(
-                decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(&plaintext)?.room_id,
+                decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(&plaintext)?
+                    .bootstrap_membership
+                    .room_id,
             ),
             _ => None,
         };

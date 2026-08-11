@@ -29,7 +29,7 @@ pub(crate) fn audit_room_join_grant_provenance(
     let envelope = record.envelope;
     if envelope.packet_id != grant.packet_id
         || envelope.delivery_id != grant.delivery_id
-        || envelope.from_account != grant.grant.provider_account_id
+        || envelope.from_account != grant.grant.bootstrap_membership.provider_account_id
         || envelope.to_account != grant.local_account_id
         || envelope.from_device != grant.sender_device_id
         || envelope.from_device_generation != grant.sender_device_generation

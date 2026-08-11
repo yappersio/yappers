@@ -1564,8 +1564,12 @@ impl<'app> DeliveryRetry<'app> {
             .room_join_grants()
             .outgoing_intent(
                 intent.local_account_id,
-                intent.grant.room_id,
-                intent.grant.member_grant_operation_id,
+                intent.grant.bootstrap_membership.room_id,
+                intent
+                    .grant
+                    .bootstrap_membership
+                    .membership_witness
+                    .operation_id,
             )
             .map_err(|_| DeliveryRetryError::RoomJoinGrantIdentityMismatch)?
             .ok_or(DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
@@ -1576,12 +1580,17 @@ impl<'app> DeliveryRetry<'app> {
         };
         if current_intent != *intent
             || intent.local_account_id != local_account
-            || intent.grant.provider_account_id != local_account
-            || intent.grant.member_account_id != peer_account
+            || intent.grant.bootstrap_membership.provider_account_id != local_account
+            || intent.grant.bootstrap_membership.member_account_id != peer_account
             || dispatch.local_account_id != local_account
-            || dispatch.room_id != intent.grant.room_id
+            || dispatch.room_id != intent.grant.bootstrap_membership.room_id
             || dispatch.member_account_id != peer_account
-            || dispatch.grant_operation_id != intent.grant.member_grant_operation_id
+            || dispatch.grant_operation_id
+                != intent
+                    .grant
+                    .bootstrap_membership
+                    .membership_witness
+                    .operation_id
             || dispatch.delivery_id != delivery_id
             || dispatch.approved_at_ms != intent.approved_at_ms
             || dispatch.status != hub_store::OutgoingRoomJoinGrantDispatchStatus::Pending
@@ -1881,7 +1890,7 @@ impl<'app> DeliveryRetry<'app> {
     ) -> Result<(), DeliveryRetryError> {
         let authority = self
             .app
-            .current_room_authority(intent.grant.room_id)
+            .current_room_authority(intent.grant.bootstrap_membership.room_id)
             .map_err(|_| DeliveryRetryError::RoomJoinGrantIdentityMismatch)?;
         if !matches!(
             crate::rooms::plan_current_join_grant_intent(intent, &authority),
@@ -2283,7 +2292,7 @@ impl<'app> DeliveryRetry<'app> {
             self.app.publish_room_invalidation(
                 target.local_account,
                 crate::RoomInvalidation::LifecycleDelivery {
-                    room_id: intent.grant.room_id,
+                    room_id: intent.grant.bootstrap_membership.room_id,
                 },
             );
         }
