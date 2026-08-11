@@ -152,7 +152,7 @@ const EXPECTED_TABLES: [&str; 132] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 24);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 25);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -175,6 +175,54 @@ fn fresh_baseline_reopens_with_plain_table_names() {
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 24)
+        .unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("room_join_grants"))
+        .unwrap()
+        .insert(&[0x24][..], &[0x24][..])
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 24,
+            supported: 25,
+        })
+    ));
+
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    let archive = archive.expect("v24 database should be archived");
+    assert!(archive.join("hub.redb").exists());
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    let reopened_path = reopened.database_path();
+    drop(reopened);
+
+    let database = redb::Database::open(reopened_path).unwrap();
+    let read = database.begin_read().unwrap();
+    assert_eq!(
+        read.open_table(TableDefinition::<&[u8], &[u8]>::new("room_join_grants"))
+            .unwrap()
+            .len()
+            .unwrap(),
+        0
+    );
 }
 
 #[derive(serde::Serialize)]
@@ -638,7 +686,7 @@ fn prerelease_recovery_archives_retired_room_sync_diagnostics() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 21,
-            supported: 22,
+            supported: CURRENT_SCHEMA_VERSION,
         })
     ));
 

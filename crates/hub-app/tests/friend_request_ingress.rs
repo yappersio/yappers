@@ -1813,6 +1813,9 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
             provider_account_id: provider_account,
             bootstrap_nonce: [84; 32],
         },
+        origin: hub_core::room_join::RoomAdminGrantOrigin::targeted_invite(
+            hub_core::ids::RoomOperationId::from_bytes([85; 32]),
+        ),
     };
     let body = room_join_grant_body(&provider, &member_manifest, &grant);
     let packet_id = body.packet.packet_id;

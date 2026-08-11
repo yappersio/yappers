@@ -11,10 +11,15 @@ use hub_core::{
     governance::{
         derive_document_id, derive_governance_op_id, derive_operation_id, derive_scope_id,
     },
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
+    ids::{
+        AccountId, DeliveryId, FriendRequestId, OperationId, PacketId,
+        RoomApprovalJoinRequestDigest, RoomId, RoomOperationId,
+    },
     manifest::derive_manifest_id,
     packet::derive_packet_id,
-    room_join::{RoomBootstrapMembership, RoomJoinGranted, RoomMembershipWitness},
+    room_join::{
+        RoomAdminGrantOrigin, RoomBootstrapMembership, RoomJoinGranted, RoomMembershipWitness,
+    },
     view::{CreatedRoomView, RoomMembershipView},
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion,
@@ -25,7 +30,7 @@ use hub_core::{
 use super::wire_fixture_graph::FixtureGraph;
 pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     let graph = FixtureGraph::new();
-    let mut vectors = Vec::with_capacity(95);
+    let mut vectors = Vec::with_capacity(96);
 
     account_domain_vectors(&mut vectors);
 
@@ -67,6 +72,29 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
                 provider_account_id: AccountId::from_bytes([0x94; 32]),
                 bootstrap_nonce: [0x95; 32],
             },
+            origin: RoomAdminGrantOrigin::targeted_invite(RoomOperationId::from_bytes([0x96; 32])),
+        },
+    );
+    body(
+        &mut vectors,
+        "BODY_ROOM_JOIN_GRANTED_APPROVAL_REQUEST",
+        &RoomJoinGranted {
+            version: WireVersion::new(),
+            bootstrap_membership: RoomBootstrapMembership {
+                version: WireVersion::new(),
+                room_id: RoomId::from_bytes([0xa1; 32]),
+                member_account_id: AccountId::from_bytes([0xa2; 32]),
+                membership_witness: RoomMembershipWitness::admin_grant(
+                    RoomOperationId::from_bytes([0xa3; 32]),
+                ),
+                provider_account_id: AccountId::from_bytes([0xa4; 32]),
+                bootstrap_nonce: [0xa5; 32],
+            },
+            origin: RoomAdminGrantOrigin::approval_request(
+                RoomApprovalJoinRequestDigest::from_bytes([0xa6; 32]),
+                7,
+                RoomOperationId::from_bytes([0xa7; 32]),
+            ),
         },
     );
     body(
@@ -291,7 +319,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     ]);
 
     vectors.sort_unstable_by_key(|(name, _)| *name);
-    assert_eq!(vectors.len(), 95, "golden fixture vector count changed");
+    assert_eq!(vectors.len(), 96, "golden fixture vector count changed");
     assert!(
         vectors.windows(2).all(|pair| pair[0].0 != pair[1].0),
         "golden fixture names must be unique"

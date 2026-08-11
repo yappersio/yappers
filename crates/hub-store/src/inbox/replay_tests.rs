@@ -246,6 +246,9 @@ fn room_join_grant_ingress_is_atomic_and_restart_safe() {
             provider_account_id: fixture.sender_account,
             bootstrap_nonce: [33; 32],
         },
+        origin: hub_core::room_join::RoomAdminGrantOrigin::targeted_invite(
+            RoomOperationId::from_bytes([34; 32]),
+        ),
     };
     let body = encode_canonical_body(&grant).unwrap();
     let packet = fixture.packet_with_payload(31, 32, 0, ROOM_JOIN_GRANTED_CONTENT_TYPE, &body);
@@ -294,6 +297,9 @@ fn duplicate_delivery_cannot_project_a_different_room_join_grant() {
             provider_account_id: fixture.sender_account,
             bootstrap_nonce: [43; 32],
         },
+        origin: hub_core::room_join::RoomAdminGrantOrigin::targeted_invite(
+            RoomOperationId::from_bytes([46; 32]),
+        ),
     };
     let mut second_grant = first_grant.clone();
     second_grant.bootstrap_membership.room_id = RoomId::from_bytes([44; 32]);
