@@ -1,9 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
-    ids::{AccountId, RoomOperationId},
+    ids::{
+        AccountId, RoomApprovalJoinRequestDigest, RoomJoinLinkId, RoomJoinLinkSecretCommitment,
+        RoomOperationId,
+    },
     room::RoomJoinPolicy,
-    room_governance::{RoomBanCutoff, RoomGovernanceActionKind, RoomRole},
+    room_governance::{
+        DecodedRoomGovernanceAction, RoomApprovalMemberJoinAction, RoomBanCutoff,
+        RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction, RoomRole, derive_room_join_link_id,
+    },
     room_join::{RoomMembershipWitness, RoomMembershipWitnessKind},
 };
 
@@ -35,6 +41,16 @@ pub enum RoomGovernanceRejectionReason {
     TargetBanned,
     OpenMemberJoinPolicyNotOpen,
     OpenMemberJoinTargetMustBeAuthor,
+    ApprovalPolicyRequired,
+    InvalidLinkGeneration,
+    IncompleteLinkFrontier,
+    InvalidPriorLinkOperation,
+    LinkGenerationOverflow,
+    LinkCreateNotWinning,
+    LinkGenerationClosed,
+    ApprovalRequestAlreadyGranted,
+    ApprovalRequestLinkMismatch,
+    ApprovalGrantPrecededByLinkClosure,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,6 +88,32 @@ pub struct RoomGovernanceStateInvite {
     pub operation_id: RoomOperationId,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomGovernanceStateJoinLink {
+    pub link_id: RoomJoinLinkId,
+    pub generation: u64,
+    pub secret_commitment: RoomJoinLinkSecretCommitment,
+    pub create_operation_id: RoomOperationId,
+    pub creator_account_id: AccountId,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AcceptedRoomJoinLinkCreateState {
+    Active,
+    Revoked,
+    Superseded,
+    Tombstoned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AcceptedRoomJoinLinkCreate {
+    pub generation: u64,
+    pub operation_id: RoomOperationId,
+    pub state: AcceptedRoomJoinLinkCreateState,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomGovernanceState {
     pub owner_account_id: AccountId,
@@ -79,6 +121,7 @@ pub struct RoomGovernanceState {
     pub admins: Vec<AccountId>,
     pub invites: Vec<RoomGovernanceStateInvite>,
     pub bans: Vec<RoomGovernanceStateBan>,
+    pub current_join_link: Option<RoomGovernanceStateJoinLink>,
 }
 
 impl RoomGovernanceState {
@@ -115,7 +158,11 @@ pub struct RoomGovernanceReduction {
     current_member_denials: Vec<(AccountId, RoomOperationId)>,
     current_open_member_joins: Vec<(AccountId, RoomOperationId)>,
     current_open_member_join_witnesses: Vec<(AccountId, RoomOperationId)>,
+    current_approval_member_joins: Vec<(AccountId, RoomOperationId)>,
+    approval_member_join_witnesses: Vec<(AccountId, RoomOperationId)>,
     accepted_invites: Vec<AcceptedRoomInvite>,
+    accepted_join_link_creates: Vec<AcceptedRoomJoinLinkCreate>,
+    join_link_frontier: Vec<RoomOperationId>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
 }
@@ -182,12 +229,38 @@ impl RoomGovernanceReduction {
     }
 
     #[must_use]
+    pub fn has_current_approval_member_join(
+        &self,
+        account_id: AccountId,
+        operation_id: RoomOperationId,
+    ) -> bool {
+        self.approval_member_join_witnesses
+            .binary_search(&(account_id, operation_id))
+            .is_ok()
+    }
+
+    #[must_use]
+    pub fn current_approval_member_join_operation_id(
+        &self,
+        account_id: AccountId,
+    ) -> Option<RoomOperationId> {
+        self.current_approval_member_joins
+            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
+            .ok()
+            .map(|index| self.current_approval_member_joins[index].1)
+    }
+
+    #[must_use]
     pub fn current_membership_witness(
         &self,
         account_id: AccountId,
     ) -> Option<RoomMembershipWitness> {
         self.current_member_grant_operation_id(account_id)
             .map(RoomMembershipWitness::admin_grant)
+            .or_else(|| {
+                self.current_approval_member_join_operation_id(account_id)
+                    .map(RoomMembershipWitness::admin_grant)
+            })
             .or_else(|| {
                 self.current_open_member_join_operation_id(account_id)
                     .map(RoomMembershipWitness::open_self_join)
@@ -209,6 +282,7 @@ impl RoomGovernanceReduction {
         }
         let current = if witness.kind == RoomMembershipWitnessKind::ADMIN_GRANT {
             self.has_current_member_grant(account_id, witness.operation_id)
+                || self.has_current_approval_member_join(account_id, witness.operation_id)
         } else if witness.kind == RoomMembershipWitnessKind::OPEN_SELF_JOIN {
             self.has_current_open_member_join(account_id, witness.operation_id)
         } else {
@@ -249,6 +323,27 @@ impl RoomGovernanceReduction {
     pub fn accepted_invites(&self) -> &[AcceptedRoomInvite] {
         &self.accepted_invites
     }
+
+    #[must_use]
+    pub const fn current_join_link(&self) -> Option<&RoomGovernanceStateJoinLink> {
+        self.state.current_join_link.as_ref()
+    }
+
+    #[must_use]
+    pub fn accepted_join_link_create(
+        &self,
+        operation_id: RoomOperationId,
+    ) -> Option<AcceptedRoomJoinLinkCreateState> {
+        self.accepted_join_link_creates
+            .binary_search_by_key(&operation_id, |link| link.operation_id)
+            .ok()
+            .map(|index| self.accepted_join_link_creates[index].state)
+    }
+
+    #[must_use]
+    pub fn join_link_frontier(&self) -> &[RoomOperationId] {
+        &self.join_link_frontier
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -269,6 +364,8 @@ pub enum RoomGovernanceReduceError {
     OwnershipMergeConflict,
     #[error("room governance semantic ancestry work limit exceeded")]
     AncestryWorkLimit,
+    #[error("room join-link projection is invalid")]
+    InvalidLinkProjection,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,6 +386,35 @@ struct BanRecord {
     cutoff: RoomBanCutoff,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LinkCreateRecord {
+    operation_id: RoomOperationId,
+    author_account_id: AccountId,
+    action: RoomJoinLinkCreatedAction,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+struct LinkGenerationState {
+    creates: BTreeMap<RoomOperationId, LinkCreateRecord>,
+    revokes: BTreeMap<RoomOperationId, RoomJoinLinkRevokedAction>,
+}
+
+impl LinkGenerationState {
+    fn winning_create(&self) -> Option<LinkCreateRecord> {
+        self.creates.values().next().copied()
+    }
+
+    fn is_closed(&self) -> bool {
+        !self.revokes.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ApprovalGrantRecord {
+    operation_id: RoomOperationId,
+    action: RoomApprovalMemberJoinAction,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct InternalState {
     owner: OwnerClaim,
@@ -298,6 +424,9 @@ struct InternalState {
     admins: BTreeMap<AccountId, RoleEvent>,
     invites: BTreeMap<AccountId, RoleEvent>,
     bans: BTreeMap<AccountId, BanRecord>,
+    link_generations: BTreeMap<u64, LinkGenerationState>,
+    approval_grants:
+        BTreeMap<RoomApprovalJoinRequestDigest, BTreeMap<RoomOperationId, ApprovalGrantRecord>>,
 }
 
 impl InternalState {
@@ -313,6 +442,8 @@ impl InternalState {
             admins: BTreeMap::new(),
             invites: BTreeMap::new(),
             bans: BTreeMap::new(),
+            link_generations: BTreeMap::new(),
+            approval_grants: BTreeMap::new(),
         }
     }
 
@@ -337,6 +468,12 @@ impl InternalState {
                     .members
                     .get(&account_id)
                     .is_some_and(|event| event.granted))
+    }
+
+    fn current_link_generation(&self) -> Option<(u64, &LinkGenerationState)> {
+        self.link_generations
+            .last_key_value()
+            .map(|(generation, state)| (*generation, state))
     }
 }
 
@@ -439,84 +576,249 @@ pub(crate) fn reduce_room_governance_with_cutoffs(
 
 fn reduce_room_governance_with_verifier(
     dag: &RoomGovernanceDagReduction,
-    cutoff_is_verified: impl Fn(
-        RoomOperationId,
-        &hub_core::room_governance::RoomGovernanceAction,
-    ) -> bool,
+    cutoff_is_verified: impl Fn(RoomOperationId, &DecodedRoomGovernanceAction) -> bool,
 ) -> Result<RoomGovernanceReduction, RoomGovernanceReduceError> {
     let mut graph = DagGraph::new(dag);
-    let mut forced = concurrent_transfer_rejections(dag, &mut graph)?;
+    let concurrent_transfers = concurrent_transfer_rejections(dag, &mut graph)?;
+    let mut approval_dependent_transfers = BTreeMap::new();
 
     loop {
-        let pass = reduce_once(dag, &forced, &mut graph)?;
-        let mut changed = false;
-        for denial in dag.admitted().iter().filter(|node| {
-            pass.accepted
-                .contains(&node.operation().unsigned.operation_id)
-                && matches!(
-                    node.action().action_kind,
-                    RoomGovernanceActionKind::ROLE_REVOKED
-                        | RoomGovernanceActionKind::ACCOUNT_BANNED
-                )
-        }) {
-            let denial_id = denial.operation().unsigned.operation_id;
-            let target = denial.action().target_account_id;
-            for operation in dag.admitted() {
-                let operation_id = operation.operation().unsigned.operation_id;
-                if operation.operation().unsigned.id_body.author_account_id == target
-                    && pass.accepted.contains(&operation_id)
-                    && graph.concurrent(denial_id, operation_id)?
-                    && !forced.contains_key(&operation_id)
+        let mut forced = concurrent_transfers.clone();
+        forced.extend(
+            approval_dependent_transfers
+                .iter()
+                .map(|(id, reason)| (*id, *reason)),
+        );
+
+        let authority_pass = loop {
+            let pass = reduce_once(dag, &forced, &mut graph)?;
+            if !add_concurrent_denial_rejections(dag, &pass, &mut forced, &mut graph)? {
+                break pass;
+            }
+        };
+
+        // Link-topology rejections are derived only after non-link authority has
+        // settled. Settle one generation at a time so removing an invalid winner
+        // recomputes every later generation before any later rejection is kept.
+        // Rebuild this layer on every outer pass for authority-driven changes.
+        let mut pass = authority_pass;
+        loop {
+            let rejections = link_action_rejections(dag, &pass, &mut graph)?;
+            let Some(generation) = rejections
+                .iter()
+                .map(|(generation, _, _)| *generation)
+                .min()
+            else {
+                break;
+            };
+            let mut changed = false;
+            for (_, operation_id, reason) in rejections
+                .into_iter()
+                .filter(|(candidate, _, _)| *candidate == generation)
+            {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    forced.entry(operation_id)
                 {
-                    forced.insert(
-                        operation_id,
-                        RoomGovernanceRejectionReason::ConcurrentRevocation,
-                    );
+                    entry.insert(reason);
                     changed = true;
                 }
-                if operation.action().action_kind == RoomGovernanceActionKind::OWNERSHIP_TRANSFERRED
-                    && operation.action().target_account_id == target
-                    && pass.accepted.contains(&operation_id)
-                    && graph.concurrent(denial_id, operation_id)?
-                    && !forced.contains_key(&operation_id)
+            }
+            if !changed {
+                break;
+            }
+            pass = reduce_once(dag, &forced, &mut graph)?;
+        }
+
+        let genesis = InternalState::genesis(dag.creator_account_id());
+        let final_state = merge_parent_states(dag.heads(), &pass.states, &genesis, &mut graph)?;
+        let projection = project_join_links_and_approval(dag, &pass, &final_state, &mut graph)?;
+        let changed = add_approval_dependent_transfer_rejections(
+            dag,
+            &pass,
+            &projection,
+            &mut approval_dependent_transfers,
+            &mut graph,
+        )?;
+        if changed {
+            continue;
+        }
+
+        validate_final_ban_cutoffs(dag, &pass, &cutoff_is_verified)?;
+        return finish_reduction(dag, pass, &mut graph);
+    }
+}
+
+fn add_concurrent_denial_rejections(
+    dag: &RoomGovernanceDagReduction,
+    pass: &PassResult,
+    forced: &mut BTreeMap<RoomOperationId, RoomGovernanceRejectionReason>,
+    graph: &mut DagGraph,
+) -> Result<bool, RoomGovernanceReduceError> {
+    let mut changed = false;
+    for denial in dag.admitted().iter().filter(|node| {
+        pass.accepted
+            .contains(&node.operation().unsigned.operation_id)
+            && matches!(
+                node.action(),
+                DecodedRoomGovernanceAction::RoleRevoked(_)
+                    | DecodedRoomGovernanceAction::AccountBanned(_)
+            )
+    }) {
+        let denial_id = denial.operation().unsigned.operation_id;
+        let target = denial
+            .action()
+            .target_account_id()
+            .expect("targeted denial action");
+        for operation in dag.admitted() {
+            let operation_id = operation.operation().unsigned.operation_id;
+            let rejection = if operation.operation().unsigned.id_body.author_account_id == target
+                && pass.accepted.contains(&operation_id)
+                && graph.concurrent(denial_id, operation_id)?
+            {
+                Some(RoomGovernanceRejectionReason::ConcurrentRevocation)
+            } else if matches!(
+                operation.action(),
+                DecodedRoomGovernanceAction::OwnershipTransferred(action)
+                    if action.target_account_id == target
+            ) && pass.accepted.contains(&operation_id)
+                && graph.concurrent(denial_id, operation_id)?
+            {
+                Some(RoomGovernanceRejectionReason::ConcurrentTargetDenial)
+            } else if matches!(
+                operation.action(),
+                DecodedRoomGovernanceAction::InviteCreated(action)
+                    if action.target_account_id == target
+            ) && pass.accepted.contains(&operation_id)
+                && graph.concurrent(denial_id, operation_id)?
+            {
+                Some(RoomGovernanceRejectionReason::ConcurrentTargetDenial)
+            } else {
+                None
+            };
+            if let Some(reason) = rejection {
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    forced.entry(operation_id)
                 {
-                    forced.insert(
-                        operation_id,
-                        RoomGovernanceRejectionReason::ConcurrentTargetDenial,
-                    );
-                    changed = true;
-                }
-                if operation.action().action_kind == RoomGovernanceActionKind::INVITE_CREATED
-                    && operation.action().target_account_id == target
-                    && pass.accepted.contains(&operation_id)
-                    && graph.concurrent(denial_id, operation_id)?
-                    && !forced.contains_key(&operation_id)
-                {
-                    forced.insert(
-                        operation_id,
-                        RoomGovernanceRejectionReason::ConcurrentTargetDenial,
-                    );
+                    entry.insert(reason);
                     changed = true;
                 }
             }
         }
-        if !changed {
-            validate_final_ban_cutoffs(dag, &pass, &cutoff_is_verified)?;
-            return finish_reduction(dag, pass, &mut graph);
+    }
+    Ok(changed)
+}
+
+fn link_action_rejections(
+    dag: &RoomGovernanceDagReduction,
+    pass: &PassResult,
+    graph: &mut DagGraph,
+) -> Result<Vec<(u64, RoomOperationId, RoomGovernanceRejectionReason)>, RoomGovernanceReduceError> {
+    let accepted = dag
+        .admitted()
+        .iter()
+        .filter(|node| {
+            pass.accepted
+                .contains(&node.operation().unsigned.operation_id)
+        })
+        .collect::<Vec<_>>();
+    let mut creates = BTreeMap::<u64, Vec<(RoomOperationId, RoomJoinLinkCreatedAction)>>::new();
+    let mut link_actions = BTreeMap::<u64, Vec<RoomOperationId>>::new();
+    for node in &accepted {
+        let operation_id = node.operation().unsigned.operation_id;
+        match node.action() {
+            DecodedRoomGovernanceAction::JoinLinkCreated(action) => {
+                creates
+                    .entry(action.generation)
+                    .or_default()
+                    .push((operation_id, *action));
+                link_actions
+                    .entry(action.generation)
+                    .or_default()
+                    .push(operation_id);
+            }
+            DecodedRoomGovernanceAction::JoinLinkRevoked(action) => {
+                link_actions
+                    .entry(action.generation)
+                    .or_default()
+                    .push(operation_id);
+            }
+            _ => {}
         }
     }
+    for values in creates.values_mut() {
+        values.sort_unstable_by_key(|(operation_id, _)| *operation_id);
+    }
+    let mut rejected = Vec::new();
+    for node in accepted {
+        let operation_id = node.operation().unsigned.operation_id;
+        match node.action() {
+            DecodedRoomGovernanceAction::JoinLinkCreated(action) if action.generation > 1 => {
+                let Some(previous) = creates.get(&(action.generation - 1)) else {
+                    rejected.push((
+                        action.generation,
+                        operation_id,
+                        RoomGovernanceRejectionReason::InvalidLinkGeneration,
+                    ));
+                    continue;
+                };
+                if action.prior_link_operation_id != Some(previous[0].0) {
+                    rejected.push((
+                        action.generation,
+                        operation_id,
+                        RoomGovernanceRejectionReason::InvalidPriorLinkOperation,
+                    ));
+                    continue;
+                }
+                let complete = link_actions
+                    .get(&(action.generation - 1))
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .collect::<Vec<_>>();
+                let mut missing = false;
+                for predecessor in complete {
+                    if !graph.is_ancestor(predecessor, operation_id)? {
+                        missing = true;
+                        break;
+                    }
+                }
+                if missing {
+                    rejected.push((
+                        action.generation,
+                        operation_id,
+                        RoomGovernanceRejectionReason::IncompleteLinkFrontier,
+                    ));
+                }
+            }
+            DecodedRoomGovernanceAction::JoinLinkRevoked(action) => {
+                let target_exists = creates.get(&action.generation).is_some_and(|values| {
+                    values
+                        .iter()
+                        .any(|(create_id, _)| *create_id == action.link_create_operation_id)
+                });
+                if !target_exists
+                    || !graph.is_ancestor(action.link_create_operation_id, operation_id)?
+                {
+                    rejected.push((
+                        action.generation,
+                        operation_id,
+                        RoomGovernanceRejectionReason::LinkCreateNotWinning,
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(rejected)
 }
 
 fn validate_final_ban_cutoffs(
     dag: &RoomGovernanceDagReduction,
     pass: &PassResult,
-    cutoff_is_verified: &impl Fn(
-        RoomOperationId,
-        &hub_core::room_governance::RoomGovernanceAction,
-    ) -> bool,
+    cutoff_is_verified: &impl Fn(RoomOperationId, &DecodedRoomGovernanceAction) -> bool,
 ) -> Result<(), RoomGovernanceReduceError> {
     for node in dag.admitted().iter().filter(|node| {
-        node.action().action_kind == RoomGovernanceActionKind::ACCOUNT_BANNED
+        matches!(node.action(), DecodedRoomGovernanceAction::AccountBanned(_))
             && pass
                 .accepted
                 .contains(&node.operation().unsigned.operation_id)
@@ -536,7 +838,12 @@ fn concurrent_transfer_rejections(
     let transfers: Vec<_> = dag
         .admitted()
         .iter()
-        .filter(|node| node.action().action_kind == RoomGovernanceActionKind::OWNERSHIP_TRANSFERRED)
+        .filter(|node| {
+            matches!(
+                node.action(),
+                DecodedRoomGovernanceAction::OwnershipTransferred(_)
+            )
+        })
         .map(|node| {
             (
                 node.operation().unsigned.operation_id,
@@ -579,11 +886,14 @@ fn reduce_once(
         let operation_id = operation.unsigned.operation_id;
         let parents = node.causal_governance_parents();
         let mut state = merge_parent_states(parents, &output.states, &genesis, graph)?;
-        let consumed_invite = (node.action().action_kind == RoomGovernanceActionKind::ROLE_GRANTED)
-            .then(|| state.invites.get(&node.action().target_account_id))
-            .flatten()
-            .filter(|event| event.granted)
-            .map(|event| event.operation_id);
+        let consumed_invite = match node.action() {
+            DecodedRoomGovernanceAction::RoleGranted(action) => state
+                .invites
+                .get(&action.target_account_id)
+                .filter(|event| event.granted)
+                .map(|event| event.operation_id),
+            _ => None,
+        };
         if let Some(reason) = forced.get(&operation_id) {
             output.rejected.insert(operation_id, *reason);
         } else if let Err(reason) = apply_action(
@@ -617,7 +927,7 @@ fn apply_action(
     state: &mut InternalState,
     operation_id: RoomOperationId,
     author: AccountId,
-    action: &hub_core::room_governance::RoomGovernanceAction,
+    action: &DecodedRoomGovernanceAction,
     join_policy: RoomJoinPolicy,
 ) -> Result<Result<(), RoomGovernanceRejectionReason>, RoomGovernanceReduceError> {
     if state.is_banned(author) {
@@ -625,25 +935,28 @@ fn apply_action(
     }
     let author_is_owner = state.owner.account_id == author;
     let author_is_admin = state.is_admin(author);
-    let target = action.target_account_id;
-    let target_is_owner = state.owner.account_id == target;
-    let target_is_admin = state.is_admin(target);
     let event = |granted| RoleEvent {
         operation_id,
         granted,
     };
+    let action_kind = action.kind();
 
-    match action.action_kind {
-        RoomGovernanceActionKind::ROLE_GRANTED | RoomGovernanceActionKind::ROLE_REVOKED => {
-            let role = action.role.expect("validated governance action");
+    match *action {
+        DecodedRoomGovernanceAction::RoleGranted(action)
+        | DecodedRoomGovernanceAction::RoleRevoked(action) => {
+            let target = action.target_account_id;
+            let target_is_owner = state.owner.account_id == target;
+            let target_is_admin = state.is_admin(target);
+            let granted =
+                action_kind == hub_core::room_governance::RoomGovernanceActionKind::ROLE_GRANTED;
             if target_is_owner {
                 return Ok(Err(RoomGovernanceRejectionReason::CannotTargetOwner));
             }
-            if role == RoomRole::ADMIN {
+            if action.role == RoomRole::ADMIN {
                 if !author_is_owner {
                     return Ok(Err(RoomGovernanceRejectionReason::OwnerRequired));
                 }
-                if action.action_kind == RoomGovernanceActionKind::ROLE_GRANTED {
+                if granted {
                     if state.is_banned(target) {
                         return Ok(Err(RoomGovernanceRejectionReason::TargetBanned));
                     }
@@ -661,7 +974,7 @@ fn apply_action(
             if !author_is_owner && target_is_admin {
                 return Ok(Err(RoomGovernanceRejectionReason::AdminCannotTargetAdmin));
             }
-            if action.action_kind == RoomGovernanceActionKind::ROLE_GRANTED {
+            if granted {
                 if state.is_banned(target) {
                     return Ok(Err(RoomGovernanceRejectionReason::TargetBanned));
                 }
@@ -675,7 +988,10 @@ fn apply_action(
                 state.admins.insert(target, event(false));
             }
         }
-        RoomGovernanceActionKind::ACCOUNT_BANNED => {
+        DecodedRoomGovernanceAction::AccountBanned(action) => {
+            let target = action.target_account_id;
+            let target_is_owner = state.owner.account_id == target;
+            let target_is_admin = state.is_admin(target);
             if !author_is_admin {
                 return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
             }
@@ -690,10 +1006,9 @@ fn apply_action(
                     return Ok(Err(RoomGovernanceRejectionReason::TargetMustBeMember));
                 }
             }
-            let cutoff = action.ban_cutoff.expect("validated governance action");
             state.bans.entry(target).or_insert(BanRecord {
                 operation_id,
-                cutoff,
+                cutoff: action.ban_cutoff,
             });
             state.members.insert(target, event(false));
             state.member_grants.insert(target, event(false));
@@ -701,7 +1016,9 @@ fn apply_action(
             state.admins.insert(target, event(false));
             state.invites.insert(target, event(false));
         }
-        RoomGovernanceActionKind::OWNERSHIP_TRANSFERRED => {
+        DecodedRoomGovernanceAction::OwnershipTransferred(action) => {
+            let target = action.target_account_id;
+            let target_is_owner = state.owner.account_id == target;
             if !author_is_owner {
                 return Ok(Err(RoomGovernanceRejectionReason::OwnerRequired));
             }
@@ -724,7 +1041,8 @@ fn apply_action(
                 account_id: target,
             };
         }
-        RoomGovernanceActionKind::INVITE_CREATED => {
+        DecodedRoomGovernanceAction::InviteCreated(action) => {
+            let target = action.target_account_id;
             if !author_is_admin {
                 return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
             }
@@ -736,13 +1054,15 @@ fn apply_action(
             }
             state.invites.insert(target, event(true));
         }
-        RoomGovernanceActionKind::INVITE_REVOKED => {
+        DecodedRoomGovernanceAction::InviteRevoked(action) => {
+            let target = action.target_account_id;
             if !author_is_admin {
                 return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
             }
             state.invites.insert(target, event(false));
         }
-        RoomGovernanceActionKind::OPEN_MEMBER_JOIN => {
+        DecodedRoomGovernanceAction::OpenMemberJoin(action) => {
+            let target = action.target_account_id;
             if target != author {
                 return Ok(Err(
                     RoomGovernanceRejectionReason::OpenMemberJoinTargetMustBeAuthor,
@@ -760,7 +1080,128 @@ fn apply_action(
             state.open_member_joins.insert(target, event(true));
             state.invites.insert(target, event(false));
         }
-        _ => unreachable!("closed governance action registry"),
+        DecodedRoomGovernanceAction::JoinLinkCreated(action) => {
+            if join_policy != RoomJoinPolicy::APPROVAL_REQUIRED {
+                return Ok(Err(RoomGovernanceRejectionReason::ApprovalPolicyRequired));
+            }
+            if !author_is_admin {
+                return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
+            }
+            match state.current_link_generation() {
+                None if action.generation == 1 && action.prior_link_operation_id.is_none() => {}
+                None => return Ok(Err(RoomGovernanceRejectionReason::InvalidLinkGeneration)),
+                Some((u64::MAX, _)) => {
+                    return Ok(Err(RoomGovernanceRejectionReason::LinkGenerationOverflow));
+                }
+                Some((generation, current)) => {
+                    if action.generation != generation + 1 {
+                        return Ok(Err(RoomGovernanceRejectionReason::InvalidLinkGeneration));
+                    }
+                    let Some(winner) = current.winning_create() else {
+                        return Ok(Err(
+                            RoomGovernanceRejectionReason::InvalidPriorLinkOperation,
+                        ));
+                    };
+                    if action.prior_link_operation_id != Some(winner.operation_id) {
+                        return Ok(Err(
+                            RoomGovernanceRejectionReason::InvalidPriorLinkOperation,
+                        ));
+                    }
+                }
+            }
+            state
+                .link_generations
+                .entry(action.generation)
+                .or_default()
+                .creates
+                .insert(
+                    operation_id,
+                    LinkCreateRecord {
+                        operation_id,
+                        author_account_id: author,
+                        action,
+                    },
+                );
+        }
+        DecodedRoomGovernanceAction::JoinLinkRevoked(action) => {
+            if join_policy != RoomJoinPolicy::APPROVAL_REQUIRED {
+                return Ok(Err(RoomGovernanceRejectionReason::ApprovalPolicyRequired));
+            }
+            if !author_is_admin {
+                return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
+            }
+            let Some(generation) = state.link_generations.get_mut(&action.generation) else {
+                return Ok(Err(RoomGovernanceRejectionReason::InvalidLinkGeneration));
+            };
+            if generation.is_closed() {
+                return Ok(Err(RoomGovernanceRejectionReason::LinkGenerationClosed));
+            }
+            if !generation
+                .creates
+                .contains_key(&action.link_create_operation_id)
+            {
+                return Ok(Err(RoomGovernanceRejectionReason::LinkCreateNotWinning));
+            }
+            generation.revokes.insert(operation_id, action);
+        }
+        DecodedRoomGovernanceAction::ApprovalMemberJoin(action) => {
+            if join_policy != RoomJoinPolicy::APPROVAL_REQUIRED {
+                return Ok(Err(RoomGovernanceRejectionReason::ApprovalPolicyRequired));
+            }
+            if !author_is_admin {
+                return Ok(Err(RoomGovernanceRejectionReason::AdminRequired));
+            }
+            let target = action.target_account_id;
+            if state.is_banned(target) {
+                return Ok(Err(RoomGovernanceRejectionReason::TargetBanned));
+            }
+            if state.is_member(target) {
+                return Ok(Err(RoomGovernanceRejectionReason::TargetAlreadyMember));
+            }
+            if state.approval_grants.contains_key(&action.request_digest) {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::ApprovalRequestAlreadyGranted,
+                ));
+            }
+            let Some((generation, current)) = state.current_link_generation() else {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::ApprovalRequestLinkMismatch,
+                ));
+            };
+            if generation != action.link_generation {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::ApprovalGrantPrecededByLinkClosure,
+                ));
+            }
+            let Some(winner) = current.winning_create() else {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::ApprovalRequestLinkMismatch,
+                ));
+            };
+            if winner.operation_id != action.link_create_operation_id {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::ApprovalRequestLinkMismatch,
+                ));
+            }
+            if current.is_closed() {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::ApprovalGrantPrecededByLinkClosure,
+                ));
+            }
+            state
+                .approval_grants
+                .entry(action.request_digest)
+                .or_default()
+                .insert(
+                    operation_id,
+                    ApprovalGrantRecord {
+                        operation_id,
+                        action,
+                    },
+                );
+            state.members.insert(target, event(true));
+            state.invites.insert(target, event(false));
+        }
     }
     Ok(Ok(()))
 }
@@ -808,6 +1249,21 @@ fn merge_states(
                     left.bans.insert(*account, ban.clone());
                 }
             }
+        }
+    }
+    for (generation, incoming) in &right.link_generations {
+        let current = left.link_generations.entry(*generation).or_default();
+        for (operation_id, create) in &incoming.creates {
+            current.creates.entry(*operation_id).or_insert(*create);
+        }
+        for (operation_id, revoke) in &incoming.revokes {
+            current.revokes.entry(*operation_id).or_insert(*revoke);
+        }
+    }
+    for (request_digest, incoming) in &right.approval_grants {
+        let current = left.approval_grants.entry(*request_digest).or_default();
+        for (operation_id, grant) in incoming {
+            current.entry(*operation_id).or_insert(*grant);
         }
     }
     Ok(left)
@@ -863,6 +1319,294 @@ fn merge_role_maps(
     Ok(())
 }
 
+struct JoinApprovalProjection {
+    current_join_link: Option<RoomGovernanceStateJoinLink>,
+    accepted_join_link_creates: Vec<AcceptedRoomJoinLinkCreate>,
+    join_link_frontier: Vec<RoomOperationId>,
+    current_approval_member_joins: Vec<(AccountId, RoomOperationId)>,
+    approval_member_join_witnesses: Vec<(AccountId, RoomOperationId)>,
+    approval_accounts: BTreeSet<AccountId>,
+}
+
+fn project_join_links_and_approval(
+    dag: &RoomGovernanceDagReduction,
+    pass: &PassResult,
+    final_state: &InternalState,
+    graph: &mut DagGraph,
+) -> Result<JoinApprovalProjection, RoomGovernanceReduceError> {
+    let accepted = dag
+        .admitted()
+        .iter()
+        .filter(|node| {
+            pass.accepted
+                .contains(&node.operation().unsigned.operation_id)
+        })
+        .collect::<Vec<_>>();
+    let mut creates = BTreeMap::<u64, Vec<LinkCreateRecord>>::new();
+    let mut revokes = BTreeMap::<u64, Vec<RoomOperationId>>::new();
+    let mut link_actions = BTreeMap::<u64, Vec<RoomOperationId>>::new();
+    let mut grants = Vec::<ApprovalGrantRecord>::new();
+    let mut denials = BTreeMap::<AccountId, Vec<RoomOperationId>>::new();
+    let mut approval_accounts = BTreeSet::new();
+
+    for node in accepted {
+        let operation_id = node.operation().unsigned.operation_id;
+        let author_account_id = node.operation().unsigned.id_body.author_account_id;
+        match node.action() {
+            DecodedRoomGovernanceAction::JoinLinkCreated(action) => {
+                creates
+                    .entry(action.generation)
+                    .or_default()
+                    .push(LinkCreateRecord {
+                        operation_id,
+                        author_account_id,
+                        action: *action,
+                    });
+                link_actions
+                    .entry(action.generation)
+                    .or_default()
+                    .push(operation_id);
+            }
+            DecodedRoomGovernanceAction::JoinLinkRevoked(action) => {
+                revokes
+                    .entry(action.generation)
+                    .or_default()
+                    .push(operation_id);
+                link_actions
+                    .entry(action.generation)
+                    .or_default()
+                    .push(operation_id);
+            }
+            DecodedRoomGovernanceAction::ApprovalMemberJoin(action) => {
+                approval_accounts.insert(action.target_account_id);
+                grants.push(ApprovalGrantRecord {
+                    operation_id,
+                    action: *action,
+                });
+            }
+            DecodedRoomGovernanceAction::RoleRevoked(action) if action.role == RoomRole::MEMBER => {
+                denials
+                    .entry(action.target_account_id)
+                    .or_default()
+                    .push(operation_id);
+            }
+            DecodedRoomGovernanceAction::AccountBanned(action) => {
+                denials
+                    .entry(action.target_account_id)
+                    .or_default()
+                    .push(operation_id);
+            }
+            _ => {}
+        }
+    }
+    for records in creates.values_mut() {
+        records.sort_unstable_by_key(|record| record.operation_id);
+    }
+    for operation_ids in revokes.values_mut() {
+        operation_ids.sort_unstable();
+    }
+    for operation_ids in link_actions.values_mut() {
+        operation_ids.sort_unstable();
+    }
+
+    let max_generation = creates.last_key_value().map(|(generation, _)| *generation);
+    let current_join_link = match max_generation {
+        Some(generation) if !revokes.contains_key(&generation) => {
+            let winner = creates[&generation][0];
+            Some(RoomGovernanceStateJoinLink {
+                link_id: derive_room_join_link_id(winner.operation_id)
+                    .map_err(|_| RoomGovernanceReduceError::InvalidLinkProjection)?,
+                generation,
+                secret_commitment: winner.action.secret_commitment,
+                create_operation_id: winner.operation_id,
+                creator_account_id: winner.author_account_id,
+                issued_at_ms: winner.action.issued_at_ms,
+                expires_at_ms: winner.action.expires_at_ms,
+            })
+        }
+        _ => None,
+    };
+
+    let mut accepted_join_link_creates = Vec::new();
+    for (generation, records) in &creates {
+        let winner_id = records[0].operation_id;
+        for record in records {
+            let state = if record.operation_id != winner_id {
+                AcceptedRoomJoinLinkCreateState::Tombstoned
+            } else if revokes.contains_key(generation) {
+                AcceptedRoomJoinLinkCreateState::Revoked
+            } else if Some(*generation) != max_generation {
+                AcceptedRoomJoinLinkCreateState::Superseded
+            } else {
+                AcceptedRoomJoinLinkCreateState::Active
+            };
+            accepted_join_link_creates.push(AcceptedRoomJoinLinkCreate {
+                generation: *generation,
+                operation_id: record.operation_id,
+                state,
+            });
+        }
+    }
+    accepted_join_link_creates.sort_unstable_by_key(|record| record.operation_id);
+
+    let mut join_link_frontier = Vec::new();
+    if let Some(generation) = max_generation {
+        for candidate in link_actions.get(&generation).into_iter().flatten() {
+            let mut covered = false;
+            for other in link_actions.get(&generation).into_iter().flatten() {
+                if candidate != other && graph.is_ancestor(*candidate, *other)? {
+                    covered = true;
+                    break;
+                }
+            }
+            if !covered {
+                join_link_frontier.push(*candidate);
+            }
+        }
+    }
+    join_link_frontier.sort_unstable();
+
+    let mut effective = BTreeMap::<AccountId, Vec<RoomOperationId>>::new();
+    for grant in grants {
+        let action = grant.action;
+        let winning_create = creates
+            .get(&action.link_generation)
+            .and_then(|records| records.first())
+            .map(|record| record.operation_id);
+        if winning_create != Some(action.link_create_operation_id)
+            || !graph.is_ancestor(action.link_create_operation_id, grant.operation_id)?
+            || final_state.is_banned(action.target_account_id)
+        {
+            continue;
+        }
+        let mut invalidated = false;
+        for closure in revokes
+            .get(&action.link_generation)
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(
+                creates
+                    .iter()
+                    .filter(|(generation, _)| **generation > action.link_generation)
+                    .flat_map(|(_, records)| records.iter().map(|record| record.operation_id)),
+            )
+        {
+            if !graph.is_ancestor(grant.operation_id, closure)? {
+                invalidated = true;
+                break;
+            }
+        }
+        if invalidated {
+            continue;
+        }
+        for denial in denials.get(&action.target_account_id).into_iter().flatten() {
+            if !graph.is_ancestor(*denial, grant.operation_id)? {
+                invalidated = true;
+                break;
+            }
+        }
+        if !invalidated {
+            effective
+                .entry(action.target_account_id)
+                .or_default()
+                .push(grant.operation_id);
+        }
+    }
+    let mut current_approval_member_joins = Vec::new();
+    let mut approval_member_join_witnesses = Vec::new();
+    for (account_id, mut operation_ids) in effective {
+        operation_ids.sort_unstable();
+        operation_ids.dedup();
+        if let Some(canonical) = operation_ids.first() {
+            current_approval_member_joins.push((account_id, *canonical));
+        }
+        approval_member_join_witnesses.extend(
+            operation_ids
+                .into_iter()
+                .map(|operation_id| (account_id, operation_id)),
+        );
+    }
+    current_approval_member_joins.sort_unstable();
+    approval_member_join_witnesses.sort_unstable();
+
+    Ok(JoinApprovalProjection {
+        current_join_link,
+        accepted_join_link_creates,
+        join_link_frontier,
+        current_approval_member_joins,
+        approval_member_join_witnesses,
+        approval_accounts,
+    })
+}
+
+fn add_approval_dependent_transfer_rejections(
+    dag: &RoomGovernanceDagReduction,
+    pass: &PassResult,
+    projection: &JoinApprovalProjection,
+    forced: &mut BTreeMap<RoomOperationId, RoomGovernanceRejectionReason>,
+    graph: &mut DagGraph,
+) -> Result<bool, RoomGovernanceReduceError> {
+    let genesis = InternalState::genesis(dag.creator_account_id());
+    let mut changed = false;
+    for node in dag.admitted().iter().filter(|node| {
+        pass.accepted
+            .contains(&node.operation().unsigned.operation_id)
+            && matches!(
+                node.action(),
+                DecodedRoomGovernanceAction::OwnershipTransferred(_)
+            )
+    }) {
+        let DecodedRoomGovernanceAction::OwnershipTransferred(action) = node.action() else {
+            unreachable!("filtered ownership transfer");
+        };
+        let operation_id = node.operation().unsigned.operation_id;
+        let target = action.target_account_id;
+        let parent_state = merge_parent_states(
+            node.causal_governance_parents(),
+            &pass.states,
+            &genesis,
+            graph,
+        )?;
+        let has_independent_membership = parent_state.owner.account_id == target
+            || parent_state
+                .admins
+                .get(&target)
+                .is_some_and(|event| event.granted)
+            || parent_state
+                .member_grants
+                .get(&target)
+                .is_some_and(|event| event.granted)
+            || parent_state
+                .open_member_joins
+                .get(&target)
+                .is_some_and(|event| event.granted);
+        let has_approval_membership = parent_state.approval_grants.values().any(|grants| {
+            grants
+                .values()
+                .any(|grant| grant.action.target_account_id == target)
+        });
+        let has_effective_approval = projection
+            .current_approval_member_joins
+            .binary_search_by_key(&target, |(account_id, _)| *account_id)
+            .is_ok();
+        if parent_state.is_member(target)
+            && has_approval_membership
+            && !has_independent_membership
+            && !has_effective_approval
+            && forced
+                .insert(
+                    operation_id,
+                    RoomGovernanceRejectionReason::ConcurrentTargetDenial,
+                )
+                .is_none()
+        {
+            changed = true;
+        }
+    }
+    Ok(changed)
+}
+
 fn finish_reduction(
     dag: &RoomGovernanceDagReduction,
     pass: PassResult,
@@ -870,7 +1614,43 @@ fn finish_reduction(
 ) -> Result<RoomGovernanceReduction, RoomGovernanceReduceError> {
     let genesis = InternalState::genesis(dag.creator_account_id());
     let final_state = merge_parent_states(dag.heads(), &pass.states, &genesis, graph)?;
-    let state = public_state(&final_state);
+    let projection = project_join_links_and_approval(dag, &pass, &final_state, graph)?;
+    let mut state = public_state(&final_state);
+    state.current_join_link = projection.current_join_link;
+    let mut projected_members = state.members.iter().copied().collect::<BTreeSet<_>>();
+    for account_id in &projection.approval_accounts {
+        let has_non_approval_membership = state.owner_account_id == *account_id
+            || state.admins.binary_search(account_id).is_ok()
+            || final_state
+                .member_grants
+                .get(account_id)
+                .is_some_and(|event| event.granted)
+            || final_state
+                .open_member_joins
+                .get(account_id)
+                .is_some_and(|event| event.granted);
+        let has_effective_approval = projection
+            .current_approval_member_joins
+            .binary_search_by_key(account_id, |(candidate, _)| *candidate)
+            .is_ok();
+        if has_non_approval_membership || has_effective_approval {
+            projected_members.insert(*account_id);
+        } else {
+            projected_members.remove(account_id);
+        }
+    }
+    state.members = projected_members.into_iter().collect();
+    state.invites = final_state
+        .invites
+        .iter()
+        .filter(|(account_id, event)| {
+            event.granted && state.members.binary_search(account_id).is_err()
+        })
+        .map(|(target_account_id, event)| RoomGovernanceStateInvite {
+            target_account_id: *target_account_id,
+            operation_id: event.operation_id,
+        })
+        .collect();
     let current_member_grants = final_state
         .member_grants
         .iter()
@@ -900,11 +1680,13 @@ fn finish_reduction(
     let mut current_open_member_join_witnesses = Vec::new();
     for (account_id, canonical_operation_id) in &current_open_member_joins {
         for node in dag.admitted().iter().filter(|node| {
-            node.action().action_kind == RoomGovernanceActionKind::OPEN_MEMBER_JOIN
-                && node.action().target_account_id == *account_id
-                && pass
-                    .accepted
-                    .contains(&node.operation().unsigned.operation_id)
+            matches!(
+                node.action(),
+                DecodedRoomGovernanceAction::OpenMemberJoin(action)
+                    if action.target_account_id == *account_id
+            ) && pass
+                .accepted
+                .contains(&node.operation().unsigned.operation_id)
         }) {
             let operation_id = node.operation().unsigned.operation_id;
             if operation_id == *canonical_operation_id
@@ -919,14 +1701,17 @@ fn finish_reduction(
         .admitted()
         .iter()
         .filter(|node| {
-            node.action().action_kind == RoomGovernanceActionKind::INVITE_CREATED
+            matches!(node.action(), DecodedRoomGovernanceAction::InviteCreated(_))
                 && pass
                     .accepted
                     .contains(&node.operation().unsigned.operation_id)
         })
         .map(|node| {
             let operation_id = node.operation().unsigned.operation_id;
-            let target_account_id = node.action().target_account_id;
+            let DecodedRoomGovernanceAction::InviteCreated(action) = node.action() else {
+                unreachable!("filtered invite action");
+            };
+            let target_account_id = action.target_account_id;
             let state = if final_state
                 .invites
                 .get(&target_account_id)
@@ -968,7 +1753,11 @@ fn finish_reduction(
         current_member_denials,
         current_open_member_joins,
         current_open_member_join_witnesses,
+        current_approval_member_joins: projection.current_approval_member_joins,
+        approval_member_join_witnesses: projection.approval_member_join_witnesses,
         accepted_invites,
+        accepted_join_link_creates: projection.accepted_join_link_creates,
+        join_link_frontier: projection.join_link_frontier,
         accepted,
         rejected,
     })
@@ -1016,5 +1805,6 @@ fn public_state(state: &InternalState) -> RoomGovernanceState {
         admins,
         invites,
         bans,
+        current_join_link: None,
     }
 }

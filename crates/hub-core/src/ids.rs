@@ -270,6 +270,21 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated public selector derived from one winning room join-link create operation.
+    RoomJoinLinkId,
+    32
+);
+fixed_id!(
+    /// Domain-separated commitment of one approval-required room join-link secret.
+    RoomJoinLinkSecretCommitment,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one stable approval-required room join request.
+    RoomApprovalJoinRequestDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated digest of the complete sorted room-core head set in an open-join challenge.
     RoomOpenJoinCoreHeadsDigest,
     32

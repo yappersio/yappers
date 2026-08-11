@@ -247,6 +247,7 @@ pub enum IdentifierDomain {
     RelationshipSelectorOverflowWitness,
     Room,
     RoomOperation,
+    RoomJoinLink,
     RoomChannel,
     RoomCategory,
     RoomSegment,
@@ -295,6 +296,7 @@ impl IdentifierDomain {
             }
             Self::Room => "hub.room-id.v1",
             Self::RoomOperation => "hub.room-operation-id.v1",
+            Self::RoomJoinLink => "hub.room-join-link-id.v1",
             Self::RoomChannel => "hub.room-channel-id.v1",
             Self::RoomCategory => "hub.room-category-id.v1",
             Self::RoomSegment => "hub.room-segment-id.v1",
