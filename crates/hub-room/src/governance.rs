@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     ids::{AccountId, RoomOperationId},
+    room::RoomJoinPolicy,
     room_governance::{RoomBanCutoff, RoomGovernanceActionKind, RoomRole},
 };
 
@@ -31,6 +32,8 @@ pub enum RoomGovernanceRejectionReason {
     TargetMustBeMember,
     TargetAlreadyMember,
     TargetBanned,
+    OpenMemberJoinPolicyNotOpen,
+    OpenMemberJoinTargetMustBeAuthor,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +112,7 @@ pub struct RoomGovernanceReduction {
     state: RoomGovernanceState,
     current_member_grants: Vec<(AccountId, RoomOperationId)>,
     current_member_denials: Vec<(AccountId, RoomOperationId)>,
+    current_open_member_joins: Vec<(AccountId, RoomOperationId)>,
     accepted_invites: Vec<AcceptedRoomInvite>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
@@ -151,6 +155,29 @@ impl RoomGovernanceReduction {
             .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
             .ok()
             .map(|index| self.current_member_grants[index].1)
+    }
+
+    #[must_use]
+    pub fn has_current_open_member_join(
+        &self,
+        account_id: AccountId,
+        operation_id: RoomOperationId,
+    ) -> bool {
+        self.current_open_member_joins
+            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
+            .ok()
+            .is_some_and(|index| self.current_open_member_joins[index].1 == operation_id)
+    }
+
+    #[must_use]
+    pub fn current_open_member_join_operation_id(
+        &self,
+        account_id: AccountId,
+    ) -> Option<RoomOperationId> {
+        self.current_open_member_joins
+            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
+            .ok()
+            .map(|index| self.current_open_member_joins[index].1)
     }
 
     #[must_use]
@@ -218,6 +245,7 @@ struct InternalState {
     owner: OwnerClaim,
     members: BTreeMap<AccountId, RoleEvent>,
     member_grants: BTreeMap<AccountId, RoleEvent>,
+    open_member_joins: BTreeMap<AccountId, RoleEvent>,
     admins: BTreeMap<AccountId, RoleEvent>,
     invites: BTreeMap<AccountId, RoleEvent>,
     bans: BTreeMap<AccountId, BanRecord>,
@@ -232,6 +260,7 @@ impl InternalState {
             },
             members: BTreeMap::new(),
             member_grants: BTreeMap::new(),
+            open_member_joins: BTreeMap::new(),
             admins: BTreeMap::new(),
             invites: BTreeMap::new(),
             bans: BTreeMap::new(),
@@ -513,6 +542,7 @@ fn reduce_once(
             operation_id,
             operation.unsigned.id_body.author_account_id,
             node.action(),
+            dag.join_policy(),
         )? {
             output.rejected.insert(operation_id, reason);
         } else {
@@ -539,6 +569,7 @@ fn apply_action(
     operation_id: RoomOperationId,
     author: AccountId,
     action: &hub_core::room_governance::RoomGovernanceAction,
+    join_policy: RoomJoinPolicy,
 ) -> Result<Result<(), RoomGovernanceRejectionReason>, RoomGovernanceReduceError> {
     if state.is_banned(author) {
         return Ok(Err(RoomGovernanceRejectionReason::AuthorBanned));
@@ -591,6 +622,7 @@ fn apply_action(
             } else {
                 state.members.insert(target, event(false));
                 state.member_grants.insert(target, event(false));
+                state.open_member_joins.insert(target, event(false));
                 state.admins.insert(target, event(false));
             }
         }
@@ -616,6 +648,7 @@ fn apply_action(
             });
             state.members.insert(target, event(false));
             state.member_grants.insert(target, event(false));
+            state.open_member_joins.insert(target, event(false));
             state.admins.insert(target, event(false));
             state.invites.insert(target, event(false));
         }
@@ -660,6 +693,24 @@ fn apply_action(
             }
             state.invites.insert(target, event(false));
         }
+        RoomGovernanceActionKind::OPEN_MEMBER_JOIN => {
+            if target != author {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::OpenMemberJoinTargetMustBeAuthor,
+                ));
+            }
+            if join_policy != RoomJoinPolicy::OPEN {
+                return Ok(Err(
+                    RoomGovernanceRejectionReason::OpenMemberJoinPolicyNotOpen,
+                ));
+            }
+            if state.is_member(target) {
+                return Ok(Err(RoomGovernanceRejectionReason::TargetAlreadyMember));
+            }
+            state.members.insert(target, event(true));
+            state.open_member_joins.insert(target, event(true));
+            state.invites.insert(target, event(false));
+        }
         _ => unreachable!("closed governance action registry"),
     }
     Ok(Ok(()))
@@ -689,6 +740,7 @@ fn merge_states(
     left.owner = merge_owner(&left.owner, &right.owner, graph)?;
     merge_role_maps(&mut left.members, &right.members, graph)?;
     merge_role_maps(&mut left.member_grants, &right.member_grants, graph)?;
+    merge_role_maps(&mut left.open_member_joins, &right.open_member_joins, graph)?;
     merge_role_maps(&mut left.admins, &right.admins, graph)?;
     merge_role_maps(&mut left.invites, &right.invites, graph)?;
     for (account, ban) in &right.bans {
@@ -786,6 +838,16 @@ fn finish_reduction(
         })
         .map(|(account_id, event)| (*account_id, event.operation_id))
         .collect();
+    let current_open_member_joins = final_state
+        .open_member_joins
+        .iter()
+        .filter(|(account_id, event)| {
+            event.granted
+                && final_state.is_member(**account_id)
+                && !final_state.is_banned(**account_id)
+        })
+        .map(|(account_id, event)| (*account_id, event.operation_id))
+        .collect();
     let mut accepted_invites = dag
         .admitted()
         .iter()
@@ -837,6 +899,7 @@ fn finish_reduction(
         state,
         current_member_grants,
         current_member_denials,
+        current_open_member_joins,
         accepted_invites,
         accepted,
         rejected,
