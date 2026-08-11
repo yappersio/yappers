@@ -166,7 +166,7 @@ const EXPECTED_TABLES: [&str; 146] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 29);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 30);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -212,7 +212,7 @@ fn baseline_twenty_six_is_archived_before_approval_intent_decode() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 26,
-            supported: 29,
+            supported: CURRENT_SCHEMA_VERSION,
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -259,7 +259,7 @@ fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 24,
-            supported: 29,
+            supported: CURRENT_SCHEMA_VERSION,
         })
     ));
 
