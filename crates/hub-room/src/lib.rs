@@ -74,12 +74,14 @@ pub use admission::{
     AcceptedRoomLaneIndex, AcceptedRoomRecovery, MAX_ROOM_ACCOUNT_AUTHORITIES,
     ReboundRoomAuthority, RoomAccountAuthority, RoomAccountAuthorityBinding,
     RoomApprovalJoinAdmissionVerificationError, RoomApprovalJoinAdmissionVerificationInput,
+    RoomApprovalJoinDenialVerificationError, RoomApprovalJoinDenialVerificationInput,
     RoomAuthorityHead, RoomAuthorityRebindInput, RoomCoreAdmissionError, RoomCoreAdmissionInput,
     RoomCoreRecoveryInput, RoomCoreRetentionRecoveryInput, RoomCoreUpdateAdmissionInput,
-    RoomMetadataRecoveryAuthority, VerifiedRoomApprovalJoinAdmission, admit_room_core_candidate,
-    admit_room_core_update_candidate, rebind_room_authority, recover_room_core,
-    recover_room_core_from_retention, reduce_authority_admitted_room_governance,
-    verify_current_room_approval_join_admission,
+    RoomMetadataRecoveryAuthority, VerifiedRoomApprovalJoinAdmission,
+    VerifiedRoomApprovalJoinDenial, admit_room_core_candidate, admit_room_core_update_candidate,
+    rebind_room_authority, recover_room_core, recover_room_core_from_retention,
+    reduce_authority_admitted_room_governance, verify_current_room_approval_join_admission,
+    verify_current_room_approval_join_denial,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
