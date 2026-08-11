@@ -689,6 +689,7 @@ fn signed_room_genesis(
         version: WireVersion::new(),
         nonce: [0x41; 32],
         visibility: RoomVisibility::UNLISTED,
+        join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
         name: BoundedString::new("Bootstrap room".to_owned()).unwrap(),
         limits: RoomLimitProfile {
             max_channels: 8,

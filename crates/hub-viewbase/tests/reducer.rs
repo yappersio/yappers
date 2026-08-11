@@ -1293,6 +1293,7 @@ impl Fixture {
             version: WireVersion::new(),
             nonce: [marker; 32],
             visibility: RoomVisibility::UNLISTED,
+            join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
             name: BoundedString::new(format!("Space {marker}")).unwrap(),
             limits: RoomLimitProfile {
                 max_channels: 64,

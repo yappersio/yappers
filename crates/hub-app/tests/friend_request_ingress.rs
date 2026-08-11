@@ -1532,6 +1532,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
                 idempotency_key: [71; 32],
                 name: "Join test".to_owned(),
                 visibility: RoomVisibility::UNLISTED,
+                join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
                 limits: RoomLimitProfile {
                     max_channels: 8,
                     max_categories: 8,

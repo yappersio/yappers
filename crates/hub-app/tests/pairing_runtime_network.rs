@@ -628,6 +628,7 @@ async fn paired_joiner_pulls_later_account_change_without_manual_route_exchange(
                     idempotency_key: [0x93; 32],
                     name: "Paired recovery".to_owned(),
                     visibility: RoomVisibility::UNLISTED,
+                    join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
                     limits: RoomLimitProfile {
                         max_channels: 8,
                         max_categories: 8,

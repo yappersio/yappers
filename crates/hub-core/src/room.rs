@@ -57,6 +57,46 @@ impl<'de> Deserialize<'de> for RoomVisibility {
     }
 }
 
+/// Immutable membership-admission policy signed in room genesis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomJoinPolicy(u16);
+
+impl RoomJoinPolicy {
+    pub const OPEN: Self = Self(1);
+    pub const APPROVAL_REQUIRED: Self = Self(2);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomShapeError> {
+        match code {
+            1 => Ok(Self::OPEN),
+            2 => Ok(Self::APPROVAL_REQUIRED),
+            _ => Err(RoomShapeError::UnknownJoinPolicy),
+        }
+    }
+}
+
+impl Serialize for RoomJoinPolicy {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomJoinPolicy {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomLimitProfile {
     pub max_channels: u16,
@@ -95,6 +135,7 @@ pub struct RoomGenesisIntent {
     pub version: WireVersion,
     pub nonce: [u8; 32],
     pub visibility: RoomVisibility,
+    pub join_policy: RoomJoinPolicy,
     pub name: RoomName,
     pub limits: RoomLimitProfile,
 }
@@ -203,6 +244,8 @@ impl WireBody for RoomGenesis {
 pub enum RoomShapeError {
     #[error("room visibility code is unknown")]
     UnknownVisibility,
+    #[error("room join policy code is unknown")]
+    UnknownJoinPolicy,
     #[error("room genesis nonce must not be all zero")]
     ZeroNonce,
     #[error("room name must not be empty")]

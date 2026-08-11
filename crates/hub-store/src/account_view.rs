@@ -2181,6 +2181,7 @@ pub(crate) mod sibling_room_intent_tests {
             version: WireVersion::new(),
             nonce: [0x61; 32],
             visibility: RoomVisibility::UNLISTED,
+            join_policy: hub_core::room::RoomJoinPolicy::APPROVAL_REQUIRED,
             name: RoomName::new("Completion fixture".to_owned()).unwrap(),
             limits: RoomLimitProfile {
                 max_channels: 4,
