@@ -151,7 +151,7 @@ pub use manifest::{
     MAX_MANIFEST_BYTES_PER_ACCOUNT, MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT,
     MAX_MANIFEST_CANDIDATES_PER_ACCOUNT, MAX_MANIFEST_PAGE_RECORDS, MAX_MANIFESTS_PER_ACCOUNT,
     ManifestCandidateUsageSnapshot, ManifestPage, ManifestPutOutcome, ManifestRepository,
-    ManifestStoreError, TrustedManifestUsageSnapshot,
+    ManifestStoreError, PreparedTrustedManifestGuard, TrustedManifestUsageSnapshot,
 };
 pub use manifest_adoption::{
     SameAccountManifestAdoption, SameAccountManifestAdoptionError, SameAccountRouteOutcome,
@@ -338,8 +338,10 @@ pub use room_join_grant::{
 };
 pub use room_join_intake::{
     PreparedRoomJoinIntakeAccept, RoomApprovalBootstrapIntent, RoomJoinIntakeClosedReason,
-    RoomJoinIntakeHistoricalResolution, RoomJoinIntakePage, RoomJoinIntakeRecord,
-    RoomJoinIntakeRepository, RoomJoinIntakeStoreError,
+    RoomJoinIntakeDenyOutcome, RoomJoinIntakeHistoricalResolution, RoomJoinIntakePage,
+    RoomJoinIntakePendingCount, RoomJoinIntakePendingCursor, RoomJoinIntakePendingPage,
+    RoomJoinIntakePendingRecord, RoomJoinIntakeRecord, RoomJoinIntakeRepository,
+    RoomJoinIntakeResolverGuard, RoomJoinIntakeStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,

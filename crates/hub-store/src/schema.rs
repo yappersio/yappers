@@ -176,8 +176,12 @@ pub(crate) const ROOM_JOIN_INTAKE_TUPLES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_tuples");
 pub(crate) const ROOM_JOIN_INTAKE_ROOM_PAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_room_page");
+pub(crate) const ROOM_JOIN_INTAKE_PENDING_ROOM_PAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_join_intake_pending_room_page");
 pub(crate) const ROOM_JOIN_INTAKE_PENDING_ROOM_COUNT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_pending_room_count");
+pub(crate) const ROOM_JOIN_INTAKE_PENDING_ROOM_EPOCH: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_join_intake_pending_room_epoch");
 pub(crate) const ROOM_JOIN_INTAKE_PENDING_LINK_COUNT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_pending_link_count");
 pub(crate) const ROOM_JOIN_INTAKE_EXPIRY: TableDefinition<&[u8], &[u8]> =
@@ -306,7 +310,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     ROOM_TRANSPORT_BINDINGS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 141] = [
+pub(crate) const TABLE_NAMES: [&str; 143] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -402,7 +406,9 @@ pub(crate) const TABLE_NAMES: [&str; 141] = [
     "room_join_intake_rows",
     "room_join_intake_tuples",
     "room_join_intake_room_page",
+    "room_join_intake_pending_room_page",
     "room_join_intake_pending_room_count",
+    "room_join_intake_pending_room_epoch",
     "room_join_intake_pending_link_count",
     "room_join_intake_expiry",
     "room_join_intake_authorities",

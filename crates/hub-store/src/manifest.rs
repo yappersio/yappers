@@ -63,7 +63,7 @@ pub(crate) struct PreparedTrustedManifestInsert {
 
 /// Sealed point-read proof for one trusted manifest and its account aggregate.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct PreparedTrustedManifestGuard {
+pub struct PreparedTrustedManifestGuard {
     account_id: AccountId,
     manifest_id: ManifestId,
     key: Vec<u8>,
@@ -77,12 +77,23 @@ pub(crate) struct PreparedTrustedManifestGuard {
 struct TrustedManifestGuardSeal;
 
 impl PreparedTrustedManifestGuard {
-    pub(crate) const fn manifest_id(&self) -> ManifestId {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub const fn manifest_id(&self) -> ManifestId {
         self.manifest_id
     }
 
-    pub(crate) const fn digest(&self) -> [u8; 32] {
+    #[must_use]
+    pub const fn digest(&self) -> [u8; 32] {
         self.digest
+    }
+
+    pub(crate) fn manifest(&self) -> Result<DeviceManifest, ManifestStoreError> {
+        decode_value(self.manifest.as_slice(), self.account_id, self.manifest_id)
     }
 }
 
@@ -113,6 +124,19 @@ impl<'store> ManifestRepository<'store> {
     #[must_use]
     pub const fn new(store: &'store Store) -> Self {
         Self { store }
+    }
+
+    /// Freezes one exact trusted manifest row and its account aggregate for a later writer CAS.
+    pub fn prepare_trusted_guard(
+        &self,
+        manifest: &DeviceManifest,
+    ) -> Result<PreparedTrustedManifestGuard, ManifestStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        prepare_trusted_manifest_guard_in_read(&read, manifest)
     }
 
     pub fn put_trusted(
