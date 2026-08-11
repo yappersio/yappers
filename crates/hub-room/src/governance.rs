@@ -6,6 +6,7 @@ use hub_core::{
         RoomOperationId,
     },
     room::RoomJoinPolicy,
+    room_approval_join::RoomAdminAuthorityWitness,
     room_governance::{
         DecodedRoomGovernanceAction, RoomApprovalMemberJoinAction, RoomBanCutoff,
         RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction, RoomRole, derive_room_join_link_id,
@@ -162,6 +163,7 @@ pub struct RoomGovernanceReduction {
     approval_member_join_witnesses: Vec<(AccountId, RoomOperationId)>,
     accepted_invites: Vec<AcceptedRoomInvite>,
     accepted_join_link_creates: Vec<AcceptedRoomJoinLinkCreate>,
+    current_admin_authority_witnesses: Vec<(AccountId, RoomAdminAuthorityWitness)>,
     join_link_frontier: Vec<RoomOperationId>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
@@ -338,6 +340,29 @@ impl RoomGovernanceReduction {
             .binary_search_by_key(&operation_id, |link| link.operation_id)
             .ok()
             .map(|index| self.accepted_join_link_creates[index].state)
+    }
+
+    /// Returns the highest-generation accepted winning link create, including
+    /// a winner whose generation has since been revoked or superseded.
+    #[must_use]
+    pub fn latest_accepted_join_link_create(&self) -> Option<AcceptedRoomJoinLinkCreate> {
+        self.accepted_join_link_creates
+            .iter()
+            .copied()
+            .filter(|link| link.state != AcceptedRoomJoinLinkCreateState::Tombstoned)
+            .max_by_key(|link| link.generation)
+    }
+
+    /// Returns the exact operation class establishing current non-banned admin authority.
+    #[must_use]
+    pub fn current_admin_authority_witness(
+        &self,
+        account_id: AccountId,
+    ) -> Option<RoomAdminAuthorityWitness> {
+        self.current_admin_authority_witnesses
+            .binary_search_by_key(&account_id, |(candidate, _)| *candidate)
+            .ok()
+            .map(|index| self.current_admin_authority_witnesses[index].1)
     }
 
     #[must_use]
@@ -1734,6 +1759,49 @@ fn finish_reduction(
         })
         .collect::<Vec<_>>();
     accepted_invites.sort_unstable_by_key(|invite| invite.operation_id);
+    let mut current_admin_authority_witnesses = Vec::new();
+    for account_id in &state.admins {
+        let witness = if *account_id == dag.creator_account_id() {
+            Some(RoomAdminAuthorityWitness::genesis_owner())
+        } else {
+            final_state
+                .admins
+                .get(account_id)
+                .filter(|event| event.granted)
+                .and_then(|event| {
+                    dag.admitted().iter().find_map(|node| {
+                        if node.operation().unsigned.operation_id != event.operation_id
+                            || !pass.accepted.contains(&event.operation_id)
+                        {
+                            return None;
+                        }
+                        match node.action() {
+                            DecodedRoomGovernanceAction::RoleGranted(action)
+                                if action.target_account_id == *account_id
+                                    && action.role == RoomRole::ADMIN =>
+                            {
+                                Some(RoomAdminAuthorityWitness::admin_role_grant(
+                                    event.operation_id,
+                                ))
+                            }
+                            DecodedRoomGovernanceAction::OwnershipTransferred(action)
+                                if action.target_account_id == *account_id
+                                    || node.operation().unsigned.id_body.author_account_id
+                                        == *account_id =>
+                            {
+                                Some(RoomAdminAuthorityWitness::ownership_transfer(
+                                    event.operation_id,
+                                ))
+                            }
+                            _ => None,
+                        }
+                    })
+                })
+        };
+        if let Some(witness) = witness {
+            current_admin_authority_witnesses.push((*account_id, witness));
+        }
+    }
     let accepted = pass
         .accepted
         .into_iter()
@@ -1757,6 +1825,7 @@ fn finish_reduction(
         approval_member_join_witnesses: projection.approval_member_join_witnesses,
         accepted_invites,
         accepted_join_link_creates: projection.accepted_join_link_creates,
+        current_admin_authority_witnesses,
         join_link_frontier: projection.join_link_frontier,
         accepted,
         rejected,
