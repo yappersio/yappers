@@ -338,11 +338,10 @@ pub use room_join_grant::{
 };
 pub use room_join_intake::{
     PreparedRoomJoinIntakeAccept, RoomApprovalBootstrapIntent, RoomJoinIntakeAdmitOutcome,
-    RoomJoinIntakeAdmittingGuard, RoomJoinIntakeClosedReason, RoomJoinIntakeDenyOutcome,
-    RoomJoinIntakeHistoricalResolution, RoomJoinIntakePage, RoomJoinIntakePendingCount,
-    RoomJoinIntakePendingCursor, RoomJoinIntakePendingPage, RoomJoinIntakePendingRecord,
-    RoomJoinIntakeRecord, RoomJoinIntakeRepository, RoomJoinIntakeResolverGuard,
-    RoomJoinIntakeStoreError,
+    RoomJoinIntakeAdmittingGuard, RoomJoinIntakeDenyOutcome, RoomJoinIntakeHistoricalResolution,
+    RoomJoinIntakePage, RoomJoinIntakePendingCount, RoomJoinIntakePendingCursor,
+    RoomJoinIntakePendingPage, RoomJoinIntakePendingRecord, RoomJoinIntakeRecord,
+    RoomJoinIntakeRepository, RoomJoinIntakeResolverGuard, RoomJoinIntakeStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,
