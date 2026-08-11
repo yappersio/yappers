@@ -25,6 +25,7 @@ use hub_core::{
     room_approval_join::{
         RoomApprovalJoinAdmissionUnsigned, RoomApprovalJoinDenialUnsigned,
         RoomApprovalJoinRequestUnsigned, RoomApprovalJoinSecretProofUnsigned,
+        RoomApprovalJoinStatusResponse, RoomApprovalJoinStatusResponseUnsigned,
         SignedRoomApprovalJoinAdmission, SignedRoomApprovalJoinDenial,
         SignedRoomApprovalJoinRequest, SignedRoomApprovalJoinSecretProof,
     },
@@ -69,11 +70,11 @@ use crate::{
         sign_profile_card, sign_receipt, sign_relationship_event,
         sign_room_approval_join_admission, sign_room_approval_join_denial,
         sign_room_approval_join_request, sign_room_approval_join_secret_proof,
-        sign_room_branding_provider_claim, sign_room_durability_claim,
-        sign_room_join_session_proof, sign_room_join_session_request_proof,
-        sign_room_member_profile_card, sign_room_metadata_acceptance_receipt,
-        sign_room_open_join_request, sign_room_operation, sign_room_provider_hint,
-        sign_room_session_proof, sign_room_sibling_proof,
+        sign_room_approval_join_status, sign_room_branding_provider_claim,
+        sign_room_durability_claim, sign_room_join_session_proof,
+        sign_room_join_session_request_proof, sign_room_member_profile_card,
+        sign_room_metadata_acceptance_receipt, sign_room_open_join_request, sign_room_operation,
+        sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
         sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
         sign_space_attachment_key_grant, sign_space_blob_preflight_proof,
         sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
@@ -375,6 +376,13 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_room_approval_join_denial(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_approval_join_status(
+        &self,
+        unsigned: RoomApprovalJoinStatusResponseUnsigned,
+    ) -> Result<RoomApprovalJoinStatusResponse, CryptoError> {
+        sign_room_approval_join_status(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_room_approval_join_secret_proof(

@@ -145,7 +145,7 @@ pub use signing::{
     verify_receipt_for_manifest, verify_relationship_event_signature,
     verify_room_approval_join_admission_signature, verify_room_approval_join_denial_signature,
     verify_room_approval_join_request_signature, verify_room_approval_join_secret_proof,
-    verify_room_approval_join_secret_proof_signature,
+    verify_room_approval_join_secret_proof_signature, verify_room_approval_join_status_signature,
     verify_room_branding_provider_claim_signature, verify_room_durability_claim_signature,
     verify_room_join_session_proof_signature, verify_room_join_session_request_proof_signature,
     verify_room_metadata_acceptance_receipt_for_manifest,

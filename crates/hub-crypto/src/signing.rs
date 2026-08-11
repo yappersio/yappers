@@ -57,6 +57,7 @@ use hub_core::{
         RoomApprovalJoinAdmissionSignatureBody, RoomApprovalJoinAdmissionUnsigned,
         RoomApprovalJoinDenialSignatureBody, RoomApprovalJoinDenialUnsigned,
         RoomApprovalJoinRequestUnsigned, RoomApprovalJoinSecretProofUnsigned,
+        RoomApprovalJoinStatusResponse, RoomApprovalJoinStatusResponseUnsigned,
         SignedRoomApprovalJoinAdmission, SignedRoomApprovalJoinDenial,
         SignedRoomApprovalJoinRequest, SignedRoomApprovalJoinSecretProof,
         derive_room_approval_join_admission_id, derive_room_approval_join_denial_resolution_id,
@@ -550,6 +551,42 @@ pub fn verify_room_approval_join_denial_signature(
         SignatureDomain::RoomApprovalJoinDenial,
         &denial.signature_body(),
         denial.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_approval_join_status(
+    signing_key: &SigningSecret,
+    unsigned: RoomApprovalJoinStatusResponseUnsigned,
+) -> Result<RoomApprovalJoinStatusResponse, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let provider_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomApprovalJoinStatus,
+        &unsigned,
+    )?;
+    Ok(RoomApprovalJoinStatusResponse {
+        version: WireVersion::new(),
+        unsigned,
+        provider_signature,
+    })
+}
+
+/// Verifies the current session provider's exact approval-status receipt.
+/// Current room membership and admin authority remain separate app-layer checks.
+pub fn verify_room_approval_join_status_signature(
+    signing_public_key: Ed25519PublicKey,
+    response: &RoomApprovalJoinStatusResponse,
+) -> Result<(), CryptoError> {
+    response
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomApprovalJoinStatus,
+        response.signature_body(),
+        response.provider_signature,
     )
 }
 

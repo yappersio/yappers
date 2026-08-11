@@ -42,6 +42,7 @@ pub enum SignatureDomain {
     RoomApprovalJoinSecretProof,
     RoomApprovalJoinAdmission,
     RoomApprovalJoinDenial,
+    RoomApprovalJoinStatus,
     RoomProviderHint,
     RoomDurabilityClaim,
     RoomMetadataAcceptanceReceipt,
@@ -108,6 +109,7 @@ impl SignatureDomain {
             }
             Self::RoomApprovalJoinAdmission => b"hub.room-approval-join-admission-signature.v1",
             Self::RoomApprovalJoinDenial => b"hub.room-approval-join-denial-signature.v1",
+            Self::RoomApprovalJoinStatus => b"hub.room-approval-join-status-signature.v1",
             Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
             Self::RoomDurabilityClaim => b"hub.room-durability-claim-signature.v1",
             Self::RoomMetadataAcceptanceReceipt => b"hub.room-metadata-acceptance-receipt.v1",
@@ -185,7 +187,8 @@ impl SignatureDomain {
             Self::RoomApprovalJoinRequest
             | Self::RoomApprovalJoinSecretProof
             | Self::RoomApprovalJoinAdmission
-            | Self::RoomApprovalJoinDenial => MessageType::RoomJoin,
+            | Self::RoomApprovalJoinDenial
+            | Self::RoomApprovalJoinStatus => MessageType::RoomJoin,
             Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,
             Self::RoomMetadataAcceptanceReceipt | Self::RoomTerminalGovernanceAcceptanceReceipt => {
                 MessageType::Receipt
