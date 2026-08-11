@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 140] = [
+const EXPECTED_TABLES: [&str; 141] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -116,6 +116,7 @@ const EXPECTED_TABLES: [&str; 140] = [
     "room_join_intake_expiry",
     "room_join_intake_authorities",
     "room_join_intake_usage",
+    "room_approval_bootstrap_intents",
     "room_terminal_governance_notices",
     "room_terminal_governance_obligations",
     "room_terminal_governance_acceptance_outbox",
@@ -160,7 +161,7 @@ const EXPECTED_TABLES: [&str; 140] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 26);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 27);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -186,7 +187,7 @@ fn fresh_baseline_reopens_with_plain_table_names() {
 }
 
 #[test]
-fn baseline_twenty_five_is_archived_before_intake_decode() {
+fn baseline_twenty_six_is_archived_before_approval_intent_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -197,7 +198,7 @@ fn baseline_twenty_five_is_archived_before_intake_decode() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", 25)
+        .insert("schema_version", 26)
         .unwrap();
     write.commit().unwrap();
     drop(database);
@@ -205,8 +206,8 @@ fn baseline_twenty_five_is_archived_before_intake_decode() {
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
-            found: 25,
-            supported: 26,
+            found: 26,
+            supported: 27,
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -253,7 +254,7 @@ fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 24,
-            supported: 26,
+            supported: 27,
         })
     ));
 

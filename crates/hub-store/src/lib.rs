@@ -337,8 +337,9 @@ pub use room_join_grant::{
     RoomJoinGrantStoreError,
 };
 pub use room_join_intake::{
-    RoomJoinIntakeClosedReason, RoomJoinIntakeHistoricalResolution, RoomJoinIntakePage,
-    RoomJoinIntakeRecord, RoomJoinIntakeRepository, RoomJoinIntakeStoreError,
+    PreparedRoomJoinIntakeAccept, RoomApprovalBootstrapIntent, RoomJoinIntakeClosedReason,
+    RoomJoinIntakeHistoricalResolution, RoomJoinIntakePage, RoomJoinIntakeRecord,
+    RoomJoinIntakeRepository, RoomJoinIntakeStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,

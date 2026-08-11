@@ -186,6 +186,8 @@ pub(crate) const ROOM_JOIN_INTAKE_AUTHORITIES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_authorities");
 pub(crate) const ROOM_JOIN_INTAKE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_usage");
+pub(crate) const ROOM_APPROVAL_BOOTSTRAP_INTENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_approval_bootstrap_intents");
 pub(crate) const ROOM_TERMINAL_GOVERNANCE_NOTICES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_terminal_governance_notices");
 pub(crate) const ROOM_TERMINAL_GOVERNANCE_OBLIGATIONS: TableDefinition<&[u8], &[u8]> =
@@ -304,7 +306,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     ROOM_TRANSPORT_BINDINGS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 140] = [
+pub(crate) const TABLE_NAMES: [&str; 141] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -405,6 +407,7 @@ pub(crate) const TABLE_NAMES: [&str; 140] = [
     "room_join_intake_expiry",
     "room_join_intake_authorities",
     "room_join_intake_usage",
+    "room_approval_bootstrap_intents",
     "room_terminal_governance_notices",
     "room_terminal_governance_obligations",
     "room_terminal_governance_acceptance_outbox",
