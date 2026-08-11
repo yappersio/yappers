@@ -50,6 +50,14 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_approval_join::{
+        RoomApprovalJoinAdmissionSignatureBody, RoomApprovalJoinAdmissionUnsigned,
+        RoomApprovalJoinDenialSignatureBody, RoomApprovalJoinDenialUnsigned,
+        RoomApprovalJoinRequestUnsigned, RoomApprovalJoinSecretProofUnsigned,
+        SignedRoomApprovalJoinAdmission, SignedRoomApprovalJoinDenial,
+        SignedRoomApprovalJoinRequest, SignedRoomApprovalJoinSecretProof,
+        derive_room_approval_join_admission_id, derive_room_approval_join_denial_resolution_id,
+    },
     room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_join_session::{
@@ -414,6 +422,164 @@ pub fn verify_room_open_join_request_signature(
         SignatureDomain::RoomOpenJoinRequest,
         &request.unsigned,
         request.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_approval_join_request(
+    signing_key: &SigningSecret,
+    unsigned: RoomApprovalJoinRequestUnsigned,
+) -> Result<SignedRoomApprovalJoinRequest, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomApprovalJoinRequest,
+        &unsigned,
+    )?;
+    Ok(SignedRoomApprovalJoinRequest {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies one stable approval-required join request against one supplied device key.
+/// Account, manifest, link, room, and current authority remain separate checks.
+pub fn verify_room_approval_join_request_signature(
+    signing_public_key: Ed25519PublicKey,
+    request: &SignedRoomApprovalJoinRequest,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomApprovalJoinRequest,
+        &request.unsigned,
+        request.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_approval_join_admission(
+    signing_key: &SigningSecret,
+    unsigned: RoomApprovalJoinAdmissionUnsigned,
+) -> Result<SignedRoomApprovalJoinAdmission, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let admission_id = derive_room_approval_join_admission_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let signature_body = RoomApprovalJoinAdmissionSignatureBody {
+        version: WireVersion::new(),
+        admission_id,
+        unsigned: unsigned.clone(),
+    };
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomApprovalJoinAdmission,
+        &signature_body,
+    )?;
+    Ok(SignedRoomApprovalJoinAdmission {
+        version: WireVersion::new(),
+        admission_id,
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies admission provenance only. Current admin authority remains a separate check.
+pub fn verify_room_approval_join_admission_signature(
+    signing_public_key: Ed25519PublicKey,
+    admission: &SignedRoomApprovalJoinAdmission,
+) -> Result<(), CryptoError> {
+    admission
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomApprovalJoinAdmission,
+        &admission.signature_body(),
+        admission.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_approval_join_denial(
+    signing_key: &SigningSecret,
+    unsigned: RoomApprovalJoinDenialUnsigned,
+) -> Result<SignedRoomApprovalJoinDenial, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let resolution_id = derive_room_approval_join_denial_resolution_id(&unsigned)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let signature_body = RoomApprovalJoinDenialSignatureBody {
+        version: WireVersion::new(),
+        resolution_id,
+        unsigned: unsigned.clone(),
+    };
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomApprovalJoinDenial,
+        &signature_body,
+    )?;
+    Ok(SignedRoomApprovalJoinDenial {
+        version: WireVersion::new(),
+        resolution_id,
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies denial provenance only. Current admin authority remains a separate check.
+pub fn verify_room_approval_join_denial_signature(
+    signing_public_key: Ed25519PublicKey,
+    denial: &SignedRoomApprovalJoinDenial,
+) -> Result<(), CryptoError> {
+    denial
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomApprovalJoinDenial,
+        &denial.signature_body(),
+        denial.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_approval_join_secret_proof(
+    signing_key: &SigningSecret,
+    unsigned: RoomApprovalJoinSecretProofUnsigned,
+) -> Result<SignedRoomApprovalJoinSecretProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomApprovalJoinSecretProof,
+        &unsigned,
+    )?;
+    Ok(SignedRoomApprovalJoinSecretProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies the ephemeral bearer-secret proof signature only.
+/// Session identity, transcript, exporter, link commitment, and authority remain separate checks.
+pub fn verify_room_approval_join_secret_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomApprovalJoinSecretProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomApprovalJoinSecretProof,
+        &proof.unsigned,
+        proof.device_signature,
     )
 }
 
