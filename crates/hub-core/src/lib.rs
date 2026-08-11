@@ -52,6 +52,7 @@ pub mod room;
 pub mod room_attachment;
 pub mod room_attachment_descriptor;
 pub mod room_bootstrap;
+pub mod room_branding_provider;
 pub mod room_category;
 pub mod room_channel;
 pub mod room_cutoff;

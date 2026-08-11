@@ -50,6 +50,7 @@ use hub_core::{
     profile_card::{ProfileCard, ProfileCardUnsigned},
     receipt::{Receipt, ReceiptUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
@@ -413,6 +414,25 @@ pub(crate) fn sign_content_provider_claim(
     })
 }
 
+pub(crate) fn sign_room_branding_provider_claim(
+    signing_key: &SigningSecret,
+    unsigned: RoomBrandingProviderClaimUnsigned,
+) -> Result<RoomBrandingProviderClaim, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomBrandingProviderClaim,
+        &unsigned,
+    )?;
+    Ok(RoomBrandingProviderClaim {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
 pub(crate) fn sign_space_attachment_key_grant(
     signing_key: &SigningSecret,
     unsigned: SpaceAttachmentKeyGrantUnsigned,
@@ -465,6 +485,28 @@ pub fn verify_content_provider_claim_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::ContentProviderClaim,
+        &claim.unsigned,
+        claim.device_signature,
+    )?;
+    verify_transport_binding(signing_public_key, &claim.unsigned.transport_binding)?;
+    Ok(())
+}
+
+/// Verifies branding claim and nested route signatures against one supplied
+/// provider device key.
+///
+/// Current room avatar equality, membership, ban state, current manifest,
+/// replay high-water, and local blob custody remain separate admission checks.
+pub fn verify_room_branding_provider_claim_signature(
+    signing_public_key: Ed25519PublicKey,
+    claim: &RoomBrandingProviderClaim,
+) -> Result<(), CryptoError> {
+    claim
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomBrandingProviderClaim,
         &claim.unsigned,
         claim.device_signature,
     )?;
@@ -1633,6 +1675,74 @@ fn verify_canonical<T: CanonicalBody>(
 ) -> Result<(), CryptoError> {
     let preimage = canonical_preimage(domain, body)?;
     verify_strict(public_key, &preimage, signature)
+}
+
+#[cfg(test)]
+mod room_branding_provider_tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        ids::{
+            AccountId, DeviceId, IrohEndpointId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
+            RoomId,
+        },
+        manifest::{TransportBinding, TransportBindingUnsigned},
+        room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
+        wire::{Ed25519Signature, WireVersion},
+    };
+    use zeroize::Zeroizing;
+
+    use super::{SignatureDomain, sign_canonical, verify_room_branding_provider_claim_signature};
+    use crate::provider::SigningSecret;
+
+    #[test]
+    fn outer_valid_claim_still_rejects_invalid_nested_transport_signature() {
+        let signing_key = SigningSecret::from_seed(Zeroizing::new([11; 32]));
+        let account_id = AccountId::from_bytes([1; 32]);
+        let unsigned = RoomBrandingProviderClaimUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([2; 32]),
+            branding_id: RoomBrandingId::from_bytes([3; 32]),
+            blob_hash: RoomBrandingBlobHash::from_bytes([4; 32]),
+            encoded_bytes: 1_024,
+            provider_account_id: account_id,
+            provider_device_id: DeviceId::from_bytes([5; 32]),
+            provider_device_generation: 1,
+            provider_manifest_id: ManifestId::from_bytes([6; 32]),
+            transport_binding: TransportBinding {
+                version: WireVersion::new(),
+                unsigned: TransportBindingUnsigned {
+                    version: WireVersion::new(),
+                    account_id,
+                    device_id: DeviceId::from_bytes([5; 32]),
+                    device_generation: 1,
+                    iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
+                    addressing_generation: 1,
+                    direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
+                    relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+                },
+                device_signature: Ed25519Signature::from_bytes([8; 64]),
+            },
+            provider_sequence: 1,
+            available: true,
+            issued_at_ms: 100,
+            expires_at_ms: 200,
+        };
+        let claim = RoomBrandingProviderClaim {
+            version: WireVersion::new(),
+            device_signature: sign_canonical(
+                &signing_key,
+                SignatureDomain::RoomBrandingProviderClaim,
+                &unsigned,
+            )
+            .unwrap(),
+            unsigned,
+        };
+
+        assert!(
+            verify_room_branding_provider_claim_signature(signing_key.public_key(), &claim)
+                .is_err()
+        );
+    }
 }
 
 fn canonical_preimage<T: CanonicalBody>(

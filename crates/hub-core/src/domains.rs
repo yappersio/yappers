@@ -58,6 +58,7 @@ pub enum SignatureDomain {
     HubCardGovernanceBootstrapAnchor,
     HubCardGovernanceBootstrapPage,
     ContentProviderClaim,
+    RoomBrandingProviderClaim,
     StreamResumeCapability,
     StreamSessionProof,
     AudioSessionProof,
@@ -127,6 +128,7 @@ impl SignatureDomain {
             }
             Self::HubCardGovernanceBootstrapPage => b"hub.hub-card-governance-bootstrap-page.v1",
             Self::ContentProviderClaim => b"hub.content-provider-claim-signature.v1",
+            Self::RoomBrandingProviderClaim => b"hub.room-branding-provider-claim-signature.v1",
             Self::StreamResumeCapability => b"hub.stream-resume-capability.v1",
             Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
@@ -177,6 +179,7 @@ impl SignatureDomain {
             | Self::HubCardGovernanceBootstrapAnchor
             | Self::HubCardGovernanceBootstrapPage => MessageType::ManifestRefresh,
             Self::ContentProviderClaim => MessageType::Content,
+            Self::RoomBrandingProviderClaim => MessageType::RoomLive,
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding | Self::SenderAuthorityBinding => {

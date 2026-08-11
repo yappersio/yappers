@@ -22,6 +22,7 @@ use hub_core::{
     },
     profile_card::{ProfileCard, ProfileCardUnsigned},
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
+    room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
@@ -54,7 +55,8 @@ use crate::{
         sign_manifest_authority_binding, sign_manifest_refresh_page, sign_manifest_refresh_request,
         sign_packet, sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
-        sign_profile_card, sign_receipt, sign_relationship_event, sign_room_durability_claim,
+        sign_profile_card, sign_receipt, sign_relationship_event,
+        sign_room_branding_provider_claim, sign_room_durability_claim,
         sign_room_member_profile_card, sign_room_metadata_acceptance_receipt, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
         sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
@@ -331,6 +333,22 @@ impl DeviceKeyBundle {
         }
         verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
         sign_content_provider_claim(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_branding_provider_claim(
+        &self,
+        unsigned: RoomBrandingProviderClaimUnsigned,
+    ) -> Result<RoomBrandingProviderClaim, CryptoError> {
+        let binding = &unsigned.transport_binding.unsigned;
+        if unsigned.provider_device_id != self.device_id
+            || unsigned.provider_device_generation != self.generation
+            || binding.device_id != self.device_id
+            || binding.device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
+        sign_room_branding_provider_claim(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_space_attachment_key_grant(
