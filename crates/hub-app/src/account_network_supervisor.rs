@@ -55,6 +55,7 @@ pub enum AccountNetworkFailureClass {
     RelationshipPublication,
     RoomTerminalGovernanceRetry,
     ContentProviderLifecycle,
+    BrandingProviderLifecycle,
     RoomLive,
     PairingRuntime,
     LocalAccountActivation,
@@ -110,6 +111,7 @@ impl AccountNetworkFailureClass {
             Self::RelationshipPublication => "relationship_publication",
             Self::RoomTerminalGovernanceRetry => "room_terminal_governance_retry",
             Self::ContentProviderLifecycle => "content_provider_lifecycle",
+            Self::BrandingProviderLifecycle => "branding_provider_lifecycle",
             Self::RoomLive => "room_live",
             Self::PairingRuntime => "pairing_runtime",
             Self::LocalAccountActivation => "local_account_activation",
@@ -522,6 +524,9 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         }
         AccountNetworkRuntimeError::ContentProviderLifecycle(_) => {
             AccountNetworkFailureClass::ContentProviderLifecycle
+        }
+        AccountNetworkRuntimeError::BrandingProviderLifecycle(_) => {
+            AccountNetworkFailureClass::BrandingProviderLifecycle
         }
         AccountNetworkRuntimeError::RoomLive(_) => AccountNetworkFailureClass::RoomLive,
         AccountNetworkRuntimeError::PairingRuntime(_) => AccountNetworkFailureClass::PairingRuntime,

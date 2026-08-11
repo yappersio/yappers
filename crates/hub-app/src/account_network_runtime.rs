@@ -24,6 +24,7 @@ use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
 use crate::joined_space_lifecycle_runtime::{
     JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError, JoinedSpacePeerRoute,
 };
+use crate::room_branding_provider_live_runtime::RoomBrandingProviderLiveRuntime;
 use crate::room_durability_repair_runtime::{
     RoomDurabilityRepairRuntime, RoomDurabilityRepairRuntimeConfig,
     RoomDurabilityRepairRuntimeError,
@@ -45,9 +46,11 @@ use crate::{
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoomTerminalGovernanceRetryFailure,
-    RoomTerminalGovernanceRetryFailureStage, RoomTerminalGovernanceRetryRuntime,
-    RoomTerminalGovernanceRetryRuntimeConfig, RoomTerminalGovernanceRetryRuntimeError,
+    RelationshipPublicationRuntimeSnapshot, RoomBrandingProviderLifecycleRuntime,
+    RoomBrandingProviderLifecycleRuntimeConfig, RoomBrandingProviderLifecycleRuntimeError,
+    RoomTerminalGovernanceRetryFailure, RoomTerminalGovernanceRetryFailureStage,
+    RoomTerminalGovernanceRetryRuntime, RoomTerminalGovernanceRetryRuntimeConfig,
+    RoomTerminalGovernanceRetryRuntimeError,
     delivery_retry_runtime::RoomControlRetryDrivers,
     room_join_bootstrap_runtime::{
         RoomJoinBootstrapRoute, RoomJoinBootstrapRuntime, RoomJoinBootstrapRuntimeConfig,
@@ -303,12 +306,64 @@ impl AccountNetworkRuntime {
                     )
                     .await);
                 }
+                let mut branding_lifecycle = match RoomBrandingProviderLifecycleRuntime::spawn(
+                    Arc::clone(&app),
+                    content.blobs().clone(),
+                    server.signing_device(),
+                    RoomBrandingProviderLifecycleRuntimeConfig::default(),
+                ) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = attachment_reconciliation.shutdown().await;
+                        let _ = lifecycle.shutdown().await;
+                        let _ = live.shutdown().await;
+                        let _ = server.shutdown().await;
+                        serve.shutdown().await;
+                        return Err(Self::stop_publication_after_startup_error(
+                            relationship_publication,
+                            error.into(),
+                        )
+                        .await);
+                    }
+                };
+                let branding_claims = branding_lifecycle
+                    .take_room_claims()
+                    .expect("branding claim receiver is taken once by account runtime");
+                let branding_live = match RoomBrandingProviderLiveRuntime::spawn(
+                    Arc::clone(&app),
+                    content.blobs().clone(),
+                    server.endpoint().clone(),
+                    server.identity(),
+                    server.signing_device(),
+                    branding_claims,
+                ) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        let _ = attachment_reconciliation.shutdown().await;
+                        let _ = lifecycle.shutdown().await;
+                        let _ = live.shutdown().await;
+                        let _ = branding_lifecycle.shutdown().await;
+                        let _ = server.shutdown().await;
+                        serve.shutdown().await;
+                        return Err(Self::stop_publication_after_startup_error(
+                            relationship_publication,
+                            AccountNetworkRuntimeError::RoomLive(Box::new(error)),
+                        )
+                        .await);
+                    }
+                };
+                // Branding availability is optional product state. A failed
+                // startup pass remains observable and retries on later ticks;
+                // it never blocks account networking or Space access.
+                let _ = branding_lifecycle.wait_startup().await;
                 (
                     server,
                     Some(AccountContentRuntimes {
                         attachment_reconciliation,
                         lifecycle,
                         live,
+                        branding_lifecycle,
+                        branding_live,
                         serve,
                     }),
                 )
@@ -770,6 +825,8 @@ struct AccountContentRuntimes {
         crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime,
     lifecycle: ContentProviderLifecycleRuntime,
     live: RoomContentProviderLiveRuntime,
+    branding_lifecycle: RoomBrandingProviderLifecycleRuntime,
+    branding_live: RoomBrandingProviderLiveRuntime,
     serve: ContentServePolicyRuntime,
 }
 
@@ -777,7 +834,9 @@ impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> bool {
         let mut failed = self.attachment_reconciliation.shutdown().await.is_err();
         failed |= self.lifecycle.shutdown().await.is_err();
+        failed |= self.branding_lifecycle.shutdown().await.is_err();
         failed |= self.live.shutdown().await.is_err();
+        failed |= self.branding_live.shutdown().await.is_err();
         failed |= server.shutdown().await.is_err();
         self.serve.shutdown().await;
         failed
@@ -1652,6 +1711,8 @@ pub enum AccountNetworkRuntimeError {
     RoomTerminalGovernanceRetry(#[from] RoomTerminalGovernanceRetryRuntimeError),
     #[error(transparent)]
     ContentProviderLifecycle(#[from] ContentProviderLifecycleRuntimeError),
+    #[error(transparent)]
+    BrandingProviderLifecycle(#[from] RoomBrandingProviderLifecycleRuntimeError),
     #[error(transparent)]
     RoomLive(Box<crate::sync::RoomLiveNetworkError>),
     #[error(transparent)]

@@ -78,6 +78,9 @@ mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
 mod room_avatar_asset;
+mod room_branding_provider_lifecycle;
+mod room_branding_provider_lifecycle_runtime;
+mod room_branding_provider_live_runtime;
 mod room_durability_repair_runtime;
 mod room_join_bootstrap_runtime;
 mod room_lifecycle_health_runtime;
@@ -379,6 +382,17 @@ pub use retrieve::{ContactRetrieveError, ContactRetrieveReport, ContactRetrieveU
 pub use room_avatar_asset::{
     ResolvedRoomAvatarAsset, RoomAvatarAssetMediaType, RoomAvatarAssetToken,
     RoomAvatarAssetUnavailable,
+};
+pub use room_branding_provider_lifecycle::{
+    MAX_ROOM_BRANDING_PROVIDER_LIFECYCLE_ROOMS, RoomBrandingProviderLifecycleFailure,
+    RoomBrandingProviderLifecycleFailureKind, RoomBrandingProviderLifecycleReconcileError,
+    RoomBrandingProviderLifecycleReport, reconcile_room_branding_provider_lifecycle,
+};
+pub use room_branding_provider_lifecycle_runtime::{
+    RoomBrandingProviderLifecycleRuntime, RoomBrandingProviderLifecycleRuntimeConfig,
+    RoomBrandingProviderLifecycleRuntimeError, RoomBrandingProviderLifecycleRuntimeFailure,
+    RoomBrandingProviderLifecycleRuntimeOutcome, RoomBrandingProviderLifecycleRuntimeSnapshot,
+    RoomBrandingProviderLifecycleRuntimeTrigger,
 };
 pub use room_durability_repair_runtime::{
     RoomDurabilityRepairRuntimeError, RoomDurabilityRepairRuntimeFailure,
