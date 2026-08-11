@@ -130,12 +130,12 @@ pub use room_sibling_session::{
 pub use root::RootSigningKey;
 pub use seed::{AccountMnemonic, AccountRecoveryMaterial};
 pub use signing::{
-    CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt, VerifiedReceipt,
-    VerifiedTransportBinding, verify_account_governance_page_signature,
-    verify_account_governance_request_signature, verify_audio_session_proof_signature,
-    verify_catalog_page_signature, verify_catalog_request_signature,
-    verify_content_provider_claim_signature, verify_device_operation,
-    verify_hub_card_governance_bootstrap_anchor_signature,
+    CryptographicallyVerifiedRoomTerminalGovernanceAcceptanceReceipt,
+    RoomApprovalJoinSecretProofExpectation, VerifiedReceipt, VerifiedTransportBinding,
+    verify_account_governance_page_signature, verify_account_governance_request_signature,
+    verify_audio_session_proof_signature, verify_catalog_page_signature,
+    verify_catalog_request_signature, verify_content_provider_claim_signature,
+    verify_device_operation, verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
     verify_manifest_authority_binding_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
@@ -143,7 +143,8 @@ pub use signing::{
     verify_peer_governance_page_signature, verify_peer_governance_request_signature,
     verify_receipt_for_manifest, verify_relationship_event_signature,
     verify_room_approval_join_admission_signature, verify_room_approval_join_denial_signature,
-    verify_room_approval_join_request_signature, verify_room_approval_join_secret_proof_signature,
+    verify_room_approval_join_request_signature, verify_room_approval_join_secret_proof,
+    verify_room_approval_join_secret_proof_signature,
     verify_room_branding_provider_claim_signature, verify_room_durability_claim_signature,
     verify_room_join_session_proof_signature, verify_room_join_session_request_proof_signature,
     verify_room_metadata_acceptance_receipt_for_manifest,

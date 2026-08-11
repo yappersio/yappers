@@ -22,7 +22,10 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_anchor_id,
         derive_hub_card_governance_bootstrap_page_id,
     },
-    ids::AccountId,
+    ids::{
+        AccountId, RoomApprovalJoinRequestDigest, RoomJoinLinkId, RoomJoinLinkSecretCommitment,
+        RoomJoinSessionTranscriptDigest, RoomOperationId,
+    },
     mailbox::{MailboxDeviceCommand, MailboxDeviceCommandUnsigned},
     manifest::{
         DeviceManifest, DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned,
@@ -57,6 +60,7 @@ use hub_core::{
         SignedRoomApprovalJoinAdmission, SignedRoomApprovalJoinDenial,
         SignedRoomApprovalJoinRequest, SignedRoomApprovalJoinSecretProof,
         derive_room_approval_join_admission_id, derive_room_approval_join_denial_resolution_id,
+        derive_room_approval_join_secret_commitment,
     },
     room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
@@ -88,6 +92,8 @@ use hub_core::{
     stream_session::{StreamSessionProof, StreamSessionProofUnsigned},
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion},
 };
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
 
 use crate::{
     CryptoError,
@@ -581,6 +587,45 @@ pub fn verify_room_approval_join_secret_proof_signature(
         &proof.unsigned,
         proof.device_signature,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomApprovalJoinSecretProofExpectation {
+    pub transcript_digest: RoomJoinSessionTranscriptDigest,
+    pub request_digest: RoomApprovalJoinRequestDigest,
+    pub link_id: RoomJoinLinkId,
+    pub link_generation: u64,
+    pub link_create_operation_id: RoomOperationId,
+    pub exporter_binding: [u8; 32],
+    pub secret_commitment: RoomJoinLinkSecretCommitment,
+}
+
+/// Verifies signature, exact session/link selectors, and active bearer-secret commitment.
+pub fn verify_room_approval_join_secret_proof(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomApprovalJoinSecretProof,
+    expected: RoomApprovalJoinSecretProofExpectation,
+) -> Result<(), CryptoError> {
+    verify_room_approval_join_secret_proof_signature(signing_public_key, proof)?;
+
+    let unsigned = &proof.unsigned;
+    let derived_commitment = derive_room_approval_join_secret_commitment(&unsigned.bearer_secret);
+    let commitment_matches = bool::from(
+        derived_commitment
+            .as_bytes()
+            .ct_eq(expected.secret_commitment.as_bytes()),
+    );
+    let selectors_match = unsigned.transcript_digest == expected.transcript_digest
+        && unsigned.request_digest == expected.request_digest
+        && unsigned.link_id == expected.link_id
+        && unsigned.link_generation == expected.link_generation
+        && unsigned.link_create_operation_id == expected.link_create_operation_id
+        && unsigned.exporter_binding == expected.exporter_binding;
+    if selectors_match && commitment_matches {
+        Ok(())
+    } else {
+        Err(CryptoError::SelectorMismatch)
+    }
 }
 
 pub(crate) fn sign_room_provider_hint(
@@ -2026,8 +2071,11 @@ mod room_branding_provider_tests {
 fn canonical_preimage<T: CanonicalBody>(
     domain: SignatureDomain,
     body: &T,
-) -> Result<Vec<u8>, CryptoError> {
-    let canonical =
-        encode_canonical_body(body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    signature_preimage(domain, &canonical).map_err(|_| CryptoError::CanonicalTranscriptFailed)
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let canonical = Zeroizing::new(
+        encode_canonical_body(body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
+    );
+    let preimage = signature_preimage(domain, &canonical)
+        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
+    Ok(Zeroizing::new(preimage))
 }
