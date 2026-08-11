@@ -45,10 +45,11 @@ pub use blobs::providers::{
 pub use blobs::{
     BlobStoreError, CiphertextBlobLease, CiphertextBlobReader, CiphertextBlobStatus,
     CiphertextGcGuard, ContentPin, FilesystemBlobStore, MAX_CONTENT_PINS, MAX_ROOM_BRANDING_PINS,
-    MAX_SPACE_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedSpaceBlobFetch,
-    RoomBrandingBlobLease, RoomBrandingBlobReader, RoomBrandingBlobStatus, RoomBrandingPin,
-    SpaceAttachmentPin, SpaceAttachmentPinInstall, SpaceBlobFetchPreparation, StoredCiphertextBlob,
-    StoredRoomBrandingBlob, VerifiedSpaceBlobDownload,
+    MAX_SPACE_ATTACHMENT_PINS, PhysicalBlobHash, PhysicalBlobPin, PreparedRoomBrandingFetch,
+    PreparedSpaceBlobFetch, RoomBrandingBlobLease, RoomBrandingBlobReader, RoomBrandingBlobStatus,
+    RoomBrandingFetchPreparation, RoomBrandingPin, SpaceAttachmentPin, SpaceAttachmentPinInstall,
+    SpaceBlobFetchPreparation, StoredCiphertextBlob, StoredRoomBrandingBlob,
+    VerifiedRoomBrandingDownload, VerifiedSpaceBlobDownload,
 };
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,

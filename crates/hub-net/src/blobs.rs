@@ -30,7 +30,7 @@ use iroh_blobs::{
     store::fs::{FsStore, options::Options},
 };
 use n0_future::StreamExt;
-use tokio::io::{AsyncRead, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, ReadBuf};
 
 use crate::{
     ValidatedRoomAvatar,
@@ -393,6 +393,59 @@ impl FilesystemBlobStore {
         }
         result?;
         self.verified_space_blob_download_owned(prepared.expected_hash, prepared.expected_bytes)
+            .await
+    }
+
+    /// Plans one exact, bounded room-branding raw-blob fetch without a durable pin.
+    pub async fn prepare_room_branding_fetch(
+        &self,
+        expected: &RoomAvatarContentRef,
+    ) -> Result<RoomBrandingFetchPreparation, BlobStoreError> {
+        validate_room_branding_reference(expected)?;
+        let _operation = self.operations.read().await;
+        let hash = Hash::from_bytes(expected.blob_hash.into_bytes());
+        let local = self
+            .inner
+            .remote()
+            .local(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("plan room branding download", error))?;
+        if local.is_complete() {
+            return self
+                .verified_room_branding_download_owned(expected)
+                .await
+                .map(RoomBrandingFetchPreparation::Local);
+        }
+        let get = prepare_space_blob_get(local.missing())
+            .map_err(|error| BlobStoreError::upstream("bound room branding download", error))?;
+        Ok(RoomBrandingFetchPreparation::Remote(
+            PreparedRoomBrandingFetch {
+                get,
+                expected: expected.clone(),
+            },
+        ))
+    }
+
+    /// Executes exactly the room-branding GET produced by
+    /// [`Self::prepare_room_branding_fetch`]. No persistent tag or pin is created.
+    pub async fn execute_room_branding_fetch(
+        &self,
+        connection: Connection,
+        prepared: PreparedRoomBrandingFetch,
+    ) -> Result<VerifiedRoomBrandingDownload, BlobStoreError> {
+        let _operation = self.operations.read().await;
+        let stalled_connection = connection.clone();
+        let progress = self
+            .inner
+            .remote()
+            .execute_get(connection, prepared.get.into_request())
+            .stream();
+        let result = await_space_blob_get(progress, SPACE_BLOB_GET_IDLE_TIMEOUT).await;
+        if result.is_err() {
+            stalled_connection.close(1_u8.into(), b"Room branding GET failed");
+        }
+        result?;
+        self.verified_room_branding_download_owned(&prepared.expected)
             .await
     }
 
@@ -1131,6 +1184,55 @@ impl FilesystemBlobStore {
         })
     }
 
+    async fn verified_room_branding_download_owned(
+        &self,
+        expected: &RoomAvatarContentRef,
+    ) -> Result<VerifiedRoomBrandingDownload, BlobStoreError> {
+        validate_room_branding_reference(expected)?;
+        let hash = Hash::from_bytes(expected.blob_hash.into_bytes());
+        match self
+            .inner
+            .blobs()
+            .status(hash)
+            .await
+            .map_err(|error| BlobStoreError::upstream("verify room branding download", error))?
+        {
+            BlobStatus::Complete { size } => ensure_room_branding_size(expected, size)?,
+            BlobStatus::NotFound | BlobStatus::Partial { .. } => {
+                return Err(BlobStoreError::IncompleteRoomBranding);
+            }
+        }
+
+        let maximum = u64::from(expected.encoded_bytes) + 1;
+        let mut encoded = Vec::with_capacity(usize::try_from(expected.encoded_bytes).unwrap_or(0));
+        self.inner
+            .blobs()
+            .reader(hash)
+            .take(maximum)
+            .read_to_end(&mut encoded)
+            .await
+            .map_err(|error| BlobStoreError::upstream("read room branding download", error))?;
+        let actual =
+            u64::try_from(encoded.len()).map_err(|_| BlobStoreError::RoomBrandingSizeOverflow)?;
+        ensure_room_branding_size(expected, actual)?;
+        let validated = crate::validate_room_avatar(encoded)
+            .map_err(|_| BlobStoreError::InvalidRoomBrandingReference)?;
+        if validated.reference() != expected {
+            return Err(BlobStoreError::RoomBrandingReferenceMismatch);
+        }
+
+        let temp_tag = self
+            .inner
+            .tags()
+            .temp_tag(HashAndFormat::raw(hash))
+            .await
+            .map_err(|error| BlobStoreError::upstream("tag verified room branding", error))?;
+        Ok(VerifiedRoomBrandingDownload {
+            stored: StoredRoomBrandingBlob::from_reference(expected),
+            _temp_tag: temp_tag,
+        })
+    }
+
     async fn pin_hash(&self, content_id: ContentId, hash: Hash) -> Result<(), BlobStoreError> {
         let pin_name = content_pin_name(content_id);
         if let Some(existing) = self
@@ -1424,6 +1526,63 @@ impl std::fmt::Debug for VerifiedSpaceBlobDownload {
     }
 }
 
+/// Prepared missing-data room-branding fetch. Its Iroh GET remains opaque.
+pub struct PreparedRoomBrandingFetch {
+    get: PreparedSpaceBlobGet,
+    expected: RoomAvatarContentRef,
+}
+
+impl PreparedRoomBrandingFetch {
+    #[must_use]
+    pub const fn intent(&self) -> &hub_core::space_blob_get::SpaceBlobGetIntentV1 {
+        self.get.intent()
+    }
+}
+
+impl std::fmt::Debug for PreparedRoomBrandingFetch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("PreparedRoomBrandingFetch([REDACTED])")
+    }
+}
+
+/// Result of local room-branding verification or a prepared remote fetch.
+pub enum RoomBrandingFetchPreparation {
+    Local(VerifiedRoomBrandingDownload),
+    Remote(PreparedRoomBrandingFetch),
+}
+
+impl std::fmt::Debug for RoomBrandingFetchPreparation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = match self {
+            Self::Local(_) => "Local",
+            Self::Remote(_) => "Remote",
+        };
+        formatter
+            .debug_tuple("RoomBrandingFetchPreparation")
+            .field(&state)
+            .finish()
+    }
+}
+
+/// Complete, image-validated room branding protected only for this process lifetime.
+pub struct VerifiedRoomBrandingDownload {
+    stored: StoredRoomBrandingBlob,
+    _temp_tag: TempTag,
+}
+
+impl VerifiedRoomBrandingDownload {
+    #[must_use]
+    pub const fn stored(&self) -> StoredRoomBrandingBlob {
+        self.stored
+    }
+}
+
+impl std::fmt::Debug for VerifiedRoomBrandingDownload {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("VerifiedRoomBrandingDownload([PUBLIC IMAGE BYTES])")
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StoredCiphertextBlob {
     pub hash: CiphertextBlobHash,
@@ -1640,6 +1799,8 @@ pub enum BlobStoreError {
     UnexpectedRoomBrandingBlobFormat,
     #[error("room branding blob is not locally complete")]
     IncompleteRoomBranding,
+    #[error("room branding bytes do not reproduce their complete reference")]
+    RoomBrandingReferenceMismatch,
     #[error("room branding blob has no exact local branding pin")]
     UnpinnedRoomBranding,
     #[error("Iroh Blobs returned a non-raw format for ciphertext")]

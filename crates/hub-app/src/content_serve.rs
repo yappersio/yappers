@@ -7,16 +7,22 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-use hub_core::ids::{AccountId, CiphertextBlobHash, ContentId, IrohEndpointId};
+use hub_core::{
+    ids::{AccountId, CiphertextBlobHash, ContentId, IrohEndpointId, RoomBrandingId},
+    room_metadata::RoomAvatarContentRef,
+    wire::WireVersion,
+};
 use hub_crypto::{EntropySource, OsEntropy};
 use hub_net::{
-    CiphertextBlobLease, FilesystemBlobStore, SpaceBlobPermitBook, translate_space_blob_get,
+    CiphertextBlobLease, FilesystemBlobStore, RoomBrandingBlobLease, SpaceBlobPermitBook,
+    translate_space_blob_get,
 };
 use hub_store::{
     ContentLeaseKind, ContentLeaseToken, ContentPinReason, ContentPinRecord,
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, MAX_CONTENT_LEASE_TTL_MS,
-    MAX_PHYSICAL_BLOB_LEASE_TTL_MS, PhysicalBlobKey, PhysicalBlobLeaseToken,
+    MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey,
+    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwnerKind,
     PhysicalBlobServeClass,
 };
 use iroh_blobs::provider::events::{
@@ -155,7 +161,7 @@ async fn run(
                                     record_provider_activity(
                                         &app,
                                         account_id,
-                                        Some(admission.content_id()),
+                                        admission.content_id(),
                                         hash,
                                         endpoint_id_prefix,
                                         admission.authorized_peer_account_id(),
@@ -228,7 +234,7 @@ async fn run(
                                     record_provider_activity(
                                         &holder_app,
                                         account_id,
-                                        Some(admission.content_id()),
+                                        admission.content_id(),
                                         admission.hash(),
                                         endpoint_id_prefix,
                                         admission.authorized_peer_account_id(),
@@ -283,23 +289,33 @@ async fn run(
 }
 
 struct ServeAdmission {
-    content_id: ContentId,
+    content_id: Option<ContentId>,
     hash: CiphertextBlobHash,
     class: ServeClass,
     authorized_peer_account_id: Option<AccountId>,
     durable: DurableServeLease,
-    _blob: CiphertextBlobLease,
+    _blob: ServeBlobLease,
     active_policy_serves: Arc<AtomicU16>,
 }
 
+enum ServeBlobLease {
+    Ciphertext { _lease: CiphertextBlobLease },
+    Branding { _lease: RoomBrandingBlobLease },
+}
+
+#[derive(Clone, Copy)]
 enum DurableServeLease {
-    Content(ContentLeaseToken),
+    Content {
+        content_id: ContentId,
+        token: ContentLeaseToken,
+    },
     Space(PhysicalBlobLeaseToken),
+    Branding(PhysicalBlobLeaseToken),
 }
 
 impl ServeAdmission {
     #[must_use]
-    const fn content_id(&self) -> ContentId {
+    const fn content_id(&self) -> Option<ContentId> {
         self.content_id
     }
 
@@ -318,13 +334,19 @@ impl ServeAdmission {
         // the app barrier here would invert GC's app -> filesystem lock order.
         // redb serializes this lease transaction against a concurrent claim.
         match self.durable {
-            DurableServeLease::Content(token) => app
+            DurableServeLease::Content { content_id, token } => app
                 .store()
                 .content_pins()
-                .renew_lease(self.content_id, token, now_ms, MAX_CONTENT_LEASE_TTL_MS)
+                .renew_lease(content_id, token, now_ms, MAX_CONTENT_LEASE_TTL_MS)
                 .map(|_| ())
                 .map_err(|_| ()),
             DurableServeLease::Space(token) => app
+                .store()
+                .physical_blobs()
+                .renew_lease(token, now_ms, MAX_PHYSICAL_BLOB_LEASE_TTL_MS)
+                .map(|_| ())
+                .map_err(|_| ()),
+            DurableServeLease::Branding(token) => app
                 .store()
                 .physical_blobs()
                 .renew_lease(token, now_ms, MAX_PHYSICAL_BLOB_LEASE_TTL_MS)
@@ -338,13 +360,13 @@ impl ServeAdmission {
         // A collector can then claim in redb and wait for the exact read lease.
         let now_ms = system_now_ms().unwrap_or(1);
         match self.durable {
-            DurableServeLease::Content(token) => {
+            DurableServeLease::Content { content_id, token } => {
                 let _ = app
                     .store()
                     .content_pins()
-                    .release_lease(self.content_id, token, now_ms);
+                    .release_lease(content_id, token, now_ms);
             }
-            DurableServeLease::Space(token) => {
+            DurableServeLease::Space(token) | DurableServeLease::Branding(token) => {
                 let _ = app.store().physical_blobs().release_lease(token, now_ms);
             }
         }
@@ -402,8 +424,37 @@ async fn admit_generic_get(
     hash: CiphertextBlobHash,
     now_ms: u64,
 ) -> Result<ServeAdmission, AbortReason> {
-    let record = exact_live_pin(app, hash, now_ms).map_err(|_| AbortReason::Permission)?;
-    let class = serve_class(&record, now_ms).ok_or(AbortReason::Permission)?;
+    if let Some(record) =
+        find_exact_live_pin(app, hash, now_ms).map_err(|_| AbortReason::Permission)?
+        && let Some(class) = effective_content_serve_class(app, hash, &record, now_ms)
+            .map_err(|_| AbortReason::Permission)?
+    {
+        return admit_content_get(
+            app,
+            blobs,
+            signals,
+            active_policy_serves,
+            hash,
+            now_ms,
+            record,
+            class,
+        )
+        .await;
+    }
+    admit_branding_get(app, blobs, signals, active_policy_serves, hash, now_ms).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn admit_content_get(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    signals: &watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    hash: CiphertextBlobHash,
+    _now_ms: u64,
+    record: ContentPinRecord,
+    class: ServeClass,
+) -> Result<ServeAdmission, AbortReason> {
     if class == ServeClass::Policy {
         let evaluation = evaluate_content_resource_policy(
             app,
@@ -425,10 +476,12 @@ async fn admit_generic_get(
     let _operation = app.acquire_physical_blob_operation().await;
     let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
     let current = exact_live_pin(app, hash, locked_now_ms).map_err(|_| AbortReason::Permission)?;
+    let current_class = effective_content_serve_class(app, hash, &current, locked_now_ms)
+        .map_err(|_| AbortReason::Permission)?;
     if current.content_id != record.content_id
         || current.hash != record.hash
         || current.ciphertext_bytes != record.ciphertext_bytes
-        || serve_class(&current, locked_now_ms) != Some(class)
+        || current_class != Some(class)
     {
         return Err(AbortReason::Permission);
     }
@@ -472,11 +525,16 @@ async fn admit_generic_get(
         }
     };
     let final_record = exact_live_pin(app, hash, final_now_ms);
+    let final_class = final_record.as_ref().ok().and_then(|record| {
+        effective_content_serve_class(app, hash, record, final_now_ms)
+            .ok()
+            .flatten()
+    });
     let final_matches = final_record.as_ref().is_ok_and(|record| {
         record.content_id == current.content_id
             && record.hash == current.hash
             && record.ciphertext_bytes == current.ciphertext_bytes
-            && serve_class(record, final_now_ms) == Some(class)
+            && final_class == Some(class)
     });
     if !final_matches {
         let _ = app
@@ -502,12 +560,108 @@ async fn admit_generic_get(
         active_policy_serves.fetch_add(1, Ordering::AcqRel);
     }
     Ok(ServeAdmission {
-        content_id: record.content_id,
+        content_id: Some(record.content_id),
         hash: record.hash,
         class,
         authorized_peer_account_id: None,
-        durable: DurableServeLease::Content(token),
-        _blob: blob,
+        durable: DurableServeLease::Content {
+            content_id: record.content_id,
+            token,
+        },
+        _blob: ServeBlobLease::Ciphertext { _lease: blob },
+        active_policy_serves,
+    })
+}
+
+async fn admit_branding_get(
+    app: &HubApp,
+    blobs: &FilesystemBlobStore,
+    signals: &watch::Receiver<ContentResourceSignals>,
+    active_policy_serves: Arc<AtomicU16>,
+    hash: CiphertextBlobHash,
+    _now_ms: u64,
+) -> Result<ServeAdmission, AbortReason> {
+    let reference = exact_live_branding(app, hash).map_err(|_| AbortReason::Permission)?;
+    require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    )?;
+    let mut bytes = [0_u8; 16];
+    OsEntropy
+        .fill(&mut bytes)
+        .map_err(|_| AbortReason::Permission)?;
+    let token = PhysicalBlobLeaseToken::from_bytes(bytes);
+    let _operation = app.acquire_physical_blob_operation().await;
+    let locked_now_ms = system_now_ms().map_err(|_| AbortReason::Permission)?;
+    let current = exact_live_branding(app, hash).map_err(|_| AbortReason::Permission)?;
+    if current != reference {
+        return Err(AbortReason::Permission);
+    }
+    require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    )?;
+    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+    app.store()
+        .physical_blobs()
+        .acquire_lease(
+            key,
+            u64::from(reference.encoded_bytes),
+            token,
+            PhysicalBlobLeaseScope::Branding(reference.branding_id),
+            PhysicalBlobLeaseKind::Serve,
+            locked_now_ms,
+            MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+        )
+        .map_err(|_| AbortReason::RateLimited)?;
+    let blob = match blobs.acquire_room_branding_lease(&reference).await {
+        Ok(blob) => blob,
+        Err(_) => {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    let final_now_ms = match system_now_ms() {
+        Ok(now_ms) => now_ms,
+        Err(()) => {
+            let _ = app
+                .store()
+                .physical_blobs()
+                .release_lease(token, locked_now_ms);
+            return Err(AbortReason::Permission);
+        }
+    };
+    if exact_live_branding(app, hash).as_ref() != Ok(&reference) {
+        let _ = app
+            .store()
+            .physical_blobs()
+            .release_lease(token, final_now_ms);
+        return Err(AbortReason::Permission);
+    }
+    if let Err(reason) = require_policy_admission(
+        app,
+        *signals.borrow(),
+        active_policy_serves.load(Ordering::Acquire),
+    ) {
+        let _ = app
+            .store()
+            .physical_blobs()
+            .release_lease(token, final_now_ms);
+        return Err(reason);
+    }
+    active_policy_serves.fetch_add(1, Ordering::AcqRel);
+    Ok(ServeAdmission {
+        content_id: None,
+        hash,
+        class: branding_serve_class(),
+        authorized_peer_account_id: None,
+        durable: DurableServeLease::Branding(token),
+        _blob: ServeBlobLease::Branding { _lease: blob },
         active_policy_serves,
     })
 }
@@ -604,14 +758,18 @@ async fn admit_space_get(
     }
     active_policy_serves.fetch_add(1, Ordering::AcqRel);
     Ok(ServeAdmission {
-        content_id: permit.content_id,
+        content_id: Some(permit.content_id),
         hash: permit.ciphertext_blob_hash,
         class: ServeClass::Policy,
         authorized_peer_account_id: Some(permit.requester_account_id),
         durable: DurableServeLease::Space(token),
-        _blob: blob,
+        _blob: ServeBlobLease::Ciphertext { _lease: blob },
         active_policy_serves,
     })
+}
+
+const fn branding_serve_class() -> ServeClass {
+    ServeClass::Policy
 }
 
 fn require_policy_admission(
@@ -664,19 +822,128 @@ fn exact_live_pin(
     hash: CiphertextBlobHash,
     now_ms: u64,
 ) -> Result<ContentPinRecord, hub_store::ContentPinStoreError> {
+    find_exact_live_pin(app, hash, now_ms)?.ok_or(hub_store::ContentPinStoreError::InvalidRecord)
+}
+
+fn find_exact_live_pin(
+    app: &HubApp,
+    hash: CiphertextBlobHash,
+    now_ms: u64,
+) -> Result<Option<ContentPinRecord>, hub_store::ContentPinStoreError> {
     let mut matches = app
         .store()
         .content_pins()
         .list()?
         .into_iter()
         .filter(|record| record.hash == hash && record.has_live_reference(now_ms));
-    let record = matches
-        .next()
-        .ok_or(hub_store::ContentPinStoreError::InvalidRecord)?;
+    let record = matches.next();
     if matches.next().is_some() {
         return Err(hub_store::ContentPinStoreError::BindingConflict);
     }
     Ok(record)
+}
+
+fn exact_live_branding(app: &HubApp, hash: CiphertextBlobHash) -> Result<RoomAvatarContentRef, ()> {
+    let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
+    let exact_bytes = app
+        .store()
+        .physical_blobs()
+        .get(key)
+        .map_err(|_| ())?
+        .ok_or(())?
+        .exact_bytes;
+    let owners = app
+        .store()
+        .physical_blobs()
+        .owners(key, MAX_PHYSICAL_BLOB_OWNERS)
+        .map_err(|_| ())?;
+    let mut matches = BTreeMap::<RoomBrandingId, RoomAvatarContentRef>::new();
+    for owner in owners {
+        let PhysicalBlobOwnerKind::BrandingPin {
+            branding_id,
+            room_id,
+            accepted_room_revision,
+            promoted_at_ms,
+        } = owner.kind
+        else {
+            continue;
+        };
+        let record = app
+            .store()
+            .room_branding()
+            .get(branding_id)
+            .map_err(|_| ())?
+            .ok_or(())?;
+        if record.binding.branding_id != branding_id
+            || record.binding.blob_hash.as_bytes() != hash.as_bytes()
+            || u64::from(record.binding.encoded_bytes) != exact_bytes
+            || !record.pin_owners.iter().any(|pin_owner| {
+                pin_owner.room_id == room_id
+                    && pin_owner.accepted_room_revision == accepted_room_revision
+                    && pin_owner.promoted_at_ms == promoted_at_ms
+            })
+        {
+            return Err(());
+        }
+        let reference = RoomAvatarContentRef {
+            version: WireVersion::new(),
+            branding_id: record.binding.branding_id,
+            blob_hash: record.binding.blob_hash,
+            encoded_bytes: record.binding.encoded_bytes,
+            media_type: record.binding.media_type,
+            pixel_width: record.binding.pixel_width,
+            pixel_height: record.binding.pixel_height,
+        };
+        matches.insert(branding_id, reference);
+    }
+    if matches.len() != 1 {
+        return Err(());
+    }
+    Ok(matches
+        .into_values()
+        .next()
+        .expect("one checked branding match"))
+}
+
+fn has_branding_pin_owner(app: &HubApp, hash: CiphertextBlobHash) -> Result<bool, ()> {
+    app.store()
+        .physical_blobs()
+        .owners(
+            PhysicalBlobKey::from_bytes(*hash.as_bytes()),
+            MAX_PHYSICAL_BLOB_OWNERS,
+        )
+        .map(|owners| {
+            owners
+                .into_iter()
+                .any(|owner| matches!(owner.kind, PhysicalBlobOwnerKind::BrandingPin { .. }))
+        })
+        .map_err(|_| ())
+}
+
+fn effective_content_serve_class(
+    app: &HubApp,
+    hash: CiphertextBlobHash,
+    record: &ContentPinRecord,
+    now_ms: u64,
+) -> Result<Option<ServeClass>, ()> {
+    let Some(content_class) = serve_class(record, now_ms) else {
+        return Ok(None);
+    };
+    Ok(Some(effective_generic_serve_class(
+        content_class,
+        has_branding_pin_owner(app, hash)?,
+    )))
+}
+
+const fn effective_generic_serve_class(
+    content_class: ServeClass,
+    has_branding_owner: bool,
+) -> ServeClass {
+    if has_branding_owner {
+        ServeClass::Policy
+    } else {
+        content_class
+    }
 }
 
 fn serve_class(record: &ContentPinRecord, now_ms: u64) -> Option<ServeClass> {
@@ -752,4 +1019,212 @@ fn system_now_ms() -> Result<u64, ()> {
         .map_err(|_| ())?
         .as_millis();
     u64::try_from(millis).map_err(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hub_core::{
+        ids::{CiphertextBlobHash, ContentId, RoomBrandingBlobHash, RoomBrandingId, RoomId},
+        room_metadata::RoomAvatarMediaType,
+    };
+    use hub_store::{
+        ContentPinOwnerId, ContentPinReason, ContentPinReference, PhysicalBlobKey,
+        PhysicalBlobOwner, PhysicalBlobOwnerKind, RoomBrandingPinOwner, RoomBrandingPreparationId,
+        RoomBrandingReleaseIntentId,
+    };
+
+    fn avatar(branding: u8, hash: u8) -> RoomAvatarContentRef {
+        RoomAvatarContentRef {
+            version: WireVersion::new(),
+            branding_id: RoomBrandingId::from_bytes([branding; 32]),
+            blob_hash: RoomBrandingBlobHash::from_bytes([hash; 32]),
+            encoded_bytes: 100,
+            media_type: RoomAvatarMediaType::PNG,
+            pixel_width: 2,
+            pixel_height: 3,
+        }
+    }
+
+    fn promote_branding(app: &HubApp, avatar: &RoomAvatarContentRef, room: u8, preparation: u8) {
+        let binding = avatar.clone().into();
+        let preparation_id = RoomBrandingPreparationId::from_bytes([preparation; 16]);
+        let (record, _) = app
+            .store()
+            .room_branding()
+            .prepare(None, preparation_id, binding, 10)
+            .unwrap();
+        app.store()
+            .room_branding()
+            .promote(
+                avatar.branding_id,
+                record.revision,
+                preparation_id,
+                RoomBrandingPinOwner {
+                    room_id: RoomId::from_bytes([room; 32]),
+                    accepted_room_revision: 7,
+                    promoted_at_ms: 11,
+                },
+                11,
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn exact_live_branding_requires_one_full_durable_pin_binding() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let avatar = avatar(1, 2);
+        promote_branding(&app, &avatar, 3, 4);
+
+        assert_eq!(
+            exact_live_branding(
+                &app,
+                CiphertextBlobHash::from_bytes(*avatar.blob_hash.as_bytes())
+            ),
+            Ok(avatar)
+        );
+        assert_eq!(branding_serve_class(), ServeClass::Policy);
+    }
+
+    #[test]
+    fn released_or_missing_branding_owner_is_not_servable() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let avatar = avatar(5, 6);
+        let hash = CiphertextBlobHash::from_bytes(*avatar.blob_hash.as_bytes());
+        assert!(exact_live_branding(&app, hash).is_err());
+
+        promote_branding(&app, &avatar, 7, 8);
+        let record = app
+            .store()
+            .room_branding()
+            .get(avatar.branding_id)
+            .unwrap()
+            .unwrap();
+        let owner = record.pin_owners[0];
+        app.store()
+            .room_branding()
+            .schedule_pin_owner_release(
+                avatar.branding_id,
+                record.revision,
+                &owner,
+                RoomBrandingReleaseIntentId::from_bytes([9; 16]),
+                12,
+            )
+            .unwrap();
+        assert!(exact_live_branding(&app, hash).is_err());
+    }
+
+    #[test]
+    fn ambiguous_or_mismatched_branding_binding_is_not_servable() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let first = avatar(10, 11);
+        let second = avatar(12, 11);
+        let hash = CiphertextBlobHash::from_bytes(*first.blob_hash.as_bytes());
+        promote_branding(&app, &first, 13, 14);
+        promote_branding(&app, &second, 15, 16);
+        assert!(exact_live_branding(&app, hash).is_err());
+
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let expected = avatar(17, 18);
+        let mismatched = avatar(19, 20);
+        let preparation = RoomBrandingPreparationId::from_bytes([21; 16]);
+        app.store()
+            .room_branding()
+            .prepare(None, preparation, mismatched.clone().into(), 10)
+            .unwrap();
+        app.store()
+            .physical_blobs()
+            .add_owner(
+                PhysicalBlobKey::from_bytes(*expected.blob_hash.as_bytes()),
+                u64::from(expected.encoded_bytes),
+                PhysicalBlobOwner {
+                    kind: PhysicalBlobOwnerKind::BrandingPin {
+                        branding_id: mismatched.branding_id,
+                        room_id: RoomId::from_bytes([22; 32]),
+                        accepted_room_revision: 7,
+                        promoted_at_ms: 11,
+                    },
+                },
+                11,
+            )
+            .unwrap();
+        assert!(
+            exact_live_branding(
+                &app,
+                CiphertextBlobHash::from_bytes(*expected.blob_hash.as_bytes())
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn content_direct_and_policy_classification_remain_distinct() {
+        let record = |reason| ContentPinRecord {
+            revision: 1,
+            content_id: ContentId::from_bytes([23; 32]),
+            hash: CiphertextBlobHash::from_bytes([24; 32]),
+            ciphertext_bytes: 100,
+            references: vec![ContentPinReference {
+                owner_id: ContentPinOwnerId::from_bytes([25; 16]),
+                reason,
+                created_at_ms: 1,
+                expires_at_ms: None,
+                retain_until_ms: 1,
+            }],
+            retained_until_ms: 1,
+            eligible_after_ms: None,
+            last_used_at_ms: 1,
+        };
+        assert_eq!(
+            serve_class(&record(ContentPinReason::OutgoingTransfer), 2),
+            Some(ServeClass::Direct)
+        );
+        assert_eq!(
+            serve_class(&record(ContentPinReason::RoomHistory), 2),
+            Some(ServeClass::Policy)
+        );
+        assert_eq!(
+            effective_generic_serve_class(ServeClass::Direct, true),
+            ServeClass::Policy
+        );
+        assert_eq!(
+            effective_generic_serve_class(ServeClass::Direct, false),
+            ServeClass::Direct
+        );
+        assert_ne!(branding_serve_class(), ServeClass::Direct);
+    }
+
+    #[test]
+    fn shared_direct_content_and_branding_is_policy_classified() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        let avatar = avatar(30, 31);
+        promote_branding(&app, &avatar, 32, 33);
+        let hash = CiphertextBlobHash::from_bytes(*avatar.blob_hash.as_bytes());
+        let record = ContentPinRecord {
+            revision: 1,
+            content_id: ContentId::from_bytes([34; 32]),
+            hash,
+            ciphertext_bytes: u64::from(avatar.encoded_bytes),
+            references: vec![ContentPinReference {
+                owner_id: ContentPinOwnerId::from_bytes([35; 16]),
+                reason: ContentPinReason::OutgoingTransfer,
+                created_at_ms: 1,
+                expires_at_ms: None,
+                retain_until_ms: 1,
+            }],
+            retained_until_ms: 1,
+            eligible_after_ms: None,
+            last_used_at_ms: 1,
+        };
+
+        assert_eq!(
+            effective_content_serve_class(&app, hash, &record, 2),
+            Ok(Some(ServeClass::Policy))
+        );
+    }
 }

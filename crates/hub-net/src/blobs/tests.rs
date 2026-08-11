@@ -594,6 +594,130 @@ async fn verified_space_attachment_lease_holds_exact_live_pin() {
     store.shutdown().await.unwrap();
 }
 
+#[tokio::test]
+async fn prepare_room_branding_fetch_locally_validates_exact_avatar_without_pinning() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let reference = avatar.reference().clone();
+    let source = store
+        .inner
+        .blobs()
+        .add_bytes(avatar.encoded().to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    drop(source);
+
+    let RoomBrandingFetchPreparation::Local(verified) =
+        store.prepare_room_branding_fetch(&reference).await.unwrap()
+    else {
+        panic!("complete local branding must not require a network fetch");
+    };
+    assert_eq!(
+        verified.stored(),
+        StoredRoomBrandingBlob::from_reference(&reference)
+    );
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+    let tags = store.inner.tags().list_temp_tags().await.unwrap();
+    tokio::pin!(tags);
+    assert_eq!(
+        tags.next().await.unwrap().hash,
+        Hash::from_bytes(reference.blob_hash.into_bytes())
+    );
+    assert!(tags.next().await.is_none());
+    drop(verified);
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn prepare_room_branding_fetch_requires_full_matching_avatar_reference() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let source = store
+        .inner
+        .blobs()
+        .add_bytes(avatar.encoded().to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    drop(source);
+
+    let mut wrong_dimensions = avatar.reference().clone();
+    wrong_dimensions.pixel_width = 3;
+    assert!(matches!(
+        store.prepare_room_branding_fetch(&wrong_dimensions).await,
+        Err(BlobStoreError::RoomBrandingReferenceMismatch)
+    ));
+    let mut wrong_media = avatar.reference().clone();
+    wrong_media.media_type = hub_core::room_metadata::RoomAvatarMediaType::JPEG;
+    assert!(matches!(
+        store.prepare_room_branding_fetch(&wrong_media).await,
+        Err(BlobStoreError::RoomBrandingReferenceMismatch)
+    ));
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn prepare_room_branding_fetch_rejects_size_and_hash_failures_without_pinning() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let avatar = crate::validate_room_avatar(test_png()).unwrap();
+    let source = store
+        .inner
+        .blobs()
+        .add_bytes(avatar.encoded().to_vec())
+        .temp_tag()
+        .await
+        .unwrap();
+    drop(source);
+
+    let mut wrong_size = avatar.reference().clone();
+    wrong_size.encoded_bytes += 1;
+    assert!(matches!(
+        store.prepare_room_branding_fetch(&wrong_size).await,
+        Err(BlobStoreError::RoomBrandingSizeMismatch { .. })
+    ));
+    let mut zero_hash = avatar.reference().clone();
+    zero_hash.blob_hash = RoomBrandingBlobHash::from_bytes([0; 32]);
+    assert!(matches!(
+        store.prepare_room_branding_fetch(&zero_hash).await,
+        Err(BlobStoreError::InvalidRoomBrandingReference)
+    ));
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn prepare_room_branding_fetch_missing_blob_prepares_bounded_remote_get_without_tag() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = FilesystemBlobStore::load(directory.path().join("blobs"))
+        .await
+        .unwrap();
+    let reference = crate::validate_room_avatar(test_png())
+        .unwrap()
+        .reference()
+        .clone();
+
+    assert!(matches!(
+        store.prepare_room_branding_fetch(&reference).await.unwrap(),
+        RoomBrandingFetchPreparation::Remote(_)
+    ));
+    assert!(store.list_room_branding_pins().await.unwrap().is_empty());
+    let tags = store.inner.tags().list_temp_tags().await.unwrap();
+    tokio::pin!(tags);
+    assert!(tags.next().await.is_none());
+    store.shutdown().await.unwrap();
+}
+
 fn test_png() -> Vec<u8> {
     let mut encoded = Vec::new();
     PngEncoder::new(&mut encoded)
