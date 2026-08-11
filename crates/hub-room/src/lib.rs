@@ -40,6 +40,9 @@ mod lifecycle_sync_planner;
 #[cfg(test)]
 mod lifecycle_sync_planner_tests;
 mod message_reducer;
+mod open_join;
+#[cfg(test)]
+mod open_join_tests;
 mod provider;
 #[cfg(test)]
 mod provider_tests;
@@ -157,6 +160,7 @@ pub use message_reducer::{
     RoomMessageReduceInput, RoomMessageReduction, RoomMessageRejectionReason, RoomMessageView,
     reduce_admitted_room_message_operations, reduce_room_messages,
 };
+pub use open_join::{RoomOpenJoinBindingError, validate_room_open_join_request_binding};
 pub use provider::{
     MAX_ROOM_PROVIDER_CANDIDATES, RoomProviderAdmissionInput, RoomProviderApply, RoomProviderBook,
     RoomProviderBookSnapshot, RoomProviderError, RoomProviderKey, RoomProviderRecord,

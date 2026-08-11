@@ -270,6 +270,21 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated digest of the complete sorted room-core head set in an open-join challenge.
+    RoomOpenJoinCoreHeadsDigest,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one canonical open-join challenge.
+    RoomOpenJoinChallengeDigest,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one canonical signed open-join request.
+    RoomOpenJoinRequestDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one room channel.
     RoomChannelId,
     32
