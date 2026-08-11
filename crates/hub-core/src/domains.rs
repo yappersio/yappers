@@ -38,6 +38,10 @@ pub enum SignatureDomain {
     RelationshipEvent,
     RoomOperation,
     RoomOpenJoinRequest,
+    RoomApprovalJoinRequest,
+    RoomApprovalJoinSecretProof,
+    RoomApprovalJoinAdmission,
+    RoomApprovalJoinDenial,
     RoomProviderHint,
     RoomDurabilityClaim,
     RoomMetadataAcceptanceReceipt,
@@ -98,6 +102,12 @@ impl SignatureDomain {
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
             Self::RoomOpenJoinRequest => b"hub.room-open-join-request-signature.v1",
+            Self::RoomApprovalJoinRequest => b"hub.room-approval-join-request-signature.v1",
+            Self::RoomApprovalJoinSecretProof => {
+                b"hub.room-approval-join-secret-proof-signature.v1"
+            }
+            Self::RoomApprovalJoinAdmission => b"hub.room-approval-join-admission-signature.v1",
+            Self::RoomApprovalJoinDenial => b"hub.room-approval-join-denial-signature.v1",
             Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
             Self::RoomDurabilityClaim => b"hub.room-durability-claim-signature.v1",
             Self::RoomMetadataAcceptanceReceipt => b"hub.room-metadata-acceptance-receipt.v1",
@@ -172,6 +182,10 @@ impl SignatureDomain {
             | Self::PairingRecoveryInstalled => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
             Self::RoomOperation | Self::RoomOpenJoinRequest => MessageType::Room,
+            Self::RoomApprovalJoinRequest
+            | Self::RoomApprovalJoinSecretProof
+            | Self::RoomApprovalJoinAdmission
+            | Self::RoomApprovalJoinDenial => MessageType::RoomJoin,
             Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,
             Self::RoomMetadataAcceptanceReceipt | Self::RoomTerminalGovernanceAcceptanceReceipt => {
                 MessageType::Receipt
@@ -248,6 +262,10 @@ pub enum IdentifierDomain {
     Room,
     RoomOperation,
     RoomJoinLink,
+    RoomApprovalJoinRequest,
+    RoomApprovalJoinAdmission,
+    RoomApprovalJoinDenialResolution,
+    RoomGovernanceFrontierDigest,
     RoomChannel,
     RoomCategory,
     RoomSegment,
@@ -297,6 +315,14 @@ impl IdentifierDomain {
             Self::Room => "hub.room-id.v1",
             Self::RoomOperation => "hub.room-operation-id.v1",
             Self::RoomJoinLink => "hub.room-join-link-id.v1",
+            Self::RoomApprovalJoinRequest => "hub.room-approval-join-request.v1",
+            Self::RoomApprovalJoinAdmission => "hub.room-approval-join-admission-id.v1",
+            Self::RoomApprovalJoinDenialResolution => {
+                "hub.room-approval-join-denial-resolution-id.v1"
+            }
+            Self::RoomGovernanceFrontierDigest => {
+                "hub.room-approval-join-governance-frontier-digest.v1"
+            }
             Self::RoomChannel => "hub.room-channel-id.v1",
             Self::RoomCategory => "hub.room-category-id.v1",
             Self::RoomSegment => "hub.room-segment-id.v1",
