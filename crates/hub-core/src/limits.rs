@@ -73,6 +73,9 @@ pub const ROOM_APPROVAL_JOIN_ACTIVE_REQUESTS_PER_LINK: usize = 512;
 pub const ROOM_APPROVAL_JOIN_ACTIVE_REQUESTS_PER_REQUESTER_TUPLE: usize = 1;
 pub const ROOM_APPROVAL_JOIN_AGGREGATE_RECORDS: usize = 10_000;
 pub const ROOM_APPROVAL_JOIN_AGGREGATE_BYTES: usize = 32 * 1_024 * 1_024;
+/// Requester-local stable approval attempts retained until explicit dismissal or bootstrap.
+pub const ROOM_APPROVAL_JOIN_ATTEMPT_RECORDS: usize = 1_024;
+pub const ROOM_APPROVAL_JOIN_ATTEMPT_BYTES: usize = 8 * 1_024 * 1_024;
 pub const ROOM_APPROVAL_JOIN_PAGE_RECORDS: usize = 100;
 pub const ROOM_APPROVAL_JOIN_ANTI_ENTROPY_RECORDS_PER_SESSION: usize = 1_000;
 pub const ROOM_APPROVAL_JOIN_ANTI_ENTROPY_BYTES_PER_SESSION: usize = 4 * 1_024 * 1_024;

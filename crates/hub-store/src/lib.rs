@@ -41,6 +41,7 @@ mod profile_cache;
 mod relationship;
 mod repository_usage;
 mod room_account_authority;
+mod room_approval_join_attempt;
 mod room_authority_guard;
 mod room_branding;
 mod room_branding_fetch_store;
@@ -251,6 +252,10 @@ pub use room_account_authority::{
     MAX_ROOM_ACCOUNT_AUTHORITY_STORED_BYTES_TOTAL, PreparedRoomAccountAuthorityCommit,
     RoomAccountAuthorityApplyOutcome, RoomAccountAuthorityRepository, RoomAccountAuthoritySnapshot,
     RoomAccountAuthorityStoreError,
+};
+pub use room_approval_join_attempt::{
+    RoomApprovalJoinAttemptRecord, RoomApprovalJoinAttemptRecordOutcome,
+    RoomApprovalJoinAttemptRepository, RoomApprovalJoinAttemptStoreError,
 };
 pub use room_authority_guard::{RoomAccountAuthorityGuard, RoomAuthorityGuardError};
 pub use room_branding::{

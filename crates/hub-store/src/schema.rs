@@ -170,6 +170,12 @@ pub(crate) const ROOM_JOIN_GRANT_INTENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_grant_intents");
 pub(crate) const ROOM_OPEN_JOIN_RESULTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_open_join_results");
+pub(crate) const ROOM_APPROVAL_JOIN_ATTEMPT_ROWS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_approval_join_attempt_rows");
+pub(crate) const ROOM_APPROVAL_JOIN_ATTEMPT_TUPLES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_approval_join_attempt_tuples");
+pub(crate) const ROOM_APPROVAL_JOIN_ATTEMPT_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_approval_join_attempt_usage");
 pub(crate) const ROOM_JOIN_INTAKE_ROWS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_join_intake_rows");
 pub(crate) const ROOM_JOIN_INTAKE_TUPLES: TableDefinition<&[u8], &[u8]> =
@@ -310,7 +316,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     ROOM_TRANSPORT_BINDINGS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 143] = [
+pub(crate) const TABLE_NAMES: [&str; 146] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -403,6 +409,9 @@ pub(crate) const TABLE_NAMES: [&str; 143] = [
     "room_join_grant_commitments",
     "room_join_grant_intents",
     "room_open_join_results",
+    "room_approval_join_attempt_rows",
+    "room_approval_join_attempt_tuples",
+    "room_approval_join_attempt_usage",
     "room_join_intake_rows",
     "room_join_intake_tuples",
     "room_join_intake_room_page",

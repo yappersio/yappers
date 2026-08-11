@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 143] = [
+const EXPECTED_TABLES: [&str; 146] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -108,6 +108,9 @@ const EXPECTED_TABLES: [&str; 143] = [
     "room_join_grant_commitments",
     "room_join_grant_intents",
     "room_open_join_results",
+    "room_approval_join_attempt_rows",
+    "room_approval_join_attempt_tuples",
+    "room_approval_join_attempt_usage",
     "room_join_intake_rows",
     "room_join_intake_tuples",
     "room_join_intake_room_page",
@@ -163,7 +166,7 @@ const EXPECTED_TABLES: [&str; 143] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 28);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 29);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -209,7 +212,7 @@ fn baseline_twenty_six_is_archived_before_approval_intent_decode() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 26,
-            supported: 28,
+            supported: 29,
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
@@ -256,7 +259,7 @@ fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 24,
-            supported: 28,
+            supported: 29,
         })
     ));
 
