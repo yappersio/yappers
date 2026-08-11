@@ -134,7 +134,7 @@ export function HubContextMenu({
 
   function handleContextMenu(event: MouseEvent<HTMLElement>) {
     if (disabled) return;
-    if (prefersNativeContextMenu(event.target)) return;
+    if (targetUsesNativeContextMenu(event.target)) return;
     event.preventDefault();
     const eventTarget =
       event.target instanceof Element
@@ -158,7 +158,7 @@ export function HubContextMenu({
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
       return;
     }
-    if (prefersNativeContextMenu(event.target)) return;
+    if (targetUsesNativeContextMenu(event.target)) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
     openAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -207,7 +207,7 @@ export function HubContextMenu({
   );
 }
 
-function prefersNativeContextMenu(target: EventTarget | null): boolean {
+export function targetUsesNativeContextMenu(target: EventTarget | null): boolean {
   if (!(target instanceof Element)) return false;
   if (target.closest("input, textarea, select") !== null) return true;
   const editable = target.closest("[contenteditable]");
