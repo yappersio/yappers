@@ -285,6 +285,16 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated authority subject for one stranger-safe room-join hello.
+    RoomJoinSessionAuthoritySubjectId,
+    32
+);
+fixed_id!(
+    /// Domain-separated digest of one room-join transcript.
+    RoomJoinSessionTranscriptDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one room channel.
     RoomChannelId,
     32

@@ -27,6 +27,7 @@ pub mod pairing_bootstrap;
 pub mod pairing_recovery;
 pub mod profile_card;
 pub mod recovery;
+pub mod room_join_session;
 pub mod room_member_profile_card;
 pub mod room_session;
 pub mod room_sibling_session;
@@ -109,6 +110,12 @@ pub use recovery::{
     create_recovery_probe_proof, create_recovery_proof, verify_recovery_probe_proof,
     verify_recovery_proof,
 };
+pub use room_join_session::{
+    ROOM_JOIN_SESSION_EXPORTER_LABEL, RoomJoinSessionExporterSecret,
+    create_room_join_session_proof, create_room_join_session_request_proof,
+    room_join_session_exporter_context, verify_room_join_session_proof_signature_only,
+    verify_room_join_session_request_proof_signature_only,
+};
 pub use room_member_profile_card::{
     CryptographicallyVerifiedRoomMemberProfileCard, verify_room_member_profile_card,
 };
@@ -136,6 +143,7 @@ pub use signing::{
     verify_peer_governance_page_signature, verify_peer_governance_request_signature,
     verify_receipt_for_manifest, verify_relationship_event_signature,
     verify_room_branding_provider_claim_signature, verify_room_durability_claim_signature,
+    verify_room_join_session_proof_signature, verify_room_join_session_request_proof_signature,
     verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature, verify_room_open_join_request_signature,
     verify_room_operation_signature, verify_room_provider_hint_signature,

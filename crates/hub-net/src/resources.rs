@@ -26,6 +26,7 @@ const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES: usize = 128 * 1024 * 1024;
 const DEFAULT_AUTHORITY_TRANSFER_BYTES: usize = 128 * 1024 * 1024;
+pub const ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT: usize = 4;
 
 /// Slowest admitted authority-page transfer rate. This is deliberately below
 /// normal relay throughput so valid large account closures have room to finish.
@@ -394,6 +395,9 @@ impl ProtocolLimits {
             HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
             HubProtocol::RoomLive => Self::new_long_lived(32, 4, 32, 5, 15, 5, 5),
             HubProtocol::RoomSync => Self::new(8, 2, 1, 10, 125, 15, 15),
+            // Account admission (4 concurrent sessions) happens after the
+            // carrier proves its account; endpoint admission is transport-side.
+            HubProtocol::RoomJoin => Self::new(64, 2, 1, 30, 30, 30, 30),
             HubProtocol::RoomBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::RoomSiblingBootstrap => Self::new(8, 2, 1, 10, 125, 15, 15),
             HubProtocol::SpaceBlobPreflight => Self::new(8, 2, 1, 10, 125, 15, 15),
@@ -1038,6 +1042,8 @@ mod authority_transfer_resource_tests {
 
 #[cfg(test)]
 mod authority_transfer_tests {
+    use std::time::Duration;
+
     use hub_core::{
         governance::GovernanceRefs,
         ids::{
@@ -1059,8 +1065,8 @@ mod authority_transfer_tests {
         AUTHORITY_TRANSFER_HARD_MAX, AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
         AUTHORITY_TRANSFER_PAGE_ALLOWANCE, AuthorityExchangePolicy,
         DEVICE_CATALOG_EXCHANGE_HARD_MAX, PEER_GOVERNANCE_EXCHANGE_HARD_MAX, ProtocolLimits,
-        ProtocolResourceError, authority_page_frame_timeout_for_body_bytes,
-        manifest_authority_exchange_timeout,
+        ProtocolResourceError, ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT, RoomJoinAccountSessions,
+        authority_page_frame_timeout_for_body_bytes, manifest_authority_exchange_timeout,
     };
 
     fn authority(
@@ -1251,6 +1257,34 @@ mod authority_transfer_tests {
     }
 
     #[test]
+    fn room_join_limits_are_short_lived_and_stranger_bounded() {
+        let limits = ProtocolLimits::for_protocol(HubProtocol::RoomJoin);
+        assert_eq!(limits.max_connections, 64);
+        assert_eq!(limits.max_inbound_connections_per_endpoint, 2);
+        assert_eq!(limits.max_bi_streams, 1);
+        assert_eq!(limits.max_uni_streams, 0);
+        assert_eq!(limits.connection_timeout, Duration::from_secs(30));
+        assert_eq!(limits.handler_timeout, Some(Duration::from_secs(30)));
+        assert_eq!(limits.frame_read_timeout, Duration::from_secs(30));
+        assert_eq!(limits.frame_write_timeout, Duration::from_secs(30));
+    }
+
+    #[test]
+    fn room_join_verified_account_book_limits_and_releases() {
+        let sessions = RoomJoinAccountSessions::default();
+        let account = AccountId::from_bytes([42; 32]);
+        let permits = (0..ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT)
+            .map(|_| sessions.try_acquire(account).unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            sessions.try_acquire(account).unwrap_err(),
+            ProtocolResourceError::RoomJoinAccountSessionLimit
+        );
+        drop(permits);
+        sessions.try_acquire(account).unwrap();
+    }
+
+    #[test]
     fn friend_request_and_public_refresh_select_authority_transfer_outer_limits() {
         let friend_request = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
         assert_eq!(
@@ -1321,6 +1355,8 @@ pub enum ProtocolResourceError {
     RoomLiveEndpointSessionLimit,
     #[error("room-live inbound session limit reached for authenticated account")]
     RoomLiveAccountSessionLimit,
+    #[error("room-join inbound session limit reached for verified account")]
+    RoomJoinAccountSessionLimit,
     #[error("admitted pairing pre-authorization session limit reached")]
     PairingPreAuthorizationSessionLimit,
     #[error("admitted pairing pre-authorization endpoint session limit reached")]
@@ -1343,6 +1379,64 @@ pub enum ProtocolResourceError {
     AcceptTimeout,
     #[error("protocol connection deadline elapsed")]
     ConnectionTimeout,
+}
+
+/// Account-bound room-join admission. Call only after complete carrier and
+/// device authority verification; untrusted hello claims never consume it.
+#[derive(Clone, Debug)]
+pub struct RoomJoinAccountSessions {
+    inner: Arc<Mutex<HashMap<AccountId, usize>>>,
+    max_per_account: usize,
+}
+
+impl RoomJoinAccountSessions {
+    #[must_use]
+    pub fn new(max_per_account: usize) -> Self {
+        assert!(max_per_account > 0, "account session limit must be nonzero");
+        Self {
+            inner: Arc::new(Mutex::new(HashMap::new())),
+            max_per_account,
+        }
+    }
+
+    pub fn try_acquire(
+        &self,
+        account_id: AccountId,
+    ) -> Result<RoomJoinAccountSessionPermit, ProtocolResourceError> {
+        let mut sessions = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let count = sessions.entry(account_id).or_default();
+        if *count >= self.max_per_account {
+            return Err(ProtocolResourceError::RoomJoinAccountSessionLimit);
+        }
+        *count += 1;
+        Ok(RoomJoinAccountSessionPermit {
+            sessions: self.clone(),
+            account_id,
+        })
+    }
+}
+
+impl Default for RoomJoinAccountSessions {
+    fn default() -> Self {
+        Self::new(ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT)
+    }
+}
+
+#[derive(Debug)]
+pub struct RoomJoinAccountSessionPermit {
+    sessions: RoomJoinAccountSessions,
+    account_id: AccountId,
+}
+
+impl Drop for RoomJoinAccountSessionPermit {
+    fn drop(&mut self) {
+        let mut sessions = self
+            .sessions
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        decrement_count(&mut sessions, self.account_id);
+    }
 }
 
 /// Resource-bounded outbound connector for one Hub ALPN.

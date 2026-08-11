@@ -58,6 +58,7 @@ pub enum LocalDiagnosticProtocol {
     AccountRecovery,
     RoomSiblingBootstrap,
     RoomTerminalGovernance,
+    RoomJoin,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1265,6 +1266,7 @@ const fn protocol_tag(value: LocalDiagnosticProtocol) -> u8 {
         LocalDiagnosticProtocol::AccountRecovery => 16,
         LocalDiagnosticProtocol::RoomSiblingBootstrap => 17,
         LocalDiagnosticProtocol::RoomTerminalGovernance => 18,
+        LocalDiagnosticProtocol::RoomJoin => 19,
     }
 }
 
@@ -1288,6 +1290,7 @@ fn decode_protocol(tag: u8) -> Result<LocalDiagnosticProtocol, LocalDiagnosticSt
         16 => Ok(LocalDiagnosticProtocol::AccountRecovery),
         17 => Ok(LocalDiagnosticProtocol::RoomSiblingBootstrap),
         18 => Ok(LocalDiagnosticProtocol::RoomTerminalGovernance),
+        19 => Ok(LocalDiagnosticProtocol::RoomJoin),
         _ => Err(LocalDiagnosticStoreError::Corrupt(
             "diagnostic protocol is invalid",
         )),
@@ -1828,6 +1831,7 @@ mod tests {
             protocol_tag(LocalDiagnosticProtocol::RoomTerminalGovernance),
             18
         );
+        assert_eq!(protocol_tag(LocalDiagnosticProtocol::RoomJoin), 19);
         assert_eq!(
             decode_protocol(10).unwrap(),
             LocalDiagnosticProtocol::RoomLive
@@ -1863,6 +1867,10 @@ mod tests {
         assert_eq!(
             decode_protocol(18).unwrap(),
             LocalDiagnosticProtocol::RoomTerminalGovernance
+        );
+        assert_eq!(
+            decode_protocol(19).unwrap(),
+            LocalDiagnosticProtocol::RoomJoin
         );
     }
 }

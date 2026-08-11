@@ -52,6 +52,10 @@ use hub_core::{
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
+    room_join_session::{
+        RoomJoinSessionProofUnsigned, RoomJoinSessionRequestProofUnsigned, RoomJoinSessionRole,
+        SignedRoomJoinSessionProof, SignedRoomJoinSessionRequestProof,
+    },
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
     room_metadata_acceptance::{
@@ -724,6 +728,45 @@ pub(crate) fn sign_room_session_proof(
     })
 }
 
+pub(crate) fn sign_room_join_session_proof(
+    signing_key: &SigningSecret,
+    unsigned: RoomJoinSessionProofUnsigned,
+) -> Result<SignedRoomJoinSessionProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if unsigned.role == RoomJoinSessionRole::REQUESTER {
+        SignatureDomain::RoomJoinRequesterSessionProof
+    } else {
+        SignatureDomain::RoomJoinProviderSessionProof
+    };
+    let device_signature = sign_canonical(signing_key, domain, &unsigned)?;
+    Ok(SignedRoomJoinSessionProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub(crate) fn sign_room_join_session_request_proof(
+    signing_key: &SigningSecret,
+    unsigned: RoomJoinSessionRequestProofUnsigned,
+) -> Result<SignedRoomJoinSessionRequestProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::RoomJoinRequesterSubmitProof,
+        &unsigned,
+    )?;
+    Ok(SignedRoomJoinSessionRequestProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
 /// Verifies one room-session proof against a supplied device key only.
 ///
 /// Current manifest and room membership authority remain separate checks.
@@ -742,6 +785,41 @@ pub fn verify_room_session_proof_signature(
     verify_canonical(
         signing_public_key,
         domain,
+        &proof.unsigned,
+        proof.device_signature,
+    )
+}
+
+pub fn verify_room_join_session_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomJoinSessionProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if proof.unsigned.role == RoomJoinSessionRole::REQUESTER {
+        SignatureDomain::RoomJoinRequesterSessionProof
+    } else {
+        SignatureDomain::RoomJoinProviderSessionProof
+    };
+    verify_canonical(
+        signing_public_key,
+        domain,
+        &proof.unsigned,
+        proof.device_signature,
+    )
+}
+
+pub fn verify_room_join_session_request_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomJoinSessionRequestProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomJoinRequesterSubmitProof,
         &proof.unsigned,
         proof.device_signature,
     )

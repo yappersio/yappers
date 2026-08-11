@@ -115,6 +115,7 @@ fn local_observation(event: HubTransportDiagnosticEvent) -> LocalDiagnosticObser
             HubProtocol::RoomTerminalGovernanceAcceptance => {
                 LocalDiagnosticProtocol::RoomTerminalGovernance
             }
+            HubProtocol::RoomJoin => LocalDiagnosticProtocol::RoomJoin,
             HubProtocol::ByteStream => LocalDiagnosticProtocol::ByteStream,
             HubProtocol::LiveAudio => LocalDiagnosticProtocol::LiveAudio,
             HubProtocol::AccountRecovery => LocalDiagnosticProtocol::AccountRecovery,

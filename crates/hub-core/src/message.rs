@@ -39,6 +39,7 @@ pub enum MessageType {
     RoomSiblingBootstrap = 0x001c,
     RoomTerminalGovernance = 0x001d,
     SpaceBlobPreflight = 0x001e,
+    RoomJoin = 0x001f,
 }
 
 impl MessageType {
@@ -76,6 +77,7 @@ impl MessageType {
             0x001c => Some(Self::RoomSiblingBootstrap),
             0x001d => Some(Self::RoomTerminalGovernance),
             0x001e => Some(Self::SpaceBlobPreflight),
+            0x001f => Some(Self::RoomJoin),
             _ => None,
         }
     }

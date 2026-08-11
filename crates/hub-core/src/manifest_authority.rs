@@ -21,8 +21,8 @@ use crate::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, ManifestAuthorityBindingId,
         ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
         PairingSessionId, PeerGovernanceRequestId, ReceiptAuthoritySubjectId,
-        RoomSessionAuthoritySubjectId, RoomSiblingAuthoritySubjectId,
-        SpaceBlobPreflightAuthoritySubjectId,
+        RoomJoinSessionAuthoritySubjectId, RoomSessionAuthoritySubjectId,
+        RoomSiblingAuthoritySubjectId, SpaceBlobPreflightAuthoritySubjectId,
     },
     manifest::{ManifestGovernanceProof, ManifestProofBytes},
     message::MessageType,
@@ -49,6 +49,7 @@ pub enum ManifestAuthoritySubject {
     Catalog(CatalogRequestId),
     PeerGovernance(PeerGovernanceRequestId),
     RoomSession(RoomSessionAuthoritySubjectId),
+    RoomJoinSession(RoomJoinSessionAuthoritySubjectId),
     RoomSiblingSession(RoomSiblingAuthoritySubjectId),
     SpaceBlobPreflight(SpaceBlobPreflightAuthoritySubjectId),
 }
@@ -236,6 +237,11 @@ impl ManifestAuthorityBindingUnsigned {
                 }
             }
             ManifestAuthoritySubject::RoomSession(subject_id) => {
+                if all_zero(subject_id.as_bytes()) {
+                    return Err(ManifestAuthorityShapeError::InvalidSubject);
+                }
+            }
+            ManifestAuthoritySubject::RoomJoinSession(subject_id) => {
                 if all_zero(subject_id.as_bytes()) {
                     return Err(ManifestAuthorityShapeError::InvalidSubject);
                 }

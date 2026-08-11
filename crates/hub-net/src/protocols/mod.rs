@@ -11,6 +11,8 @@ mod room_bootstrap;
 mod room_bootstrap_flow;
 mod room_bootstrap_io;
 mod room_bootstrap_transfer_flow;
+mod room_join;
+mod room_join_io;
 mod room_live;
 mod room_live_admission;
 mod room_live_io;
@@ -75,6 +77,11 @@ pub use room_bootstrap::{
     RoomBootstrapServiceError, RoomBootstrapSession,
 };
 pub use room_bootstrap_io::{RoomBootstrapIoError, RoomBootstrapSessionIo};
+pub use room_join::{
+    RoomJoinClient, RoomJoinClientError, RoomJoinExporterError, RoomJoinHandler,
+    RoomJoinResponderService, RoomJoinServiceError, RoomJoinSession,
+};
+pub use room_join_io::{RoomJoinIoError, RoomJoinSessionIo};
 pub use room_live::{
     RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
     RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,

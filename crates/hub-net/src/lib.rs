@@ -23,7 +23,7 @@ pub mod streams;
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_JOIN, ALPN_ROOM_LIVE,
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
     ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT, MVP_ALPNS,
 };
@@ -87,7 +87,9 @@ pub use protocols::{
     PreparedPairingResponse, RoomBootstrapClient, RoomBootstrapClientError, RoomBootstrapHandler,
     RoomBootstrapInitiatorService, RoomBootstrapIoError, RoomBootstrapProtocolError,
     RoomBootstrapResponderService, RoomBootstrapServiceError, RoomBootstrapSession,
-    RoomBootstrapSessionIo, RoomLiveClient, RoomLiveClientError, RoomLiveHandler,
+    RoomBootstrapSessionIo, RoomJoinClient, RoomJoinClientError, RoomJoinExporterError,
+    RoomJoinHandler, RoomJoinIoError, RoomJoinResponderService, RoomJoinServiceError,
+    RoomJoinSession, RoomJoinSessionIo, RoomLiveClient, RoomLiveClientError, RoomLiveHandler,
     RoomLiveInitiatorService, RoomLiveIoError, RoomLiveProtocolError, RoomLiveResponderService,
     RoomLiveServiceError, RoomLiveSession, RoomLiveSessionIo, RoomSiblingBootstrapClient,
     RoomSiblingBootstrapClientError, RoomSiblingBootstrapClientServiceStage,
@@ -121,6 +123,7 @@ pub use resources::{
     AuthorityTransferResources, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
     PEER_GOVERNANCE_EXCHANGE_HARD_MAX, PairingPreAuthorizationResources,
     PairingPreAuthorizationSessionPermit, ProtocolLimits, ProtocolResourceError, ProtocolRuntime,
+    ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT, RoomJoinAccountSessionPermit, RoomJoinAccountSessions,
     manifest_authority_exchange_timeout,
 };
 pub use resources::{
@@ -162,6 +165,7 @@ pub fn alpn_label(alpn: &[u8]) -> Option<&'static str> {
         ALPN_MANIFEST_REFRESH => Some("manifest-refresh"),
         ALPN_ROOM_LIVE => Some("room-live"),
         ALPN_ROOM_SYNC => Some("room-sync"),
+        ALPN_ROOM_JOIN => Some("room-join"),
         ALPN_ROOM_BOOTSTRAP => Some("room-bootstrap"),
         ALPN_ROOM_SIBLING_BOOTSTRAP => Some("room-sibling-bootstrap"),
         ALPN_SPACE_BLOB_PREFLIGHT => Some("space-blob-preflight"),

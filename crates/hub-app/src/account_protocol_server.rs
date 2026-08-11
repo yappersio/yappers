@@ -12,9 +12,10 @@ use hub_crypto::VaultRecordKind;
 use hub_net::{
     DeviceCatalogHandler, EndpointMode, FriendPacketHandler, FriendRequestHandler, HubProtocol,
     HubRouter, HubRouterBuilder, IrohEndpoint, IrohEndpointAddr, ManifestRefreshHandler,
-    PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler, RoomLiveHandler,
-    RoomSiblingBootstrapHandler, RoomSyncHandler, RoomTerminalGovernanceAcceptanceHandler,
-    RoomTerminalGovernanceHandler, SpaceBlobPreflightHandler, live_audio::LiveAudioProtocolHandler,
+    PairingRecoveryHandler, PeerGovernanceHandler, RoomBootstrapHandler, RoomJoinHandler,
+    RoomLiveHandler, RoomSiblingBootstrapHandler, RoomSyncHandler,
+    RoomTerminalGovernanceAcceptanceHandler, RoomTerminalGovernanceHandler,
+    SpaceBlobPreflightHandler, live_audio::LiveAudioProtocolHandler,
 };
 use hub_store::{LocalIdentity, VaultKey};
 
@@ -30,10 +31,11 @@ use crate::{
     sync::{
         DeviceSyncHandler, DeviceSyncRuntimeConfig, RoomBootstrapDriverResponder,
         RoomBootstrapNetworkResponder, RoomLiveIngressHandler, RoomLiveNetworkAuth,
-        RoomLiveNetworkError, RoomLiveNetworkResponder, RoomSiblingAuthError,
-        RoomSiblingDriverResponder, RoomSiblingNetworkAuth, RoomSiblingNetworkResponder,
-        RoomSyncDriverResponder, RoomSyncNetworkAuth, RoomSyncNetworkError,
-        RoomSyncNetworkResponder, RoomTerminalGovernanceAcceptanceDriverResponder,
+        RoomLiveNetworkError, RoomLiveNetworkResponder, RoomOpenJoinNetwork,
+        RoomOpenJoinNetworkError, RoomSiblingAuthError, RoomSiblingDriverResponder,
+        RoomSiblingNetworkAuth, RoomSiblingNetworkResponder, RoomSyncDriverResponder,
+        RoomSyncNetworkAuth, RoomSyncNetworkError, RoomSyncNetworkResponder,
+        RoomTerminalGovernanceAcceptanceDriverResponder,
         RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverResponder,
         RoomTerminalGovernanceNetworkResponder, SpaceBlobPreflightAuthorityService,
     },
@@ -207,6 +209,11 @@ impl AccountProtocolServer {
             )),
             RoomBootstrapDriverResponder::default(),
         );
+        let room_join = try_with_node_shutdown!(RoomOpenJoinNetwork::new(
+            Arc::clone(&app),
+            identity,
+            Arc::clone(&device),
+        ));
         let room_sibling = RoomSiblingNetworkResponder::new(
             try_with_node_shutdown!(RoomSiblingNetworkAuth::new(
                 Arc::clone(&app),
@@ -286,6 +293,7 @@ impl AccountProtocolServer {
                         room_terminal_governance_acceptance,
                     ),
                 )?
+                .accept_handler(HubProtocol::RoomJoin, RoomJoinHandler::new(room_join))?
                 .accept_handler(
                     HubProtocol::RoomBootstrap,
                     RoomBootstrapHandler::new(identity.iroh_endpoint_id(), room_bootstrap),
@@ -529,6 +537,8 @@ pub enum AccountProtocolServerError {
     RoomLive(Box<RoomLiveNetworkError>),
     #[error(transparent)]
     RoomSync(Box<RoomSyncNetworkError>),
+    #[error("room open-join network initialization failed")]
+    RoomOpenJoin,
     #[error(transparent)]
     RoomSibling(Box<RoomSiblingAuthError>),
     #[error(transparent)]
@@ -612,6 +622,7 @@ mod sibling_protocol_tests {
                 .unwrap();
 
         for protocol in [
+            HubProtocol::RoomJoin,
             HubProtocol::RoomSiblingBootstrap,
             HubProtocol::RoomTerminalGovernance,
             HubProtocol::RoomTerminalGovernanceAcceptance,
@@ -648,6 +659,12 @@ impl From<RoomLiveNetworkError> for AccountProtocolServerError {
 impl From<RoomSyncNetworkError> for AccountProtocolServerError {
     fn from(error: RoomSyncNetworkError) -> Self {
         Self::RoomSync(Box::new(error))
+    }
+}
+
+impl From<RoomOpenJoinNetworkError> for AccountProtocolServerError {
+    fn from(_error: RoomOpenJoinNetworkError) -> Self {
+        Self::RoomOpenJoin
     }
 }
 

@@ -44,6 +44,9 @@ pub enum SignatureDomain {
     RoomTerminalGovernanceAcceptanceReceipt,
     RoomSessionInitiatorProof,
     RoomSessionResponderProof,
+    RoomJoinRequesterSessionProof,
+    RoomJoinProviderSessionProof,
+    RoomJoinRequesterSubmitProof,
     RoomSiblingBootstrapInitiatorProof,
     RoomSiblingBootstrapResponderProof,
     SpaceBlobPreflightRequesterProof,
@@ -103,6 +106,15 @@ impl SignatureDomain {
             }
             Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
             Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
+            Self::RoomJoinRequesterSessionProof => {
+                b"hub.room-join.requester-session-proof-signature.v1"
+            }
+            Self::RoomJoinProviderSessionProof => {
+                b"hub.room-join.provider-session-proof-signature.v1"
+            }
+            Self::RoomJoinRequesterSubmitProof => {
+                b"hub.room-join.requester-submit-proof-signature.v1"
+            }
             Self::RoomSiblingBootstrapInitiatorProof => {
                 b"hub.room-sibling-bootstrap.initiator-proof.v1"
             }
@@ -167,6 +179,9 @@ impl SignatureDomain {
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
             }
+            Self::RoomJoinRequesterSessionProof
+            | Self::RoomJoinProviderSessionProof
+            | Self::RoomJoinRequesterSubmitProof => MessageType::RoomJoin,
             Self::RoomSiblingBootstrapInitiatorProof | Self::RoomSiblingBootstrapResponderProof => {
                 MessageType::RoomSiblingSession
             }

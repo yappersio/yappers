@@ -24,6 +24,10 @@ use hub_core::{
     relationship::{RelationshipEventUnsigned, SignedRelationshipEvent},
     room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
     room_durability::{RoomDurabilityClaimUnsigned, SignedRoomDurabilityClaim},
+    room_join_session::{
+        RoomJoinSessionProofUnsigned, RoomJoinSessionRequestProofUnsigned,
+        SignedRoomJoinSessionProof, SignedRoomJoinSessionRequestProof,
+    },
     room_live::{RoomProviderHintUnsigned, SignedRoomProviderHint},
     room_member_profile_card::{RoomMemberProfileCard, RoomMemberProfileCardUnsigned},
     room_metadata_acceptance::{
@@ -58,6 +62,7 @@ use crate::{
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
         sign_profile_card, sign_receipt, sign_relationship_event,
         sign_room_branding_provider_claim, sign_room_durability_claim,
+        sign_room_join_session_proof, sign_room_join_session_request_proof,
         sign_room_member_profile_card, sign_room_metadata_acceptance_receipt,
         sign_room_open_join_request, sign_room_operation, sign_room_provider_hint,
         sign_room_session_proof, sign_room_sibling_proof,
@@ -429,6 +434,20 @@ impl DeviceKeyBundle {
         unsigned: RoomSessionProofUnsigned,
     ) -> Result<SignedRoomSessionProof, CryptoError> {
         sign_room_session_proof(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_room_join_session_proof(
+        &self,
+        unsigned: RoomJoinSessionProofUnsigned,
+    ) -> Result<SignedRoomJoinSessionProof, CryptoError> {
+        sign_room_join_session_proof(&self.signing_key.0, unsigned)
+    }
+
+    pub(crate) fn sign_room_join_session_request_proof(
+        &self,
+        unsigned: RoomJoinSessionRequestProofUnsigned,
+    ) -> Result<SignedRoomJoinSessionRequestProof, CryptoError> {
+        sign_room_join_session_request_proof(&self.signing_key.0, unsigned)
     }
 
     pub(crate) fn sign_room_sibling_proof(

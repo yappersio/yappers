@@ -58,6 +58,12 @@ pub const ROOM_AUTHOR_LANE_OPERATIONS: usize = 10_000;
 pub const ROOM_AUTHOR_LANE_BYTES: usize = 67_108_864;
 pub const ROOM_GOVERNANCE_ACTION_BYTES: usize = 512;
 pub const ROOM_JOIN_CONTROL_BYTES: usize = 2_048;
+pub const ROOM_JOIN_SESSION_HELLO_BYTES: usize = ROOM_JOIN_CONTROL_BYTES;
+pub const ROOM_JOIN_SESSION_TRANSCRIPT_BYTES: usize = ROOM_JOIN_CONTROL_BYTES
+    .checked_mul(2)
+    .expect("room join transcript byte budget overflowed")
+    .checked_add(64)
+    .expect("room join transcript byte budget overflowed");
 pub const ROOM_OPEN_JOIN_CORE_HEADS_BODY_BYTES: usize = DOCUMENT_SYNC_HEADS * 40 + 256;
 pub const ROOM_OPEN_JOIN_CHALLENGE_BYTES: usize = ROOM_JOIN_CONTROL_BYTES;
 pub const ROOM_OPEN_JOIN_REQUEST_BYTES: usize = ROOM_JOIN_CONTROL_BYTES;
@@ -421,6 +427,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
         MessageType::RoomSiblingSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomSiblingBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,
+        MessageType::RoomJoin => ROOM_JOIN_CONTROL_BYTES,
         MessageType::RoomTerminalGovernance => ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES,
         MessageType::SpaceBlobPreflight => SPACE_BLOB_PREFLIGHT_HELLO_BYTES,
     }

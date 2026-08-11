@@ -8,7 +8,7 @@ use std::{
 use hub_core::{
     ALPN_ACCOUNT_RECOVERY, ALPN_BYTE_STREAM, ALPN_DEVICE_CATALOG, ALPN_DEVICE_SYNC,
     ALPN_FRIEND_PACKET, ALPN_FRIEND_REQUEST, ALPN_LIVE_AUDIO, ALPN_MAILBOX, ALPN_MANIFEST_REFRESH,
-    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_LIVE,
+    ALPN_PAIRING, ALPN_PEER_GOVERNANCE, ALPN_ROOM_BOOTSTRAP, ALPN_ROOM_JOIN, ALPN_ROOM_LIVE,
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
     ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT,
 };
@@ -47,6 +47,7 @@ pub enum HubProtocol {
     ManifestRefresh,
     RoomLive,
     RoomSync,
+    RoomJoin,
     RoomBootstrap,
     RoomSiblingBootstrap,
     SpaceBlobPreflight,
@@ -71,6 +72,7 @@ impl HubProtocol {
             Self::ManifestRefresh => ALPN_MANIFEST_REFRESH,
             Self::RoomLive => ALPN_ROOM_LIVE,
             Self::RoomSync => ALPN_ROOM_SYNC,
+            Self::RoomJoin => ALPN_ROOM_JOIN,
             Self::RoomBootstrap => ALPN_ROOM_BOOTSTRAP,
             Self::RoomSiblingBootstrap => ALPN_ROOM_SIBLING_BOOTSTRAP,
             Self::SpaceBlobPreflight => ALPN_SPACE_BLOB_PREFLIGHT,
@@ -95,6 +97,7 @@ impl HubProtocol {
             Self::ManifestRefresh => "manifest-refresh",
             Self::RoomLive => "room-live",
             Self::RoomSync => "room-sync",
+            Self::RoomJoin => "room-join",
             Self::RoomBootstrap => "room-bootstrap",
             Self::RoomSiblingBootstrap => "room-sibling-bootstrap",
             Self::SpaceBlobPreflight => "space-blob-preflight",

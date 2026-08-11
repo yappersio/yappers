@@ -4,8 +4,8 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{
         AccountId, CatalogRequestId, DeviceId, GovernanceOpId, PairingSessionId,
-        PeerGovernanceRequestId, RoomSessionAuthoritySubjectId, RoomSiblingAuthoritySubjectId,
-        SpaceBlobPreflightAuthoritySubjectId,
+        PeerGovernanceRequestId, RoomJoinSessionAuthoritySubjectId, RoomSessionAuthoritySubjectId,
+        RoomSiblingAuthoritySubjectId, SpaceBlobPreflightAuthoritySubjectId,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
     manifest::{
@@ -433,6 +433,28 @@ impl CurrentManifestAuthority {
         subject_id: RoomSessionAuthoritySubjectId,
     ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
         self.for_subject(device, ManifestAuthoritySubject::RoomSession(subject_id))
+    }
+
+    pub(crate) fn for_room_join_session(
+        &self,
+        device: &DeviceKeyBundle,
+        subject_id: RoomJoinSessionAuthoritySubjectId,
+    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
+        let mut exchange = self.for_subject(
+            device,
+            ManifestAuthoritySubject::RoomJoinSession(subject_id),
+        )?;
+        if exchange.carrier.inline_manifest_proof.take().is_some() {
+            exchange.pages = paginate_manifest_authority_pages(&exchange.carrier, &self.operations)
+                .map_err(|error| match error {
+                    ManifestAuthorityShapeError::InvalidPage
+                    | ManifestAuthorityShapeError::InvalidPagination => {
+                        ManifestAuthorityError::Pagination
+                    }
+                    error => ManifestAuthorityError::Shape(error),
+                })?;
+        }
+        Ok(exchange)
     }
 
     pub fn for_room_sibling_session(
