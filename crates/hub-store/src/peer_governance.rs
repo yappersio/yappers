@@ -68,7 +68,9 @@ impl PeerGovernanceFrontierGuard {
         self.peer_account
     }
 
-    pub(crate) fn current_manifest(&self) -> Option<&DeviceManifest> {
+    /// Current manifest proven by the exact frontier captured with this guard.
+    #[must_use]
+    pub fn current_manifest(&self) -> Option<&DeviceManifest> {
         self.current_manifest.as_ref()
     }
 
