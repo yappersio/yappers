@@ -112,8 +112,9 @@ pub use recovery::{
 };
 pub use room_join_session::{
     ROOM_JOIN_SESSION_EXPORTER_LABEL, RoomJoinSessionExporterSecret,
-    create_room_join_session_proof, create_room_join_session_request_proof,
-    room_join_session_exporter_context, verify_room_join_session_proof_signature_only,
+    create_room_approval_join_session_secret_proof, create_room_join_session_proof,
+    create_room_join_session_request_proof, room_join_session_exporter_context,
+    verify_room_approval_join_session_secret_proof, verify_room_join_session_proof_signature_only,
     verify_room_join_session_request_proof_signature_only,
 };
 pub use room_member_profile_card::{
