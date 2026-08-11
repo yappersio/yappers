@@ -79,7 +79,7 @@ pub use room_bootstrap::{
 pub use room_bootstrap_io::{RoomBootstrapIoError, RoomBootstrapSessionIo};
 pub use room_join::{
     RoomJoinClient, RoomJoinClientError, RoomJoinExporterError, RoomJoinHandler,
-    RoomJoinResponderService, RoomJoinServiceError, RoomJoinSession,
+    RoomJoinProviderPreAuthIo, RoomJoinResponderService, RoomJoinServiceError, RoomJoinSession,
 };
 pub use room_join_io::{RoomJoinIoError, RoomJoinSessionIo};
 pub use room_live::{
