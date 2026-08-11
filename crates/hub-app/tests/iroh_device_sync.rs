@@ -45,6 +45,7 @@ use hub_core::{
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
     },
     relationship_publication::RelationshipDocumentRecord,
+    room_join::RoomMembershipWitness,
     wire::{
         AccountOperationKind, DeviceOperationKind, DeviceSyncErrorCode, DocumentKind,
         RelationshipEventKind, WireVersion,
@@ -1346,7 +1347,9 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
     let joined = RoomMembershipJoined {
         version: WireVersion::new(),
         room_id: RoomId::from_bytes([201; 32]),
-        member_grant_operation_id: RoomOperationId::from_bytes([202; 32]),
+        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [202; 32],
+        )),
         provider_account_id: AccountId::from_bytes([203; 32]),
     };
     let operation_a = signed_room_membership(
@@ -1442,10 +1445,7 @@ async fn concurrent_signed_room_membership_converges_across_account_devices() {
     let memberships = reduction_a.account.room_memberships().memberships();
     assert_eq!(memberships.len(), 1);
     assert_eq!(memberships[0].room_id, joined.room_id);
-    assert_eq!(
-        memberships[0].member_grant_operation_id,
-        joined.member_grant_operation_id
-    );
+    assert_eq!(memberships[0].membership_witness, joined.membership_witness);
     assert_eq!(
         memberships[0].provider_account_id,
         joined.provider_account_id

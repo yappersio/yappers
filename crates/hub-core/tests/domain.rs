@@ -14,6 +14,7 @@ use hub_core::{
         ROOM_MEMBERSHIP_ACCOUNT_TIPS, ROOM_MEMBERSHIP_CANONICAL_TIP_BYTES,
         ROOM_MEMBERSHIP_FRONTIER_TIPS, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
+    room_join::RoomMembershipWitness,
     wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
 };
 use serde::Serialize;
@@ -214,7 +215,9 @@ fn every_kind_accepts_its_selected_canonical_body() {
         RoomMembershipJoined {
             version: WireVersion::new(),
             room_id: RoomId::from_bytes([13; 32]),
-            member_grant_operation_id: RoomOperationId::from_bytes([14; 32]),
+            membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+                [14; 32],
+            )),
             provider_account_id: account(15),
         },
     );
@@ -237,7 +240,9 @@ fn every_kind_accepts_its_selected_canonical_body() {
                 operation_id(20),
             ])
             .unwrap(),
-            member_grant_operation_id: RoomOperationId::from_bytes([21; 32]),
+            membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+                [21; 32],
+            )),
             provider_account_id: account(22),
         },
     );
@@ -296,7 +301,9 @@ fn room_membership_discovery_shapes_fail_closed() {
         room_id: RoomId::from_bytes([1; 32]),
         membership_epoch,
         predecessor_membership_operation_ids: BoundedVec::new(predecessors).unwrap(),
-        member_grant_operation_id: RoomOperationId::from_bytes([2; 32]),
+        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [2; 32],
+        )),
         provider_account_id: account(3),
     };
     assert!(encode_canonical_body(&replacement(1, vec![operation_id(1)])).is_err());
@@ -315,7 +322,7 @@ fn room_membership_discovery_shapes_fail_closed() {
     zero_selector.room_id = RoomId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&zero_selector).is_err());
     let mut zero_selector = replacement(2, vec![operation_id(1)]);
-    zero_selector.member_grant_operation_id = RoomOperationId::from_bytes([0; 32]);
+    zero_selector.membership_witness.operation_id = RoomOperationId::from_bytes([0; 32]);
     assert!(encode_canonical_body(&zero_selector).is_err());
 
     let maximum = (1..=64).map(operation_id).collect();

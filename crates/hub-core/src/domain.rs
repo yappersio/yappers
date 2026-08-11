@@ -5,12 +5,13 @@ use serde::{Deserialize, Serialize};
 use crate::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::{CanonicalBody, CanonicalShapeError, decode_canonical_body, private},
-    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
+    ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId},
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_OPERATION_BODY_BYTES, ACCOUNT_OPERATION_CAUSAL_REFS,
         DISPLAY_NAME_BYTES, PROFILE_SMALL_AVATAR_BYTES, ROOM_MEMBERSHIP_FRONTIER_TIPS,
         SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
+    room_join::RoomMembershipWitness,
     wire::{AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion},
 };
 
@@ -140,7 +141,7 @@ pub struct ActivityRetentionCheckpoint {
 pub struct RoomMembershipJoined {
     pub version: WireVersion,
     pub room_id: RoomId,
-    pub member_grant_operation_id: RoomOperationId,
+    pub membership_witness: RoomMembershipWitness,
     pub provider_account_id: AccountId,
 }
 
@@ -160,7 +161,7 @@ pub struct RoomMembershipReplaced {
     pub room_id: RoomId,
     pub membership_epoch: u32,
     pub predecessor_membership_operation_ids: RoomMembershipPredecessors,
-    pub member_grant_operation_id: RoomOperationId,
+    pub membership_witness: RoomMembershipWitness,
     pub provider_account_id: AccountId,
 }
 
@@ -277,14 +278,14 @@ impl CanonicalBody for RoomMembershipJoined {
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.room_id.as_bytes() == &[0; 32]
-            || self.member_grant_operation_id.as_bytes() == &[0; 32]
-            || self.provider_account_id.as_bytes() == &[0; 32]
-        {
+        if self.room_id.as_bytes() == &[0; 32] || self.provider_account_id.as_bytes() == &[0; 32] {
             return Err(CanonicalShapeError::new(
                 "room membership selectors must be nonzero",
             ));
         }
+        self.membership_witness
+            .validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid room membership witness"))?;
         Ok(())
     }
 }
@@ -312,14 +313,14 @@ impl CanonicalBody for RoomMembershipReplaced {
     const MAX_BODY_BYTES: usize = ACCOUNT_OPERATION_BODY_BYTES;
 
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
-        if self.room_id.as_bytes() == &[0; 32]
-            || self.member_grant_operation_id.as_bytes() == &[0; 32]
-            || self.provider_account_id.as_bytes() == &[0; 32]
-        {
+        if self.room_id.as_bytes() == &[0; 32] || self.provider_account_id.as_bytes() == &[0; 32] {
             return Err(CanonicalShapeError::new(
                 "replaced room membership selectors must be nonzero",
             ));
         }
+        self.membership_witness
+            .validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid room membership witness"))?;
         if self.membership_epoch < 2 {
             return Err(CanonicalShapeError::new(
                 "replacement membership epoch must be at least two",

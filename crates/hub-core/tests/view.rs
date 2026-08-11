@@ -7,6 +7,7 @@ use hub_core::{
         ManifestId, OperationId, RelationshipEventId, RoomId, RoomOperationId,
     },
     manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
+    room_join::RoomMembershipWitness,
     view::{
         AccountReductionIdBody, AccountReductionSnapshot, ActivityRetentionView, ContactView,
         CreatedRoomView, ReducedContactView, RelationshipEventProvenance, RoomMembershipView,
@@ -101,7 +102,9 @@ fn membership(marker: u8, epoch: u32) -> RoomMembershipView {
     RoomMembershipView {
         room_id: RoomId::from_bytes([1; 32]),
         membership_epoch: epoch,
-        member_grant_operation_id: RoomOperationId::from_bytes([marker; 32]),
+        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [marker; 32],
+        )),
         provider_account_id: AccountId::from_bytes([2; 32]),
         membership_operation_id: OperationId::from_bytes([marker; 32]),
         authored_at_ms: u64::from(marker),
@@ -165,10 +168,18 @@ fn room_membership_frontier_shape_and_body_are_canonical() {
     assert!(encode_canonical_body(&id_body).is_err());
 
     let mut duplicate = membership(2, 1);
-    duplicate.member_grant_operation_id = RoomOperationId::from_bytes([1; 32]);
+    duplicate.membership_witness =
+        RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes([1; 32]));
     let mut id_body = body();
     id_body.room_memberships = BoundedVec::new(vec![membership(1, 1), duplicate]).unwrap();
     assert!(encode_canonical_body(&id_body).is_err());
+
+    let mut different_kind = membership(2, 1);
+    different_kind.membership_witness =
+        RoomMembershipWitness::open_self_join(RoomOperationId::from_bytes([1; 32]));
+    let mut id_body = body();
+    id_body.room_memberships = BoundedVec::new(vec![membership(1, 1), different_kind]).unwrap();
+    assert!(encode_canonical_body(&id_body).is_ok());
 
     let mut id_body = body();
     id_body.room_memberships =

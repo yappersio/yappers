@@ -14,6 +14,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId, OperationId, PacketId, RoomId, RoomOperationId},
     manifest::derive_manifest_id,
     packet::derive_packet_id,
+    room_join::RoomMembershipWitness,
     view::{CreatedRoomView, RoomMembershipView},
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, PacketKind, WireVersion,
@@ -464,7 +465,9 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
     let room_membership = RoomMembershipJoined {
         version,
         room_id: RoomId::from_bytes([40; 32]),
-        member_grant_operation_id: RoomOperationId::from_bytes([41; 32]),
+        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [41; 32],
+        )),
         provider_account_id: AccountId::from_bytes([42; 32]),
     };
     domain_body_and_payload(
@@ -510,7 +513,9 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         membership_epoch: 2,
         predecessor_membership_operation_ids: BoundedVec::new(membership_predecessors.to_vec())
             .expect("fixture membership predecessors must fit"),
-        member_grant_operation_id: RoomOperationId::from_bytes([47; 32]),
+        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [47; 32],
+        )),
         provider_account_id: AccountId::from_bytes([48; 32]),
     };
     domain_body_and_payload(
@@ -527,7 +532,7 @@ fn account_domain_vectors(vectors: &mut Vec<(&'static str, Vec<u8>)>) {
         &RoomMembershipView {
             room_id: replaced_membership.room_id,
             membership_epoch: replaced_membership.membership_epoch,
-            member_grant_operation_id: replaced_membership.member_grant_operation_id,
+            membership_witness: replaced_membership.membership_witness,
             provider_account_id: replaced_membership.provider_account_id,
             membership_operation_id: OperationId::from_bytes([49; 32]),
             authored_at_ms: 1_234,

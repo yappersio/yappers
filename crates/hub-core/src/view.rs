@@ -13,7 +13,7 @@ use crate::{
     domains::IdentifierDomain,
     ids::{
         AccountId, AccountViewId, DeviceId, FriendRequestId, GovernanceOpId, ManifestId,
-        OperationId, RelationshipEventId, RoomId, RoomOperationId,
+        OperationId, RelationshipEventId, RoomId,
     },
     limits::{
         ABOUT_STATUS_BYTES, ACCOUNT_VIEW_SNAPSHOT_BYTES, ACTIVITY_VIEWS, CONTACT_VIEW_BYTES,
@@ -24,6 +24,7 @@ use crate::{
         TRUSTED_SOURCE_HEADS,
     },
     manifest::DeviceManifest,
+    room_join::RoomMembershipWitness,
     wire::{ContactState, ReducedContactState, WireVersion},
 };
 
@@ -92,7 +93,7 @@ pub struct CreatedRoomView {
 pub struct RoomMembershipView {
     pub room_id: RoomId,
     pub membership_epoch: u32,
-    pub member_grant_operation_id: RoomOperationId,
+    pub membership_witness: RoomMembershipWitness,
     pub provider_account_id: AccountId,
     pub membership_operation_id: OperationId,
     pub authored_at_ms: u64,
@@ -218,12 +219,14 @@ impl RoomMembershipView {
     pub fn validate_shape(&self) -> Result<(), ViewShapeError> {
         if self.membership_epoch == 0
             || self.room_id.as_bytes() == &[0; 32]
-            || self.member_grant_operation_id.as_bytes() == &[0; 32]
             || self.provider_account_id.as_bytes() == &[0; 32]
             || self.membership_operation_id.as_bytes() == &[0; 32]
         {
             return Err(ViewShapeError::InvalidRoomMembership);
         }
+        self.membership_witness
+            .validate_shape()
+            .map_err(|_| ViewShapeError::InvalidRoomMembership)?;
         Ok(())
     }
 }
@@ -404,7 +407,7 @@ pub(crate) fn validate_room_membership_views(
         if !semantic_tips.insert((
             membership.room_id,
             membership.membership_epoch,
-            membership.member_grant_operation_id,
+            membership.membership_witness,
             membership.provider_account_id,
         )) {
             return Err(ViewShapeError::DuplicateRoomMembershipTip);

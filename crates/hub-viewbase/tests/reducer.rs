@@ -19,6 +19,7 @@ use hub_core::{
     limits::ROOM_MEMBERSHIP_FRONTIER_TIPS,
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
+    room_join::RoomMembershipWitness,
     view::derive_account_view_id,
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
@@ -853,6 +854,40 @@ fn semantic_duplicate_membership_aliases_collapse_and_replace_together() {
 }
 
 #[test]
+fn same_operation_id_with_different_witness_kinds_does_not_alias() {
+    let fixture = Fixture::new();
+    let room_id = RoomId::from_bytes([93; 32]);
+    let operation_id = RoomOperationId::from_bytes([94; 32]);
+    let admin = fixture.room_membership_joined_operation_with_witness(
+        &fixture.device_a,
+        1,
+        None,
+        room_id,
+        RoomMembershipWitness::admin_grant(operation_id),
+        fixture.account_id,
+    );
+    let open = fixture.room_membership_joined_operation_with_witness(
+        &fixture.device_b,
+        1,
+        None,
+        room_id,
+        RoomMembershipWitness::open_self_join(operation_id),
+        fixture.account_id,
+    );
+    let reduction = fixture
+        .reduce(
+            &[
+                fixture.source(&fixture.device_a, &[admin]),
+                fixture.source(&fixture.device_b, &[open]),
+            ],
+            &fixture.documents,
+        )
+        .unwrap();
+
+    assert_eq!(reduction.room_memberships().memberships().len(), 2);
+}
+
+#[test]
 fn maximum_room_membership_frontier_reduces_without_predecessor_clones() {
     let fixture = Fixture::new();
     let room_id = RoomId::from_bytes([93; 32]);
@@ -1221,10 +1256,30 @@ impl Fixture {
         member_grant_operation_id: RoomOperationId,
         provider_account_id: AccountId,
     ) -> SignedOp {
+        self.room_membership_joined_operation_with_witness(
+            device,
+            source_seq,
+            previous_operation_id,
+            room_id,
+            RoomMembershipWitness::admin_grant(member_grant_operation_id),
+            provider_account_id,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn room_membership_joined_operation_with_witness(
+        &self,
+        device: &DeviceKeyBundle,
+        source_seq: u64,
+        previous_operation_id: Option<OperationId>,
+        room_id: RoomId,
+        membership_witness: RoomMembershipWitness,
+        provider_account_id: AccountId,
+    ) -> SignedOp {
         let body = RoomMembershipJoined {
             version: WireVersion::new(),
             room_id,
-            member_grant_operation_id,
+            membership_witness,
             provider_account_id,
         };
         self.domain_operation(
@@ -1348,7 +1403,7 @@ impl Fixture {
             room_id,
             membership_epoch,
             predecessor_membership_operation_ids: BoundedVec::new(predecessors).unwrap(),
-            member_grant_operation_id,
+            membership_witness: RoomMembershipWitness::admin_grant(member_grant_operation_id),
             provider_account_id,
         };
         self.domain_operation(

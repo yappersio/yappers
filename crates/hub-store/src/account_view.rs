@@ -3,10 +3,7 @@ use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{RootGovernanceEnvelope, SignedOp},
-    ids::{
-        AccountId, DeviceId, DocumentId, GovernanceOpId, ManifestId, PacketId, RoomId,
-        RoomOperationId,
-    },
+    ids::{AccountId, DeviceId, DocumentId, GovernanceOpId, ManifestId, PacketId, RoomId},
     manifest::DeviceManifest,
     peer_governance::{
         PeerGovernanceEvidenceSetHashBody, PeerGovernanceFrontier,
@@ -17,6 +14,7 @@ use hub_core::{
         RelationshipPeerHold, RelationshipQuarantineFrontier, RelationshipSelectorQuarantine,
         StoredRelationshipLaneQuarantine,
     },
+    room_join::RoomMembershipWitness,
     room_sibling_session::{RoomSiblingAuthorityReference, RoomSiblingAuthorityReferenceKind},
     view::TrustedSourceHeads,
     wire::ContactState,
@@ -61,7 +59,7 @@ impl PreparedCurrentAcceptedContact {
 pub(crate) struct PreparedCurrentRoomMembership {
     local_account: AccountId,
     room_id: RoomId,
-    member_grant_operation_id: RoomOperationId,
+    membership_witness: RoomMembershipWitness,
     provider_account_id: AccountId,
     evidence: PreparedAccountEvidenceCas,
     digest: [u8; 32],
@@ -979,7 +977,7 @@ pub(crate) fn prepare_current_room_membership_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
     room_id: RoomId,
-    member_grant_operation_id: RoomOperationId,
+    membership_witness: RoomMembershipWitness,
     provider_account_id: AccountId,
 ) -> Result<PreparedCurrentRoomMembership, PreparedCurrentRoomMembershipError> {
     let checkpoint = current_checkpoint_for_membership_in_read(read, local_account)?;
@@ -990,7 +988,7 @@ pub(crate) fn prepare_current_room_membership_in_read(
         || !has_exact_room_membership(
             &checkpoint,
             room_id,
-            member_grant_operation_id,
+            membership_witness,
             provider_account_id,
         )
     {
@@ -1003,13 +1001,13 @@ pub(crate) fn prepare_current_room_membership_in_read(
     let mut prepared = PreparedCurrentRoomMembership {
         local_account,
         room_id,
-        member_grant_operation_id,
+        membership_witness,
         provider_account_id,
         evidence,
         digest: [0; 32],
         _seal: PreparedCurrentRoomMembershipSeal,
     };
-    prepared.digest = derive_prepared_current_room_membership_digest(&prepared);
+    prepared.digest = derive_prepared_current_room_membership_digest(&prepared)?;
     Ok(prepared)
 }
 
@@ -1019,7 +1017,7 @@ pub(crate) fn check_prepared_current_room_membership_in_write(
 ) -> Result<(), PreparedCurrentRoomMembershipError> {
     if prepared.local_account == prepared.provider_account_id
         || prepared.evidence.account_id() != prepared.local_account
-        || prepared.digest != derive_prepared_current_room_membership_digest(prepared)
+        || prepared.digest != derive_prepared_current_room_membership_digest(prepared)?
     {
         return Err(PreparedCurrentRoomMembershipError::InvalidPrepared);
     }
@@ -1050,7 +1048,7 @@ pub(crate) fn check_prepared_current_room_membership_in_write(
         || !has_exact_room_membership(
             &checkpoint,
             prepared.room_id,
-            prepared.member_grant_operation_id,
+            prepared.membership_witness,
             prepared.provider_account_id,
         )
     {
@@ -1086,7 +1084,7 @@ fn current_checkpoint_for_membership_in_read(
 fn has_exact_room_membership(
     checkpoint: &AccountViewCheckpoint,
     room_id: RoomId,
-    member_grant_operation_id: RoomOperationId,
+    membership_witness: RoomMembershipWitness,
     provider_account_id: AccountId,
 ) -> bool {
     checkpoint
@@ -1097,21 +1095,23 @@ fn has_exact_room_membership(
         .iter()
         .any(|membership| {
             membership.room_id == room_id
-                && membership.member_grant_operation_id == member_grant_operation_id
+                && membership.membership_witness == membership_witness
                 && membership.provider_account_id == provider_account_id
         })
 }
 
 fn derive_prepared_current_room_membership_digest(
     prepared: &PreparedCurrentRoomMembership,
-) -> [u8; 32] {
+) -> Result<[u8; 32], PreparedCurrentRoomMembershipError> {
+    let witness = encode_canonical_body(&prepared.membership_witness)
+        .map_err(|_| PreparedCurrentRoomMembershipError::InvalidPrepared)?;
     let mut hasher = blake3::Hasher::new_derive_key("hub.current-room-membership.v1");
     hasher.update(prepared.local_account.as_bytes());
     hasher.update(prepared.room_id.as_bytes());
-    hasher.update(prepared.member_grant_operation_id.as_bytes());
+    hasher.update(&witness);
     hasher.update(prepared.provider_account_id.as_bytes());
     hasher.update(&prepared.evidence.digest());
-    *hasher.finalize().as_bytes()
+    Ok(*hasher.finalize().as_bytes())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1375,7 +1375,8 @@ pub(crate) fn audit_current_sibling_authority_reference_in_read(
                         .iter()
                         .any(|membership| {
                             membership.room_id == room_id
-                                && membership.member_grant_operation_id == grant
+                                && membership.membership_witness
+                                    == RoomMembershipWitness::admin_grant(grant)
                                 && membership.provider_account_id == provider
                         })
             }),
@@ -1474,7 +1475,8 @@ fn checkpoint_matches_sibling_room_intent(
                     .iter()
                     .any(|membership| {
                         membership.room_id == room_id
-                            && membership.member_grant_operation_id == grant
+                            && membership.membership_witness
+                                == RoomMembershipWitness::admin_grant(grant)
                             && membership.provider_account_id == provider
                     })
             }),
@@ -2293,7 +2295,7 @@ pub(crate) mod sibling_room_intent_tests {
             RoomMembershipViews::new(vec![RoomMembershipView {
                 room_id,
                 membership_epoch: 1,
-                member_grant_operation_id,
+                membership_witness: RoomMembershipWitness::admin_grant(member_grant_operation_id),
                 provider_account_id,
                 membership_operation_id: OperationId::from_bytes([0x79; 32]),
                 authored_at_ms: 3,
@@ -2364,7 +2366,7 @@ pub(crate) mod sibling_room_intent_tests {
                 room_memberships: RoomMembershipViews::new(vec![RoomMembershipView {
                     room_id: joined_room,
                     membership_epoch: 1,
-                    member_grant_operation_id: joined_grant,
+                    membership_witness: RoomMembershipWitness::admin_grant(joined_grant),
                     provider_account_id: original_provider,
                     membership_operation_id: OperationId::from_bytes([47; 32]),
                     authored_at_ms: 2,
@@ -2653,7 +2655,9 @@ pub(crate) mod sibling_room_intent_tests {
             RoomMembershipViews::new(vec![RoomMembershipView {
                 room_id: fixture.joined_room,
                 membership_epoch: 2,
-                member_grant_operation_id: RoomOperationId::from_bytes([0x73; 32]),
+                membership_witness: RoomMembershipWitness::admin_grant(
+                    RoomOperationId::from_bytes([0x73; 32]),
+                ),
                 provider_account_id: fixture.original_provider,
                 membership_operation_id: OperationId::from_bytes([0x74; 32]),
                 authored_at_ms: 4,
