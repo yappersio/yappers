@@ -107,6 +107,11 @@ impl Store {
         crate::room_revision_audit::audit(&store.database)?;
         crate::room_join_request::audit(&store.database)?;
         crate::room_join_grant::audit(&store.database)?;
+        match crate::room_join_intake::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::RoomJoinIntakeStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("room join intake audit failed")),
+        }
         crate::room_terminal_governance::audit(&store.database)?;
         crate::room_invite_delivery::audit(&store.database)?;
         crate::outbox::audit_room_invite_dispatch(&store.database)?;
@@ -433,6 +438,11 @@ impl Store {
     #[must_use]
     pub fn room_join_grants(&self) -> crate::RoomJoinGrantRepository<'_> {
         crate::RoomJoinGrantRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_join_intake(&self) -> crate::RoomJoinIntakeRepository<'_> {
+        crate::RoomJoinIntakeRepository::new(self)
     }
 
     #[must_use]

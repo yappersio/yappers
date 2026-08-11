@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 25;
+pub const CURRENT_SCHEMA_VERSION: u64 = 26;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -28,6 +28,10 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     initialize_or_audit_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
     crate::message_archive::initialize_or_audit_usage(&write, fresh)?;
+    crate::room_join_intake::initialize_in_write(&write, fresh).map_err(|error| match error {
+        crate::RoomJoinIntakeStoreError::Store(error) => error,
+        _ => StoreError::Corrupt("room join intake initialization failed"),
+    })?;
     if fresh {
         write.open_table(schema::OUTBOX_USAGE)?.insert(
             "pending",
@@ -109,6 +113,14 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_JOIN_GRANT_COMMITMENTS)?;
     write.open_table(schema::ROOM_JOIN_GRANT_INTENTS)?;
     write.open_table(schema::ROOM_OPEN_JOIN_RESULTS)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_ROWS)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_TUPLES)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_ROOM_PAGE)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_PENDING_ROOM_COUNT)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_PENDING_LINK_COUNT)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_EXPIRY)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_AUTHORITIES)?;
+    write.open_table(schema::ROOM_JOIN_INTAKE_USAGE)?;
     write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_NOTICES)?;
     write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_OBLIGATIONS)?;
     write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_OUTBOX)?;

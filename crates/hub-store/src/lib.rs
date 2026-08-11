@@ -55,6 +55,7 @@ mod room_freeze;
 mod room_genesis_freeze;
 mod room_invite_delivery;
 mod room_join_grant;
+mod room_join_intake;
 mod room_join_request;
 mod room_joined_closure;
 mod room_lifecycle_health;
@@ -334,6 +335,10 @@ pub use room_join_grant::{
     RoomJoinBootstrapState, RoomJoinGrantCursor, RoomJoinGrantDirection,
     RoomJoinGrantInsertOutcome, RoomJoinGrantPage, RoomJoinGrantRecord, RoomJoinGrantRepository,
     RoomJoinGrantStoreError,
+};
+pub use room_join_intake::{
+    RoomJoinIntakeClosedReason, RoomJoinIntakeHistoricalResolution, RoomJoinIntakePage,
+    RoomJoinIntakeRecord, RoomJoinIntakeRepository, RoomJoinIntakeStoreError,
 };
 pub use room_join_request::{
     MAX_ROOM_JOIN_REQUEST_BYTES_TOTAL, MAX_ROOM_JOIN_REQUEST_RECORDS,

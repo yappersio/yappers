@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 132] = [
+const EXPECTED_TABLES: [&str; 140] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -108,6 +108,14 @@ const EXPECTED_TABLES: [&str; 132] = [
     "room_join_grant_commitments",
     "room_join_grant_intents",
     "room_open_join_results",
+    "room_join_intake_rows",
+    "room_join_intake_tuples",
+    "room_join_intake_room_page",
+    "room_join_intake_pending_room_count",
+    "room_join_intake_pending_link_count",
+    "room_join_intake_expiry",
+    "room_join_intake_authorities",
+    "room_join_intake_usage",
     "room_terminal_governance_notices",
     "room_terminal_governance_obligations",
     "room_terminal_governance_acceptance_outbox",
@@ -152,7 +160,7 @@ const EXPECTED_TABLES: [&str; 132] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 25);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 26);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -175,6 +183,48 @@ fn fresh_baseline_reopens_with_plain_table_names() {
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_twenty_five_is_archived_before_intake_decode() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 25)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 25,
+            supported: 26,
+        })
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(archive.unwrap().join("hub.redb").exists());
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert!(
+        reopened
+            .room_join_intake()
+            .page_room(
+                hub_core::ids::AccountId::from_bytes([1; 32]),
+                hub_core::ids::RoomId::from_bytes([2; 32]),
+                None,
+                1,
+            )
+            .unwrap()
+            .records
+            .is_empty()
+    );
 }
 
 #[test]
@@ -203,7 +253,7 @@ fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 24,
-            supported: 25,
+            supported: 26,
         })
     ));
 
