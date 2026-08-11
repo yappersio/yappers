@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 23;
+pub const CURRENT_SCHEMA_VERSION: u64 = 24;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -108,6 +108,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::ROOM_JOIN_GRANTS)?;
     write.open_table(schema::ROOM_JOIN_GRANT_COMMITMENTS)?;
     write.open_table(schema::ROOM_JOIN_GRANT_INTENTS)?;
+    write.open_table(schema::ROOM_OPEN_JOIN_RESULTS)?;
     write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_NOTICES)?;
     write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_OBLIGATIONS)?;
     write.open_table(schema::ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_OUTBOX)?;
@@ -152,6 +153,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
         .map_err(|_| StoreError::Corrupt("Space attachment publication audit failed"))?;
     crate::space_attachment::grant_registry::audit_in_write(write)
         .map_err(|_| StoreError::Corrupt("Space attachment key-grant audit failed"))?;
+    crate::room_open_join::audit_in_write(write)
+        .map_err(|_| StoreError::Corrupt("room open-join result audit failed"))?;
     Ok(())
 }
 

@@ -23,7 +23,7 @@ use hub_core::{
         ManifestAuthorityPage, ManifestAuthoritySubject, paginate_manifest_authority_pages,
     },
     room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
-    room_join::RoomJoinGranted,
+    room_join::{RoomBootstrapMembership, RoomMembershipWitness},
     room_session::{
         RoomSessionAuthorityHeads, RoomSessionAuthoritySubject, RoomSessionHello,
         RoomSessionProtocol, derive_room_session_authority_subject_id,
@@ -244,18 +244,15 @@ pub fn bootstrap_session_fixture(
         &provider_device,
         provider_proof.manifest.manifest_id,
     );
-    let grant = RoomJoinGranted {
+    let membership = RoomBootstrapMembership {
         version: WireVersion::new(),
-        bootstrap_membership: hub_core::room_join::RoomBootstrapMembership {
-            version: WireVersion::new(),
-            room_id: derive_room_id(&genesis).unwrap(),
-            member_account_id: member_root.account_id(),
-            membership_witness: hub_core::room_join::RoomMembershipWitness::admin_grant(
-                RoomOperationId::from_bytes([91; 32]),
-            ),
-            provider_account_id: provider_root.account_id(),
-            bootstrap_nonce: [92; 32],
-        },
+        room_id: derive_room_id(&genesis).unwrap(),
+        member_account_id: member_root.account_id(),
+        membership_witness: RoomMembershipWitness::admin_grant(RoomOperationId::from_bytes(
+            [91; 32],
+        )),
+        provider_account_id: provider_root.account_id(),
+        bootstrap_nonce: [92; 32],
     };
     let now = u64::try_from(
         SystemTime::now()
@@ -271,14 +268,14 @@ pub fn bootstrap_session_fixture(
                  heads: Vec<[u8; 32]>| {
         session_hello(
             RoomSessionProtocol::BOOTSTRAP,
-            grant.bootstrap_membership.room_id,
+            membership.room_id,
             device,
             endpoint_id,
             proof,
             nonce,
             now,
             heads,
-            Some(grant.clone()),
+            Some(membership.clone()),
         )
     };
     let member_hello = hello(&member_device, endpoint_member, &member_proof, 60, vec![]);
@@ -571,7 +568,7 @@ fn session_hello(
     nonce: u8,
     now: u64,
     heads: Vec<[u8; 32]>,
-    bootstrap_grant: Option<RoomJoinGranted>,
+    bootstrap_membership: Option<RoomBootstrapMembership>,
 ) -> RoomSessionHello {
     let entry = proof
         .manifest
@@ -598,7 +595,7 @@ fn session_hello(
         room_core_heads: RoomSessionAuthorityHeads::new(heads).unwrap(),
         room_sync_inventory_cursor: None,
         room_sync_inventory_scope: None,
-        bootstrap_grant,
+        bootstrap_membership,
     };
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
         &proof.manifest,
@@ -633,7 +630,7 @@ fn session_hello(
         room_core_heads: subject.room_core_heads,
         room_sync_inventory_cursor: subject.room_sync_inventory_cursor,
         room_sync_inventory_scope: subject.room_sync_inventory_scope,
-        bootstrap_grant: subject.bootstrap_grant,
+        bootstrap_membership: subject.bootstrap_membership,
         manifest_authority: ManifestAuthorityCarrier {
             version: WireVersion::new(),
             binding,

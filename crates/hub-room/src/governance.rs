@@ -114,6 +114,7 @@ pub struct RoomGovernanceReduction {
     current_member_grants: Vec<(AccountId, RoomOperationId)>,
     current_member_denials: Vec<(AccountId, RoomOperationId)>,
     current_open_member_joins: Vec<(AccountId, RoomOperationId)>,
+    current_open_member_join_witnesses: Vec<(AccountId, RoomOperationId)>,
     accepted_invites: Vec<AcceptedRoomInvite>,
     accepted: Vec<AcceptedRoomGovernance>,
     rejected: Vec<RejectedSemanticRoomGovernance>,
@@ -164,10 +165,9 @@ impl RoomGovernanceReduction {
         account_id: AccountId,
         operation_id: RoomOperationId,
     ) -> bool {
-        self.current_open_member_joins
-            .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
-            .ok()
-            .is_some_and(|index| self.current_open_member_joins[index].1 == operation_id)
+        self.current_open_member_join_witnesses
+            .binary_search(&(account_id, operation_id))
+            .is_ok()
     }
 
     #[must_use]
@@ -179,6 +179,19 @@ impl RoomGovernanceReduction {
             .binary_search_by_key(&account_id, |(account_id, _)| *account_id)
             .ok()
             .map(|index| self.current_open_member_joins[index].1)
+    }
+
+    #[must_use]
+    pub fn current_membership_witness(
+        &self,
+        account_id: AccountId,
+    ) -> Option<RoomMembershipWitness> {
+        self.current_member_grant_operation_id(account_id)
+            .map(RoomMembershipWitness::admin_grant)
+            .or_else(|| {
+                self.current_open_member_join_operation_id(account_id)
+                    .map(RoomMembershipWitness::open_self_join)
+            })
     }
 
     /// Verifies that a selector names the exact operation establishing the
@@ -883,7 +896,25 @@ fn finish_reduction(
                 && !final_state.is_banned(**account_id)
         })
         .map(|(account_id, event)| (*account_id, event.operation_id))
-        .collect();
+        .collect::<Vec<_>>();
+    let mut current_open_member_join_witnesses = Vec::new();
+    for (account_id, canonical_operation_id) in &current_open_member_joins {
+        for node in dag.admitted().iter().filter(|node| {
+            node.action().action_kind == RoomGovernanceActionKind::OPEN_MEMBER_JOIN
+                && node.action().target_account_id == *account_id
+                && pass
+                    .accepted
+                    .contains(&node.operation().unsigned.operation_id)
+        }) {
+            let operation_id = node.operation().unsigned.operation_id;
+            if operation_id == *canonical_operation_id
+                || !graph.is_ancestor(operation_id, *canonical_operation_id)?
+            {
+                current_open_member_join_witnesses.push((*account_id, operation_id));
+            }
+        }
+    }
+    current_open_member_join_witnesses.sort_unstable();
     let mut accepted_invites = dag
         .admitted()
         .iter()
@@ -936,6 +967,7 @@ fn finish_reduction(
         current_member_grants,
         current_member_denials,
         current_open_member_joins,
+        current_open_member_join_witnesses,
         accepted_invites,
         accepted,
         rejected,

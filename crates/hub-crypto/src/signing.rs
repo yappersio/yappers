@@ -57,6 +57,7 @@ use hub_core::{
     room_metadata_acceptance::{
         RoomMetadataAcceptanceReceipt, RoomMetadataAcceptanceReceiptUnsigned,
     },
+    room_open_join::{RoomOpenJoinRequestUnsigned, SignedRoomOpenJoinRequest},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
@@ -376,6 +377,39 @@ pub fn verify_room_operation_signature(
         SignatureDomain::RoomOperation,
         &operation.unsigned,
         operation.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_open_join_request(
+    signing_key: &SigningSecret,
+    unsigned: RoomOpenJoinRequestUnsigned,
+) -> Result<SignedRoomOpenJoinRequest, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::RoomOpenJoinRequest, &unsigned)?;
+    Ok(SignedRoomOpenJoinRequest {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies the stable OPEN join request signature against one supplied device key.
+/// Account governance, device generation, route, challenge, and room authority remain separate.
+pub fn verify_room_open_join_request_signature(
+    signing_public_key: Ed25519PublicKey,
+    request: &SignedRoomOpenJoinRequest,
+) -> Result<(), CryptoError> {
+    request
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomOpenJoinRequest,
+        &request.unsigned,
+        request.device_signature,
     )
 }
 

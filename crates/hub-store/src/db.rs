@@ -331,6 +331,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn room_open_join_results(&self) -> crate::RoomOpenJoinResultRepository<'_> {
+        crate::RoomOpenJoinResultRepository::new(self)
+    }
+
+    #[must_use]
     pub fn room_branding(&self) -> crate::RoomBrandingRepository<'_> {
         crate::RoomBrandingRepository::new(self)
     }

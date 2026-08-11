@@ -29,6 +29,7 @@ use hub_core::{
     room_metadata_acceptance::{
         RoomMetadataAcceptanceReceipt, RoomMetadataAcceptanceReceiptUnsigned,
     },
+    room_open_join::{RoomOpenJoinRequestUnsigned, SignedRoomOpenJoinRequest},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
@@ -57,8 +58,9 @@ use crate::{
         sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
         sign_profile_card, sign_receipt, sign_relationship_event,
         sign_room_branding_provider_claim, sign_room_durability_claim,
-        sign_room_member_profile_card, sign_room_metadata_acceptance_receipt, sign_room_operation,
-        sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
+        sign_room_member_profile_card, sign_room_metadata_acceptance_receipt,
+        sign_room_open_join_request, sign_room_operation, sign_room_provider_hint,
+        sign_room_session_proof, sign_room_sibling_proof,
         sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
         sign_space_attachment_key_grant, sign_space_blob_preflight_proof,
         sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
@@ -301,6 +303,20 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_room_operation(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_room_open_join_request(
+        &self,
+        unsigned: RoomOpenJoinRequestUnsigned,
+    ) -> Result<SignedRoomOpenJoinRequest, CryptoError> {
+        let operation = &unsigned.operation.unsigned.id_body;
+        if unsigned.requester_account_id != operation.author_account_id
+            || operation.author_device_id != self.device_id
+            || operation.author_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_room_open_join_request(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_room_provider_hint(

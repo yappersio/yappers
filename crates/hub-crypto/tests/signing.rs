@@ -19,6 +19,7 @@ use hub_core::{
         derive_relationship_event_id,
     },
     room_document::{RoomDocumentIdBody, derive_room_document_id},
+    room_join::RoomMembershipWitness,
     room_metadata_acceptance::{
         RoomMetadataAcceptanceHeads, RoomMetadataAcceptanceReceiptUnsigned,
         RoomMetadataAcceptanceSource, derive_room_metadata_operation_set_hash,
@@ -365,7 +366,7 @@ fn terminal_governance_acceptance_receipt_requires_exact_target_manifest_device(
             version: WireVersion::new(),
             room_id,
             target_account_id,
-            member_grant_operation_id: closure[0],
+            membership_witness: RoomMembershipWitness::admin_grant(closure[0]),
             terminal_operation_id: closure[1],
             provider_account_id: AccountId::from_bytes([25; 32]),
             kind: RoomTerminalGovernanceKind::MEMBER_REVOKED,

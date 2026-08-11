@@ -59,6 +59,7 @@ mod room_join_request;
 mod room_joined_closure;
 mod room_lifecycle_health;
 mod room_member_profile_cache;
+mod room_open_join;
 mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_provider_store;
@@ -354,6 +355,11 @@ pub use room_member_profile_cache::{
     MAX_ROOM_MEMBER_PROFILE_CACHE_STORED_BYTES_TOTAL, RoomMemberProfileCachePruneOutcome,
     RoomMemberProfileCachePutOutcome, RoomMemberProfileCacheRepository,
     RoomMemberProfileCacheSnapshot, RoomMemberProfileCacheStoreError,
+};
+pub use room_open_join::{
+    MAX_ROOM_OPEN_JOIN_BYTES_TOTAL, MAX_ROOM_OPEN_JOIN_RESULT_BYTES, MAX_ROOM_OPEN_JOIN_RESULTS,
+    MAX_ROOM_OPEN_JOIN_RESULTS_PER_ROOM, RoomOpenJoinResultRecord, RoomOpenJoinResultRepository,
+    RoomOpenJoinStoreError,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,

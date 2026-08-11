@@ -23,6 +23,7 @@ mod room_durability;
 mod room_durability_tests;
 mod room_live_network;
 mod room_network;
+mod room_open_join;
 #[cfg(test)]
 mod room_outbox_tests;
 mod room_provider;
@@ -132,6 +133,7 @@ pub(crate) use room_network::{
     RoomTerminalGovernanceNetworkResponder, RoomTerminalGovernanceProviderOutcome,
     run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
 };
+pub(crate) use room_open_join::{RoomOpenJoinError, accept_open_join, issue_open_join_challenge};
 pub(crate) use room_provider::{
     RoomAuthorityRoute, apply_room_provider_hint, author_room_provider_hint,
     revalidate_room_provider_route, room_authority_route, room_provider_routes,

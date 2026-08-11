@@ -37,6 +37,7 @@ pub enum SignatureDomain {
     PairingRecoveryInstalled,
     RelationshipEvent,
     RoomOperation,
+    RoomOpenJoinRequest,
     RoomProviderHint,
     RoomDurabilityClaim,
     RoomMetadataAcceptanceReceipt,
@@ -93,6 +94,7 @@ impl SignatureDomain {
             }
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
+            Self::RoomOpenJoinRequest => b"hub.room-open-join-request-signature.v1",
             Self::RoomProviderHint => b"hub.room-provider-hint-signature.v1",
             Self::RoomDurabilityClaim => b"hub.room-durability-claim-signature.v1",
             Self::RoomMetadataAcceptanceReceipt => b"hub.room-metadata-acceptance-receipt.v1",
@@ -157,7 +159,7 @@ impl SignatureDomain {
             | Self::PairingRecoveryBootstrap
             | Self::PairingRecoveryInstalled => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
-            Self::RoomOperation => MessageType::Room,
+            Self::RoomOperation | Self::RoomOpenJoinRequest => MessageType::Room,
             Self::RoomProviderHint | Self::RoomDurabilityClaim => MessageType::RoomLive,
             Self::RoomMetadataAcceptanceReceipt | Self::RoomTerminalGovernanceAcceptanceReceipt => {
                 MessageType::Receipt
