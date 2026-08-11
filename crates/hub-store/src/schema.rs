@@ -153,6 +153,8 @@ pub(crate) const ROOM_PEER_SYNC_STATES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_peer_sync_states");
 pub(crate) const ROOM_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_provider_books");
+pub(crate) const ROOM_BRANDING_PROVIDER_BOOKS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_branding_provider_books");
 pub(crate) const ROOM_NETWORK_HEALTH: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_network_health");
 pub(crate) const ROOM_DURABILITY_BOOKS: TableDefinition<&[u8], &[u8]> =
@@ -284,7 +286,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     ROOM_TRANSPORT_BINDINGS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 130] = [
+pub(crate) const TABLE_NAMES: [&str; 131] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -368,6 +370,7 @@ pub(crate) const TABLE_NAMES: [&str; 130] = [
     "room_segment",
     "room_peer_sync_states",
     "room_provider_books",
+    "room_branding_provider_books",
     "room_network_health",
     "room_durability_books",
     "room_outbox",

@@ -74,6 +74,13 @@ impl Store {
             Err(crate::RoomBrandingStoreError::Store(error)) => return Err(error),
             Err(_) => return Err(StoreError::Corrupt("room branding audit failed")),
         }
+        match crate::room_branding_provider_store::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::RoomBrandingProviderStoreError::Store(error)) => return Err(error),
+            Err(_) => {
+                return Err(StoreError::Corrupt("room branding provider audit failed"));
+            }
+        }
         crate::room_member_profile_cache::audit(&store.database)?;
         crate::room_genesis_freeze::audit(&store.database)?;
         crate::room_freeze::audit(&store.database)?;
@@ -386,6 +393,11 @@ impl Store {
     #[must_use]
     pub fn room_providers(&self) -> crate::RoomProviderRepository<'_> {
         crate::RoomProviderRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_branding_providers(&self) -> crate::RoomBrandingProviderRepository<'_> {
+        crate::RoomBrandingProviderRepository::new(self)
     }
 
     #[must_use]
