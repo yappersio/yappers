@@ -11,6 +11,9 @@ mod authority;
 mod ban_cutoff;
 #[cfg(test)]
 mod ban_cutoff_tests;
+mod branding_provider;
+#[cfg(test)]
+mod branding_provider_tests;
 mod channel_catch_up;
 mod channel_index_admission;
 #[cfg(test)]
@@ -81,6 +84,13 @@ pub use author_lane::{
 };
 pub use authority::{
     RoomGenesisAuthorityError, VerifiedRoomGenesis, verify_room_genesis_authority,
+};
+pub use branding_provider::{
+    MAX_ROOM_BRANDING_PROVIDER_CANDIDATES, MAX_ROOM_BRANDING_PROVIDER_HIGH_WATER,
+    RoomBrandingProviderAccountAuthority, RoomBrandingProviderAdmissionInput,
+    RoomBrandingProviderApply, RoomBrandingProviderBook, RoomBrandingProviderBookSnapshot,
+    RoomBrandingProviderCandidatesInput, RoomBrandingProviderError, RoomBrandingProviderKey,
+    RoomBrandingProviderRecord, RoomBrandingProviderSelectionInput,
 };
 pub use channel_catch_up::{
     AcceptedRoomChannelCatchUp, RoomChannelCatchUpAdmissionError, RoomChannelCatchUpAdmissionInput,
