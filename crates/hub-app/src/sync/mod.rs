@@ -12,6 +12,9 @@ mod room_attachment_sync;
 pub(crate) use room_admission::load_account_governance_guard;
 mod room_authority;
 mod room_authority_transfer;
+mod room_branding_provider;
+#[cfg(test)]
+mod room_branding_provider_tests;
 mod room_content_provider;
 #[cfg(test)]
 pub(crate) mod room_content_provider_tests;
@@ -73,6 +76,11 @@ pub use room_authority::{
 pub(crate) use room_authority::{
     CurrentRoomChannelHistory, CurrentRoomSyncTarget, RoomAuthorityErrorScope,
     RoomAuthorityRegistry,
+};
+pub use room_branding_provider::RoomBrandingProviderError;
+pub(crate) use room_branding_provider::{
+    apply_room_branding_provider_claim, author_room_branding_provider_claim,
+    authorize_local_room_branding_provider_claim_send,
 };
 pub use room_content_provider::RoomContentProviderError;
 pub(crate) use room_content_provider::{

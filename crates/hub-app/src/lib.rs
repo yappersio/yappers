@@ -1902,6 +1902,36 @@ impl HubApp {
         sync::apply_room_content_provider_claim(self, claim, now_ms)
     }
 
+    pub fn apply_room_branding_provider_claim(
+        &self,
+        claim: hub_core::room_branding_provider::RoomBrandingProviderClaim,
+        now_ms: u64,
+    ) -> Result<hub_room::RoomBrandingProviderApply, sync::RoomBrandingProviderError> {
+        sync::apply_room_branding_provider_claim(self, claim, now_ms)
+    }
+
+    pub async fn author_room_branding_provider_claim(
+        &self,
+        blobs: &hub_net::FilesystemBlobStore,
+        device: &hub_crypto::DeviceKeyBundle,
+        room_id: hub_core::ids::RoomId,
+        available: bool,
+        issued_at_ms: u64,
+    ) -> Result<
+        hub_core::room_branding_provider::RoomBrandingProviderClaim,
+        sync::RoomBrandingProviderError,
+    > {
+        sync::author_room_branding_provider_claim(
+            self,
+            blobs,
+            device,
+            room_id,
+            available,
+            issued_at_ms,
+        )
+        .await
+    }
+
     pub async fn author_room_content_provider_claim(
         &self,
         blobs: &hub_net::FilesystemBlobStore,
