@@ -12,6 +12,7 @@ mod account_projection;
 mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
+mod account_room_branding;
 mod account_space_attachment;
 mod account_sync;
 mod account_sync_runtime;
@@ -78,9 +79,15 @@ mod relationship_publication;
 mod relationship_publication_runtime;
 mod retrieve;
 mod room_avatar_asset;
+mod room_branding_fetch;
+#[cfg(test)]
+mod room_branding_fetch_acceptance_tests;
+#[cfg(test)]
+mod room_branding_fetch_tests;
 mod room_branding_provider_lifecycle;
 mod room_branding_provider_lifecycle_runtime;
 mod room_branding_provider_live_runtime;
+mod room_branding_recovery_runtime;
 mod room_durability_repair_runtime;
 mod room_join_bootstrap_runtime;
 mod room_lifecycle_health_runtime;
@@ -151,6 +158,7 @@ pub use account_projection::{
 };
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
+pub use account_room_branding::AccountRoomBrandingError;
 pub use account_space_attachment::AccountSpaceAttachmentError;
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
@@ -383,6 +391,9 @@ pub use room_avatar_asset::{
     ResolvedRoomAvatarAsset, RoomAvatarAssetMediaType, RoomAvatarAssetToken,
     RoomAvatarAssetUnavailable,
 };
+pub use room_branding_fetch::{
+    RoomBrandingFetchError, RoomBrandingFetchOutcome, fetch_room_branding,
+};
 pub use room_branding_provider_lifecycle::{
     MAX_ROOM_BRANDING_PROVIDER_LIFECYCLE_ROOMS, RoomBrandingProviderLifecycleFailure,
     RoomBrandingProviderLifecycleFailureKind, RoomBrandingProviderLifecycleReconcileError,
@@ -393,6 +404,12 @@ pub use room_branding_provider_lifecycle_runtime::{
     RoomBrandingProviderLifecycleRuntimeError, RoomBrandingProviderLifecycleRuntimeFailure,
     RoomBrandingProviderLifecycleRuntimeOutcome, RoomBrandingProviderLifecycleRuntimeSnapshot,
     RoomBrandingProviderLifecycleRuntimeTrigger,
+};
+pub use room_branding_recovery_runtime::{
+    RoomBrandingContentReconciliation, RoomBrandingRecoveryFailure,
+    RoomBrandingRecoveryFailureKind, RoomBrandingRecoveryReport, RoomBrandingRecoveryRuntime,
+    RoomBrandingRecoveryRuntimeConfig, RoomBrandingRecoveryRuntimeError,
+    RoomBrandingRecoveryRuntimeSnapshot, RoomBrandingRecoveryRuntimeTrigger,
 };
 pub use room_durability_repair_runtime::{
     RoomDurabilityRepairRuntimeError, RoomDurabilityRepairRuntimeFailure,

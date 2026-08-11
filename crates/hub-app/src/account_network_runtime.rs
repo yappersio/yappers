@@ -48,6 +48,7 @@ use crate::{
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
     RelationshipPublicationRuntimeSnapshot, RoomBrandingProviderLifecycleRuntime,
     RoomBrandingProviderLifecycleRuntimeConfig, RoomBrandingProviderLifecycleRuntimeError,
+    RoomBrandingRecoveryRuntime, RoomBrandingRecoveryRuntimeConfig,
     RoomTerminalGovernanceRetryFailure, RoomTerminalGovernanceRetryFailureStage,
     RoomTerminalGovernanceRetryRuntime, RoomTerminalGovernanceRetryRuntimeConfig,
     RoomTerminalGovernanceRetryRuntimeError,
@@ -356,6 +357,13 @@ impl AccountNetworkRuntime {
                 // startup pass remains observable and retries on later ticks;
                 // it never blocks account networking or Space access.
                 let _ = branding_lifecycle.wait_startup().await;
+                let branding_recovery = RoomBrandingRecoveryRuntime::spawn(
+                    Arc::clone(&app),
+                    server.endpoint().clone(),
+                    content.blobs().clone(),
+                    RoomBrandingRecoveryRuntimeConfig::default(),
+                )
+                .ok();
                 (
                     server,
                     Some(AccountContentRuntimes {
@@ -364,6 +372,7 @@ impl AccountNetworkRuntime {
                         live,
                         branding_lifecycle,
                         branding_live,
+                        branding_recovery,
                         serve,
                     }),
                 )
@@ -827,6 +836,7 @@ struct AccountContentRuntimes {
     live: RoomContentProviderLiveRuntime,
     branding_lifecycle: RoomBrandingProviderLifecycleRuntime,
     branding_live: RoomBrandingProviderLiveRuntime,
+    branding_recovery: Option<RoomBrandingRecoveryRuntime>,
     serve: ContentServePolicyRuntime,
 }
 
@@ -837,6 +847,9 @@ impl AccountContentRuntimes {
         failed |= self.branding_lifecycle.shutdown().await.is_err();
         failed |= self.live.shutdown().await.is_err();
         failed |= self.branding_live.shutdown().await.is_err();
+        if let Some(branding_recovery) = self.branding_recovery {
+            failed |= branding_recovery.shutdown().await.is_err();
+        }
         failed |= server.shutdown().await.is_err();
         self.serve.shutdown().await;
         failed
