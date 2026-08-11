@@ -80,7 +80,7 @@ pub(crate) use room_authority::{
 pub use room_branding_provider::RoomBrandingProviderError;
 pub(crate) use room_branding_provider::{
     apply_room_branding_provider_claim, author_room_branding_provider_claim,
-    authorize_local_room_branding_provider_claim_send,
+    authorize_local_room_branding_provider_claim_send, room_branding_provider_pages,
 };
 pub use room_content_provider::RoomContentProviderError;
 pub(crate) use room_content_provider::{
