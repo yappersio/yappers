@@ -155,6 +155,7 @@ impl RoomGovernanceState {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomGovernanceReduction {
     state: RoomGovernanceState,
+    governance_heads: Vec<RoomOperationId>,
     current_member_grants: Vec<(AccountId, RoomOperationId)>,
     current_member_denials: Vec<(AccountId, RoomOperationId)>,
     current_open_member_joins: Vec<(AccountId, RoomOperationId)>,
@@ -173,6 +174,12 @@ impl RoomGovernanceReduction {
     #[must_use]
     pub const fn state(&self) -> &RoomGovernanceState {
         &self.state
+    }
+
+    /// Exact complete head set of the causally admitted governance DAG.
+    #[must_use]
+    pub fn governance_heads(&self) -> &[RoomOperationId] {
+        &self.governance_heads
     }
 
     #[must_use]
@@ -1817,6 +1824,7 @@ fn finish_reduction(
         .collect();
     Ok(RoomGovernanceReduction {
         state,
+        governance_heads: dag.heads().to_vec(),
         current_member_grants,
         current_member_denials,
         current_open_member_joins,
