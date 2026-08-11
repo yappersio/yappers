@@ -336,6 +336,11 @@ impl Store {
     }
 
     #[must_use]
+    pub fn room_branding_fetches(&self) -> crate::RoomBrandingFetchRepository<'_> {
+        crate::RoomBrandingFetchRepository::new(self)
+    }
+
+    #[must_use]
     pub fn room_member_profile_cache(&self) -> crate::RoomMemberProfileCacheRepository<'_> {
         crate::RoomMemberProfileCacheRepository::new(self)
     }

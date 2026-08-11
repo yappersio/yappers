@@ -43,6 +43,7 @@ mod repository_usage;
 mod room_account_authority;
 mod room_authority_guard;
 mod room_branding;
+mod room_branding_fetch_store;
 mod room_branding_provider_store;
 mod room_channel_catch_up;
 mod room_channel_index;
@@ -260,6 +261,10 @@ pub use room_branding::{
     RoomBrandingReconciliationEntry, RoomBrandingReconciliationPage, RoomBrandingRecord,
     RoomBrandingReleaseIntent, RoomBrandingReleaseIntentId, RoomBrandingReleaseTarget,
     RoomBrandingRepository, RoomBrandingStoreError,
+};
+pub use room_branding_fetch_store::{
+    RoomBrandingFetchPromotion, RoomBrandingFetchPromotionOutcome, RoomBrandingFetchRepository,
+    RoomBrandingFetchStoreError,
 };
 pub use room_branding_provider_store::{
     MAX_ROOM_BRANDING_PROVIDER_BOOK_BYTES, MAX_ROOM_BRANDING_PROVIDER_BOOK_BYTES_TOTAL,
