@@ -4,6 +4,7 @@ use hub_core::{
     ids::{AccountId, RoomOperationId},
     room::RoomJoinPolicy,
     room_governance::{RoomBanCutoff, RoomGovernanceActionKind, RoomRole},
+    room_join::{RoomMembershipWitness, RoomMembershipWitnessKind},
 };
 
 use crate::RoomGovernanceDagReduction;
@@ -180,6 +181,31 @@ impl RoomGovernanceReduction {
             .map(|index| self.current_open_member_joins[index].1)
     }
 
+    /// Verifies that a selector names the exact operation establishing the
+    /// account's current non-banned membership. The selector grants no authority.
+    pub fn verify_current_membership_witness(
+        &self,
+        account_id: AccountId,
+        witness: &RoomMembershipWitness,
+    ) -> Result<(), RoomMembershipWitnessError> {
+        witness
+            .validate_shape()
+            .map_err(|_| RoomMembershipWitnessError::InvalidWitness)?;
+        if self.state.is_banned(account_id) || !self.state.is_member(account_id) {
+            return Err(RoomMembershipWitnessError::AccountNotCurrentMember);
+        }
+        let current = if witness.kind == RoomMembershipWitnessKind::ADMIN_GRANT {
+            self.has_current_member_grant(account_id, witness.operation_id)
+        } else if witness.kind == RoomMembershipWitnessKind::OPEN_SELF_JOIN {
+            self.has_current_open_member_join(account_id, witness.operation_id)
+        } else {
+            return Err(RoomMembershipWitnessError::InvalidWitness);
+        };
+        current
+            .then_some(())
+            .ok_or(RoomMembershipWitnessError::WitnessNotCurrent)
+    }
+
     #[must_use]
     pub fn final_effective_member_denial_operation_id(
         &self,
@@ -210,6 +236,16 @@ impl RoomGovernanceReduction {
     pub fn accepted_invites(&self) -> &[AcceptedRoomInvite] {
         &self.accepted_invites
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RoomMembershipWitnessError {
+    #[error("room membership witness shape is invalid")]
+    InvalidWitness,
+    #[error("room membership witness account is not a current non-banned member")]
+    AccountNotCurrentMember,
+    #[error("room membership witness does not name the account's current membership operation")]
+    WitnessNotCurrent,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]

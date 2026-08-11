@@ -128,7 +128,8 @@ pub use governance::{
     AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,
     RejectedSemanticRoomGovernance, RoomGovernanceInput, RoomGovernanceReduceError,
     RoomGovernanceReduction, RoomGovernanceRejectionReason, RoomGovernanceState,
-    RoomGovernanceStateBan, RoomGovernanceStateInvite, reduce_room_governance,
+    RoomGovernanceStateBan, RoomGovernanceStateInvite, RoomMembershipWitnessError,
+    reduce_room_governance,
 };
 pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,
