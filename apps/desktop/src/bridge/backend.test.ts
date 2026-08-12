@@ -17,8 +17,10 @@ import {
   createSpace,
   createSpaceCategory,
   createSpaceChannel,
+  createApprovalSpaceLink,
   discardSpaceAttachmentSelection,
   exportSpaceAttachment,
+  exportOpenSpaceLink,
   fetchSpaceAttachment,
   getConversationPage,
   getIncomingSpaceInvitesPage,
@@ -31,13 +33,17 @@ import {
   getSpacesPage,
   ignoreContact,
   inviteSpaceMember,
+  joinSpaceLink,
   markConversationRead,
   markSpaceChannelRead,
   parseSpaceChannelMutationResponse,
   pickSpaceAttachments,
   parseSpaceDetailResponse,
   removeSpaceAvatar,
+  resumeSpaceApprovalJoin,
   revokeSpaceInvite,
+  revokeApprovalSpaceLink,
+  rotateApprovalSpaceLink,
   resumeAccountBackup,
   searchSpaceMessages,
   sendSpaceMessage,
@@ -655,6 +661,80 @@ describe("conversation history bridge contract", () => {
       expect(commandErrorCode({ code })).toBe(code);
     },
   );
+});
+
+describe("Space share-link bridge contract", () => {
+  const spaceId = "a".repeat(64);
+  const linkText = "hubspace1:AA";
+  const resumeRef = `hubspacejoin1:${"A".repeat(92)}`;
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("binds each share-link command to exact camelCase arguments", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ linkText })
+      .mockResolvedValueOnce({ linkText, roomRevision: "7" })
+      .mockResolvedValueOnce({ linkText, roomRevision: "8" })
+      .mockResolvedValueOnce({ roomRevision: "9" });
+
+    expect(await exportOpenSpaceLink(spaceId)).toEqual({ linkText });
+    expect(invoke).toHaveBeenLastCalledWith("export_open_space_link", { spaceId });
+
+    await createApprovalSpaceLink(spaceId, "6");
+    expect(invoke).toHaveBeenLastCalledWith("create_approval_space_link", {
+      spaceId,
+      expectedRoomRevision: "6",
+    });
+
+    await rotateApprovalSpaceLink(spaceId, "7");
+    expect(invoke).toHaveBeenLastCalledWith("rotate_approval_space_link", {
+      spaceId,
+      expectedRoomRevision: "7",
+    });
+
+    await revokeApprovalSpaceLink(spaceId, "8");
+    expect(invoke).toHaveBeenLastCalledWith("revoke_approval_space_link", {
+      spaceId,
+      expectedRoomRevision: "8",
+    });
+  });
+
+  it("keeps joined and durable request-stored outcomes distinct", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ outcome: "joined", spaceId })
+      .mockResolvedValueOnce({ outcome: "request_stored", spaceId, resumeRef })
+      .mockResolvedValueOnce({ status: "pending", spaceId });
+
+    expect(await joinSpaceLink(linkText)).toEqual({ outcome: "joined", spaceId });
+    expect(invoke).toHaveBeenLastCalledWith("join_space_link", { linkText });
+    expect(await joinSpaceLink(linkText)).toEqual({
+      outcome: "request_stored",
+      spaceId,
+      resumeRef,
+    });
+    expect(await resumeSpaceApprovalJoin(resumeRef)).toEqual({
+      status: "pending",
+      spaceId,
+    });
+    expect(invoke).toHaveBeenLastCalledWith("resume_space_approval_join", {
+      resumeRef,
+    });
+  });
+
+  it("rejects extra fields, open pending, and malformed opaque references", async () => {
+    vi.mocked(invoke)
+      .mockResolvedValueOnce({ linkText, endpointId: "leak" })
+      .mockResolvedValueOnce({ outcome: "pending", spaceId })
+      .mockResolvedValueOnce({ outcome: "request_stored", spaceId, resumeRef: "raw-digest" })
+      .mockResolvedValueOnce({ status: "accepted", spaceId });
+
+    await expect(exportOpenSpaceLink(spaceId)).rejects.toThrow("invalid");
+    await expect(joinSpaceLink(linkText)).rejects.toThrow("outcome");
+    await expect(joinSpaceLink(linkText)).rejects.toThrow("resume ref");
+    await expect(resumeSpaceApprovalJoin(resumeRef)).rejects.toThrow("status");
+  });
 });
 
 describe("spaces query bridge contract", () => {

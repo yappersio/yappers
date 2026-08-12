@@ -762,6 +762,29 @@ export interface ApproveSpaceJoinRequestResponse {
   write: "inserted" | "already_approved";
 }
 
+export interface SpaceLinkExportResponse {
+  linkText: string;
+}
+
+export interface SpaceLinkWriteResponse {
+  linkText: string;
+  roomRevision: string;
+}
+
+export interface SpaceLinkRevokeResponse {
+  roomRevision: string;
+}
+
+export type SpaceJoinLinkResponse =
+  | { outcome: "joined"; spaceId: string }
+  | { outcome: "request_stored"; spaceId: string; resumeRef: string };
+
+export type SpaceJoinResumeResponse =
+  | { status: "pending"; spaceId: string }
+  | { status: "denied"; spaceId: string }
+  | { status: "closed"; spaceId: string }
+  | { status: "joined"; spaceId: string };
+
 export function getAppSnapshot(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("get_app_snapshot");
 }
@@ -961,6 +984,92 @@ const SPACE_UNREAD_REASONS = [
 ] as const;
 const SPACE_AVATAR_ASSET_URL =
   /^(?:http:\/\/hub-avatar\.localhost|hub-avatar:\/\/localhost)\/v1\/([A-Za-z0-9_-]{21}[AQgw])$/;
+const SPACE_JOIN_LINK = /^hubspace1:[A-Za-z0-9_-]+$/;
+const SPACE_JOIN_RESUME_REF = /^hubspacejoin1:[A-Za-z0-9_-]{92}$/;
+
+function assertSpaceJoinLink(value: unknown): asserts value is string {
+  if (
+    typeof value !== "string" ||
+    value.length > 8_192 ||
+    !SPACE_JOIN_LINK.test(value)
+  ) {
+    throw new Error("Space join link is invalid");
+  }
+}
+
+function assertSpaceJoinResumeRef(value: unknown): asserts value is string {
+  if (typeof value !== "string" || !SPACE_JOIN_RESUME_REF.test(value)) {
+    throw new Error("Space join resume ref is invalid");
+  }
+}
+
+function parseSpaceLinkExportResponse(value: unknown): SpaceLinkExportResponse {
+  const response = record(value, "Space link export response");
+  exactKeys(response, ["linkText"], "Space link export response");
+  assertSpaceJoinLink(response.linkText);
+  return { linkText: response.linkText };
+}
+
+function parseSpaceLinkWriteResponse(value: unknown): SpaceLinkWriteResponse {
+  const response = record(value, "Space link write response");
+  exactKeys(
+    response,
+    ["linkText", "roomRevision"],
+    "Space link write response",
+  );
+  assertSpaceJoinLink(response.linkText);
+  assertCanonicalU64(response.roomRevision, "Space link roomRevision");
+  return {
+    linkText: response.linkText,
+    roomRevision: response.roomRevision,
+  };
+}
+
+function parseSpaceLinkRevokeResponse(value: unknown): SpaceLinkRevokeResponse {
+  const response = record(value, "Space link revoke response");
+  exactKeys(response, ["roomRevision"], "Space link revoke response");
+  assertCanonicalU64(response.roomRevision, "Space link roomRevision");
+  return { roomRevision: response.roomRevision };
+}
+
+function parseSpaceJoinLinkResponse(value: unknown): SpaceJoinLinkResponse {
+  const response = record(value, "Space join response");
+  if (response.outcome === "joined") {
+    exactKeys(response, ["outcome", "spaceId"], "Space join response");
+    assertAuthorityId(response.spaceId, "Space join spaceId");
+    return { outcome: "joined", spaceId: response.spaceId };
+  }
+  if (response.outcome === "request_stored") {
+    exactKeys(
+      response,
+      ["outcome", "spaceId", "resumeRef"],
+      "Space join response",
+    );
+    assertAuthorityId(response.spaceId, "Space join spaceId");
+    assertSpaceJoinResumeRef(response.resumeRef);
+    return {
+      outcome: "request_stored",
+      spaceId: response.spaceId,
+      resumeRef: response.resumeRef,
+    };
+  }
+  throw new Error("Space join response outcome is invalid");
+}
+
+function parseSpaceJoinResumeResponse(value: unknown): SpaceJoinResumeResponse {
+  const response = record(value, "Space join resume response");
+  exactKeys(response, ["status", "spaceId"], "Space join resume response");
+  if (
+    response.status !== "pending" &&
+    response.status !== "denied" &&
+    response.status !== "closed" &&
+    response.status !== "joined"
+  ) {
+    throw new Error("Space join resume status is invalid");
+  }
+  assertAuthorityId(response.spaceId, "Space join resume spaceId");
+  return { status: response.status, spaceId: response.spaceId };
+}
 
 /** Returns an exact process-local avatar handle, or `null` for untrusted input. */
 export function spaceAvatarAssetUrl(assetUrl: string | null): string | null {
@@ -1527,6 +1636,58 @@ export function getSpacesPage(
   limit: number,
 ): Promise<SpacesPageResponse> {
   return invoke<SpacesPageResponse>("get_spaces_page", { cursor, limit });
+}
+
+export function exportOpenSpaceLink(
+  spaceId: string,
+): Promise<SpaceLinkExportResponse> {
+  return invoke<unknown>("export_open_space_link", { spaceId }).then(
+    parseSpaceLinkExportResponse,
+  );
+}
+
+export function createApprovalSpaceLink(
+  spaceId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceLinkWriteResponse> {
+  return invoke<unknown>("create_approval_space_link", {
+    spaceId,
+    expectedRoomRevision,
+  }).then(parseSpaceLinkWriteResponse);
+}
+
+export function rotateApprovalSpaceLink(
+  spaceId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceLinkWriteResponse> {
+  return invoke<unknown>("rotate_approval_space_link", {
+    spaceId,
+    expectedRoomRevision,
+  }).then(parseSpaceLinkWriteResponse);
+}
+
+export function revokeApprovalSpaceLink(
+  spaceId: string,
+  expectedRoomRevision: string,
+): Promise<SpaceLinkRevokeResponse> {
+  return invoke<unknown>("revoke_approval_space_link", {
+    spaceId,
+    expectedRoomRevision,
+  }).then(parseSpaceLinkRevokeResponse);
+}
+
+export function joinSpaceLink(linkText: string): Promise<SpaceJoinLinkResponse> {
+  return invoke<unknown>("join_space_link", { linkText }).then(
+    parseSpaceJoinLinkResponse,
+  );
+}
+
+export function resumeSpaceApprovalJoin(
+  resumeRef: string,
+): Promise<SpaceJoinResumeResponse> {
+  return invoke<unknown>("resume_space_approval_join", { resumeRef }).then(
+    parseSpaceJoinResumeResponse,
+  );
 }
 
 export function createSpace(
