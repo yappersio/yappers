@@ -23,7 +23,6 @@ import { isFriendInvite } from "../../app/open-intents/parseOpenIntent";
 import { executeMessagesContactIntent } from "../../app/targets/messagesContactHandoff";
 import {
   acceptContact,
-  blockContact,
   commandErrorCode,
   ignoreContact,
   prepareFriendInvite,
@@ -43,7 +42,6 @@ import { buildPeopleLibrary } from "./peopleModel";
 import {
   peopleSessionStore,
   usePeopleSessionStore,
-  type RelationshipAction,
 } from "./peopleSessionStore";
 
 type PeopleCollection = "accepted" | "pending" | "ignored" | "blocked";
@@ -105,7 +103,8 @@ export function PeopleLibrary({
       if (
         modal.status === "open" &&
         (modal.descriptor.kind === "friend-request" ||
-          modal.descriptor.kind === "friend-code-qr") &&
+          modal.descriptor.kind === "friend-code-qr" ||
+          modal.descriptor.kind === "block-contact") &&
         modal.descriptor.target.accountId === accountId
       ) {
         utilityStore
@@ -150,12 +149,11 @@ export function PeopleLibrary({
 
   async function runRelationshipAction(
     contact: ContactSnapshot,
-    action: RelationshipAction,
+    action: "accept" | "ignore",
   ) {
     const requestId = contact.requestId;
     if (action === "accept" && (!contact.canAccept || requestId === null)) return;
     if (action === "ignore" && (!contact.canIgnore || requestId === null)) return;
-    if (action === "block" && !contact.canBlock) return;
     const session = peopleSessionStore.getState();
     const generation = session.beginRelationship(
       accountId,
@@ -173,9 +171,6 @@ export function PeopleLibrary({
         case "ignore":
           if (requestId === null) return;
           response = await ignoreContact(contact.accountId, requestId);
-          break;
-        case "block":
-          response = await blockContact(contact.accountId);
           break;
       }
       const current = peopleSessionStore.getState();
@@ -209,6 +204,15 @@ export function PeopleLibrary({
         commandErrorCode(error),
       );
     }
+  }
+
+  function openBlockContact(contact: ContactSnapshot) {
+    if (!contact.canBlock) return;
+    void openModal({
+      kind: "block-contact",
+      target: { accountId, peerAccountId: contact.accountId },
+      origin: "people-row-actions-trigger",
+    });
   }
 
   return (
@@ -258,6 +262,7 @@ export function PeopleLibrary({
             id="people-heading"
             ref={headingRef}
             tabIndex={-1}
+            data-people-focus-fallback
           >
             {messages.people.title}
           </h1>
@@ -400,6 +405,7 @@ export function PeopleLibrary({
                   onAction={(contact, action) =>
                     void runRelationshipAction(contact, action)
                   }
+                  onBlock={openBlockContact}
                   onMessage={(contact) =>
                     void executeMessagesContactIntent(
                       accountId,
@@ -424,6 +430,7 @@ export function PeopleLibrary({
                   onAction={(contact, action) =>
                     void runRelationshipAction(contact, action)
                   }
+                  onBlock={openBlockContact}
                   searchResult
                 />
               )}
@@ -529,6 +536,7 @@ export function PeopleLibrary({
                   onAction={(contact, action) =>
                     void runRelationshipAction(contact, action)
                   }
+                  onBlock={openBlockContact}
                   onMessage={(contact) =>
                     void executeMessagesContactIntent(
                       accountId,
@@ -556,6 +564,7 @@ export function PeopleLibrary({
                   onAction={(contact, action) =>
                     void runRelationshipAction(contact, action)
                   }
+                  onBlock={openBlockContact}
                 />
               ) : collection === "ignored" ? (
                 <ContactSection
@@ -575,6 +584,7 @@ export function PeopleLibrary({
                   onAction={(contact, action) =>
                     void runRelationshipAction(contact, action)
                   }
+                  onBlock={openBlockContact}
                 />
               ) : (
                 <ContactSection
@@ -594,6 +604,7 @@ export function PeopleLibrary({
                   onAction={(contact, action) =>
                     void runRelationshipAction(contact, action)
                   }
+                  onBlock={openBlockContact}
                 />
               )}
             </div>

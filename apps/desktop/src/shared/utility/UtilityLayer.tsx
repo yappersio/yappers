@@ -87,6 +87,12 @@ function focusTarget(
     );
     if (appearanceTrigger?.isConnected) return appearanceTrigger;
   }
+  if (origin === "people-row-actions-trigger") {
+    const peopleLandmark = document.querySelector<HTMLElement>(
+      "[data-people-focus-fallback]",
+    );
+    if (peopleLandmark?.isConnected) return peopleLandmark;
+  }
   if (origin !== "route-fallback") {
     const opener = document.querySelector<HTMLElement>(
       `[data-focus-origin="${origin}"]`,

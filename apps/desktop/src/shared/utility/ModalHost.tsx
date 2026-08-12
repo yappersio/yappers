@@ -1,4 +1,7 @@
-import { useCanonicalStore } from "../../state/canonical/canonicalStore";
+import {
+  canonicalStore,
+  useCanonicalStore,
+} from "../../state/canonical/canonicalStore";
 import { useUtilityStore } from "../../state/utility/utilityStore";
 import { ModalAccountHost } from "./ModalAccountHost";
 
@@ -23,6 +26,10 @@ export function ModalHost() {
       account={loadState.snapshot.account}
       snapshotRevision={loadState.snapshot.revision}
       onSnapshot={acceptSnapshot}
+      getCurrentSnapshot={() => {
+        const current = canonicalStore.getState().loadState;
+        return current.kind === "ready" ? current.snapshot : null;
+      }}
       closeModal={closeModal}
     />
   );

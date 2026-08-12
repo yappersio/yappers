@@ -31,6 +31,12 @@ export const peopleMessages = {
   acceptPerson: (name: string) => `Accept ${name}`,
   ignorePerson: (name: string) => `Ignore ${name}`,
   blockPerson: (name: string) => `Block ${name}`,
+  moreActions: (name: string) => `More actions for ${name}`,
+  blockContactTitle: "Block person",
+  blockContactDetail: (name: string) =>
+    `Block ${name}? Future contact requests and messages from this person will be rejected.`,
+  blockContactBoundary:
+    "This does not erase retained local message history.",
   relationshipError: (code: string) =>
     platformVaultErrorMessage(code) ?? `Action failed (${code}).`,
   noPending: "No pending relationships.",

@@ -18,6 +18,7 @@ export interface PeopleSessionState {
   accountId: string | null;
   request: FriendRequestSession;
   relationship: RelationshipMutationSession;
+  relationshipGeneration: number;
   activate(accountId: string): void;
   deactivate(accountId: string): void;
   begin(accountId: string): number;
@@ -35,6 +36,12 @@ export interface PeopleSessionState {
     action: RelationshipAction,
     startingState: ContactSnapshot["state"],
   ): number;
+  claimRelationship(
+    accountId: string,
+    contactAccountId: string,
+    action: RelationshipAction,
+    startingState: ContactSnapshot["state"],
+  ): RelationshipMutationClaim;
   isRelationshipCurrent(
     accountId: string,
     contactAccountId: string,
@@ -50,6 +57,16 @@ export interface PeopleSessionState {
     contactAccountId: string,
     generation: number,
     errorCode: string,
+  ): boolean;
+  completeRelationship(
+    accountId: string,
+    contactAccountId: string,
+    generation: number,
+  ): boolean;
+  abandonRelationship(
+    accountId: string,
+    contactAccountId: string,
+    generation: number,
   ): boolean;
   reconcileRelationship(
     accountId: string,
@@ -71,6 +88,20 @@ export interface RelationshipMutationSession {
   errorCode: string | null;
 }
 
+/**
+ * Owns one exact pending relationship generation. Callers must terminally
+ * complete, fail, or abandon it; stale claims cannot change a newer session.
+ */
+export interface RelationshipMutationClaim {
+  readonly accountId: string;
+  readonly contactAccountId: string;
+  readonly generation: number;
+  isPending(): boolean;
+  complete(): boolean;
+  fail(errorCode: string): boolean;
+  abandon(): boolean;
+}
+
 export const initialRelationshipMutationSession: RelationshipMutationSession = {
   generation: 0,
   phase: "idle",
@@ -86,6 +117,7 @@ export function createPeopleSessionStore(): PeopleSessionStore {
     accountId: null,
     request: initialFriendRequestSession,
     relationship: initialRelationshipMutationSession,
+    relationshipGeneration: 0,
     activate: (accountId) => {
       if (get().accountId === accountId) return;
       set({
@@ -151,9 +183,10 @@ export function createPeopleSessionStore(): PeopleSessionStore {
       action,
       startingState,
     ) => {
-      const generation = get().relationship.generation + 1;
+      const generation = get().relationshipGeneration + 1;
       set({
         accountId,
+        relationshipGeneration: generation,
         relationship: {
           generation,
           phase: "pending",
@@ -165,6 +198,44 @@ export function createPeopleSessionStore(): PeopleSessionStore {
         },
       });
       return generation;
+    },
+    claimRelationship: (accountId, contactAccountId, action, startingState) => {
+      const generation = get().beginRelationship(
+        accountId,
+        contactAccountId,
+        action,
+        startingState,
+      );
+      return {
+        accountId,
+        contactAccountId,
+        generation,
+        isPending: () =>
+          get().isRelationshipCurrent(
+            accountId,
+            contactAccountId,
+            generation,
+          ),
+        complete: () =>
+          get().completeRelationship(
+            accountId,
+            contactAccountId,
+            generation,
+          ),
+        fail: (errorCode) =>
+          get().failRelationship(
+            accountId,
+            contactAccountId,
+            generation,
+            errorCode,
+          ),
+        abandon: () =>
+          get().abandonRelationship(
+            accountId,
+            contactAccountId,
+            generation,
+          ),
+      };
     },
     isRelationshipCurrent: (accountId, contactAccountId, generation) => {
       const relationship = get().relationship;
@@ -216,6 +287,44 @@ export function createPeopleSessionStore(): PeopleSessionStore {
           ...state.relationship,
           phase: "error",
           errorCode,
+        },
+      });
+      return true;
+    },
+    completeRelationship: (accountId, contactAccountId, generation) => {
+      const state = get();
+      if (
+        !state.isRelationshipCurrent(
+          accountId,
+          contactAccountId,
+          generation,
+        )
+      ) {
+        return false;
+      }
+      set({
+        relationship: {
+          ...initialRelationshipMutationSession,
+          generation,
+        },
+      });
+      return true;
+    },
+    abandonRelationship: (accountId, contactAccountId, generation) => {
+      const state = get();
+      if (
+        !state.isRelationshipCurrent(
+          accountId,
+          contactAccountId,
+          generation,
+        )
+      ) {
+        return false;
+      }
+      set({
+        relationship: {
+          ...initialRelationshipMutationSession,
+          generation,
         },
       });
       return true;

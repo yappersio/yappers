@@ -3,6 +3,7 @@ import {
   Check,
   EyeOff,
   MessageCircle,
+  MoreHorizontal,
   UserRound,
 } from "lucide-react";
 import { motion } from "motion/react";
@@ -11,14 +12,17 @@ import type { ReactNode } from "react";
 import type { ContactSnapshot } from "../../bridge/backend";
 import { useI18n } from "../../i18n/I18nProvider";
 import { shortId } from "../../shared/format/shortId";
-import type {
-  RelationshipAction,
-  RelationshipMutationSession,
-} from "./peopleSessionStore";
+import type { RelationshipMutationSession } from "./peopleSessionStore";
 import { useMessagesContactPointerSource } from "../../app/targets/useMessagesContactPointerSource";
 import { BusyIcon } from "../../shared/ui/icons/HubIcons";
 import { HubAvatar } from "../../shared/ui/primitive/HubAvatar";
 import { HubEmptyState } from "../../shared/ui/primitive/HubEmptyState";
+import {
+  HubContextMenu,
+  HubMenu,
+  type HubContextMenuTargetProps,
+  type HubMenuItem,
+} from "../../shared/ui/primitive/HubMenu";
 import { hubMotionTransitions } from "../../shared/ui/motion/motionConfig";
 import { HubRow } from "../../shared/ui/primitive/HubRow";
 
@@ -38,6 +42,7 @@ export function ContactSection({
   onHighlightChange,
   messageOwnerAccountId,
   onAction,
+  onBlock,
   onMessage,
   searchResult = false,
 }: {
@@ -53,7 +58,8 @@ export function ContactSection({
   highlightedContactId: string | null;
   onHighlightChange(accountId: string | null): void;
   messageOwnerAccountId?: string;
-  onAction(contact: ContactSnapshot, action: RelationshipAction): void;
+  onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
+  onBlock(contact: ContactSnapshot): void;
   onMessage?(contact: ContactSnapshot): void;
   searchResult?: boolean;
 }) {
@@ -77,6 +83,7 @@ export function ContactSection({
       onHighlightChange={onHighlightChange}
       messageOwnerAccountId={messageOwnerAccountId}
       onAction={onAction}
+      onBlock={onBlock}
       onMessage={onMessage}
       searchResult={searchResult}
     />
@@ -113,6 +120,7 @@ function ContactList({
   onHighlightChange,
   messageOwnerAccountId,
   onAction,
+  onBlock,
   onMessage,
   searchResult,
 }: {
@@ -124,7 +132,8 @@ function ContactList({
   highlightedContactId: string | null;
   onHighlightChange(accountId: string | null): void;
   messageOwnerAccountId?: string;
-  onAction(contact: ContactSnapshot, action: RelationshipAction): void;
+  onAction(contact: ContactSnapshot, action: "accept" | "ignore"): void;
+  onBlock(contact: ContactSnapshot): void;
   onMessage?(contact: ContactSnapshot): void;
   searchResult: boolean;
 }) {
@@ -147,7 +156,26 @@ function ContactList({
           relationship.contactAccountId === contact.accountId &&
           (relationship.phase === "pending" ||
             relationship.phase === "awaiting_canonical");
-        return (
+        const secondaryItems: HubMenuItem[] = [];
+        if (contact.canIgnore && contact.requestId !== null) {
+          secondaryItems.push({
+            id: "ignore",
+            label: messages.people.ignore,
+            icon: <EyeOff aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onAction(contact, "ignore"),
+          });
+        }
+        if (contact.canBlock) {
+          secondaryItems.push({
+            id: "block",
+            label: messages.people.block,
+            icon: <Ban aria-hidden="true" size={16} />,
+            disabled: busy,
+            onSelect: () => onBlock(contact),
+          });
+        }
+        const renderRow = (menuProps?: HubContextMenuTargetProps) => (
           <MotionHubRow
             as="li"
             key={contact.accountId}
@@ -159,8 +187,11 @@ function ContactList({
             aria-busy={busy || undefined}
             data-contact-account-id={contact.accountId}
             data-people-search-result={searchResult ? "" : undefined}
-            tabIndex={searchResult ? 0 : undefined}
+            {...menuProps}
+            tabIndex={searchResult || menuProps !== undefined ? 0 : undefined}
             onKeyDown={(event) => {
+              menuProps?.onKeyDown?.(event);
+              if (event.defaultPrevented) return;
               if (
                 event.target === event.currentTarget &&
                 event.key === "Enter" &&
@@ -249,48 +280,44 @@ function ContactList({
                   )}
                 </button>
               )}
-              {contact.canIgnore && contact.requestId !== null && (
-                <button
-                  className="contact-action"
-                  type="button"
-                  onClick={() => onAction(contact, "ignore")}
-                  aria-label={messages.people.ignorePerson(displayName)}
-                  title={messages.people.ignore}
-                  disabled={busy}
-                >
-                  {busy && relationship.action === "ignore" ? (
-                    <BusyIcon
-                      className="button-spinner"
-                      aria-hidden="true"
-                      size={16}
-                    />
-                  ) : (
-                    <EyeOff aria-hidden="true" size={16} />
-                  )}
-                </button>
-              )}
-              {contact.canBlock && (
-                <button
-                  className="contact-action danger"
-                  type="button"
-                  onClick={() => onAction(contact, "block")}
-                  aria-label={messages.people.blockPerson(displayName)}
-                  title={messages.people.block}
-                  disabled={busy}
-                >
-                  {busy && relationship.action === "block" ? (
-                    <BusyIcon
-                      className="button-spinner"
-                      aria-hidden="true"
-                      size={16}
-                    />
-                  ) : (
-                    <Ban aria-hidden="true" size={16} />
-                  )}
-                </button>
+              {secondaryItems.length > 0 && (
+                <HubMenu
+                  label={messages.people.moreActions(displayName)}
+                  items={secondaryItems}
+                  trigger={{
+                    kind: "custom",
+                    render: (props) => (
+                      <button
+                        className="contact-action"
+                        {...props}
+                        aria-label={messages.people.moreActions(displayName)}
+                        title={messages.people.moreActions(displayName)}
+                        data-focus-origin="people-row-actions-trigger"
+                        data-focus-target={`person:${contact.accountId}`}
+                      >
+                        <MoreHorizontal aria-hidden="true" size={16} />
+                      </button>
+                    ),
+                  }}
+                />
               )}
             </div>
           </MotionHubRow>
+        );
+        return secondaryItems.length === 0 ? (
+          renderRow()
+        ) : (
+          <HubContextMenu
+            key={contact.accountId}
+            label={messages.people.moreActions(displayName)}
+            items={secondaryItems}
+            focusFallback={() =>
+              document.querySelector<HTMLElement>(
+                `[data-focus-target="person:${contact.accountId}"]`,
+              )
+            }
+            renderTarget={(props) => renderRow(props)}
+          />
         );
       })}
     </ul>

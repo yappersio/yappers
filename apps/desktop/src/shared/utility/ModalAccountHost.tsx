@@ -10,6 +10,7 @@ import {
   FriendInviteQrDialog,
   FriendRequestModal,
 } from "../../features/people/PeopleDialogs";
+import { BlockContactModal } from "../../features/people/BlockContactModal";
 import { ProfileDialog } from "../../features/profile/ProfileDialog";
 import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
@@ -41,12 +42,14 @@ export function ModalAccountHost({
   account,
   snapshotRevision,
   onSnapshot,
+  getCurrentSnapshot,
   closeModal,
 }: {
   modal: OpenModal;
   account: ReadyAccount;
   snapshotRevision: number;
-  onSnapshot(snapshot: AppSnapshot): void;
+  onSnapshot(snapshot: AppSnapshot): boolean;
+  getCurrentSnapshot(): AppSnapshot | null;
   closeModal: UtilityState["closeModal"];
 }) {
   if (modal.descriptor.kind === "friend-request") {
@@ -163,6 +166,32 @@ export function ModalAccountHost({
         accountId={target.accountId}
         peerAccountId={target.peerAccountId}
         displayName={contact.profile?.displayName ?? null}
+        onClose={() => void closeModal(modal.sessionId, "user")}
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "block-contact") {
+    const target = modal.descriptor.target;
+    const contact = account.contacts.find(
+      (candidate) => candidate.accountId === target.peerAccountId,
+    );
+    if (
+      account.accountId !== target.accountId ||
+      contact === undefined ||
+      !contact.canBlock
+    ) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <BlockContactModal
+        key={modal.sessionId}
+        sessionId={modal.sessionId}
+        accountId={target.accountId}
+        contact={contact}
+        snapshotRevision={snapshotRevision}
+        onSnapshot={onSnapshot}
+        getCurrentSnapshot={getCurrentSnapshot}
         onClose={() => void closeModal(modal.sessionId, "user")}
       />
     );
