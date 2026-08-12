@@ -426,108 +426,31 @@ async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
   await page.goto(new URL("/e2e/primitive-fixture.html", url).href);
   await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
   await page.evaluate(async () => {
-    const menuSource = await fetch(
-      "/src/shared/ui/primitive/HubMenu.tsx",
-    ).then((response) => response.text());
-    const reactPath = menuSource.match(
-      /from "([^"]*\/react\.js\?v=[^"]+)"/u,
-    )?.[1];
-    if (reactPath === undefined) throw new Error("HubMenu React import missing");
-    const dependencyVersion = new URL(reactPath, location.href).search;
-    const [react, reactDomClient, { HubMenu }] =
-      await Promise.all([
-        import(reactPath),
-        import(`/node_modules/.vite/deps/react-dom_client.js${dependencyVersion}`),
-        import("/src/shared/ui/primitive/HubMenu.tsx"),
-      ]);
-    const { createElement, useState } = react.createElement ? react : react.default;
-    const createRoot = reactDomClient.createRoot ?? reactDomClient.default.createRoot;
-    const host = document.createElement("div");
-    host.id = "hub-menu-trigger-fixture-root";
-    document.body.append(host);
-
-    function Fixture() {
-      const [result, setResult] = useState("none");
-      const iconItems = [
-        {
-          id: "icon-action",
-          label: "Choose icon action",
-          onSelect: () => setResult("icon"),
-        },
-      ];
-      const customItems = [
-        {
-          id: "custom-action",
-          label: "Choose custom action",
-          onSelect: () => setResult("custom"),
-        },
-        {
-          id: "async-action",
-          label: "Choose async action",
-          onSelect: () =>
-            new Promise((resolve) => {
-              globalThis.__resolveExplicitMenuAction = () => {
-                setResult("async");
-                resolve();
-              };
-            }),
-        },
-      ];
-      return createElement(
-        "section",
-        {
-          id: "hub-menu-trigger-fixture",
-          "aria-label": "Explicit menu trigger fixture",
-          style: {
-            position: "fixed",
-            right: "8px",
-            bottom: "8px",
-            zIndex: "var(--hub-layer-popover)",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            padding: "8px",
-          },
-        },
-        createElement("span", { "data-menu-result": result }, result),
-        createElement("span", { "data-menu-outside": "" }, "Outside"),
-        createElement(HubMenu, {
-          label: "Icon more",
-          items: iconItems,
-          trigger: {
-            kind: "icon",
-            icon: createElement(
-              "svg",
-              { "aria-hidden": "true", viewBox: "0 0 24 24" },
-              createElement("circle", { cx: "5", cy: "12", r: "1" }),
-              createElement("circle", { cx: "12", cy: "12", r: "1" }),
-              createElement("circle", { cx: "19", cy: "12", r: "1" }),
-            ),
-          },
-        }),
-        createElement(HubMenu, {
-          label: "Custom more",
-          items: customItems,
-          trigger: {
-            kind: "custom",
-            render: (props) =>
-              createElement(
-                "button",
-                { ...props, "data-custom-menu-trigger": "" },
-                "Custom more",
-              ),
-          },
-        }),
-      );
-    }
-
-    globalThis.__explicitMenuRoot = createRoot(host);
-    globalThis.__explicitMenuRoot.render(createElement(Fixture));
+    const { mountExplicitMenuTriggerFixture } = await import(
+      "/src/test/HubPopoverFixture.tsx"
+    );
+    mountExplicitMenuTriggerFixture();
   });
 
   const iconTrigger = page.getByRole("button", { name: "Icon more", exact: true });
   const customTrigger = page.getByRole("button", {
     name: "Custom more",
+    exact: true,
+  });
+  const popoverTrigger = page.getByRole("button", {
+    name: "Interactive popover",
+    exact: true,
+  });
+  const popoverOutside = page.getByRole("button", {
+    name: "Popover outside",
+    exact: true,
+  });
+  const emptyPopoverTrigger = page.getByRole("button", {
+    name: "Empty popover",
+    exact: true,
+  });
+  const emptyPopoverOutside = page.getByRole("button", {
+    name: "Empty popover outside",
     exact: true,
   });
   await iconTrigger.waitFor();
@@ -637,6 +560,164 @@ async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
     "settled stale async action reopened or retained its menu",
   );
 
+  assert.equal(await popoverTrigger.getAttribute("type"), "button");
+  assert.equal(await popoverTrigger.getAttribute("aria-haspopup"), "dialog");
+  assert.equal(await popoverTrigger.getAttribute("aria-expanded"), "false");
+  await popoverTrigger.focus();
+  await page.keyboard.press("ArrowDown");
+  let popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.waitFor();
+  assert.equal(await popoverTrigger.getAttribute("aria-controls"), await popover.getAttribute("id"));
+  assert.equal(
+    await popover.evaluate(
+      (element) => element.parentElement?.parentElement === document.body,
+    ),
+    true,
+    "interactive popover did not render through FloatingPortal",
+  );
+  const popoverInput = popover.locator("[data-popover-input]");
+  await assertFocused(page, popoverInput, "interactive popover first control");
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "detached" });
+  await assertFocused(page, popoverTrigger, "popover Escape exact trigger ref");
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.getByRole("button", { name: "Lock popover", exact: true }).click();
+  assert.equal(await popover.getAttribute("aria-busy"), "true");
+  await page.keyboard.press("Escape");
+  assert.equal(await popover.count(), 1, "dismiss lock allowed Escape");
+  await popoverOutside.click();
+  assert.equal(await popover.count(), 1, "dismiss lock allowed outside pointer");
+  const lockedChangeCount = await page.evaluate(() => globalThis.__popoverOpenChanges.length);
+  await popoverTrigger.click();
+  assert.equal(await popover.count(), 1, "dismiss lock allowed trigger close");
+  assert.equal(
+    await page.evaluate(() => globalThis.__popoverOpenChanges.length),
+    lockedChangeCount,
+    "blocked trigger close emitted an open-state edge",
+  );
+  await popover.getByRole("button", { name: "Close popover", exact: true }).click();
+  assert.equal(await popover.count(), 1, "dismiss lock allowed content close");
+  await popoverInput.focus();
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await popover.count(), 1, "locked reverse Tab dismissed popover");
+  await assertFocused(page, popoverTrigger, "locked reverse Tab trigger boundary");
+  await popover.getByRole("button", { name: "Close popover", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  assert.equal(await popover.count(), 1, "locked forward Tab dismissed popover");
+  await assertFocused(page, popoverOutside, "locked forward Tab natural target");
+  await popover.getByRole("button", { name: "Unlock popover", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "detached" });
+  await assertFocused(page, popoverTrigger, "popover unlock Escape");
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.waitFor();
+  await popoverOutside.click();
+  await popover.waitFor({ state: "detached" });
+  await assertFocused(page, popoverOutside, "popover outside pointer target");
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.waitFor();
+  await assertFocused(page, popover.locator("[data-popover-input]"), "reopened popover input");
+  await page.keyboard.press("Tab");
+  assert.equal(
+    await popover.getByRole("button", { name: "Lock popover", exact: true }).evaluate((button) => document.activeElement === button),
+    true,
+    "popover did not preserve native Tab order inside interactive content",
+  );
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await popover.waitFor({ state: "detached" });
+  await assertFocused(page, popoverOutside, "popover forward Tab natural target");
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await assertFocused(page, popover.locator("[data-popover-input]"), "reverse Tab popover input");
+  await page.keyboard.press("Shift+Tab");
+  await assertFocused(page, popoverTrigger, "popover reverse Tab trigger boundary");
+  assert.equal(await popover.count(), 1, "reverse Tab dismissed non-modal popover");
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "detached" });
+
+  const toggleChangeStart = await page.evaluate(() => globalThis.__popoverOpenChanges.length);
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await assertFocused(page, popover.locator("[data-popover-input]"), "toggle popover input");
+  await popoverTrigger.click();
+  await popover.waitFor({ state: "detached" });
+  assert.deepEqual(
+    await page.evaluate((start) => globalThis.__popoverOpenChanges.slice(start), toggleChangeStart),
+    [true, false],
+    "trigger toggle did not emit one open and one close edge",
+  );
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.getByRole("button", { name: "Close popover", exact: true }).click();
+  await popover.waitFor({ state: "detached" });
+  assert.equal(
+    await popoverTrigger.evaluate((trigger) => document.activeElement === trigger),
+    false,
+    "preserve close forced focus to the trigger",
+  );
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await page.evaluate(() => globalThis.__setPopoverDisabled?.(true));
+  await popover.waitFor({ state: "detached" });
+  assert.equal(await popoverTrigger.isDisabled(), true, "disabled close left trigger enabled");
+  assert.equal(
+    await popoverTrigger.evaluate((trigger) => document.activeElement === trigger),
+    false,
+    "disabled close forced focus to the disabled trigger",
+  );
+  await page.evaluate(() => globalThis.__setPopoverDisabled?.(false));
+  await page.waitForFunction(() => {
+    const trigger = document.querySelector("[data-popover-trigger]");
+    return trigger instanceof HTMLButtonElement && !trigger.disabled;
+  });
+
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await assertFocused(page, popover.locator("[data-popover-input]"), "ArrowDown setup input");
+  await popoverTrigger.focus();
+  await page.keyboard.press("ArrowDown");
+  await assertFocused(page, popover.locator("[data-popover-input]"), "open popover ArrowDown");
+  await page.keyboard.press("Escape");
+  await popover.waitFor({ state: "detached" });
+  await assertFocused(page, popoverTrigger, "ArrowDown popover Escape trigger");
+
+  await emptyPopoverTrigger.focus();
+  await page.keyboard.press("ArrowDown");
+  let emptyPopover = page.getByRole("dialog", { name: "Empty popover", exact: true });
+  await assertFocused(page, emptyPopover, "empty popover container focus");
+  await page.keyboard.press("Tab");
+  await emptyPopover.waitFor({ state: "detached" });
+  await assertFocused(page, emptyPopoverOutside, "empty popover forward Tab target");
+
+  await emptyPopoverTrigger.focus();
+  await page.keyboard.press("ArrowDown");
+  emptyPopover = page.getByRole("dialog", { name: "Empty popover", exact: true });
+  await assertFocused(page, emptyPopover, "empty popover reverse setup");
+  await page.keyboard.press("Shift+Tab");
+  await assertFocused(page, emptyPopoverTrigger, "empty popover reverse Tab trigger");
+  assert.equal(await emptyPopover.count(), 1, "empty reverse Tab dismissed non-modal popover");
+  await page.keyboard.press("Escape");
+  await emptyPopover.waitFor({ state: "detached" });
+  await emptyPopoverTrigger.evaluate((button) => {
+    const anchor = button.closest(".hub-popover-anchor");
+    if (!(anchor instanceof HTMLElement)) throw new Error("empty popover anchor missing");
+    anchor.hidden = true;
+  });
+  await emptyPopoverOutside.evaluate((button) => {
+    button.hidden = true;
+  });
+
   await page.evaluate(() => {
     document.documentElement.style.zoom = "2";
   });
@@ -664,9 +745,44 @@ async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
   assert.ok(bounds.right <= bounds.viewportRight + 1, "200% menu overflowed right");
   assert.ok(bounds.bottom <= bounds.viewportBottom + 1, "200% menu overflowed bottom");
   await page.keyboard.press("Escape");
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.waitFor();
+  const popoverBounds = await popover.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    return {
+      position: getComputedStyle(element).position,
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      viewportLeft: viewport?.offsetLeft ?? 0,
+      viewportTop: viewport?.offsetTop ?? 0,
+      viewportRight: (viewport?.offsetLeft ?? 0) + (viewport?.width ?? innerWidth),
+      viewportBottom: (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight),
+    };
+  });
+  assert.equal(popoverBounds.position, "fixed", "interactive popover was not viewport anchored");
+  assert.ok(popoverBounds.left >= popoverBounds.viewportLeft - 1, "200% popover overflowed left");
+  assert.ok(popoverBounds.top >= popoverBounds.viewportTop - 1, "200% popover overflowed top");
+  assert.ok(popoverBounds.right <= popoverBounds.viewportRight + 1, "200% popover overflowed right");
+  assert.ok(popoverBounds.bottom <= popoverBounds.viewportBottom + 1, "200% popover overflowed bottom");
+  await page.keyboard.press("Escape");
   await page.evaluate(() => {
     document.documentElement.style.zoom = "";
   });
+
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.waitFor();
+  assert.equal(
+    await popover.evaluate((element) => getComputedStyle(element).transitionDuration),
+    "0s",
+    "reduced motion retained popover transition",
+  );
+  await page.keyboard.press("Escape");
 
   await page.emulateMedia({ forcedColors: "active" });
   await customTrigger.click();
@@ -684,6 +800,15 @@ async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
     "forced colors removed menu action focus",
   );
   await page.screenshot({ path: path.join(artifacts, "menu-trigger-forced-colors.png") });
+  await popoverTrigger.click();
+  popover = page.getByRole("dialog", { name: "Interactive popover", exact: true });
+  await popover.waitFor();
+  assert.equal(
+    await popover.evaluate((element) => getComputedStyle(element).forcedColorAdjust),
+    "auto",
+    "forced colors did not preserve native popover colors",
+  );
+  await page.keyboard.press("Escape");
   await context.close();
 }
 
