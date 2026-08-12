@@ -142,6 +142,14 @@ pub struct AccountNetworkSupervisor {
 }
 
 impl AccountNetworkSupervisor {
+    pub fn room_share_link_client(
+        &mut self,
+    ) -> Result<crate::RoomShareLinkClient<'_>, crate::RoomShareLinkError> {
+        self.active_runtime()
+            .map_err(|_| crate::RoomShareLinkError::SupervisorStopped)?;
+        Ok(crate::RoomShareLinkClient::new(self))
+    }
+
     pub fn room_join_client(&mut self) -> Result<crate::RoomJoinClient<'_>, crate::RoomJoinError> {
         self.active_runtime()
             .map_err(|_| crate::RoomJoinError::SupervisorStopped)?;

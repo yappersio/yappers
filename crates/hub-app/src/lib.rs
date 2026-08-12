@@ -16,6 +16,7 @@ mod account_room_branding;
 mod account_room_join;
 #[cfg(test)]
 mod account_room_join_tests;
+mod account_room_share_link;
 mod account_space_attachment;
 mod account_sync;
 mod account_sync_runtime;
@@ -166,6 +167,9 @@ pub use account_room_branding::AccountRoomBrandingError;
 pub use account_room_join::{
     RoomApprovalJoinClosure, RoomApprovalJoinProgress, RoomJoinClient, RoomJoinError,
     RoomJoinOutcome, RoomOpenJoinProgress,
+};
+pub use account_room_share_link::{
+    RoomShareLinkClient, RoomShareLinkError, RoomShareLinkRevokeOutcome, RoomShareLinkWriteOutcome,
 };
 pub use account_space_attachment::AccountSpaceAttachmentError;
 pub use account_sync::{
