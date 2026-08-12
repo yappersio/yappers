@@ -60,6 +60,30 @@
   margin-left: auto;
 }
 
+.messages-canvas-actions-more {
+  width: var(--hub-control-compact);
+  height: var(--hub-control-compact);
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--hub-border-interactive);
+  border-radius: var(--hub-radius-control);
+  color: var(--hub-text-primary);
+  background: var(--hub-material-interactive-fill);
+  cursor: pointer;
+}
+
+.canvas-name-modal {
+  display: grid;
+  gap: var(--hub-space-4);
+}
+
+.canvas-name-modal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--hub-space-2);
+}
+
 .compact-messages-actions {
   position: relative;
   z-index: var(--hub-layer-sticky);
@@ -109,10 +133,7 @@
   z-index: var(--hub-layer-popover);
   top: calc(100% + var(--hub-space-2));
   right: 0;
-  width: min(
-    calc(var(--hub-space-20) * 4),
-    calc(100vw - var(--hub-space-8))
-  );
+  width: min(calc(var(--hub-space-20) * 4), calc(100vw - var(--hub-space-8)));
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--hub-space-2);
@@ -212,27 +233,6 @@
 .messages-view-overflow-popover p {
   margin: 0;
   color: var(--hub-text-muted);
-}
-
-.messages-view-form {
-  position: absolute;
-  z-index: var(--hub-layer-popover);
-  top: calc(100% + var(--hub-space-2));
-  left: var(--hub-space-4);
-  display: grid;
-  grid-template-columns: minmax(220px, 1fr) auto auto;
-  align-items: end;
-  gap: var(--hub-space-2);
-  padding: var(--hub-space-3);
-  border: 1px solid var(--hub-border-material);
-  border-radius: var(--hub-radius-panel);
-  background: var(--hub-material-floating-fill);
-  box-shadow: var(--hub-depth-floating);
-  backdrop-filter: var(--hub-material-filter-floating);
-}
-
-.messages-view-form .hub-field {
-  min-width: 0;
 }
 
 .messages-canvas-blank {
@@ -674,21 +674,16 @@
 
   .compact-canvas-panel-switcher select,
   .canvas-panel-host-compact .canvas-panel-menu button,
-  .compact-messages-actions .messages-view-form .hub-button {
+  .compact-messages-actions .messages-canvas-actions-more,
+  .canvas-name-modal-actions .hub-button {
+    min-width: 44px;
     min-height: 44px;
-  }
-
-  .compact-messages-actions .messages-view-form {
-    right: var(--hub-space-2);
-    left: var(--hub-space-2);
-    grid-template-columns: minmax(0, 1fr);
   }
 
   .canvas-panel-tools-popover {
     position: fixed;
     top: calc(
-      var(--hub-layout-topbar-height) +
-        var(--hub-layout-message-rail-height)
+      var(--hub-layout-topbar-height) + var(--hub-layout-message-rail-height)
     );
     right: var(--hub-space-2);
     left: var(--hub-space-2);

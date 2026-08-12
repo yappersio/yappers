@@ -6,14 +6,19 @@ export const messagesMessages = {
   views: "Message views",
   canvasTitle: "Canvas",
   createCanvas: "Create Canvas",
+  createCanvasTitle: "Create Canvas",
   create: "Create",
   canvasName: "Canvas name",
   canvasNamePlaceholder: "Name this Canvas",
   canvasNameInvalid: "Enter a short Canvas name without control characters.",
   canvasCreateFailed: "Canvas could not be created on this device.",
   renameCanvas: "Rename Canvas",
+  renameCanvasTitle: "Rename Canvas",
   canvasRenameFailed: "Canvas name could not be saved on this device.",
+  canvasModalUnavailable:
+    "Canvas layout is no longer available. Close this dialog and try again.",
   saveCanvasName: "Save name",
+  canvasViewActions: (name: string) => `Actions for ${name}`,
   moveCanvasBackward: "Move Canvas backward",
   moveCanvasForward: "Move Canvas forward",
   deleteCanvas: "Delete Canvas",
@@ -37,10 +42,8 @@ export const messagesMessages = {
   splitPanelRight: "Split right",
   splitPanelAbove: "Split above",
   splitPanelBelow: "Split below",
-  splitPanelWith: (
-    edge: "left" | "right" | "above" | "below",
-    name: string,
-  ) => `Split ${edge} with ${name}`,
+  splitPanelWith: (edge: "left" | "right" | "above" | "below", name: string) =>
+    `Split ${edge} with ${name}`,
   focusPanel: (name: string) => `Focus ${name} panel`,
   panelActions: (name: string) => `Actions for ${name} panel`,
   movePanelLeft: "Move panel left",
@@ -155,8 +158,7 @@ export const messagesMessages = {
   deleteCanvasTitle: "Delete this Canvas?",
   deleteCanvasDetail:
     "This removes the Canvas layout and its local presentation settings.",
-  deleteCanvasBoundary:
-    "Messages and conversation history are not deleted.",
+  deleteCanvasBoundary: "Messages and conversation history are not deleted.",
   confirmDeleteCanvas: "Delete Canvas",
   retryDeleteCanvas: "Retry deleting Canvas",
   deleteCanvasFailed: (

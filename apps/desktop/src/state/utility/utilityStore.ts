@@ -18,6 +18,8 @@ export const focusOrigins = [
   "device-revoke-trigger",
   "conversation-profile-trigger",
   "conversation-clear-trigger",
+  "canvas-create-trigger",
+  "canvas-actions-trigger",
   "canvas-delete-trigger",
   "space-channel-create-trigger",
   "space-channel-actions-trigger",
@@ -88,6 +90,16 @@ export type ModalDescriptor =
       kind: "clear-conversation";
       target: { accountId: string; peerAccountId: string };
       origin: FocusOrigin;
+    }
+  | {
+      kind: "canvas-create";
+      target: { accountId: string };
+      origin: "canvas-create-trigger";
+    }
+  | {
+      kind: "canvas-rename";
+      target: { accountId: string; canvasId: string };
+      origin: "canvas-actions-trigger";
     }
   | {
       kind: "delete-canvas";
@@ -190,6 +202,16 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["conversation-clear-trigger"],
     targetIsValid: isConversationTarget,
     focusTarget: (target) => `conversation:${target.peerAccountId}`,
+  },
+  "canvas-create": {
+    origins: ["canvas-create-trigger"],
+    targetIsValid: isAccountTarget,
+    focusTarget: () => null,
+  },
+  "canvas-rename": {
+    origins: ["canvas-actions-trigger"],
+    targetIsValid: isCanvasTarget,
+    focusTarget: (target) => `canvas:${target.canvasId}`,
   },
   "delete-canvas": {
     origins: ["canvas-delete-trigger"],
@@ -851,6 +873,14 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "delete-canvas":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "canvas-create":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "canvas-rename":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

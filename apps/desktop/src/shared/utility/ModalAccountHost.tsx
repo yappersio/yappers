@@ -15,6 +15,7 @@ import { AdminEnableModal } from "../../features/devices/AdminEnableModal";
 import { PairDeviceModal } from "../../features/devices/PairingFlow";
 import { RevokeDeviceModal } from "../../features/devices/RevokeModal";
 import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
+import { CanvasModalHost } from "../../features/messages/CanvasModalHost";
 import { DeleteCanvasModal } from "../../features/messages/DeleteCanvasModal";
 import { SpaceModalHost } from "../../features/spaces/SpaceModalHost";
 import { isSpaceModalDescriptor } from "../../features/spaces/spaceModalAuthority";
@@ -51,7 +52,7 @@ export function ModalAccountHost({
     const targetAccountId = modal.descriptor.target.accountId;
     const displayName =
       account.accountId === targetAccountId
-        ? account.profile?.displayName ?? null
+        ? (account.profile?.displayName ?? null)
         : null;
     return (
       <FriendRequestModal
@@ -177,6 +178,26 @@ export function ModalAccountHost({
         sessionId={modal.sessionId}
         accountId={target.accountId}
         canvasId={target.canvasId}
+        onClose={() => void closeModal(modal.sessionId, "user")}
+        onInvalidTarget={() =>
+          void closeModal(modal.sessionId, "invalid-target-or-system")
+        }
+      />
+    );
+  }
+
+  if (
+    modal.descriptor.kind === "canvas-create" ||
+    modal.descriptor.kind === "canvas-rename"
+  ) {
+    if (account.accountId !== modal.descriptor.target.accountId) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <CanvasModalHost
+        key={modal.sessionId}
+        sessionId={modal.sessionId}
+        descriptor={modal.descriptor}
         onClose={() => void closeModal(modal.sessionId, "user")}
         onInvalidTarget={() =>
           void closeModal(modal.sessionId, "invalid-target-or-system")
