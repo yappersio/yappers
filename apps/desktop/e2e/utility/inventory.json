@@ -425,6 +425,20 @@
       "coverage": [["portal","src/shared/ui/primitive/HubMenu.tsx","<HubPortal>",2],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
     },
     {
+      "id": "portal.hub-popover",
+      "semanticKind": "exception",
+      "descriptorKind": null,
+      "sourceComponent": "src/shared/ui/primitive/HubPopover.tsx",
+      "styleOwners": ["src/styles/components/primitives.css"],
+      "classification": "semantic-exception",
+      "targetPrimitive": "HubPopover",
+      "compactBehavior": "local-popover",
+      "scrollOwner": ".hub-popover",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["menu semantics", "global Utility Layer slot"],
+      "coverage": [["floating-portal","src/shared/ui/primitive/HubPopover.tsx","FloatingPortal",1],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
+    },
+    {
       "id": "portal.canvas-panel-tools",
       "semanticKind": "exception",
       "descriptorKind": null,

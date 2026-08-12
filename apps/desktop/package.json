@@ -30,6 +30,7 @@
     "test:staging-mailbox": "node e2e/staging-mailbox-smoke.mjs"
   },
   "dependencies": {
+    "@floating-ui/react": "0.27.20",
     "@tauri-apps/api": "2.11.1",
     "@tauri-apps/plugin-deep-link": "2.4.9",
     "lucide-react": "1.24.0",

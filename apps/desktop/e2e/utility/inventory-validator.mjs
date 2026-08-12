@@ -16,6 +16,11 @@ const allowed = {
 const discovery = {
   modal: { extensions: [".tsx"], pattern: /aria-modal\s*=\s*"true"/g, marker: 'aria-modal="true"' },
   portal: { extensions: [".tsx"], pattern: /<\s*HubPortal\s*>/g, marker: "<HubPortal>" },
+  "floating-portal": {
+    extensions: [".tsx"],
+    pattern: /<\s*FloatingPortal(?:\s[^>]*)?>/g,
+    marker: "FloatingPortal",
+  },
   "create-portal": { extensions: [".tsx"], pattern: /createPortal\s*\(/g, marker: "createPortal(" },
   fixed: { extensions: [".css"], pattern: /position\s*:\s*fixed\s*;/g, marker: "position: fixed;" },
   scroll: { extensions: [".css"], pattern: /overflow(?:-x|-y)?\s*:\s*(?:auto|scroll)\s*;/g },
