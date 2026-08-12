@@ -90,6 +90,7 @@ mod room_branding_provider_live_runtime;
 mod room_branding_recovery_runtime;
 mod room_durability_repair_runtime;
 mod room_join_bootstrap_runtime;
+mod room_join_link;
 mod room_lifecycle_health_runtime;
 mod room_live_delivery_runtime;
 mod room_membership_authoring;
@@ -419,6 +420,7 @@ pub use room_durability_repair_runtime::{
 pub use room_join_bootstrap_runtime::{
     RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,
 };
+pub use room_join_link::{RoomJoinLink, RoomJoinLinkError};
 pub use room_membership_authoring::{
     CreatedRoomWriteOutcome, RoomMembershipAuthoring, RoomMembershipAuthoringError,
     RoomMembershipWrite, RoomMembershipWriteOutcome,

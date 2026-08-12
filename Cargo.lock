@@ -2801,6 +2801,7 @@ version = "0.1.0"
 dependencies = [
  "automerge",
  "blake3",
+ "data-encoding",
  "hub-audio",
  "hub-core",
  "hub-crypto",
@@ -2811,6 +2812,7 @@ dependencies = [
  "image",
  "iroh",
  "iroh-blobs",
+ "postcard",
  "redb",
  "tempfile",
  "thiserror 2.0.18",
