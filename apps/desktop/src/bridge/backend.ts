@@ -820,9 +820,15 @@ export type SpaceGovernanceChange =
   | { kind: "remove"; targetAccountId: string }
   | { kind: "ban"; targetAccountId: string };
 
+export type SpaceGovernanceMutationAction =
+  | "invite"
+  | "revoke_invite"
+  | SpaceGovernanceChange["kind"];
+
 export interface SpaceGovernanceMutationResponse {
   spaceId: string;
   targetAccountId: string;
+  action: SpaceGovernanceMutationAction;
   operationId: string | null;
   roomRevision: string;
   write: "inserted" | "no_change";
@@ -1593,6 +1599,139 @@ function parseSpaceApprovalJoinRequestMutationResponse(
     throw new Error("Space approval join request mutation scope is invalid");
   }
   return value as SpaceApprovalJoinRequestMutationResponse;
+}
+
+type SpaceGovernanceMutationSnapshot = Readonly<{
+  spaceId: string;
+  targetAccountId: string;
+  expectedRoomRevision: string;
+  action: SpaceGovernanceMutationAction;
+}>;
+
+const SPACE_GOVERNANCE_MUTATION_ACTIONS = [
+  "invite",
+  "revoke_invite",
+  "grant_admin",
+  "revoke_admin",
+  "transfer_ownership",
+  "remove",
+  "ban",
+] as const satisfies readonly SpaceGovernanceMutationAction[];
+
+function governanceMutationSnapshot(
+  spaceId: string,
+  targetAccountId: string,
+  expectedRoomRevision: string,
+  action: SpaceGovernanceMutationAction,
+): SpaceGovernanceMutationSnapshot {
+  assertAuthorityId(spaceId, "spaceId");
+  assertAuthorityId(targetAccountId, "targetAccountId");
+  assertCanonicalU64(expectedRoomRevision, "expectedRoomRevision");
+  assertClosedValue(action, SPACE_GOVERNANCE_MUTATION_ACTIONS, "action");
+  return Object.freeze({ spaceId, targetAccountId, expectedRoomRevision, action });
+}
+
+function governanceChangeSnapshot(
+  spaceId: string,
+  expectedRoomRevision: string,
+  change: SpaceGovernanceChange,
+): Readonly<{
+  spaceId: string;
+  expectedRoomRevision: string;
+  change: SpaceGovernanceChange;
+  response: SpaceGovernanceMutationSnapshot;
+}> {
+  const input = record(change, "Space governance change");
+  exactKeys(
+    input,
+    ["kind", "targetAccountId"],
+    "Space governance change",
+  );
+  assertClosedValue(input.kind, SPACE_GOVERNANCE_MUTATION_ACTIONS.slice(2), "kind");
+  assertAuthorityId(input.targetAccountId, "targetAccountId");
+  const action = input.kind as SpaceGovernanceChange["kind"];
+  const normalizedChange = Object.freeze({
+    kind: action,
+    targetAccountId: input.targetAccountId,
+  }) as SpaceGovernanceChange;
+  return Object.freeze({
+    spaceId,
+    expectedRoomRevision,
+    change: normalizedChange,
+    response: governanceMutationSnapshot(
+      spaceId,
+      input.targetAccountId,
+      expectedRoomRevision,
+      action,
+    ),
+  });
+}
+
+function parseSpaceGovernanceMutationResponse(
+  value: unknown,
+  request: SpaceGovernanceMutationSnapshot,
+): SpaceGovernanceMutationResponse {
+  const response = record(value, "Space governance mutation response");
+  exactKeys(
+    response,
+    [
+      "spaceId",
+      "targetAccountId",
+      "action",
+      "operationId",
+      "roomRevision",
+      "write",
+    ],
+    "Space governance mutation response",
+  );
+  assertAuthorityId(response.spaceId, "Space governance mutation spaceId");
+  assertAuthorityId(
+    response.targetAccountId,
+    "Space governance mutation targetAccountId",
+  );
+  assertClosedValue(
+    response.action,
+    SPACE_GOVERNANCE_MUTATION_ACTIONS,
+    "Space governance mutation action",
+  );
+  if (response.operationId !== null) {
+    assertAuthorityId(response.operationId, "Space governance mutation operationId");
+  }
+  assertCanonicalU64(
+    response.roomRevision,
+    "Space governance mutation roomRevision",
+  );
+  assertClosedValue(
+    response.write,
+    ["inserted", "no_change"],
+    "Space governance mutation write",
+  );
+  const write = response.write === "inserted" ? "inserted" : "no_change";
+  const responseRevision = BigInt(response.roomRevision);
+  const expectedRevision = BigInt(request.expectedRoomRevision);
+  const operationIdMatchesWrite =
+    write === "inserted"
+      ? response.operationId !== null && responseRevision > expectedRevision
+      : responseRevision >= expectedRevision &&
+        (request.action === "invite"
+          ? response.operationId !== null
+          : response.operationId === null);
+  if (
+    response.spaceId !== request.spaceId ||
+    response.targetAccountId !== request.targetAccountId ||
+    response.action !== request.action ||
+    !operationIdMatchesWrite
+  ) {
+    throw new Error("Space governance mutation scope is invalid");
+  }
+  return {
+    spaceId: response.spaceId,
+    targetAccountId: response.targetAccountId,
+    action: response.action,
+    operationId: response.operationId,
+    roomRevision: response.roomRevision,
+    write,
+  };
 }
 
 function parseSpaceSummary(value: unknown): SpaceSummary {
@@ -2569,11 +2708,17 @@ export function inviteSpaceMember(
   targetAccountId: string,
   expectedRoomRevision: string,
 ): Promise<SpaceGovernanceMutationResponse> {
-  return invoke<SpaceGovernanceMutationResponse>("invite_space_member", {
+  const request = governanceMutationSnapshot(
     spaceId,
     targetAccountId,
     expectedRoomRevision,
-  });
+    "invite",
+  );
+  return invoke<unknown>("invite_space_member", {
+    spaceId: request.spaceId,
+    targetAccountId: request.targetAccountId,
+    expectedRoomRevision: request.expectedRoomRevision,
+  }).then((value) => parseSpaceGovernanceMutationResponse(value, request));
 }
 
 export function revokeSpaceInvite(
@@ -2581,11 +2726,17 @@ export function revokeSpaceInvite(
   targetAccountId: string,
   expectedRoomRevision: string,
 ): Promise<SpaceGovernanceMutationResponse> {
-  return invoke<SpaceGovernanceMutationResponse>("revoke_space_invite", {
+  const request = governanceMutationSnapshot(
     spaceId,
     targetAccountId,
     expectedRoomRevision,
-  });
+    "revoke_invite",
+  );
+  return invoke<unknown>("revoke_space_invite", {
+    spaceId: request.spaceId,
+    targetAccountId: request.targetAccountId,
+    expectedRoomRevision: request.expectedRoomRevision,
+  }).then((value) => parseSpaceGovernanceMutationResponse(value, request));
 }
 
 export function acceptSpaceInvite(
@@ -2653,11 +2804,12 @@ export function changeSpaceGovernance(
   expectedRoomRevision: string,
   change: SpaceGovernanceChange,
 ): Promise<SpaceGovernanceMutationResponse> {
-  return invoke<SpaceGovernanceMutationResponse>("change_space_governance", {
-    spaceId,
-    expectedRoomRevision,
-    change,
-  });
+  const request = governanceChangeSnapshot(spaceId, expectedRoomRevision, change);
+  return invoke<unknown>("change_space_governance", {
+    spaceId: request.spaceId,
+    expectedRoomRevision: request.expectedRoomRevision,
+    change: request.change,
+  }).then((value) => parseSpaceGovernanceMutationResponse(value, request.response));
 }
 
 export function sendSpaceMessage(

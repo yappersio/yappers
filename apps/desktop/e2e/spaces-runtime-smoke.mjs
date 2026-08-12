@@ -393,7 +393,12 @@ try {
       "revoke_space_invite",
       { targetAccountId: account("invitee-d1").accountId },
     );
-  assertMutationWrite(revokedInvite, "inserted", beforeRevokeRevision);
+  assertGovernanceMutation(
+    revokedInvite,
+    "revoke_invite",
+    "inserted",
+    beforeRevokeRevision,
+  );
   await waitForOutgoingInvite(
     app("owner-a1"),
     spaceId,
@@ -688,7 +693,7 @@ async function inviteMember(owner, target, ownerAccount, targetAccount, spaceId)
     "invite_space_member",
     { targetAccountId: targetAccount.accountId },
   );
-  assertMutationWrite(invited, "inserted", roomRevision);
+  assertGovernanceMutation(invited, "invite", "inserted", roomRevision);
   const incoming = await waitForAcceptableIncomingInvite(
     target,
     spaceId,
@@ -1006,7 +1011,7 @@ async function changeGovernance(current, spaceId, change) {
     "change_space_governance",
     { change },
   );
-  assertMutationWrite(response, "inserted", roomRevision);
+  assertGovernanceMutation(response, change.kind, "inserted", roomRevision);
   return response;
 }
 
@@ -1441,6 +1446,16 @@ function byPositionThenId(key) {
 function assertMutationWrite(response, expectedWrite, previousRevision = null) {
   assert.equal(response.write, expectedWrite, "mutation returned unexpected durable write");
   if (previousRevision !== null) assertRevisionAdvanced(response.roomRevision, previousRevision);
+}
+
+function assertGovernanceMutation(
+  response,
+  expectedAction,
+  expectedWrite,
+  previousRevision = null,
+) {
+  assertMutationWrite(response, expectedWrite, previousRevision);
+  assert.equal(response.action, expectedAction, "governance mutation returned wrong action");
 }
 
 function assertRevisionAdvanced(actual, previous) {

@@ -958,6 +958,8 @@ describe("Space share-link bridge contract", () => {
 
 describe("spaces query bridge contract", () => {
   const aboveSafeInteger = "18446744073709551615";
+  const governanceExpectedRevision = "9007199254740993";
+  const governanceResponseRevision = "9007199254740994";
   const accountAuthorityId = "9".repeat(64);
   const spaceAuthorityId = "a".repeat(64);
   const channelId = "b".repeat(64);
@@ -1218,11 +1220,20 @@ describe("spaces query bridge contract", () => {
     },
   } satisfies SpaceCategoryMutationResponse;
   const governanceMutation = {
-    spaceId: "space-id",
-    targetAccountId: "target-id",
-    operationId: "operation-id",
-    roomRevision: aboveSafeInteger,
+    spaceId: spaceAuthorityId,
+    targetAccountId: accountAuthorityId,
+    action: "ban",
+    operationId: "d".repeat(64),
+    roomRevision: governanceResponseRevision,
     write: "inserted",
+  } satisfies SpaceGovernanceMutationResponse;
+  const invitedMutation = {
+    ...governanceMutation,
+    action: "invite",
+  } satisfies SpaceGovernanceMutationResponse;
+  const revokedInviteMutation = {
+    ...governanceMutation,
+    action: "revoke_invite",
   } satisfies SpaceGovernanceMutationResponse;
   const avatarMutation = {
     spaceId: "space-id",
@@ -1442,7 +1453,7 @@ describe("spaces query bridge contract", () => {
     expect(membersPage.spaceRevision).toBe("9007199254740993");
     expect(createdSpace.roomRevision).toBe(aboveSafeInteger);
     expect(mutatedChannel.roomRevision).toBe(aboveSafeInteger);
-    expect(governanceMutation.roomRevision).toBe(aboveSafeInteger);
+    expect(governanceMutation.roomRevision).toBe(governanceResponseRevision);
     expect(approvedJoinRequest.roomRevision).toBe(aboveSafeInteger);
     expect(avatarMutation.roomRevision).toBe(aboveSafeInteger);
   });
@@ -1761,31 +1772,39 @@ describe("spaces query bridge contract", () => {
   it("uses lifecycle mutation names, exact targets, and nested governance discriminants", async () => {
     const governanceChange = {
       kind: "ban",
-      targetAccountId: "target-id",
+      targetAccountId: accountAuthorityId,
     } satisfies SpaceGovernanceChange;
     vi.mocked(invoke)
-      .mockResolvedValueOnce(governanceMutation)
-      .mockResolvedValueOnce(governanceMutation)
+      .mockResolvedValueOnce(invitedMutation)
+      .mockResolvedValueOnce(revokedInviteMutation)
       .mockResolvedValueOnce(acceptedInvite)
       .mockResolvedValueOnce(approvedJoinRequest)
       .mockResolvedValueOnce(governanceMutation);
 
     await expect(
-      inviteSpaceMember("space-id", "target-id", aboveSafeInteger),
-    ).resolves.toEqual(governanceMutation);
+      inviteSpaceMember(
+        spaceAuthorityId,
+        accountAuthorityId,
+        governanceExpectedRevision,
+      ),
+    ).resolves.toEqual(invitedMutation);
     expect(invoke).toHaveBeenLastCalledWith("invite_space_member", {
-      spaceId: "space-id",
-      targetAccountId: "target-id",
-      expectedRoomRevision: aboveSafeInteger,
+      spaceId: spaceAuthorityId,
+      targetAccountId: accountAuthorityId,
+      expectedRoomRevision: governanceExpectedRevision,
     });
 
     await expect(
-      revokeSpaceInvite("space-id", "target-id", aboveSafeInteger),
-    ).resolves.toEqual(governanceMutation);
+      revokeSpaceInvite(
+        spaceAuthorityId,
+        accountAuthorityId,
+        governanceExpectedRevision,
+      ),
+    ).resolves.toEqual(revokedInviteMutation);
     expect(invoke).toHaveBeenLastCalledWith("revoke_space_invite", {
-      spaceId: "space-id",
-      targetAccountId: "target-id",
-      expectedRoomRevision: aboveSafeInteger,
+      spaceId: spaceAuthorityId,
+      targetAccountId: accountAuthorityId,
+      expectedRoomRevision: governanceExpectedRevision,
     });
 
     await expect(acceptSpaceInvite("space-id", "invite-id")).resolves.toEqual(
@@ -1812,13 +1831,165 @@ describe("spaces query bridge contract", () => {
     });
 
     await expect(
-      changeSpaceGovernance("space-id", aboveSafeInteger, governanceChange),
+      changeSpaceGovernance(
+        spaceAuthorityId,
+        governanceExpectedRevision,
+        governanceChange,
+      ),
     ).resolves.toEqual(governanceMutation);
     expect(invoke).toHaveBeenLastCalledWith("change_space_governance", {
-      spaceId: "space-id",
-      expectedRoomRevision: aboveSafeInteger,
+      spaceId: spaceAuthorityId,
+      expectedRoomRevision: governanceExpectedRevision,
       change: governanceChange,
     });
+  });
+
+  it.each([
+    ["wrong space", { ...invitedMutation, spaceId: "e".repeat(64) }],
+    ["wrong target", { ...invitedMutation, targetAccountId: "e".repeat(64) }],
+    ["wrong action", { ...invitedMutation, action: "ban" }],
+    ["zero operation", { ...invitedMutation, operationId: "0".repeat(64) }],
+    ["inserted without operation", { ...invitedMutation, operationId: null }],
+    [
+      "inserted at expected revision",
+      { ...invitedMutation, roomRevision: governanceExpectedRevision },
+    ],
+    [
+      "inserted behind expected revision",
+      { ...invitedMutation, roomRevision: "9007199254740992" },
+    ],
+    [
+      "invite no-change without existing operation",
+      {
+        ...invitedMutation,
+        operationId: null,
+        roomRevision: governanceExpectedRevision,
+        write: "no_change",
+      },
+    ],
+    [
+      "invite no-change behind expected revision",
+      {
+        ...invitedMutation,
+        roomRevision: "9007199254740992",
+        write: "no_change",
+      },
+    ],
+    ["secret field", { ...invitedMutation, endpoint: "127.0.0.1" }],
+  ])("rejects hostile governance response: %s", async (_label, hostile) => {
+    vi.mocked(invoke).mockResolvedValue(hostile);
+
+    await expect(
+      inviteSpaceMember(
+        spaceAuthorityId,
+        accountAuthorityId,
+        governanceExpectedRevision,
+      ),
+    ).rejects.toThrow(/invalid/u);
+  });
+
+  it.each([
+    [
+      "non-invite no-change with operation",
+      {
+        ...governanceMutation,
+        roomRevision: governanceExpectedRevision,
+        write: "no_change",
+      },
+    ],
+    [
+      "non-invite no-change behind expected revision",
+      {
+        ...governanceMutation,
+        operationId: null,
+        roomRevision: "9007199254740992",
+        write: "no_change",
+      },
+    ],
+  ])("rejects hostile governance action semantics: %s", async (_label, hostile) => {
+    vi.mocked(invoke).mockResolvedValue(hostile);
+
+    await expect(
+      changeSpaceGovernance(spaceAuthorityId, governanceExpectedRevision, {
+        kind: "ban",
+        targetAccountId: accountAuthorityId,
+      }),
+    ).rejects.toThrow(/invalid/u);
+  });
+
+  it("accepts exact action-specific no-change operation semantics", async () => {
+    const repeatedInvite = {
+      ...invitedMutation,
+      roomRevision: governanceExpectedRevision,
+      write: "no_change",
+    } satisfies SpaceGovernanceMutationResponse;
+    const repeatedRevoke = {
+      ...revokedInviteMutation,
+      operationId: null,
+      roomRevision: governanceExpectedRevision,
+      write: "no_change",
+    } satisfies SpaceGovernanceMutationResponse;
+    const repeatedBan = {
+      ...governanceMutation,
+      operationId: null,
+      roomRevision: governanceResponseRevision,
+      write: "no_change",
+    } satisfies SpaceGovernanceMutationResponse;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(repeatedInvite)
+      .mockResolvedValueOnce(repeatedRevoke)
+      .mockResolvedValueOnce(repeatedBan);
+
+    await expect(
+      inviteSpaceMember(
+        spaceAuthorityId,
+        accountAuthorityId,
+        governanceExpectedRevision,
+      ),
+    ).resolves.toEqual(repeatedInvite);
+    await expect(
+      revokeSpaceInvite(
+        spaceAuthorityId,
+        accountAuthorityId,
+        governanceExpectedRevision,
+      ),
+    ).resolves.toEqual(repeatedRevoke);
+    await expect(
+      changeSpaceGovernance(spaceAuthorityId, governanceExpectedRevision, {
+        kind: "ban",
+        targetAccountId: accountAuthorityId,
+      }),
+    ).resolves.toEqual(repeatedBan);
+  });
+
+  it("rejects inherited governance action and invalid request scope before invoke", async () => {
+    const { action: _action, ...withoutAction } = invitedMutation;
+    vi.mocked(invoke).mockResolvedValue(
+      Object.assign(Object.create({ action: "invite" }), withoutAction),
+    );
+    await expect(
+      inviteSpaceMember(
+        spaceAuthorityId,
+        accountAuthorityId,
+        governanceExpectedRevision,
+      ),
+    ).rejects.toThrow(/invalid/u);
+
+    expect(() =>
+      inviteSpaceMember("space", accountAuthorityId, aboveSafeInteger),
+    ).toThrow(/invalid/u);
+    expect(() =>
+      changeSpaceGovernance(spaceAuthorityId, "01", {
+        kind: "ban",
+        targetAccountId: accountAuthorityId,
+      }),
+    ).toThrow(/invalid/u);
+    expect(() =>
+      changeSpaceGovernance(spaceAuthorityId, aboveSafeInteger, {
+        kind: "invite" as never,
+        targetAccountId: accountAuthorityId,
+      }),
+    ).toThrow(/invalid/u);
   });
 
   it("preserves nullable lifecycle no-change and exact accept/approval outcomes", () => {
@@ -1838,7 +2009,7 @@ describe("spaces query bridge contract", () => {
     } satisfies ApproveSpaceJoinRequestResponse;
 
     expect(unchanged.operationId).toBeNull();
-    expect(unchanged.roomRevision).toBe(aboveSafeInteger);
+    expect(unchanged.roomRevision).toBe(governanceResponseRevision);
     expect(alreadyAccepted.deliveryRevision).toBe(4_294_967_295);
     expect(alreadyAccepted.write).toBe("already_accepted");
     expect(alreadyApproved.roomRevision).toBe(aboveSafeInteger);
