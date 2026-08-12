@@ -40,6 +40,7 @@ import {
   pickSpaceAttachments,
   parseSpaceDetailResponse,
   removeSpaceAvatar,
+  removeSpaceAttachmentSelectionFile,
   resumeSpaceApprovalJoin,
   revokeSpaceInvite,
   revokeApprovalSpaceLink,
@@ -1530,7 +1531,7 @@ describe("spaces query bridge contract", () => {
         expectedRoomRevision: "18446744073709551614",
         text: "hello",
         mentionedAccountIds: ["1".repeat(64)],
-        attachmentSelectionToken: null,
+        attachmentSelection: null,
       }),
     ).toEqual(sent);
     expect(invoke).toHaveBeenLastCalledWith("send_space_message", {
@@ -1539,18 +1540,75 @@ describe("spaces query bridge contract", () => {
       expectedRoomRevision: "18446744073709551614",
       text: "hello",
       mentionedAccountIds: ["1".repeat(64)],
-      attachmentSelectionToken: null,
+      attachmentSelection: null,
     });
   });
 
-  it("picks and discards opaque Space attachment selections", async () => {
+  it("sends an exact attachment selection ref and rejects hostile refs before invoke", async () => {
+    const selectionToken = `${"B".repeat(42)}A`;
+    const sent = {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      messageId: "message-id",
+      operationId: "operation-id",
+      roomRevision: "2",
+      write: "inserted",
+      outboxWrite: "enqueued",
+      durabilityState: "pending",
+    } satisfies SendSpaceMessageResponse;
+    vi.mocked(invoke).mockResolvedValue(sent);
+    await sendSpaceMessage("space-id", "channel-id", {
+      expectedRoomRevision: "1",
+      text: null,
+      mentionedAccountIds: [],
+      attachmentSelection: { selectionToken, generation: 7 },
+    });
+    expect(invoke).toHaveBeenLastCalledWith("send_space_message", {
+      spaceId: "space-id",
+      channelId: "channel-id",
+      expectedRoomRevision: "1",
+      text: null,
+      mentionedAccountIds: [],
+      attachmentSelection: { selectionToken, generation: 7 },
+    });
+
+    vi.mocked(invoke).mockClear();
+    for (const attachmentSelection of [
+      { selectionToken: "opaque", generation: 0 },
+      { selectionToken, generation: -1 },
+      { selectionToken, generation: 0, extra: true },
+    ]) {
+      expect(() =>
+        sendSpaceMessage("space-id", "channel-id", {
+          expectedRoomRevision: "1",
+          text: null,
+          mentionedAccountIds: [],
+          attachmentSelection,
+        }),
+      ).toThrow();
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("picks, removes, and discards exact opaque Space attachment selections", async () => {
+    const selectionToken = `${"B".repeat(42)}A`;
     const selection = {
-      selectionToken: "opaque-selection",
-      files: [{ fileName: "notes.txt", sizeBytes: "42" }],
+      selectionToken,
+      files: [
+        { fileName: "notes.txt", sizeBytes: "42" },
+        { fileName: "other.txt", sizeBytes: "7" },
+      ],
       expiresAtMs: "18446744073709551615",
+      generation: 0,
+    };
+    const remaining = {
+      ...selection,
+      files: [{ fileName: "other.txt", sizeBytes: "7" }],
+      generation: 1,
     };
     vi.mocked(invoke)
       .mockResolvedValueOnce(selection)
+      .mockResolvedValueOnce({ selection: remaining })
       .mockResolvedValueOnce({ discarded: true });
 
     expect(await pickSpaceAttachments("space-id", "channel-id")).toEqual(
@@ -1560,20 +1618,224 @@ describe("spaces query bridge contract", () => {
       spaceId: "space-id",
       channelId: "channel-id",
     });
+    expect(
+      await removeSpaceAttachmentSelectionFile(
+        "space-id",
+        "channel-id",
+        selection,
+        0,
+      ),
+    ).toEqual({ selection: remaining });
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      "remove_space_attachment_selection_file",
+      {
+        spaceId: "space-id",
+        channelId: "channel-id",
+        selectionToken,
+        attachmentIndex: 0,
+        expectedSelectionGeneration: 0,
+      },
+    );
     await discardSpaceAttachmentSelection(
       "space-id",
       "channel-id",
-      selection.selectionToken,
+      selectionToken,
     );
     expect(invoke).toHaveBeenNthCalledWith(
-      2,
+      3,
       "discard_space_attachment_selection",
       {
         spaceId: "space-id",
         channelId: "channel-id",
-        selectionToken: "opaque-selection",
+        selectionToken,
       },
     );
+  });
+
+  it("accepts null after removing the last Space attachment selection file", async () => {
+    const selectionToken = `${"B".repeat(42)}A`;
+    const finalSelection = {
+      selectionToken,
+      files: [{ fileName: "only.txt", sizeBytes: "1" }],
+      expiresAtMs: "5",
+      generation: 4_294_967_295,
+    };
+    vi.mocked(invoke).mockResolvedValue({ selection: null });
+    await expect(
+      removeSpaceAttachmentSelectionFile(
+        "space-id",
+        "channel-id",
+        finalSelection,
+        0,
+      ),
+    ).resolves.toEqual({ selection: null });
+    vi.mocked(invoke).mockResolvedValue({ selection: finalSelection });
+    await expect(
+      removeSpaceAttachmentSelectionFile("space-id", "channel-id", finalSelection, 0),
+    ).rejects.toThrow(/final response/u);
+  });
+
+  it("accepts ContentFileName whitespace and exact 255-byte bound", async () => {
+    const contentFileNameBytes = 255;
+    const selection = {
+      selectionToken: `${"B".repeat(42)}A`,
+      files: [
+        { fileName: " leading space.txt", sizeBytes: "1" },
+        { fileName: "a".repeat(contentFileNameBytes), sizeBytes: "2" },
+      ],
+      expiresAtMs: "1",
+      generation: 0,
+    };
+    vi.mocked(invoke).mockResolvedValue(selection);
+    await expect(
+      pickSpaceAttachments("space-id", "channel-id"),
+    ).resolves.toEqual(selection);
+  });
+
+  it.each([
+    ["extra selection key", { extra: true }],
+    ["noncanonical token", { selectionToken: `${"B".repeat(42)}B` }],
+    ["zero token", { selectionToken: "A".repeat(43) }],
+    ["empty files", { files: [] }],
+    [
+      "too many files",
+      { files: Array.from({ length: 9 }, () => ({ fileName: "a", sizeBytes: "1" })) },
+    ],
+    ["file extra key", { files: [{ fileName: "a", sizeBytes: "1", extra: true }] }],
+    ["empty file name", { files: [{ fileName: "", sizeBytes: "1" }] }],
+    ["oversized file name", { files: [{ fileName: "a".repeat(256), sizeBytes: "1" }] }],
+    ["oversized UTF-8 file name", { files: [{ fileName: "é".repeat(128), sizeBytes: "1" }] }],
+    ["noncanonical size", { files: [{ fileName: "a", sizeBytes: "01" }] }],
+    ["oversized size", { files: [{ fileName: "a", sizeBytes: "18446744073709551616" }] }],
+    ["noncanonical expiry", { expiresAtMs: "01" }],
+    ["oversized expiry", { expiresAtMs: "18446744073709551616" }],
+    ["negative generation", { generation: -1 }],
+    ["fractional generation", { generation: 0.5 }],
+    ["oversized generation", { generation: 4_294_967_296 }],
+  ])("rejects hostile Space attachment selection response: %s", async (_label, change) => {
+    const selection = {
+      selectionToken: `${"B".repeat(42)}A`,
+      files: [{ fileName: "notes.txt", sizeBytes: "42" }],
+      expiresAtMs: "18446744073709551615",
+      generation: 0,
+      ...change,
+    };
+    vi.mocked(invoke).mockResolvedValue(selection);
+    await expect(pickSpaceAttachments("space-id", "channel-id")).rejects.toThrow(
+      /Space attachment selection/u,
+    );
+  });
+
+  it.each([
+    ["bad token", { selectionToken: "opaque-selection" }, 0],
+    ["huge token", { selectionToken: "A".repeat(1_000_000) }, 0],
+    ["noncanonical token", { selectionToken: `${"B".repeat(42)}B` }, 0],
+    ["zero token", { selectionToken: "A".repeat(43) }, 0],
+    ["negative index", {}, -1],
+    ["oversized index", {}, 4_294_967_296],
+    ["out of range index", {}, 2],
+    ["negative generation", { generation: -1 }, 0],
+    ["fractional generation", { generation: 0.5 }, 0],
+    ["oversized generation", { generation: 4_294_967_296 }, 0],
+    ["nonfinal max generation", { generation: 4_294_967_295 }, 0],
+  ])(
+    "rejects invalid remove-file request before invoke: %s",
+    async (_label, selectionChange, index) => {
+      const selection = {
+        selectionToken: `${"B".repeat(42)}A`,
+        files: [
+          { fileName: "a", sizeBytes: "1" },
+          { fileName: "b", sizeBytes: "2" },
+        ],
+        expiresAtMs: "3",
+        generation: 0,
+        ...selectionChange,
+      };
+      expect(() =>
+        removeSpaceAttachmentSelectionFile(
+          "space-id",
+          "channel-id",
+          selection,
+          index,
+        ),
+      ).toThrow();
+      expect(invoke).not.toHaveBeenCalled();
+    },
+  );
+
+  it("rejects malformed and request-mismatched remove-file responses", async () => {
+    const original = {
+      selectionToken: `${"B".repeat(42)}A`,
+      files: [
+        { fileName: "a", sizeBytes: "1" },
+        { fileName: "b", sizeBytes: "2" },
+      ],
+      expiresAtMs: "3",
+      generation: 0,
+    };
+    const validNext = {
+      selectionToken: original.selectionToken,
+      files: [{ fileName: "b", sizeBytes: "2" }],
+      expiresAtMs: "3",
+      generation: 1,
+    };
+    for (const response of [
+      [],
+      { selection: null, extra: true },
+      {},
+      { selection: false },
+      { selection: null },
+      { selection: { ...validNext, selectionToken: `${"C".repeat(42)}A` } },
+      { selection: { ...validNext, generation: 2 } },
+      { selection: { ...validNext, expiresAtMs: "4" } },
+      { selection: { ...validNext, files: original.files.slice(0, 1) } },
+    ]) {
+      vi.mocked(invoke).mockResolvedValue(response);
+      await expect(
+        removeSpaceAttachmentSelectionFile("space-id", "channel-id", original, 0),
+      ).rejects.toThrow();
+    }
+  });
+
+  it("copies the remove-file snapshot before invoke", async () => {
+    const original = {
+      selectionToken: `${"B".repeat(42)}A`,
+      files: [
+        { fileName: "a", sizeBytes: "1" },
+        { fileName: "b", sizeBytes: "2" },
+      ],
+      expiresAtMs: "3",
+      generation: 0,
+    };
+    let settle!: (value: unknown) => void;
+    vi.mocked(invoke).mockImplementation(
+      () => new Promise((resolve) => { settle = resolve; }),
+    );
+    const pending = removeSpaceAttachmentSelectionFile(
+      "space-id",
+      "channel-id",
+      original,
+      0,
+    );
+    original.files[1] = { fileName: "mutated", sizeBytes: "9" };
+    original.generation = 9;
+    settle({
+      selection: {
+        selectionToken: `${"B".repeat(42)}A`,
+        files: [{ fileName: "b", sizeBytes: "2" }],
+        expiresAtMs: "3",
+        generation: 1,
+      },
+    });
+    await expect(pending).resolves.toEqual({
+      selection: {
+        selectionToken: `${"B".repeat(42)}A`,
+        files: [{ fileName: "b", sizeBytes: "2" }],
+        expiresAtMs: "3",
+        generation: 1,
+      },
+    });
   });
 
   it("reads the exact Space attachment state projection", async () => {

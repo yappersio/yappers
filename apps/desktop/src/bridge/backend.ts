@@ -541,7 +541,7 @@ export interface SpaceMessageCreatePayload {
   expectedRoomRevision: string;
   text: string | null;
   mentionedAccountIds: string[];
-  attachmentSelectionToken: string | null;
+  attachmentSelection: SpaceAttachmentSelectionRef | null;
 }
 
 export interface SpaceAttachmentSelectionFile {
@@ -553,6 +553,16 @@ export interface SpaceAttachmentSelection {
   selectionToken: string;
   files: SpaceAttachmentSelectionFile[];
   expiresAtMs: string;
+  generation: number;
+}
+
+export interface SpaceAttachmentSelectionRef {
+  selectionToken: string;
+  generation: number;
+}
+
+export interface RemoveSpaceAttachmentSelectionFileResponse {
+  selection: SpaceAttachmentSelection | null;
 }
 
 export type SpaceAttachmentStatus =
@@ -986,6 +996,160 @@ const SPACE_AVATAR_ASSET_URL =
   /^(?:http:\/\/hub-avatar\.localhost|hub-avatar:\/\/localhost)\/v1\/([A-Za-z0-9_-]{21}[AQgw])$/;
 const SPACE_JOIN_LINK = /^hubspace1:[A-Za-z0-9_-]+$/;
 const SPACE_JOIN_RESUME_REF = /^hubspacejoin1:[A-Za-z0-9_-]{92}$/;
+const SPACE_ATTACHMENT_FILE_LIMIT = 8;
+const SPACE_ATTACHMENT_FILE_NAME_BYTES = 255;
+
+function parseCanonicalBase64UrlBytes(
+  value: unknown,
+  expectedByteLength: number,
+  field: string,
+): Uint8Array {
+  const expectedEncodedLength = Math.ceil((expectedByteLength * 8) / 6);
+  if (
+    typeof value !== "string" ||
+    value.length !== expectedEncodedLength ||
+    !/^[A-Za-z0-9_-]+$/u.test(value)
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+  const padding = "=".repeat((4 - (value.length % 4)) % 4);
+  let binary: string;
+  try {
+    binary = atob(value.replace(/-/gu, "+").replace(/_/gu, "/") + padding);
+  } catch {
+    throw new Error(`${field} is invalid`);
+  }
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  if (
+    bytes.length !== expectedByteLength ||
+    bytes.every((byte) => byte === 0)
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+  const canonical = btoa(String.fromCharCode(...bytes))
+    .replace(/\+/gu, "-")
+    .replace(/\//gu, "_")
+    .replace(/=+$/u, "");
+  if (canonical !== value) {
+    throw new Error(`${field} is invalid`);
+  }
+  return bytes;
+}
+
+function assertSpaceAttachmentSelectionToken(
+  value: unknown,
+): asserts value is string {
+  parseCanonicalBase64UrlBytes(
+    value,
+    32,
+    "Space attachment selection token",
+  );
+}
+
+function parseSpaceAttachmentSelectionRef(
+  value: unknown,
+): SpaceAttachmentSelectionRef {
+  const reference = record(value, "Space attachment selection ref");
+  exactKeys(
+    reference,
+    ["selectionToken", "generation"],
+    "Space attachment selection ref",
+  );
+  assertSpaceAttachmentSelectionToken(reference.selectionToken);
+  assertU32(reference.generation, "Space attachment selection ref generation");
+  return {
+    selectionToken: reference.selectionToken,
+    generation: reference.generation,
+  };
+}
+
+function parseSpaceAttachmentSelectionFile(
+  value: unknown,
+): SpaceAttachmentSelectionFile {
+  const file = record(value, "Space attachment selection file");
+  exactKeys(file, ["fileName", "sizeBytes"], "Space attachment selection file");
+  if (
+    typeof file.fileName !== "string" ||
+    file.fileName.length === 0 ||
+    new TextEncoder().encode(file.fileName).length >
+      SPACE_ATTACHMENT_FILE_NAME_BYTES
+  ) {
+    throw new Error("Space attachment selection fileName is invalid");
+  }
+  assertCanonicalU64(file.sizeBytes, "Space attachment selection sizeBytes");
+  return { fileName: file.fileName, sizeBytes: file.sizeBytes };
+}
+
+function parseSpaceAttachmentSelection(
+  value: unknown,
+): SpaceAttachmentSelection {
+  const selection = record(value, "Space attachment selection");
+  exactKeys(
+    selection,
+    ["selectionToken", "files", "expiresAtMs", "generation"],
+    "Space attachment selection",
+  );
+  assertSpaceAttachmentSelectionToken(selection.selectionToken);
+  const files = array(selection.files, "Space attachment selection files");
+  if (files.length === 0 || files.length > SPACE_ATTACHMENT_FILE_LIMIT) {
+    throw new Error("Space attachment selection files are invalid");
+  }
+  const parsedFiles = files.map(parseSpaceAttachmentSelectionFile);
+  assertCanonicalU64(selection.expiresAtMs, "Space attachment selection expiresAtMs");
+  assertU32(selection.generation, "Space attachment selection generation");
+  return {
+    selectionToken: selection.selectionToken,
+    files: parsedFiles,
+    expiresAtMs: selection.expiresAtMs,
+    generation: selection.generation,
+  };
+}
+
+function parseNullableSpaceAttachmentSelection(
+  value: unknown,
+): SpaceAttachmentSelection | null {
+  return value === null ? null : parseSpaceAttachmentSelection(value);
+}
+
+function parseRemoveSpaceAttachmentSelectionFileResponse(
+  value: unknown,
+  requestSelection: SpaceAttachmentSelection,
+  attachmentIndex: number,
+): RemoveSpaceAttachmentSelectionFileResponse {
+  const response = record(value, "Remove Space attachment selection file response");
+  exactKeys(
+    response,
+    ["selection"],
+    "Remove Space attachment selection file response",
+  );
+  const selection = parseNullableSpaceAttachmentSelection(response.selection);
+  if (requestSelection.files.length === 1) {
+    if (selection !== null) {
+      throw new Error("Remove Space attachment selection final response is invalid");
+    }
+    return { selection: null };
+  }
+  if (selection === null) {
+    throw new Error("Remove Space attachment selection response is invalid");
+  }
+  const expectedFiles = requestSelection.files.filter(
+    (_file, index) => index !== attachmentIndex,
+  );
+  if (
+    selection.selectionToken !== requestSelection.selectionToken ||
+    selection.generation !== requestSelection.generation + 1 ||
+    selection.expiresAtMs !== requestSelection.expiresAtMs ||
+    selection.files.length !== expectedFiles.length ||
+    selection.files.some(
+      (file, index) =>
+        file.fileName !== expectedFiles[index]?.fileName ||
+        file.sizeBytes !== expectedFiles[index]?.sizeBytes,
+    )
+  ) {
+    throw new Error("Remove Space attachment selection response is invalid");
+  }
+  return { selection };
+}
 
 function assertSpaceJoinLink(value: unknown): asserts value is string {
   if (
@@ -1989,13 +2153,17 @@ export function sendSpaceMessage(
   channelId: string,
   payload: SpaceMessageCreatePayload,
 ): Promise<SendSpaceMessageResponse> {
+  const attachmentSelection =
+    payload.attachmentSelection === null
+      ? null
+      : parseSpaceAttachmentSelectionRef(payload.attachmentSelection);
   return invoke<SendSpaceMessageResponse>("send_space_message", {
     spaceId,
     channelId,
     expectedRoomRevision: payload.expectedRoomRevision,
     text: payload.text,
     mentionedAccountIds: payload.mentionedAccountIds,
-    attachmentSelectionToken: payload.attachmentSelectionToken,
+    attachmentSelection,
   });
 }
 
@@ -2003,10 +2171,10 @@ export function pickSpaceAttachments(
   spaceId: string,
   channelId: string,
 ): Promise<SpaceAttachmentSelection | null> {
-  return invoke<SpaceAttachmentSelection | null>("pick_space_attachments", {
+  return invoke<unknown>("pick_space_attachments", {
     spaceId,
     channelId,
-  });
+  }).then(parseNullableSpaceAttachmentSelection);
 }
 
 export function discardSpaceAttachmentSelection(
@@ -2014,11 +2182,44 @@ export function discardSpaceAttachmentSelection(
   channelId: string,
   selectionToken: string,
 ): Promise<{ discarded: boolean }> {
+  assertSpaceAttachmentSelectionToken(selectionToken);
   return invoke<{ discarded: boolean }>("discard_space_attachment_selection", {
     spaceId,
     channelId,
     selectionToken,
   });
+}
+
+export function removeSpaceAttachmentSelectionFile(
+  spaceId: string,
+  channelId: string,
+  selectionSnapshot: SpaceAttachmentSelection,
+  attachmentIndex: number,
+): Promise<RemoveSpaceAttachmentSelectionFileResponse> {
+  const requestSelection = parseSpaceAttachmentSelection(selectionSnapshot);
+  assertU32(attachmentIndex, "Space attachment selection attachmentIndex");
+  if (attachmentIndex >= requestSelection.files.length) {
+    throw new Error("Space attachment selection attachmentIndex is invalid");
+  }
+  if (
+    requestSelection.files.length > 1 &&
+    requestSelection.generation === U32_MAX
+  ) {
+    throw new Error("Space attachment selection generation is invalid");
+  }
+  return invoke<unknown>("remove_space_attachment_selection_file", {
+    spaceId,
+    channelId,
+    selectionToken: requestSelection.selectionToken,
+    attachmentIndex,
+    expectedSelectionGeneration: requestSelection.generation,
+  }).then((response) =>
+    parseRemoveSpaceAttachmentSelectionFileResponse(
+      response,
+      requestSelection,
+      attachmentIndex,
+    ),
+  );
 }
 
 export function getSpaceAttachmentState(
