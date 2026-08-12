@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 blake3.workspace = true
 data-encoding.workspace = true
+emojis.workspace = true
 postcard.workspace = true
 serde.workspace = true
 sparse-merkle-tree.workspace = true
