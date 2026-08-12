@@ -713,6 +713,43 @@ export interface SpaceJoinRequestsPageResponse {
   nextCursor: string | null;
 }
 
+export type SpaceApprovalJoinRequestAction = "accept" | "deny";
+
+export interface SpaceApprovalJoinRequest {
+  requestDigest: string;
+  requesterAccountId: string;
+  requestedAtMs: string;
+  expiresAtMs: string;
+  allowedActions: SpaceApprovalJoinRequestAction[];
+}
+
+export interface SpaceApprovalJoinRequestsPageResponse {
+  revision: string;
+  accountId: string;
+  spaceId: string;
+  spaceRevision: string;
+  pendingCount: string;
+  intakeEpoch: string;
+  records: SpaceApprovalJoinRequest[];
+  nextCursor: string | null;
+}
+
+export type SpaceApprovalJoinRequestMutationWrite =
+  | "inserted"
+  | "already_accepted"
+  | "denied"
+  | "already_denied"
+  | "canonical_denial_replaced"
+  | "non_canonical_ignored";
+
+export interface SpaceApprovalJoinRequestMutationResponse {
+  spaceId: string;
+  requestDigest: string;
+  action: SpaceApprovalJoinRequestAction;
+  roomRevision: string;
+  write: SpaceApprovalJoinRequestMutationWrite;
+}
+
 export type SpaceMemberRole = "owner" | "admin" | "member";
 export type SpaceMemberAllowedAction =
   "grant_admin" | "revoke_admin" | "transfer_ownership" | "remove" | "ban";
@@ -972,6 +1009,8 @@ export function clearConversationHistory(
 const U64_MAX = 18_446_744_073_709_551_615n;
 const U32_MAX = 4_294_967_295;
 const SPACE_LIST_PAGE_LIMIT = 100;
+const SPACE_APPROVAL_JOIN_REQUEST_PAGE_LIMIT = 100;
+const SPACE_APPROVAL_JOIN_REQUEST_PENDING_LIMIT = 1_024n;
 const SPACE_DETAIL_COLLECTION_LIMIT = 500;
 const SPACE_CAPABILITIES = [
   "send_messages",
@@ -1005,6 +1044,7 @@ const SPACE_UNREAD_REASONS = [
 const SPACE_AVATAR_ASSET_URL =
   /^(?:http:\/\/hub-avatar\.localhost|hub-avatar:\/\/localhost)\/v1\/([A-Za-z0-9_-]{21}[AQgw])$/;
 const SPACE_LIST_CURSOR = /^0101[0-9a-f]{192}$/u;
+const SPACE_APPROVAL_JOIN_REQUEST_CURSOR = /^0108[0-9a-f]{288}$/u;
 const SPACE_JOIN_LINK = /^hubspace1:[A-Za-z0-9_-]+$/;
 const SPACE_JOIN_RESUME_REF = /^hubspacejoin1:[A-Za-z0-9_-]{92}$/;
 const SPACE_ATTACHMENT_FILE_LIMIT = 8;
@@ -1280,6 +1320,184 @@ export function parseSpacesPageResponse(value: unknown): SpacesPageResponse {
     throw new Error("Spaces page nextCursor is invalid");
   }
   return value as SpacesPageResponse;
+}
+
+/** Validates the complete safe approval-intake projection at the IPC boundary. */
+export function parseSpaceApprovalJoinRequestsPageResponse(
+  value: unknown,
+  expectedSpaceId?: string,
+): SpaceApprovalJoinRequestsPageResponse {
+  const response = record(value, "Space approval join requests response");
+  exactKeys(
+    response,
+    [
+      "revision",
+      "accountId",
+      "spaceId",
+      "spaceRevision",
+      "pendingCount",
+      "intakeEpoch",
+      "records",
+      "nextCursor",
+    ],
+    "Space approval join requests response",
+  );
+  assertCanonicalU64(response.revision, "Space approval join requests revision");
+  assertAuthorityId(response.accountId, "Space approval join requests accountId");
+  assertAuthorityId(response.spaceId, "Space approval join requests spaceId");
+  if (expectedSpaceId !== undefined && response.spaceId !== expectedSpaceId) {
+    throw new Error("Space approval join requests spaceId is invalid");
+  }
+  assertCanonicalU64(
+    response.spaceRevision,
+    "Space approval join requests spaceRevision",
+  );
+  assertCanonicalU64(
+    response.pendingCount,
+    "Space approval join requests pendingCount",
+  );
+  assertCanonicalU64(
+    response.intakeEpoch,
+    "Space approval join requests intakeEpoch",
+  );
+  const records = array(response.records, "Space approval join request records");
+  if (
+    records.length > SPACE_APPROVAL_JOIN_REQUEST_PAGE_LIMIT ||
+    BigInt(response.pendingCount) > SPACE_APPROVAL_JOIN_REQUEST_PENDING_LIMIT ||
+    BigInt(response.pendingCount) < BigInt(records.length)
+  ) {
+    throw new Error("Space approval join request records are invalid");
+  }
+  for (const entry of records) parseSpaceApprovalJoinRequest(entry);
+  assertCanonicalOrder(
+    records as Array<{ requestDigest: string }>,
+    (left, right) => compareId(left.requestDigest, right.requestDigest),
+    "Space approval join request records",
+  );
+  if (
+    response.nextCursor !== null &&
+    (typeof response.nextCursor !== "string" ||
+      !SPACE_APPROVAL_JOIN_REQUEST_CURSOR.test(response.nextCursor))
+  ) {
+    throw new Error("Space approval join requests nextCursor is invalid");
+  }
+  if (response.pendingCount === "0" && response.nextCursor !== null) {
+    throw new Error("Space approval join requests nextCursor is invalid");
+  }
+  return value as SpaceApprovalJoinRequestsPageResponse;
+}
+
+function parseSpaceApprovalJoinRequest(value: unknown): void {
+  const request = record(value, "Space approval join request");
+  exactKeys(
+    request,
+    [
+      "requestDigest",
+      "requesterAccountId",
+      "requestedAtMs",
+      "expiresAtMs",
+      "allowedActions",
+    ],
+    "Space approval join request",
+  );
+  assertAuthorityId(request.requestDigest, "Space approval join request requestDigest");
+  assertAuthorityId(
+    request.requesterAccountId,
+    "Space approval join request requesterAccountId",
+  );
+  assertCanonicalU64(request.requestedAtMs, "Space approval join request requestedAtMs");
+  assertCanonicalU64(request.expiresAtMs, "Space approval join request expiresAtMs");
+  if (
+    request.requestedAtMs === "0" ||
+    BigInt(request.expiresAtMs) <= BigInt(request.requestedAtMs)
+  ) {
+    throw new Error("Space approval join request time is invalid");
+  }
+  const actions = array(
+    request.allowedActions,
+    "Space approval join request allowedActions",
+  );
+  assertClosedUniqueOrdered(
+    actions,
+    ["accept", "deny"],
+    "Space approval join request allowedActions",
+  );
+  if (actions.length !== 2) {
+    throw new Error("Space approval join request allowedActions is invalid");
+  }
+}
+
+type SpaceApprovalJoinRequestSnapshot = Readonly<{
+  spaceId: string;
+  requestDigest: string;
+  expectedRoomRevision: string;
+  action: SpaceApprovalJoinRequestAction;
+}>;
+
+function approvalJoinRequestSnapshot(
+  spaceId: string,
+  requestDigest: string,
+  expectedRoomRevision: string,
+  action: SpaceApprovalJoinRequestAction,
+): SpaceApprovalJoinRequestSnapshot {
+  assertAuthorityId(spaceId, "spaceId");
+  assertAuthorityId(requestDigest, "requestDigest");
+  assertCanonicalU64(expectedRoomRevision, "expectedRoomRevision");
+  return Object.freeze({ spaceId, requestDigest, expectedRoomRevision, action });
+}
+
+function parseSpaceApprovalJoinRequestMutationResponse(
+  value: unknown,
+  request: SpaceApprovalJoinRequestSnapshot,
+): SpaceApprovalJoinRequestMutationResponse {
+  const response = record(value, "Space approval join request mutation response");
+  exactKeys(
+    response,
+    [
+      "spaceId",
+      "requestDigest",
+      "action",
+      "roomRevision",
+      "write",
+    ],
+    "Space approval join request mutation response",
+  );
+  assertAuthorityId(response.spaceId, "Space approval join request mutation spaceId");
+  assertAuthorityId(
+    response.requestDigest,
+    "Space approval join request mutation requestDigest",
+  );
+  assertClosedValue(
+    response.action,
+    ["accept", "deny"],
+    "Space approval join request mutation action",
+  );
+  assertCanonicalU64(
+    response.roomRevision,
+    "Space approval join request mutation roomRevision",
+  );
+  const writes =
+    request.action === "accept"
+      ? ["inserted", "already_accepted"]
+      : [
+          "denied",
+          "already_denied",
+          "canonical_denial_replaced",
+          "non_canonical_ignored",
+        ];
+  assertClosedValue(
+    response.write,
+    writes,
+    "Space approval join request mutation write",
+  );
+  if (
+    response.spaceId !== request.spaceId ||
+    response.requestDigest !== request.requestDigest ||
+    response.action !== request.action
+  ) {
+    throw new Error("Space approval join request mutation scope is invalid");
+  }
+  return value as SpaceApprovalJoinRequestMutationResponse;
 }
 
 function parseSpaceSummary(value: unknown): SpaceSummary {
@@ -2202,6 +2420,27 @@ export function getSpaceJoinRequests(
   });
 }
 
+export function getSpaceApprovalJoinRequests(
+  spaceId: string,
+  cursor: string | null,
+  limit: number,
+): Promise<SpaceApprovalJoinRequestsPageResponse> {
+  assertAuthorityId(spaceId, "spaceId");
+  if (
+    (cursor !== null && !SPACE_APPROVAL_JOIN_REQUEST_CURSOR.test(cursor)) ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > SPACE_APPROVAL_JOIN_REQUEST_PAGE_LIMIT
+  ) {
+    throw new Error("Space approval join request query is invalid");
+  }
+  return invoke<unknown>("get_space_approval_join_requests", {
+    spaceId,
+    cursor,
+    limit,
+  }).then((value) => parseSpaceApprovalJoinRequestsPageResponse(value, spaceId));
+}
+
 export function getSpaceMembers(
   spaceId: string,
   cursor: string | null,
@@ -2260,6 +2499,42 @@ export function approveSpaceJoinRequest(
     requestNonce,
     expectedRoomRevision,
   });
+}
+
+export function acceptSpaceApprovalJoinRequest(
+  spaceId: string,
+  requestDigest: string,
+  expectedRoomRevision: string,
+): Promise<SpaceApprovalJoinRequestMutationResponse> {
+  const request = approvalJoinRequestSnapshot(
+    spaceId,
+    requestDigest,
+    expectedRoomRevision,
+    "accept",
+  );
+  return invoke<unknown>("accept_space_approval_join_request", {
+    spaceId: request.spaceId,
+    requestDigest: request.requestDigest,
+    expectedRoomRevision: request.expectedRoomRevision,
+  }).then((value) => parseSpaceApprovalJoinRequestMutationResponse(value, request));
+}
+
+export function denySpaceApprovalJoinRequest(
+  spaceId: string,
+  requestDigest: string,
+  expectedRoomRevision: string,
+): Promise<SpaceApprovalJoinRequestMutationResponse> {
+  const request = approvalJoinRequestSnapshot(
+    spaceId,
+    requestDigest,
+    expectedRoomRevision,
+    "deny",
+  );
+  return invoke<unknown>("deny_space_approval_join_request", {
+    spaceId: request.spaceId,
+    requestDigest: request.requestDigest,
+    expectedRoomRevision: request.expectedRoomRevision,
+  }).then((value) => parseSpaceApprovalJoinRequestMutationResponse(value, request));
 }
 
 export function changeSpaceGovernance(

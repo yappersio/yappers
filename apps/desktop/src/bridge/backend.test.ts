@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   acceptContact,
+  acceptSpaceApprovalJoinRequest,
   acceptSpaceInvite,
   approveSpaceJoinRequest,
   applySpaceMessageAction,
@@ -19,6 +20,7 @@ import {
   createSpaceChannel,
   createApprovalSpaceLink,
   discardSpaceAttachmentSelection,
+  denySpaceApprovalJoinRequest,
   exportSpaceAttachment,
   exportOpenSpaceLink,
   fetchSpaceAttachment,
@@ -26,6 +28,7 @@ import {
   getIncomingSpaceInvitesPage,
   getOutgoingSpaceInvitesPage,
   getSpaceAttachmentState,
+  getSpaceApprovalJoinRequests,
   getSpaceDetail,
   getSpaceJoinRequests,
   getSpaceMembers,
@@ -37,6 +40,7 @@ import {
   markConversationRead,
   markSpaceChannelRead,
   parseSpaceChannelMutationResponse,
+  parseSpaceApprovalJoinRequestsPageResponse,
   pickSpaceAttachments,
   parseSpaceDetailResponse,
   parseSpacesPageResponse,
@@ -63,6 +67,8 @@ import {
   type IncomingSpaceInvitesPageResponse,
   type OutgoingSpaceInvitesPageResponse,
   type SpaceAttachmentStateResponse,
+  type SpaceApprovalJoinRequestMutationResponse,
+  type SpaceApprovalJoinRequestsPageResponse,
   type SpaceDetailResponse,
   type SpaceCategoryMutationResponse,
   type SpaceAvatarMutationResponse,
@@ -131,6 +137,134 @@ describe("account backup bridge contract", () => {
       expect(result.verificationPositions).toEqual([0, 4, 8]);
     },
   );
+});
+
+describe("approval-required Space join request boundary", () => {
+  const spaceId = "a".repeat(64);
+  const accountId = "b".repeat(64);
+  const requestDigest = "c".repeat(64);
+  const requesterAccountId = "d".repeat(64);
+  const cursor = `0108${"e".repeat(288)}`;
+  const page = {
+    revision: "18446744073709551615",
+    accountId,
+    spaceId,
+    spaceRevision: "9007199254740993",
+    pendingCount: "1",
+    intakeEpoch: "18446744073709551614",
+    records: [
+      {
+        requestDigest,
+        requesterAccountId,
+        requestedAtMs: "9007199254740994",
+        expiresAtMs: "9007199254741994",
+        allowedActions: ["accept", "deny"],
+      },
+    ],
+    nextCursor: cursor,
+  } satisfies SpaceApprovalJoinRequestsPageResponse;
+  const accepted = {
+    spaceId,
+    requestDigest,
+    action: "accept",
+    roomRevision: "9007199254740994",
+    write: "inserted",
+  } satisfies SpaceApprovalJoinRequestMutationResponse;
+  const denied = {
+    spaceId,
+    requestDigest,
+    action: "deny",
+    roomRevision: "9007199254740993",
+    write: "denied",
+  } satisfies SpaceApprovalJoinRequestMutationResponse;
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("accepts the bounded safe projection and exact query envelope", async () => {
+    vi.mocked(invoke).mockResolvedValue(page);
+
+    await expect(getSpaceApprovalJoinRequests(spaceId, cursor, 100)).resolves.toEqual(
+      page,
+    );
+    expect(invoke).toHaveBeenCalledWith("get_space_approval_join_requests", {
+      spaceId,
+      cursor,
+      limit: 100,
+    });
+    expect(page.pendingCount).toBe("1");
+    expect(page.intakeEpoch).toBe("18446744073709551614");
+    expect("projectionDigest" in page).toBe(false);
+    expect("proof" in page.records[0]!).toBe(false);
+  });
+
+  it("binds accept and deny responses to immutable request scope", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce(accepted).mockResolvedValueOnce(denied);
+
+    await expect(
+      acceptSpaceApprovalJoinRequest(spaceId, requestDigest, "9007199254740993"),
+    ).resolves.toEqual(accepted);
+    expect(invoke).toHaveBeenNthCalledWith(1, "accept_space_approval_join_request", {
+      spaceId,
+      requestDigest,
+      expectedRoomRevision: "9007199254740993",
+    });
+    await expect(
+      denySpaceApprovalJoinRequest(spaceId, requestDigest, "9007199254740993"),
+    ).resolves.toEqual(denied);
+    expect(invoke).toHaveBeenNthCalledWith(2, "deny_space_approval_join_request", {
+      spaceId,
+      requestDigest,
+      expectedRoomRevision: "9007199254740993",
+    });
+  });
+
+  it.each([
+    ["extra page key", (value: any) => (value.bearer = "secret")],
+    ["noncanonical count", (value: any) => (value.pendingCount = "01")],
+    ["oversize count", (value: any) => (value.pendingCount = "1025")],
+    ["count below records", (value: any) => (value.pendingCount = "0")],
+    ["bad digest", (value: any) => (value.records[0].requestDigest = "digest")],
+    ["zero requester", (value: any) => (value.records[0].requesterAccountId = "0".repeat(64))],
+    ["reversed time", (value: any) => (value.records[0].expiresAtMs = value.records[0].requestedAtMs)],
+    ["partial actions", (value: any) => (value.records[0].allowedActions = ["accept"])],
+    ["reversed actions", (value: any) => value.records[0].allowedActions.reverse()],
+    ["projection leak", (value: any) => (value.records[0].projectionDigest = "e".repeat(64))],
+    ["noncanonical cursor", (value: any) => (value.nextCursor = cursor.toUpperCase())],
+  ])("rejects hostile approval page: %s", (_label, mutate) => {
+    const hostile = structuredClone(page);
+    mutate(hostile);
+    expect(() => parseSpaceApprovalJoinRequestsPageResponse(hostile, spaceId)).toThrow(
+      /invalid/u,
+    );
+  });
+
+  it.each([
+    ["wrong space", { ...accepted, spaceId: "e".repeat(64) }],
+    ["wrong digest", { ...accepted, requestDigest: "e".repeat(64) }],
+    ["wrong action", { ...accepted, action: "deny" }],
+    ["wrong write family", { ...accepted, write: "denied" }],
+    ["secret field", { ...accepted, endpoint: "127.0.0.1" }],
+  ])("rejects hostile mutation response: %s", async (_label, hostile) => {
+    vi.mocked(invoke).mockResolvedValue(hostile);
+    await expect(
+      acceptSpaceApprovalJoinRequest(spaceId, requestDigest, "1"),
+    ).rejects.toThrow(/invalid/u);
+  });
+
+  it("rejects invalid request envelopes before invoke", () => {
+    for (const run of [
+      () => getSpaceApprovalJoinRequests("space", null, 100),
+      () => getSpaceApprovalJoinRequests(spaceId, "opaque", 100),
+      () => getSpaceApprovalJoinRequests(spaceId, null, 101),
+      () => acceptSpaceApprovalJoinRequest(spaceId, "0".repeat(64), "1"),
+      () => denySpaceApprovalJoinRequest(spaceId, requestDigest, "01"),
+    ]) {
+      expect(run).toThrow(/invalid/u);
+    }
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });
 
 describe("desktop bridge contact contract", () => {
