@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   createUtilityStore,
+  isValidModalDescriptor,
+  modalDescriptorRegistry,
   type InspectorDescriptor,
   type ModalDescriptor,
 } from "./utilityStore";
@@ -66,6 +68,19 @@ const spaceModals = [
       },
       origin: "space-channel-actions-trigger",
     },
+    focusTarget: "space-channel-create:space-a",
+  },
+  {
+    descriptor: {
+      kind: "space-channel-assign-category",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        channelId: "channel-a",
+      },
+      origin: "space-channel-actions-trigger",
+    },
     focusTarget: "space-channel:channel-a",
   },
   {
@@ -104,14 +119,83 @@ const spaceModals = [
       },
       origin: "space-category-actions-trigger",
     },
-    focusTarget: "space-category:category-a",
+    focusTarget: "space-category-create:space-a",
   },
 ] as const satisfies ReadonlyArray<{
   descriptor: ModalDescriptor;
-  focusTarget: string;
+  focusTarget: string | null;
 }>;
 
+const legacyModalDescriptors = [
+  profileModal,
+  {
+    kind: "friend-request",
+    target: { accountId: "account-a" },
+    origin: "add-person-trigger",
+  },
+  {
+    kind: "friend-request",
+    target: { accountId: "account-a" },
+    origin: "command-shortcut",
+  },
+  {
+    kind: "friend-request",
+    target: { accountId: "account-a" },
+    origin: "route-fallback",
+  },
+  {
+    kind: "friend-code-qr",
+    target: { accountId: "account-a" },
+    origin: "friend-code-qr-trigger",
+  },
+  {
+    kind: "pair-device",
+    target: { accountId: "account-a" },
+    origin: "device-pair-trigger",
+  },
+  {
+    kind: "enable-device-admin",
+    target: { accountId: "account-a" },
+    origin: "device-admin-trigger",
+  },
+  {
+    kind: "revoke-device",
+    target: { deviceId: "device-a", deviceGeneration: 1 },
+    origin: "device-revoke-trigger",
+  },
+  {
+    kind: "clear-conversation",
+    target: { accountId: "account-a", peerAccountId: "account-b" },
+    origin: "conversation-clear-trigger",
+  },
+  {
+    kind: "delete-canvas",
+    target: { accountId: "account-a", canvasId: "canvas-a" },
+    origin: "canvas-delete-trigger",
+  },
+] as const satisfies ReadonlyArray<ModalDescriptor>;
+
 describe("utility slot ownership", () => {
+  it("registers every modal kind with its exact target and origin contract", () => {
+    expect(Object.keys(modalDescriptorRegistry).sort()).toEqual([
+      "clear-conversation",
+      "delete-canvas",
+      "enable-device-admin",
+      "friend-code-qr",
+      "friend-request",
+      "pair-device",
+      "profile-edit",
+      "revoke-device",
+      "space-category-archive",
+      "space-category-create",
+      "space-category-edit",
+      "space-channel-archive",
+      "space-channel-assign-category",
+      "space-channel-create",
+      "space-channel-edit",
+    ]);
+  });
+
   it.each(spaceModals)(
     "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
     ({ descriptor, focusTarget }) => {
@@ -133,6 +217,75 @@ describe("utility slot ownership", () => {
     },
   );
 
+  it.each(legacyModalDescriptors)(
+    "keeps legitimate legacy $kind openings valid",
+    (descriptor) => {
+      const store = createUtilityStore();
+
+      expect(isValidModalDescriptor(descriptor)).toBe(true);
+      expect(store.getState().openModal(descriptor)).toBe(true);
+    },
+  );
+
+  it("rejects unknown, malformed, or mis-originated modal descriptors", () => {
+    const malformed = {
+      kind: "space-channel-assign-category",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        channelId: "channel-a",
+        categoryId: "category-a",
+      },
+      origin: "space-channel-actions-trigger",
+    } as unknown as ModalDescriptor;
+    const wrongOrigin = {
+      kind: "space-channel-assign-category",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        channelId: "channel-a",
+      },
+      origin: "space-category-actions-trigger",
+    } as unknown as ModalDescriptor;
+    const invalidDescriptors: unknown[] = [
+      null,
+      undefined,
+      "profile-edit",
+      [],
+      {},
+      { kind: "profile-edit", target: null, origin: "profile-trigger" },
+      malformed,
+      wrongOrigin,
+      {
+        kind: "unknown-modal",
+        target: { accountId: "account-a" },
+        origin: "profile-trigger",
+      },
+      {
+        kind: "profile-edit",
+        target: { accountId: "account-a" },
+        origin: "unknown-origin",
+      },
+      {
+        kind: "profile-edit",
+        target: { accountId: "account-a" },
+        origin: "profile-trigger",
+        callback: () => undefined,
+      },
+    ];
+
+    for (const descriptor of invalidDescriptors) {
+      const store = createUtilityStore();
+      expect(isValidModalDescriptor(descriptor)).toBe(false);
+      expect(store.getState().openModal(descriptor as ModalDescriptor)).toBe(
+        false,
+      );
+      expect(store.getState().modal).toEqual({ status: "closed" });
+    }
+  });
+
   it("rejects a stale Space modal session after another target opens", () => {
     const store = createUtilityStore();
     store.getState().openModal(spaceModals[0].descriptor);
@@ -146,6 +299,27 @@ describe("utility slot ownership", () => {
       status: "stale-or-absent",
     });
     expect(store.getState().modal).toEqual(replacement);
+  });
+
+  it("rejects a stale assignment session without replacing its successor", () => {
+    const store = createUtilityStore();
+    const assignment = spaceModals[3].descriptor;
+    expect(store.getState().openModal(assignment)).toBe(true);
+    const first = store.getState().modal;
+    if (first.status !== "open") throw new Error("assignment modal missing");
+    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
+      status: "closed",
+      reason: "completed",
+    });
+
+    expect(store.getState().openModal(profileModal)).toBe(true);
+    const successor = store.getState().modal;
+    if (successor.status !== "open") throw new Error("successor modal missing");
+    expect(successor.sessionId).toBeGreaterThan(first.sessionId);
+    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
+      status: "stale-or-absent",
+    });
+    expect(store.getState().modal).toEqual(successor);
   });
 
   it("binds appearance preview to target, session, and generation", () => {
@@ -321,9 +495,7 @@ describe("utility slot ownership", () => {
       store.getState().updateCommandQuery(command.sessionId, "alice"),
     ).toBe(true);
     expect(
-      store
-        .getState()
-        .selectCommandResult(command.sessionId, "message:alice"),
+      store.getState().selectCommandResult(command.sessionId, "message:alice"),
     ).toBe(true);
     expect(store.getState().command).toMatchObject({
       query: "alice",
@@ -387,12 +559,13 @@ describe("utility slot ownership", () => {
     const modal = store.getState().modal;
     if (modal.status !== "open") throw new Error("modal missing");
 
-    expect(
-      store.getState().closeModal(modal.sessionId, "user"),
-    ).toEqual({ status: "closed", reason: "user" });
-    expect(
-      store.getState().closeModal(modal.sessionId, "user"),
-    ).toEqual({ status: "stale-or-absent" });
+    expect(store.getState().closeModal(modal.sessionId, "user")).toEqual({
+      status: "closed",
+      reason: "user",
+    });
+    expect(store.getState().closeModal(modal.sessionId, "user")).toEqual({
+      status: "stale-or-absent",
+    });
     expect(store.getState().focusReturn).toBe("profile-trigger");
   });
 
@@ -405,9 +578,10 @@ describe("utility slot ownership", () => {
     expect(
       store.getState().setModalDismissBlocked(modal.sessionId, true),
     ).toEqual({ status: "updated", dismissBlocked: true });
-    expect(
-      store.getState().closeModal(modal.sessionId, "user"),
-    ).toEqual({ status: "blocked", reason: "dismiss-blocked" });
+    expect(store.getState().closeModal(modal.sessionId, "user")).toEqual({
+      status: "blocked",
+      reason: "dismiss-blocked",
+    });
     expect(store.getState().dismissTop()).toEqual({
       status: "blocked",
       utility: "modal",
@@ -429,9 +603,10 @@ describe("utility slot ownership", () => {
       if (modal.status !== "open") throw new Error("modal missing");
       store.getState().setModalDismissBlocked(modal.sessionId, true);
 
-      expect(
-        store.getState().closeModal(modal.sessionId, reason),
-      ).toEqual({ status: "closed", reason });
+      expect(store.getState().closeModal(modal.sessionId, reason)).toEqual({
+        status: "closed",
+        reason,
+      });
       expect(store.getState().modal.status).toBe("closed");
     },
   );
@@ -442,9 +617,7 @@ describe("utility slot ownership", () => {
     const first = store.getState().modal;
     if (first.status !== "open") throw new Error("first modal missing");
     store.getState().setModalDismissBlocked(first.sessionId, true);
-    store
-      .getState()
-      .closeModal(first.sessionId, "invalid-target-or-system");
+    store.getState().closeModal(first.sessionId, "invalid-target-or-system");
 
     store.getState().openModal({
       kind: "friend-request",
@@ -462,9 +635,9 @@ describe("utility slot ownership", () => {
     expect(
       store.getState().setModalDismissBlocked(first.sessionId, true),
     ).toEqual({ status: "stale-or-absent" });
-    expect(
-      store.getState().closeModal(first.sessionId, "completed"),
-    ).toEqual({ status: "stale-or-absent" });
+    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
+      status: "stale-or-absent",
+    });
     expect(store.getState().modal).toMatchObject({
       status: "open",
       sessionId: replacement.sessionId,

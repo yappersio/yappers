@@ -7,26 +7,29 @@ import type {
 } from "../layout/appearanceSchema";
 import { sameMessagesAppearanceTarget } from "../layout/appearanceSchema";
 
-export type FocusOrigin =
-  | "activity-trigger"
-  | "profile-trigger"
-  | "add-person-trigger"
-  | "friend-code-qr-trigger"
-  | "device-trigger"
-  | "device-pair-trigger"
-  | "device-admin-trigger"
-  | "device-revoke-trigger"
-  | "conversation-profile-trigger"
-  | "conversation-clear-trigger"
-  | "canvas-delete-trigger"
-  | "space-channel-create-trigger"
-  | "space-channel-actions-trigger"
-  | "space-category-create-trigger"
-  | "space-category-actions-trigger"
-  | "messages-appearance-trigger"
-  | "command-shortcut"
-  | "inspector-help-trigger"
-  | "route-fallback";
+export const focusOrigins = [
+  "activity-trigger",
+  "profile-trigger",
+  "add-person-trigger",
+  "friend-code-qr-trigger",
+  "device-trigger",
+  "device-pair-trigger",
+  "device-admin-trigger",
+  "device-revoke-trigger",
+  "conversation-profile-trigger",
+  "conversation-clear-trigger",
+  "canvas-delete-trigger",
+  "space-channel-create-trigger",
+  "space-channel-actions-trigger",
+  "space-category-create-trigger",
+  "space-category-actions-trigger",
+  "messages-appearance-trigger",
+  "command-shortcut",
+  "inspector-help-trigger",
+  "route-fallback",
+] as const;
+
+export type FocusOrigin = (typeof focusOrigins)[number];
 
 export type InspectorDescriptor =
   | {
@@ -106,6 +109,7 @@ export type ModalDescriptor =
       target: SpaceModalTarget & { channelId: string };
       origin: "space-channel-actions-trigger";
     }
+  | SpaceChannelAssignCategoryModalDescriptor
   | {
       kind: "space-category-create";
       target: SpaceModalTarget;
@@ -122,11 +126,112 @@ export type ModalDescriptor =
       origin: "space-category-actions-trigger";
     };
 
-interface SpaceModalTarget {
+export interface SpaceModalTarget {
   accountId: string;
   spaceId: string;
   baseRoomRevision: string;
 }
+
+export interface SpaceChannelAssignCategoryModalDescriptor {
+  kind: "space-channel-assign-category";
+  target: SpaceModalTarget & { channelId: string };
+  origin: "space-channel-actions-trigger";
+}
+
+type ModalDescriptorKind = ModalDescriptor["kind"];
+type ModalDescriptorForKind<Kind extends ModalDescriptorKind> = Extract<
+  ModalDescriptor,
+  { kind: Kind }
+>;
+type ModalDescriptorDefinition<Kind extends ModalDescriptorKind> = {
+  origins: readonly ModalDescriptorForKind<Kind>["origin"][];
+  targetIsValid(
+    target: unknown,
+  ): target is ModalDescriptorForKind<Kind>["target"];
+  focusTarget(target: ModalDescriptorForKind<Kind>["target"]): string | null;
+};
+type ModalDescriptorRegistry = {
+  [Kind in ModalDescriptorKind]: ModalDescriptorDefinition<Kind>;
+};
+
+export const modalDescriptorRegistry: ModalDescriptorRegistry = {
+  "profile-edit": {
+    origins: ["profile-trigger"],
+    targetIsValid: isAccountTarget,
+    focusTarget: () => null,
+  },
+  "friend-request": {
+    origins: ["add-person-trigger", "command-shortcut", "route-fallback"],
+    targetIsValid: isAccountTarget,
+    focusTarget: () => null,
+  },
+  "friend-code-qr": {
+    origins: ["friend-code-qr-trigger"],
+    targetIsValid: isAccountTarget,
+    focusTarget: () => null,
+  },
+  "pair-device": {
+    origins: ["device-pair-trigger"],
+    targetIsValid: isAccountTarget,
+    focusTarget: () => null,
+  },
+  "enable-device-admin": {
+    origins: ["device-admin-trigger"],
+    targetIsValid: isAccountTarget,
+    focusTarget: () => null,
+  },
+  "revoke-device": {
+    origins: ["device-revoke-trigger"],
+    targetIsValid: isDeviceTarget,
+    focusTarget: (target) =>
+      `device:${target.deviceId}:${target.deviceGeneration}`,
+  },
+  "clear-conversation": {
+    origins: ["conversation-clear-trigger"],
+    targetIsValid: isConversationTarget,
+    focusTarget: (target) => `conversation:${target.peerAccountId}`,
+  },
+  "delete-canvas": {
+    origins: ["canvas-delete-trigger"],
+    targetIsValid: isCanvasTarget,
+    focusTarget: (target) => `canvas:${target.canvasId}`,
+  },
+  "space-channel-create": {
+    origins: ["space-channel-create-trigger"],
+    targetIsValid: isSpaceModalTarget,
+    focusTarget: (target) => `space-channel-create:${target.spaceId}`,
+  },
+  "space-channel-edit": {
+    origins: ["space-channel-actions-trigger"],
+    targetIsValid: isSpaceChannelTarget,
+    focusTarget: (target) => `space-channel:${target.channelId}`,
+  },
+  "space-channel-archive": {
+    origins: ["space-channel-actions-trigger"],
+    targetIsValid: isSpaceChannelTarget,
+    focusTarget: (target) => `space-channel-create:${target.spaceId}`,
+  },
+  "space-channel-assign-category": {
+    origins: ["space-channel-actions-trigger"],
+    targetIsValid: isSpaceChannelTarget,
+    focusTarget: (target) => `space-channel:${target.channelId}`,
+  },
+  "space-category-create": {
+    origins: ["space-category-create-trigger"],
+    targetIsValid: isSpaceModalTarget,
+    focusTarget: (target) => `space-category-create:${target.spaceId}`,
+  },
+  "space-category-edit": {
+    origins: ["space-category-actions-trigger"],
+    targetIsValid: isSpaceCategoryTarget,
+    focusTarget: (target) => `space-category:${target.categoryId}`,
+  },
+  "space-category-archive": {
+    origins: ["space-category-actions-trigger"],
+    targetIsValid: isSpaceCategoryTarget,
+    focusTarget: (target) => `space-category-create:${target.spaceId}`,
+  },
+};
 
 export interface CommandDescriptor {
   kind: "command";
@@ -163,16 +268,10 @@ export type CommandSlot =
     });
 export type FloatingSlot = ClosedSlot | OpenSlot<FloatingDescriptor>;
 
-export type DismissedUtility =
-  | "floating"
-  | "modal"
-  | "command"
-  | "inspector";
+export type DismissedUtility = "floating" | "modal" | "command" | "inspector";
 
 export type ModalCloseReason =
-  | "user"
-  | "completed"
-  | "invalid-target-or-system";
+  "user" | "completed" | "invalid-target-or-system";
 
 export type ModalCloseResult =
   | { status: "closed"; reason: ModalCloseReason }
@@ -213,16 +312,10 @@ export interface UtilityState {
     sessionId: number,
     dismissBlocked: boolean,
   ): ModalDismissBlockResult;
-  closeModal(
-    sessionId: number,
-    reason: ModalCloseReason,
-  ): ModalCloseResult;
+  closeModal(sessionId: number, reason: ModalCloseReason): ModalCloseResult;
   openCommand(descriptor: CommandDescriptor): boolean;
   updateCommandQuery(sessionId: number, query: string): boolean;
-  selectCommandResult(
-    sessionId: number,
-    resultId: string | null,
-  ): boolean;
+  selectCommandResult(sessionId: number, resultId: string | null): boolean;
   closeCommand(sessionId?: number): boolean;
   openFloating(descriptor: FloatingDescriptor): boolean;
   closeFloating(sessionId?: number): boolean;
@@ -235,6 +328,162 @@ export type UtilityStore = StoreApi<UtilityState>;
 
 const closed = (): ClosedSlot => ({ status: "closed" });
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function hasExactKeys(
+  value: Record<string, unknown>,
+  keys: readonly string[],
+): boolean {
+  const actual = Object.keys(value).sort();
+  const expected = [...keys].sort();
+  return (
+    actual.length === expected.length &&
+    actual.every((key, index) => key === expected[index])
+  );
+}
+
+function hasNonEmptyString(
+  value: Record<string, unknown>,
+  key: string,
+): boolean {
+  return typeof value[key] === "string" && value[key].length > 0;
+}
+
+function isAccountTarget(value: unknown): value is { accountId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["accountId"]) &&
+    hasNonEmptyString(value, "accountId")
+  );
+}
+
+function isDeviceTarget(
+  value: unknown,
+): value is { deviceId: string; deviceGeneration: number } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["deviceId", "deviceGeneration"]) &&
+    hasNonEmptyString(value, "deviceId") &&
+    typeof value.deviceGeneration === "number" &&
+    Number.isSafeInteger(value.deviceGeneration) &&
+    value.deviceGeneration >= 0
+  );
+}
+
+function isConversationTarget(
+  value: unknown,
+): value is { accountId: string; peerAccountId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["accountId", "peerAccountId"]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "peerAccountId")
+  );
+}
+
+function isCanvasTarget(
+  value: unknown,
+): value is { accountId: string; canvasId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["accountId", "canvasId"]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "canvasId")
+  );
+}
+
+function isSpaceModalTarget(value: unknown): value is SpaceModalTarget {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["accountId", "baseRoomRevision", "spaceId"]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "spaceId") &&
+    hasNonEmptyString(value, "baseRoomRevision")
+  );
+}
+
+function isSpaceChannelTarget(
+  value: unknown,
+): value is SpaceModalTarget & { channelId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "accountId",
+      "baseRoomRevision",
+      "channelId",
+      "spaceId",
+    ]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "spaceId") &&
+    hasNonEmptyString(value, "baseRoomRevision") &&
+    hasNonEmptyString(value, "channelId")
+  );
+}
+
+function isSpaceCategoryTarget(
+  value: unknown,
+): value is SpaceModalTarget & { categoryId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "accountId",
+      "baseRoomRevision",
+      "categoryId",
+      "spaceId",
+    ]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "spaceId") &&
+    hasNonEmptyString(value, "baseRoomRevision") &&
+    hasNonEmptyString(value, "categoryId")
+  );
+}
+
+function isModalDescriptorKind(value: unknown): value is ModalDescriptorKind {
+  return (
+    typeof value === "string" && Object.hasOwn(modalDescriptorRegistry, value)
+  );
+}
+
+function isFocusOrigin(value: unknown): value is FocusOrigin {
+  return (
+    typeof value === "string" && focusOrigins.includes(value as FocusOrigin)
+  );
+}
+
+function modalDescriptorMatchesKind<
+  Kind extends ModalDescriptorKind,
+>(descriptor: {
+  kind: Kind;
+  origin: unknown;
+  target: unknown;
+}): descriptor is ModalDescriptorForKind<Kind> {
+  const definition = modalDescriptorRegistry[descriptor.kind];
+  return (
+    definition.origins.some((origin) => origin === descriptor.origin) &&
+    definition.targetIsValid(descriptor.target)
+  );
+}
+
+export function isValidModalDescriptor(
+  descriptor: unknown,
+): descriptor is ModalDescriptor {
+  if (
+    !isRecord(descriptor) ||
+    !hasExactKeys(descriptor, ["kind", "origin", "target"]) ||
+    !isModalDescriptorKind(descriptor.kind) ||
+    !isFocusOrigin(descriptor.origin)
+  ) {
+    return false;
+  }
+  return modalDescriptorMatchesKind({
+    kind: descriptor.kind,
+    origin: descriptor.origin,
+    target: descriptor.target,
+  });
+}
+
 function sameInspector(
   current: InspectorDescriptor,
   next: InspectorDescriptor,
@@ -242,7 +491,9 @@ function sameInspector(
   if (current.kind !== next.kind) return false;
   switch (current.kind) {
     case "network-activity":
-      return next.kind === current.kind && current.target.scope === next.target.scope;
+      return (
+        next.kind === current.kind && current.target.scope === next.target.scope
+      );
     case "device-detail":
       return (
         next.kind === current.kind &&
@@ -316,9 +567,7 @@ export function createUtilityStore(): UtilityStore {
         inspector: closed(),
         floating: closed(),
         focusReturn: state.inspector.descriptor.origin,
-        focusReturnTarget: inspectorFocusTarget(
-          state.inspector.descriptor,
-        ),
+        focusReturnTarget: inspectorFocusTarget(state.inspector.descriptor),
         appearancePreview: null,
       });
       return true;
@@ -354,7 +603,12 @@ export function createUtilityStore(): UtilityStore {
       return true;
     },
     openModal: (descriptor) => {
-      if (get().modal.status === "open") return false;
+      if (
+        get().modal.status === "open" ||
+        !isValidModalDescriptor(descriptor)
+      ) {
+        return false;
+      }
       set({
         modal: {
           status: "open",
@@ -540,8 +794,7 @@ export function createUtilityStore(): UtilityStore {
       }
       return { status: "none" };
     },
-    clearFocusReturn: () =>
-      set({ focusReturn: null, focusReturnTarget: null }),
+    clearFocusReturn: () => set({ focusReturn: null, focusReturnTarget: null }),
     reset: () =>
       set({
         inspector: closed(),
@@ -555,9 +808,7 @@ export function createUtilityStore(): UtilityStore {
   }));
 }
 
-function inspectorFocusTarget(
-  descriptor: InspectorDescriptor,
-): string | null {
+function inspectorFocusTarget(descriptor: InspectorDescriptor): string | null {
   switch (descriptor.kind) {
     case "device-detail":
       return `device:${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
@@ -571,28 +822,66 @@ function inspectorFocusTarget(
 
 function modalFocusTarget(descriptor: ModalDescriptor): string | null {
   switch (descriptor.kind) {
-    case "revoke-device":
-      return `device:${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`;
-    case "clear-conversation":
-      return `conversation:${descriptor.target.peerAccountId}`;
-    case "delete-canvas":
-      return `canvas:${descriptor.target.canvasId}`;
-    case "space-channel-create":
-      return `space-channel-create:${descriptor.target.spaceId}`;
-    case "space-channel-edit":
-    case "space-channel-archive":
-      return `space-channel:${descriptor.target.channelId}`;
-    case "space-category-create":
-      return `space-category-create:${descriptor.target.spaceId}`;
-    case "space-category-edit":
-    case "space-category-archive":
-      return `space-category:${descriptor.target.categoryId}`;
     case "profile-edit":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
     case "friend-request":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
     case "friend-code-qr":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
     case "pair-device":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
     case "enable-device-admin":
-      return null;
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "revoke-device":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "clear-conversation":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "delete-canvas":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-channel-create":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-channel-edit":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-channel-archive":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-channel-assign-category":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-category-create":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-category-edit":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-category-archive":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
   }
 }
 
