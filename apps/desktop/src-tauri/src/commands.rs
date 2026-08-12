@@ -319,6 +319,8 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceMessageDeliveryFailed => "space_message_delivery_failed",
             DesktopStateError::SpaceSearchProjectionChanged => "space_search_projection_changed",
             DesktopStateError::SpaceSearchReductionLimit => "space_search_reduction_limit",
+            DesktopStateError::SpaceFreshnessUnavailable => "space_freshness_unavailable",
+            DesktopStateError::SpaceFreshnessAccessDenied => "space_freshness_access_denied",
             DesktopStateError::SpaceAttachmentSelectionInvalid => {
                 "space_attachment_selection_invalid"
             }
@@ -1567,6 +1569,28 @@ pub async fn get_space_detail(
 }
 
 #[tauri::command]
+pub async fn get_space_freshness_diagnostic(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::SpaceFreshnessDiagnosticResponse, CommandError> {
+    state
+        .space_freshness_diagnostic(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn retry_space_freshness(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<crate::state::RetrySpaceFreshnessResponse, CommandError> {
+    state
+        .retry_space_freshness(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_space_messages(
     space_id: String,
     channel_id: String,
@@ -2583,6 +2607,14 @@ mod tests {
             (
                 DesktopStateError::SpaceSearchReductionLimit,
                 "space_search_reduction_limit",
+            ),
+            (
+                DesktopStateError::SpaceFreshnessUnavailable,
+                "space_freshness_unavailable",
+            ),
+            (
+                DesktopStateError::SpaceFreshnessAccessDenied,
+                "space_freshness_access_denied",
             ),
             (
                 DesktopStateError::SpaceAttachmentSelectionInUse,

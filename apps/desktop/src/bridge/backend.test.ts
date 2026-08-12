@@ -30,6 +30,7 @@ import {
   getSpaceAttachmentState,
   getSpaceApprovalJoinRequests,
   getSpaceDetail,
+  getSpaceFreshnessDiagnostic,
   getSpaceJoinRequests,
   getSpaceMembers,
   getSpaceMessages,
@@ -43,9 +44,12 @@ import {
   parseSpaceApprovalJoinRequestsPageResponse,
   pickSpaceAttachments,
   parseSpaceDetailResponse,
+  parseSpaceFreshnessDiagnosticResponse,
   parseSpacesPageResponse,
   removeSpaceAvatar,
   removeSpaceAttachmentSelectionFile,
+  retrySpaceFreshness,
+  parseRetrySpaceFreshnessResponse,
   resumeSpaceApprovalJoin,
   revokeSpaceInvite,
   revokeApprovalSpaceLink,
@@ -137,6 +141,55 @@ describe("account backup bridge contract", () => {
       expect(result.verificationPositions).toEqual([0, 4, 8]);
     },
   );
+});
+
+describe("Space freshness bridge contract", () => {
+  const spaceId = "7".repeat(64);
+
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset();
+  });
+
+  it("accepts exact diagnostic and retry outcomes", async () => {
+    const diagnostic = {
+      spaceId,
+      lifecycle: "locally_verified_stale",
+      retry: "available",
+    } as const;
+    const retry = { spaceId, outcome: "scheduled" } as const;
+
+    expect(parseSpaceFreshnessDiagnosticResponse(diagnostic)).toEqual(diagnostic);
+    expect(parseRetrySpaceFreshnessResponse(retry)).toEqual(retry);
+
+    vi.mocked(invoke).mockResolvedValue(diagnostic);
+    await expect(getSpaceFreshnessDiagnostic(spaceId)).resolves.toEqual(diagnostic);
+    expect(invoke).toHaveBeenLastCalledWith("get_space_freshness_diagnostic", {
+      spaceId,
+    });
+
+    vi.mocked(invoke).mockResolvedValue(retry);
+    await expect(retrySpaceFreshness(spaceId)).resolves.toEqual(retry);
+    expect(invoke).toHaveBeenLastCalledWith("retry_space_freshness", { spaceId });
+  });
+
+  it.each([
+    ["diagnostic extra field", { spaceId, lifecycle: "current", retry: "not_needed", endpoint: "leak" }],
+    ["diagnostic invalid lifecycle", { spaceId, lifecycle: "route_ready", retry: "available" }],
+    ["diagnostic invalid retry", { spaceId, lifecycle: "current", retry: "automatic" }],
+  ])("rejects hostile %s", (_label, value) => {
+    expect(() => parseSpaceFreshnessDiagnosticResponse(value)).toThrow(/invalid/u);
+  });
+
+  it.each([
+    ["retry extra field", { spaceId, outcome: "scheduled", route: "leak" }],
+    ["retry invalid outcome", { spaceId, outcome: "queued" }],
+    [
+      "retry inherited required field",
+      Object.assign(Object.create({ outcome: "scheduled" }), { spaceId, extra: true }),
+    ],
+  ])("rejects hostile %s response", (_label, value) => {
+    expect(() => parseRetrySpaceFreshnessResponse(value)).toThrow(/invalid/u);
+  });
 });
 
 describe("approval-required Space join request boundary", () => {

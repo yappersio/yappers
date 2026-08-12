@@ -323,6 +323,37 @@ export interface SpaceUsability {
   freshness: SpaceFreshness;
   diagnostic: SpaceFreshnessDiagnostic | null;
 }
+export type SpaceFreshnessLifecycle =
+  | "known"
+  | "bootstrap_pending"
+  | "locally_verified_stale"
+  | "catching_up"
+  | "current"
+  | "degraded"
+  | "unavailable"
+  | "revoked";
+export type SpaceFreshnessRetryAvailability =
+  | "available"
+  | "in_flight"
+  | "cooldown"
+  | "not_needed"
+  | "denied"
+  | "runtime_unavailable";
+export interface SpaceFreshnessDiagnosticResponse {
+  spaceId: string;
+  lifecycle: SpaceFreshnessLifecycle;
+  retry: SpaceFreshnessRetryAvailability;
+}
+export type SpaceFreshnessRetryOutcome =
+  | "scheduled"
+  | "already_in_flight"
+  | "rate_limited"
+  | "not_needed"
+  | "denied";
+export interface RetrySpaceFreshnessResponse {
+  spaceId: string;
+  outcome: SpaceFreshnessRetryOutcome;
+}
 export type SpaceCapability =
   | "send_messages"
   | "manage_metadata"
@@ -1286,6 +1317,70 @@ function parseSpaceJoinResumeResponse(value: unknown): SpaceJoinResumeResponse {
   return { status: response.status, spaceId: response.spaceId };
 }
 
+export function parseSpaceFreshnessDiagnosticResponse(
+  value: unknown,
+): SpaceFreshnessDiagnosticResponse {
+  const response = record(value, "Space freshness diagnostic response");
+  exactKeys(
+    response,
+    ["spaceId", "lifecycle", "retry"],
+    "Space freshness diagnostic response",
+  );
+  assertAuthorityId(response.spaceId, "Space freshness diagnostic spaceId");
+  assertClosedValue(
+    response.lifecycle,
+    [
+      "known",
+      "bootstrap_pending",
+      "locally_verified_stale",
+      "catching_up",
+      "current",
+      "degraded",
+      "unavailable",
+      "revoked",
+    ],
+    "Space freshness diagnostic lifecycle",
+  );
+  assertClosedValue(
+    response.retry,
+    [
+      "available",
+      "in_flight",
+      "cooldown",
+      "not_needed",
+      "denied",
+      "runtime_unavailable",
+    ],
+    "Space freshness diagnostic retry",
+  );
+  return {
+    spaceId: response.spaceId,
+    lifecycle: response.lifecycle,
+    retry: response.retry,
+  } as SpaceFreshnessDiagnosticResponse;
+}
+
+export function parseRetrySpaceFreshnessResponse(
+  value: unknown,
+): RetrySpaceFreshnessResponse {
+  const response = record(value, "Space freshness retry response");
+  exactKeys(
+    response,
+    ["spaceId", "outcome"],
+    "Space freshness retry response",
+  );
+  assertAuthorityId(response.spaceId, "Space freshness retry spaceId");
+  assertClosedValue(
+    response.outcome,
+    ["scheduled", "already_in_flight", "rate_limited", "not_needed", "denied"],
+    "Space freshness retry outcome",
+  );
+  return {
+    spaceId: response.spaceId,
+    outcome: response.outcome,
+  } as RetrySpaceFreshnessResponse;
+}
+
 /** Returns an exact process-local avatar handle, or `null` for untrusted input. */
 export function spaceAvatarAssetUrl(assetUrl: string | null): string | null {
   return assetUrl !== null && SPACE_AVATAR_ASSET_URL.test(assetUrl)
@@ -2131,7 +2226,7 @@ function exactKeys(
 ): void {
   if (
     Object.keys(value).length !== keys.length ||
-    keys.some((key) => !(key in value))
+    keys.some((key) => !Object.prototype.hasOwnProperty.call(value, key))
   ) {
     throw new Error(`${context} shape is invalid`);
   }
@@ -2341,6 +2436,22 @@ export function getSpaceDetail(
 ): Promise<ValidatedSpaceDetailResponse> {
   return invoke<unknown>("get_space_detail", { spaceId }).then(
     parseSpaceDetailResponse,
+  );
+}
+
+export function getSpaceFreshnessDiagnostic(
+  spaceId: string,
+): Promise<SpaceFreshnessDiagnosticResponse> {
+  return invoke<unknown>("get_space_freshness_diagnostic", { spaceId }).then(
+    parseSpaceFreshnessDiagnosticResponse,
+  );
+}
+
+export function retrySpaceFreshness(
+  spaceId: string,
+): Promise<RetrySpaceFreshnessResponse> {
+  return invoke<unknown>("retry_space_freshness", { spaceId }).then(
+    parseRetrySpaceFreshnessResponse,
   );
 }
 
