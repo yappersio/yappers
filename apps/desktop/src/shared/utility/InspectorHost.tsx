@@ -3,6 +3,7 @@ import { useNavigate } from "react-router";
 import { DeviceInspector } from "../../features/devices/DeviceInspector";
 import { ConversationProfileDrawer } from "../../features/messages/ConversationProfileDrawer";
 import { MessagesAppearanceInspector } from "../../features/messages/appearance/MessagesAppearanceInspector";
+import { SpaceAccessInspector } from "../../features/spaces/SpaceAccessInspector";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import {
   canonicalStore,
@@ -40,7 +41,9 @@ export function InspectorHost() {
         ? `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`
         : descriptor.kind === "conversation-profile"
           ? descriptor.target.peerAccountId
-          : descriptor.target.scope;
+          : descriptor.kind === "space-settings"
+            ? descriptor.target.spaceId
+            : descriptor.target.scope;
   const openHelp = () =>
     openFloating({
       kind: "inspector-help",
@@ -64,9 +67,7 @@ export function InspectorHost() {
           onViewAll={() => {
             closeInspector(sessionId);
             void navigate(productRoutePaths.activity, {
-              state: productLocationState(
-                accountId,
-              ),
+              state: productLocationState(accountId),
             });
           }}
           onHelp={() => void openHelp()}
@@ -100,6 +101,14 @@ export function InspectorHost() {
           onSnapshot={(snapshot) =>
             canonicalStore.getState().acceptSnapshot(snapshot)
           }
+          onClose={() => void closeInspector(sessionId)}
+        />
+      ) : descriptor.kind === "space-settings" ? (
+        <SpaceAccessInspector
+          descriptor={descriptor}
+          currentAccountId={accountId}
+          canonicalRevision={loadState.snapshot.revision}
+          sessionId={sessionId}
           onClose={() => void closeInspector(sessionId)}
         />
       ) : null}

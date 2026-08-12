@@ -383,6 +383,20 @@
       "coverage": [["fixed","src/styles/features/messages-appearance.css","position: fixed;",1],["scroll","src/styles/features/messages-appearance.css","overflow: auto;",1]]
     },
     {
+      "id": "inspector.space-settings",
+      "semanticKind": "inspector",
+      "descriptorKind": "space-settings",
+      "sourceComponent": "src/features/spaces/SpaceAccessInspector.tsx",
+      "styleOwners": ["src/styles/components/utility-frames.css","src/styles/features/spaces.css"],
+      "classification": "conforming",
+      "targetPrimitive": "InspectorFrame",
+      "compactBehavior": "same-session-sheet",
+      "scrollOwner": ".space-access-inspector-body",
+      "phase002Invariant": "preserve-utility-slot-focus",
+      "nonGoals": ["Approval-link stranger intake and member mutations"],
+      "coverage": []
+    },
+    {
       "id": "sheet.settings-navigator",
       "semanticKind": "sheet",
       "descriptorKind": null,
