@@ -330,7 +330,7 @@
       "id": "feedback.profile-refresh",
       "semanticKind": "feedback-publisher",
       "descriptorKind": null,
-      "sourceComponent": "src/shared/utility/ModalHost.tsx",
+      "sourceComponent": "src/shared/utility/ModalAccountHost.tsx",
       "styleOwners": [],
       "classification": "frame-only",
       "targetPrimitive": "FeedbackSurface",
@@ -338,7 +338,7 @@
       "scrollOwner": null,
       "phase002Invariant": "preserve-modal-session-focus",
       "nonGoals": ["profile durable outcome", "entity placement migration"],
-      "coverage": [["feedback-publisher","src/shared/utility/ModalHost.tsx","feedbackStore.getState().publish(",1]]
+      "coverage": [["feedback-publisher","src/shared/utility/ModalAccountHost.tsx","feedbackStore.getState().publish(",1]]
     },
     {
       "id": "exception.recovery-gate",
