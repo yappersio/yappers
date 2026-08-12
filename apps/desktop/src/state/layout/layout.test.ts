@@ -707,6 +707,34 @@ describe("account-scoped layout store", () => {
     );
   });
 
+  it("does not retry another operation's failed write with a stale token", async () => {
+    const storage = createMemoryStorage();
+    const store = createUiLayoutStore(storage);
+    await store.getState().hydrate("account-a");
+    storage.failNextReplacement = true;
+    const failure = await store.getState().createCanvas("canvas-a", "Alpha");
+    if (failure.status !== "failed" || failure.retryToken === undefined) {
+      throw new Error("expected_retryable_failure");
+    }
+    const replacementsBefore = storage.replacements;
+
+    const unrelatedToken =
+      failure.retryToken === "ui-layout-retry-0"
+        ? "ui-layout-retry-1"
+        : "ui-layout-retry-0";
+    await expect(store.getState().retryWrite(unrelatedToken)).resolves.toEqual({
+      status: "unavailable",
+      reason: "superseded",
+    });
+    expect(storage.replacements).toBe(replacementsBefore);
+    expect(store.getState().document?.messages.canvasOrder).toEqual([]);
+
+    await expect(store.getState().retryWrite(failure.retryToken)).resolves.toEqual({
+      status: "committed",
+      retryToken: failure.retryToken,
+    });
+  });
+
   it("drops a failed write when the account changes", async () => {
     const storage = createMemoryStorage();
     const store = createUiLayoutStore(storage);

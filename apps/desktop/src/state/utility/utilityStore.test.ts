@@ -148,6 +148,20 @@ const canvasModals = [
   focusTarget: string | null;
 }>;
 
+const dockFolderModals = [
+  {
+    descriptor: {
+      kind: "dock-folder-rename",
+      target: { accountId: "account-a", folderId: "folder-a" },
+      origin: "dock-folder-actions-trigger",
+    },
+    focusTarget: "dock-folder:folder-a",
+  },
+] as const satisfies ReadonlyArray<{
+  descriptor: ModalDescriptor;
+  focusTarget: string | null;
+}>;
+
 const legacyModalDescriptors = [
   profileModal,
   {
@@ -204,6 +218,7 @@ describe("utility slot ownership", () => {
       "canvas-rename",
       "clear-conversation",
       "delete-canvas",
+      "dock-folder-rename",
       "enable-device-admin",
       "friend-code-qr",
       "friend-request",
@@ -220,7 +235,7 @@ describe("utility slot ownership", () => {
     ]);
   });
 
-  it.each([...spaceModals, ...canvasModals])(
+  it.each([...spaceModals, ...canvasModals, ...dockFolderModals])(
     "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
     ({ descriptor, focusTarget }) => {
       const store = createUtilityStore();
@@ -293,6 +308,16 @@ describe("utility slot ownership", () => {
         origin: "canvas-create-trigger",
       },
       {
+        kind: "dock-folder-rename",
+        target: { accountId: "account-a", folderId: "folder-a" },
+        origin: "canvas-actions-trigger",
+      },
+      {
+        kind: "dock-folder-rename",
+        target: { accountId: "account-a", folderId: "folder-a", extra: true },
+        origin: "dock-folder-actions-trigger",
+      },
+      {
         kind: "unknown-modal",
         target: { accountId: "account-a" },
         origin: "profile-trigger",
@@ -342,6 +367,21 @@ describe("utility slot ownership", () => {
     if (first.status !== "open") throw new Error("first Canvas modal missing");
     store.getState().closeModal(first.sessionId, "invalid-target-or-system");
     store.getState().openModal(canvasModals[0].descriptor);
+    const replacement = store.getState().modal;
+
+    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
+      status: "stale-or-absent",
+    });
+    expect(store.getState().modal).toEqual(replacement);
+  });
+
+  it("rejects a stale Dock folder session after a replacement opens", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(dockFolderModals[0].descriptor);
+    const first = store.getState().modal;
+    if (first.status !== "open") throw new Error("first Dock modal missing");
+    store.getState().closeModal(first.sessionId, "invalid-target-or-system");
+    store.getState().openModal(profileModal);
     const replacement = store.getState().modal;
 
     expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({

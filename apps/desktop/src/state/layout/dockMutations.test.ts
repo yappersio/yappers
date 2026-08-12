@@ -7,6 +7,7 @@ import {
   moveDockEntity,
   moveDockEntityToFolder,
   nextDockFolderId,
+  normalizeDockFolderLabel,
   pinDockEntity,
   removeDockEntityFromFolder,
   renameDockFolder,
@@ -49,10 +50,7 @@ describe("Dock layout intents", () => {
       second,
       folderId,
     );
-    expect(foldered.dock.order).toEqual([
-      { kind: "folder", folderId },
-      first,
-    ]);
+    expect(foldered.dock.order).toEqual([{ kind: "folder", folderId }, first]);
     expect(foldered.dock.folders[folderId].children).toEqual([second]);
     expect(removeDockEntityFromFolder(foldered, second).dock.order).toEqual([
       second,
@@ -74,5 +72,9 @@ describe("Dock layout intents", () => {
       renameDockFolder(renamed, "close", "x".repeat(80)).dock.folders.close
         .label,
     ).toHaveLength(64);
+    expect(normalizeDockFolderLabel("  Friends  ")).toBe("Friends");
+    expect(normalizeDockFolderLabel("   ")).toBeNull();
+    expect(normalizeDockFolderLabel("Friends\u0000")).toBeNull();
+    expect(normalizeDockFolderLabel("Friends\u007f")).toBeNull();
   });
 });

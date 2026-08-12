@@ -173,6 +173,20 @@
       "coverage": []
     },
     {
+      "id": "modal.dock-folder-rename",
+      "semanticKind": "modal",
+      "descriptorKind": "dock-folder-rename",
+      "sourceComponent": "src/features/dock/DockFolderModalHost.tsx",
+      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "classification": "conforming",
+      "targetPrimitive": "ModalFrame",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": "ModalFrame.body",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["Dock membership changes"],
+      "coverage": []
+    },
+    {
       "id": "modal.space-channel-create",
       "semanticKind": "modal",
       "descriptorKind": "space-channel-create",

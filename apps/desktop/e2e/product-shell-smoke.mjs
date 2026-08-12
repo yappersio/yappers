@@ -784,6 +784,34 @@ async function captureDockEvidence({ browser, url, artifacts }) {
   await moveToNewGroup.focus();
   await page.keyboard.press("Enter");
   await page.getByLabel("New group group", { exact: true }).waitFor();
+  const dockFolderSummary = page.getByLabel("New group group", { exact: true });
+  await dockFolderSummary.focus();
+  await page.keyboard.press("Shift+F10");
+  await page
+    .getByRole("menuitem", { name: "Rename New group", exact: true })
+    .click();
+  await page.getByRole("dialog").getByLabel("Group name", { exact: true }).fill("Friends");
+  await page.getByRole("dialog").getByRole("button", { name: "Save group name", exact: true }).click();
+  const renamedFolder = page.getByLabel("Friends group", { exact: true });
+  await renamedFolder.waitFor();
+  await page.waitForFunction(
+    (label) => document.activeElement?.getAttribute("aria-label") === label,
+    "Friends group",
+  );
+  assert.equal(
+    await page.locator(".dock-folder-popover .dock-folder-rename").count(),
+    0,
+    "Dock folder retained its inline rename form",
+  );
+  await renamedFolder.click();
+  const folderMore = page.getByLabel("Actions for Friends", { exact: true });
+  await folderMore.click();
+  const renameFromMore = page.getByRole("menuitem", {
+    name: "Rename Friends",
+    exact: true,
+  });
+  await renameFromMore.waitFor();
+  await renameFromMore.press("Escape");
   await page.screenshot({
     path: path.join(artifacts, "dock-folder-keyboard.png"),
   });
