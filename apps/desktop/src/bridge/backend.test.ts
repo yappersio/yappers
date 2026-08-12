@@ -33,6 +33,7 @@ import {
   inviteSpaceMember,
   markConversationRead,
   markSpaceChannelRead,
+  parseSpaceChannelMutationResponse,
   pickSpaceAttachments,
   parseSpaceDetailResponse,
   removeSpaceAvatar,
@@ -849,13 +850,13 @@ describe("spaces query bridge contract", () => {
     write: "inserted",
   } satisfies CreateSpaceResponse;
   const mutatedChannel = {
-    spaceId: "space-id",
-    operationId: "operation-id",
+    spaceId: spaceAuthorityId,
+    operationId: "d".repeat(64),
     roomRevision: aboveSafeInteger,
     write: "inserted",
     archived: false,
     channel: {
-      channelId: "channel-id",
+      channelId,
       kind: "text",
       name: "general",
       topic: null,
@@ -1094,6 +1095,59 @@ describe("spaces query bridge contract", () => {
     });
   });
 
+  it("accepts only exact authoritative channel mutation DTOs", () => {
+    expect(parseSpaceChannelMutationResponse(mutatedChannel)).toEqual(
+      mutatedChannel,
+    );
+
+    const malformed = [
+      { ...mutatedChannel, unexpected: true },
+      (() => {
+        const { operationId: _operationId, ...response } = mutatedChannel;
+        return response;
+      })(),
+      { ...mutatedChannel, spaceId: spaceAuthorityId.toUpperCase() },
+      { ...mutatedChannel, operationId: "0".repeat(64) },
+      { ...mutatedChannel, roomRevision: "01" },
+      { ...mutatedChannel, roomRevision: "18446744073709551616" },
+      { ...mutatedChannel, write: "no_change" },
+      { ...mutatedChannel, archived: "false" },
+      {
+        ...mutatedChannel,
+        channel: {
+          ...mutatedChannel.channel,
+          channelId: channelId.toUpperCase(),
+        },
+      },
+      {
+        ...mutatedChannel,
+        channel: { ...mutatedChannel.channel, kind: "voice" },
+      },
+      { ...mutatedChannel, channel: { ...mutatedChannel.channel, topic: 1 } },
+      { ...mutatedChannel, channel: { ...mutatedChannel.channel, topic: "" } },
+      {
+        ...mutatedChannel,
+        channel: { ...mutatedChannel.channel, position: 4_294_967_296 },
+      },
+      {
+        ...mutatedChannel,
+        channel: { ...mutatedChannel.channel, archived: true },
+      },
+      {
+        ...mutatedChannel,
+        channel: { ...mutatedChannel.channel, allowedActions: ["update"] },
+      },
+      {
+        ...mutatedChannel,
+        channel: { ...mutatedChannel.channel, unread: { kind: "none" } },
+      },
+    ];
+
+    for (const value of malformed) {
+      expect(() => parseSpaceChannelMutationResponse(value)).toThrow();
+    }
+  });
+
   it("uses category command names and refreshes authoritative detail after assignment", async () => {
     const clearDetail = {
       ...detail,
@@ -1200,7 +1254,7 @@ describe("spaces query bridge contract", () => {
         categoryId,
         9007199254740992 as unknown as string,
       ),
-    ).toThrow("revision is invalid");
+    ).toThrow("expectedRoomRevision is invalid");
     expect(() =>
       assignSpaceChannelCategory(
         "space-id",

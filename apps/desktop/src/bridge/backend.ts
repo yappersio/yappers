@@ -1302,17 +1302,69 @@ function parseSpaceCategoryMutationResponse(
     ["spaceId", "operationId", "roomRevision", "write", "archived", "category"],
     "Space category mutation response",
   );
-  assertId(response.spaceId, "spaceId");
-  assertId(response.operationId, "operationId");
-  assertRevision(response.roomRevision);
-  if (response.write !== "inserted" && response.write !== "already_applied") {
-    throw new Error("Space category mutation write is invalid");
+  assertAuthorityId(response.spaceId, "spaceId");
+  assertAuthorityId(response.operationId, "operationId");
+  assertCanonicalU64(
+    response.roomRevision,
+    "Space category mutation roomRevision",
+  );
+  const write = parseSpaceChannelWrite(
+    response.write,
+    "Space category mutation write",
+  );
+  assertBoolean(response.archived, "Space category mutation archived");
+  const category = parseAuthoredSpaceCategory(response.category);
+  return {
+    spaceId: response.spaceId,
+    operationId: response.operationId,
+    roomRevision: response.roomRevision,
+    write,
+    archived: response.archived,
+    category,
+  };
+}
+
+/** Validates every channel-authoring command response at the IPC boundary. */
+export function parseSpaceChannelMutationResponse(
+  value: unknown,
+): SpaceChannelMutationResponse {
+  const response = record(value, "Space channel mutation response");
+  exactKeys(
+    response,
+    ["spaceId", "operationId", "roomRevision", "write", "archived", "channel"],
+    "Space channel mutation response",
+  );
+  assertAuthorityId(response.spaceId, "spaceId");
+  assertAuthorityId(response.operationId, "operationId");
+  assertCanonicalU64(
+    response.roomRevision,
+    "Space channel mutation roomRevision",
+  );
+  const write = parseSpaceChannelWrite(
+    response.write,
+    "Space channel mutation write",
+  );
+  assertBoolean(response.archived, "Space channel mutation archived");
+  const channel = parseAuthoredSpaceChannel(response.channel);
+  if (response.archived !== channel.archived) {
+    throw new Error("Space channel mutation archived is invalid");
   }
-  if (typeof response.archived !== "boolean") {
-    throw new Error("Space category mutation archived is invalid");
-  }
-  parseAuthoredSpaceCategory(response.category);
-  return value as SpaceCategoryMutationResponse;
+  return {
+    spaceId: response.spaceId,
+    operationId: response.operationId,
+    roomRevision: response.roomRevision,
+    write,
+    archived: response.archived,
+    channel,
+  };
+}
+
+function parseSpaceChannelWrite(
+  value: unknown,
+  field: string,
+): SpaceChannelMutationResponse["write"] {
+  if (value === "inserted" || value === "already_applied") return value;
+  throw new Error(`${field} is invalid`);
 }
 
 function parseSpaceCategorySummary(value: unknown): void {
@@ -1332,21 +1384,49 @@ function parseSpaceCategorySummary(value: unknown): void {
   assertCategoryActions(category.allowedActions);
 }
 
-function parseAuthoredSpaceCategory(value: unknown): void {
+function parseAuthoredSpaceCategory(value: unknown): AuthoredSpaceCategory {
   const category = record(value, "Authored Space category");
   exactKeys(
     category,
     ["categoryId", "name", "position", "archived"],
     "Authored Space category",
   );
-  assertCategoryId(category.categoryId);
-  if (
-    typeof category.name !== "string" ||
-    !Number.isSafeInteger(category.position) ||
-    typeof category.archived !== "boolean"
-  ) {
-    throw new Error("Authored Space category is invalid");
+  assertAuthorityId(category.categoryId, "categoryId");
+  assertBoundedText(category.name, 100, false, "Authored Space category name");
+  assertU32(category.position, "Authored Space category position");
+  assertBoolean(category.archived, "Authored Space category archived");
+  return {
+    categoryId: category.categoryId,
+    name: category.name,
+    position: category.position,
+    archived: category.archived,
+  };
+}
+
+function parseAuthoredSpaceChannel(value: unknown): AuthoredSpaceChannel {
+  const channel = record(value, "Authored Space channel");
+  exactKeys(
+    channel,
+    ["channelId", "kind", "name", "topic", "position", "archived"],
+    "Authored Space channel",
+  );
+  assertAuthorityId(channel.channelId, "channelId");
+  assertClosedValue(channel.kind, ["text"], "Authored Space channel kind");
+  assertBoundedText(channel.name, 100, false, "Authored Space channel name");
+  const topic = channel.topic;
+  if (topic !== null) {
+    assertBoundedText(topic, 1_024, false, "Authored Space channel topic");
   }
+  assertU32(channel.position, "Authored Space channel position");
+  assertBoolean(channel.archived, "Authored Space channel archived");
+  return {
+    channelId: channel.channelId,
+    kind: "text",
+    name: channel.name,
+    topic,
+    position: channel.position,
+    archived: channel.archived,
+  };
 }
 
 function assertChannelCategoryAssignment(
@@ -1380,19 +1460,7 @@ function assertCategoryActions(value: unknown): void {
 }
 
 function assertCategoryId(value: unknown): void {
-  assertId(value, "categoryId");
-}
-
-function assertId(value: unknown, field: string): void {
-  if (typeof value !== "string" || !/^[0-9a-f]{64}$/iu.test(value)) {
-    throw new Error(`${field} is invalid`);
-  }
-}
-
-function assertRevision(value: unknown): void {
-  if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/u.test(value)) {
-    throw new Error("revision is invalid");
-  }
+  assertAuthorityId(value, "categoryId");
 }
 
 function record(value: unknown, context: string): Record<string, unknown> {
@@ -1447,12 +1515,12 @@ export function createSpaceChannel(
   topic: string | null,
   position: number,
 ): Promise<SpaceChannelMutationResponse> {
-  return invoke<SpaceChannelMutationResponse>("create_space_channel", {
+  return invoke<unknown>("create_space_channel", {
     spaceId,
     name,
     topic,
     position,
-  });
+  }).then(parseSpaceChannelMutationResponse);
 }
 
 export function updateSpaceChannel(
@@ -1463,14 +1531,14 @@ export function updateSpaceChannel(
   topic: SpaceChannelTopicChange,
   position: number | null,
 ): Promise<SpaceChannelMutationResponse> {
-  return invoke<SpaceChannelMutationResponse>("update_space_channel", {
+  return invoke<unknown>("update_space_channel", {
     spaceId,
     channelId,
     expectedRoomRevision,
     name,
     topic,
     position,
-  });
+  }).then(parseSpaceChannelMutationResponse);
 }
 
 export function archiveSpaceChannel(
@@ -1478,11 +1546,11 @@ export function archiveSpaceChannel(
   channelId: string,
   expectedRoomRevision: string,
 ): Promise<SpaceChannelMutationResponse> {
-  return invoke<SpaceChannelMutationResponse>("archive_space_channel", {
+  return invoke<unknown>("archive_space_channel", {
     spaceId,
     channelId,
     expectedRoomRevision,
-  });
+  }).then(parseSpaceChannelMutationResponse);
 }
 
 export function createSpaceCategory(
@@ -1505,7 +1573,7 @@ export function updateSpaceCategory(
   position: number | null,
 ): Promise<SpaceCategoryMutationResponse> {
   assertCategoryId(categoryId);
-  assertRevision(expectedRoomRevision);
+  assertCanonicalU64(expectedRoomRevision, "expectedRoomRevision");
   return invoke<unknown>("update_space_category", {
     spaceId,
     categoryId,
@@ -1521,7 +1589,7 @@ export function archiveSpaceCategory(
   expectedRoomRevision: string,
 ): Promise<SpaceCategoryMutationResponse> {
   assertCategoryId(categoryId);
-  assertRevision(expectedRoomRevision);
+  assertCanonicalU64(expectedRoomRevision, "expectedRoomRevision");
   return invoke<unknown>("archive_space_category", {
     spaceId,
     categoryId,
@@ -1536,13 +1604,13 @@ export function assignSpaceChannelCategory(
   expectedRoomRevision: string,
 ): Promise<SpaceChannelMutationResponse> {
   assertChannelCategoryAssignment(assignment);
-  assertRevision(expectedRoomRevision);
-  return invoke<SpaceChannelMutationResponse>("assign_space_channel_category", {
+  assertCanonicalU64(expectedRoomRevision, "expectedRoomRevision");
+  return invoke<unknown>("assign_space_channel_category", {
     spaceId,
     channelId,
     assignment,
     expectedRoomRevision,
-  });
+  }).then(parseSpaceChannelMutationResponse);
 }
 
 export function setSpaceAvatar(
