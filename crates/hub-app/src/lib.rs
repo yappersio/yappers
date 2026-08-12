@@ -14,6 +14,8 @@ mod account_recovery;
 mod account_recovery_discovery;
 mod account_room_branding;
 mod account_room_join;
+#[cfg(test)]
+mod account_room_join_tests;
 mod account_space_attachment;
 mod account_sync;
 mod account_sync_runtime;

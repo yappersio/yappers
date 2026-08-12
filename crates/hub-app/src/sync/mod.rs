@@ -136,6 +136,8 @@ pub(crate) use room_network::{
     run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
 };
 pub(crate) use room_open_join::{RoomOpenJoinError, accept_open_join, issue_open_join_challenge};
+#[cfg(test)]
+pub(crate) use room_open_join_network::fail_next_open_result_after_commit;
 pub(crate) use room_open_join_network::{RoomOpenJoinNetwork, RoomOpenJoinNetworkError};
 pub(crate) use room_provider::{
     RoomAuthorityRoute, apply_room_provider_hint, author_room_provider_hint,
