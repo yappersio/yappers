@@ -2,6 +2,12 @@ use serde::Serialize;
 use std::{future::Future, path::PathBuf};
 use tauri::{AppHandle, Manager, State};
 
+use hub_app::{
+    RoomApprovalJoinDecisionOutcome, RoomApprovalJoinDecisionWrite, RoomApprovalJoinDenialOutcome,
+    RoomApprovalJoinDenialWrite, RoomApprovalJoinRequestAction, RoomApprovalJoinRequestQueryRecord,
+};
+use hub_core::ids::{AccountId, RoomId};
+
 use crate::state::{
     AcceptSpaceInviteResponse, AccountBackupResponse, ActivityCursorSnapshot, ActivityPageResponse,
     AppSnapshot, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
@@ -33,6 +39,164 @@ pub struct CommandError {
 #[serde(rename_all = "camelCase")]
 pub struct RemoveSpaceAttachmentSelectionFileResponse {
     selection: Option<PickSpaceAttachmentsResponse>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceApprovalJoinRequestsPageResponse {
+    revision: String,
+    account_id: String,
+    space_id: String,
+    space_revision: String,
+    pending_count: String,
+    intake_epoch: String,
+    records: Vec<SpaceApprovalJoinRequest>,
+    next_cursor: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpaceApprovalJoinRequest {
+    request_digest: String,
+    requester_account_id: String,
+    requested_at_ms: String,
+    expires_at_ms: String,
+    allowed_actions: Vec<SpaceApprovalJoinRequestAction>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SpaceApprovalJoinRequestAction {
+    Accept,
+    Deny,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpaceApprovalJoinRequestMutationResponse {
+    space_id: String,
+    request_digest: String,
+    action: SpaceApprovalJoinRequestAction,
+    room_revision: String,
+    write: SpaceApprovalJoinRequestWrite,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SpaceApprovalJoinRequestWrite {
+    Inserted,
+    AlreadyAccepted,
+    Denied,
+    AlreadyDenied,
+    CanonicalDenialReplaced,
+    NonCanonicalIgnored,
+}
+
+impl
+    From<(
+        u64,
+        AccountId,
+        RoomId,
+        u64,
+        u64,
+        u64,
+        Vec<RoomApprovalJoinRequestQueryRecord>,
+        Option<String>,
+    )> for SpaceApprovalJoinRequestsPageResponse
+{
+    fn from(
+        (
+            revision,
+            account_id,
+            room_id,
+            room_revision,
+            pending_count,
+            intake_epoch,
+            records,
+            next_cursor,
+        ): (
+            u64,
+            AccountId,
+            RoomId,
+            u64,
+            u64,
+            u64,
+            Vec<RoomApprovalJoinRequestQueryRecord>,
+            Option<String>,
+        ),
+    ) -> Self {
+        Self {
+            revision: revision.to_string(),
+            account_id: encode_id(account_id.as_bytes()),
+            space_id: encode_id(room_id.as_bytes()),
+            space_revision: room_revision.to_string(),
+            pending_count: pending_count.to_string(),
+            intake_epoch: intake_epoch.to_string(),
+            records: records.into_iter().map(Into::into).collect(),
+            next_cursor,
+        }
+    }
+}
+
+impl From<RoomApprovalJoinRequestQueryRecord> for SpaceApprovalJoinRequest {
+    fn from(record: RoomApprovalJoinRequestQueryRecord) -> Self {
+        Self {
+            request_digest: encode_id(record.request_digest.as_bytes()),
+            requester_account_id: encode_id(record.requester_account_id.as_bytes()),
+            requested_at_ms: record.requested_at_ms.to_string(),
+            expires_at_ms: record.expires_at_ms.to_string(),
+            allowed_actions: record.actions.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<RoomApprovalJoinRequestAction> for SpaceApprovalJoinRequestAction {
+    fn from(action: RoomApprovalJoinRequestAction) -> Self {
+        match action {
+            RoomApprovalJoinRequestAction::Accept => Self::Accept,
+            RoomApprovalJoinRequestAction::Deny => Self::Deny,
+        }
+    }
+}
+
+impl From<(RoomId, RoomApprovalJoinDecisionOutcome)> for SpaceApprovalJoinRequestMutationResponse {
+    fn from((room_id, outcome): (RoomId, RoomApprovalJoinDecisionOutcome)) -> Self {
+        Self {
+            space_id: encode_id(room_id.as_bytes()),
+            request_digest: encode_id(outcome.request_digest.as_bytes()),
+            action: SpaceApprovalJoinRequestAction::Accept,
+            room_revision: outcome.room_revision.to_string(),
+            write: match outcome.write {
+                RoomApprovalJoinDecisionWrite::Inserted => SpaceApprovalJoinRequestWrite::Inserted,
+                RoomApprovalJoinDecisionWrite::AlreadyAccepted => {
+                    SpaceApprovalJoinRequestWrite::AlreadyAccepted
+                }
+            },
+        }
+    }
+}
+
+impl From<(RoomId, RoomApprovalJoinDenialOutcome)> for SpaceApprovalJoinRequestMutationResponse {
+    fn from((room_id, outcome): (RoomId, RoomApprovalJoinDenialOutcome)) -> Self {
+        Self {
+            space_id: encode_id(room_id.as_bytes()),
+            request_digest: encode_id(outcome.request_digest.as_bytes()),
+            action: SpaceApprovalJoinRequestAction::Deny,
+            room_revision: outcome.room_revision.to_string(),
+            write: match outcome.write {
+                RoomApprovalJoinDenialWrite::Denied => SpaceApprovalJoinRequestWrite::Denied,
+                RoomApprovalJoinDenialWrite::AlreadyDenied => {
+                    SpaceApprovalJoinRequestWrite::AlreadyDenied
+                }
+                RoomApprovalJoinDenialWrite::CanonicalDenialReplaced => {
+                    SpaceApprovalJoinRequestWrite::CanonicalDenialReplaced
+                }
+                RoomApprovalJoinDenialWrite::NonCanonicalIgnored => {
+                    SpaceApprovalJoinRequestWrite::NonCanonicalIgnored
+                }
+            },
+        }
+    }
 }
 
 impl From<DesktopStateError> for CommandError {
@@ -1483,6 +1647,20 @@ pub async fn get_space_join_requests(
 }
 
 #[tauri::command]
+pub async fn get_space_approval_join_requests(
+    space_id: String,
+    cursor: Option<String>,
+    limit: usize,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceApprovalJoinRequestsPageResponse, CommandError> {
+    state
+        .space_approval_join_requests(space_id, cursor, limit)
+        .await
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
 pub async fn get_space_members(
     space_id: String,
     cursor: Option<String>,
@@ -1549,6 +1727,34 @@ pub async fn approve_space_join_request(
             expected_room_revision,
         )
         .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn accept_space_approval_join_request(
+    space_id: String,
+    request_digest: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceApprovalJoinRequestMutationResponse, CommandError> {
+    state
+        .accept_space_approval_join_request(space_id, request_digest, expected_room_revision)
+        .await
+        .map(Into::into)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn deny_space_approval_join_request(
+    space_id: String,
+    request_digest: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceApprovalJoinRequestMutationResponse, CommandError> {
+    state
+        .deny_space_approval_join_request(space_id, request_digest, expected_room_revision)
+        .await
+        .map(Into::into)
         .map_err(Into::into)
 }
 
@@ -1953,7 +2159,9 @@ mod tests {
 
     use super::{
         CommandError, DesktopStateError, ExportSpaceAttachmentResponse,
-        FriendPacketRejectionDiagnostic, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
+        FriendPacketRejectionDiagnostic, SpaceApprovalJoinRequest, SpaceApprovalJoinRequestAction,
+        SpaceApprovalJoinRequestMutationResponse, SpaceApprovalJoinRequestWrite,
+        SpaceApprovalJoinRequestsPageResponse, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
         export_selected_space_attachment, terminal_governance_diagnostic,
         terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
@@ -2396,6 +2604,101 @@ mod tests {
                 serde_json::json!({ "code": code })
             );
         }
+    }
+
+    #[test]
+    fn approval_join_request_query_dto_serializes_only_safe_bounded_fields() {
+        let value = serde_json::to_value(SpaceApprovalJoinRequestsPageResponse {
+            revision: u64::MAX.to_string(),
+            account_id: "11".repeat(32),
+            space_id: "22".repeat(32),
+            space_revision: "9007199254740993".into(),
+            pending_count: "1".into(),
+            intake_epoch: "9007199254740994".into(),
+            records: vec![SpaceApprovalJoinRequest {
+                request_digest: "33".repeat(32),
+                requester_account_id: "44".repeat(32),
+                requested_at_ms: "9007199254740995".into(),
+                expires_at_ms: "9007199254740996".into(),
+                allowed_actions: vec![
+                    SpaceApprovalJoinRequestAction::Accept,
+                    SpaceApprovalJoinRequestAction::Deny,
+                ],
+            }],
+            next_cursor: Some(format!("0108{}", "55".repeat(144))),
+        })
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "revision": "18446744073709551615",
+                "accountId": "11".repeat(32),
+                "spaceId": "22".repeat(32),
+                "spaceRevision": "9007199254740993",
+                "pendingCount": "1",
+                "intakeEpoch": "9007199254740994",
+                "records": [{
+                    "requestDigest": "33".repeat(32),
+                    "requesterAccountId": "44".repeat(32),
+                    "requestedAtMs": "9007199254740995",
+                    "expiresAtMs": "9007199254740996",
+                    "allowedActions": ["accept", "deny"]
+                }],
+                "nextCursor": format!("0108{}", "55".repeat(144))
+            })
+        );
+        for absent in [
+            "bearer",
+            "proof",
+            "endpoint",
+            "deviceId",
+            "projectionDigest",
+        ] {
+            assert!(value.get(absent).is_none(), "unexpected field {absent}");
+            assert!(
+                value["records"][0].get(absent).is_none(),
+                "unexpected field {absent}"
+            );
+        }
+    }
+
+    fn approval_join_mutation(
+        action: SpaceApprovalJoinRequestAction,
+        write: SpaceApprovalJoinRequestWrite,
+    ) -> SpaceApprovalJoinRequestMutationResponse {
+        SpaceApprovalJoinRequestMutationResponse {
+            space_id: "22".repeat(32),
+            request_digest: "33".repeat(32),
+            action,
+            room_revision: "9007199254740997".into(),
+            write,
+        }
+    }
+
+    #[test]
+    fn approval_join_request_accept_dto_serializes_exact_action_and_write() {
+        let value = serde_json::to_value(approval_join_mutation(
+            SpaceApprovalJoinRequestAction::Accept,
+            SpaceApprovalJoinRequestWrite::AlreadyAccepted,
+        ))
+        .unwrap();
+        assert_eq!(value["action"], "accept");
+        assert_eq!(value["write"], "already_accepted");
+        assert_eq!(value["roomRevision"], "9007199254740997");
+        assert_eq!(value.as_object().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn approval_join_request_deny_dto_serializes_exact_action_and_write() {
+        let value = serde_json::to_value(approval_join_mutation(
+            SpaceApprovalJoinRequestAction::Deny,
+            SpaceApprovalJoinRequestWrite::CanonicalDenialReplaced,
+        ))
+        .unwrap();
+        assert_eq!(value["action"], "deny");
+        assert_eq!(value["write"], "canonical_denial_replaced");
+        assert_eq!(value["roomRevision"], "9007199254740997");
+        assert_eq!(value.as_object().unwrap().len(), 5);
     }
 
     #[test]
