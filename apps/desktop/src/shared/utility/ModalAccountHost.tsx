@@ -20,6 +20,7 @@ import { CanvasModalHost } from "../../features/messages/CanvasModalHost";
 import { DockFolderModalHost } from "../../features/dock/DockFolderModalHost";
 import { DeleteCanvasModal } from "../../features/messages/DeleteCanvasModal";
 import { SpaceModalHost } from "../../features/spaces/SpaceModalHost";
+import { SpaceJoinLinkModal } from "../../features/spaces/SpaceJoinLinkModal";
 import { isSpaceModalDescriptor } from "../../features/spaces/spaceModalAuthority";
 import { useI18n } from "../../i18n/I18nProvider";
 import { feedbackStore } from "../../state/utility/feedbackStore";
@@ -263,6 +264,20 @@ export function ModalAccountHost({
         snapshotRevision={snapshotRevision}
         onSnapshot={onSnapshot}
         onClose={() => void closeModal(modal.sessionId, "user")}
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "space-join-link") {
+    if (account.accountId !== modal.descriptor.target.accountId) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <SpaceJoinLinkModal
+        key={modal.sessionId}
+        sessionId={modal.sessionId}
+        descriptor={modal.descriptor}
+        closeModal={closeModal}
       />
     );
   }

@@ -133,6 +133,14 @@ const spaceModals = [
     },
     focusTarget: "space-share-link:space-a",
   },
+  {
+    descriptor: {
+      kind: "space-join-link",
+      target: { accountId: "account-a" },
+      origin: "space-join-link-trigger",
+    },
+    focusTarget: "space-join-link:account-a",
+  },
 ] as const satisfies ReadonlyArray<{
   descriptor: ModalDescriptor;
   focusTarget: string | null;
@@ -259,6 +267,7 @@ describe("utility slot ownership", () => {
       "space-channel-assign-category",
       "space-channel-create",
       "space-channel-edit",
+      "space-join-link",
       "space-share-link",
     ]);
   });
@@ -354,6 +363,14 @@ describe("utility slot ownership", () => {
           linkText: "hubspace1:secret",
         },
         origin: "space-share-link-trigger",
+      },
+      {
+        kind: "space-join-link",
+        target: {
+          accountId: "account-a",
+          linkText: "hubspace1:secret",
+        },
+        origin: "space-join-link-trigger",
       },
       {
         kind: "unknown-modal",

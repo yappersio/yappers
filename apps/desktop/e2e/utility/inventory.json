@@ -299,6 +299,20 @@
       "coverage": []
     },
     {
+      "id": "modal.space-join-link",
+      "semanticKind": "modal",
+      "descriptorKind": "space-join-link",
+      "sourceComponent": "src/features/spaces/SpaceJoinLinkModal.tsx",
+      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx","src/styles/features/space-library.css"],
+      "classification": "conforming",
+      "targetPrimitive": "ModalFrame",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": "ModalFrame.body",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["Persisting raw Space links or request references"],
+      "coverage": []
+    },
+    {
       "id": "modal.command",
       "semanticKind": "exception",
       "descriptorKind": null,
