@@ -8,7 +8,8 @@ use hub_app::{
     DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
     RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
     RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
-    SpaceAttachmentFetchOutcome,
+    RoomApprovalJoinProgress, RoomJoinLink, RoomJoinOutcome, RoomShareLinkRevokeOutcome,
+    RoomShareLinkWriteOutcome, SpaceAttachmentFetchOutcome,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -491,6 +492,100 @@ impl DesktopNetwork {
             .map_err(Into::into)
     }
 
+    pub async fn export_open_space_link(
+        &mut self,
+        app: Arc<HubApp>,
+        room_id: RoomId,
+    ) -> Result<RoomJoinLink, DesktopSpaceJoinNetworkError> {
+        self.require_full_supervisor(app)
+            .await?
+            .room_share_link_client()?
+            .export_open(room_id)
+            .map_err(Into::into)
+    }
+
+    pub async fn create_approval_space_link(
+        &mut self,
+        app: Arc<HubApp>,
+        room_id: RoomId,
+        expected_room_revision: u64,
+        created_at_ms: u64,
+    ) -> Result<RoomShareLinkWriteOutcome, DesktopSpaceJoinNetworkError> {
+        self.require_full_supervisor(app)
+            .await?
+            .room_share_link_client()?
+            .create_approval(room_id, expected_room_revision, created_at_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn rotate_approval_space_link(
+        &mut self,
+        app: Arc<HubApp>,
+        room_id: RoomId,
+        expected_room_revision: u64,
+        created_at_ms: u64,
+    ) -> Result<RoomShareLinkWriteOutcome, DesktopSpaceJoinNetworkError> {
+        self.require_full_supervisor(app)
+            .await?
+            .room_share_link_client()?
+            .rotate_approval(room_id, expected_room_revision, created_at_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn revoke_approval_space_link(
+        &mut self,
+        app: Arc<HubApp>,
+        room_id: RoomId,
+        expected_room_revision: u64,
+        created_at_ms: u64,
+    ) -> Result<RoomShareLinkRevokeOutcome, DesktopSpaceJoinNetworkError> {
+        self.require_full_supervisor(app)
+            .await?
+            .room_share_link_client()?
+            .revoke_approval(room_id, expected_room_revision, created_at_ms)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn join_space_link(
+        &mut self,
+        app: Arc<HubApp>,
+        link: RoomJoinLink,
+    ) -> Result<RoomJoinOutcome, DesktopSpaceJoinNetworkError> {
+        self.require_full_supervisor(app)
+            .await?
+            .room_join_client()?
+            .join(link)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub async fn resume_space_approval_join(
+        &mut self,
+        app: Arc<HubApp>,
+        request_digest: hub_core::ids::RoomApprovalJoinRequestDigest,
+    ) -> Result<RoomApprovalJoinProgress, DesktopSpaceJoinNetworkError> {
+        self.require_full_supervisor(app)
+            .await?
+            .room_join_client()?
+            .resume_approval(request_digest)
+            .await
+            .map_err(Into::into)
+    }
+
+    async fn require_full_supervisor(
+        &mut self,
+        app: Arc<HubApp>,
+    ) -> Result<&mut AccountNetworkSupervisor, DesktopSpaceJoinNetworkError> {
+        if !self.ensure_running(app).await? {
+            return Err(DesktopSpaceJoinNetworkError::Unconfigured);
+        }
+        self.full_supervisor_mut()
+            .ok_or(DesktopSpaceJoinNetworkError::Unconfigured)
+    }
+
     pub async fn shutdown(&mut self) -> Result<bool, DesktopNetworkShutdownError> {
         let Some(owner) = self.owner.as_ref() else {
             return Ok(false);
@@ -662,6 +757,18 @@ pub enum DesktopSpaceAttachmentNetworkError {
     Supervisor(#[from] AccountNetworkSupervisorError),
     #[error(transparent)]
     Attachment(#[from] AccountSpaceAttachmentError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum DesktopSpaceJoinNetworkError {
+    #[error("desktop network is not configured")]
+    Unconfigured,
+    #[error(transparent)]
+    Supervisor(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Share(#[from] hub_app::RoomShareLinkError),
+    #[error(transparent)]
+    Join(#[from] hub_app::RoomJoinError),
 }
 
 #[cfg(test)]

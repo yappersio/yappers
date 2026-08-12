@@ -71,6 +71,12 @@ pub fn run() {
             commands::request_friend,
             commands::accept_contact,
             commands::send_packet,
+            commands::export_open_space_link,
+            commands::create_approval_space_link,
+            commands::rotate_approval_space_link,
+            commands::revoke_approval_space_link,
+            commands::join_space_link,
+            commands::resume_space_approval_join,
             commands::create_space,
             commands::create_space_channel,
             commands::update_space_channel,
@@ -207,6 +213,12 @@ mod tests {
             .map(|(handler, _)| handler)
             .expect("Tauri handler list is present");
         for command in [
+            "commands::export_open_space_link",
+            "commands::create_approval_space_link",
+            "commands::rotate_approval_space_link",
+            "commands::revoke_approval_space_link",
+            "commands::join_space_link",
+            "commands::resume_space_approval_join",
             "commands::create_space",
             "commands::create_space_channel",
             "commands::update_space_channel",

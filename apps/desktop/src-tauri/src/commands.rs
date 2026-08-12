@@ -15,10 +15,12 @@ use crate::state::{
     RecentActivityResponse, SendSpaceMessageResponse, SpaceAttachmentStateResponse,
     SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
     SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
-    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinPolicy,
-    SpaceJoinRequestsPageResponse, SpaceMembersPageResponse, SpaceMessageActionInput,
-    SpaceMessageSearchPageResponse, SpaceMessagesPageResponse, SpaceMetadataMutationResponse,
-    SpaceVisibility, SpacesPageResponse, StartedJoinerPairing, encode_id,
+    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinLinkResponse,
+    SpaceJoinPolicy, SpaceJoinRequestsPageResponse, SpaceJoinResumeResponse,
+    SpaceLinkExportResponse, SpaceLinkRevokeResponse, SpaceLinkWriteResponse,
+    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
+    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    StartedJoinerPairing, encode_id,
 };
 
 #[derive(Debug, Serialize)]
@@ -131,6 +133,14 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
             DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
+            DesktopStateError::InvalidSpaceJoinLink => "space_join_link_invalid",
+            DesktopStateError::InvalidSpaceJoinResumeRef => "space_join_resume_ref_invalid",
+            DesktopStateError::SpaceJoinNetworkUnavailable => "space_join_network_unavailable",
+            DesktopStateError::SpaceJoinResponseInvalid => "space_join_response_invalid",
+            DesktopStateError::SpaceJoinStorage => "space_join_storage_failed",
+            DesktopStateError::SpaceJoinStatusUnavailable => "space_join_status_unavailable",
+            DesktopStateError::SpaceJoinPolicyMismatch => "space_join_policy_mismatch",
+            DesktopStateError::SpaceShareLinkState => "space_share_link_state_invalid",
             DesktopStateError::InvalidSpaceMessageId => "invalid_space_message_id",
             DesktopStateError::InvalidSpaceMessage => "space_message_invalid",
             DesktopStateError::InvalidSpaceSearchQuery => "space_search_query_invalid",
@@ -1150,6 +1160,72 @@ pub async fn get_recent_activity(
     state: State<'_, DesktopState>,
 ) -> Result<RecentActivityResponse, CommandError> {
     state.recent_activity().await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn export_open_space_link(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceLinkExportResponse, CommandError> {
+    state
+        .export_open_space_link(space_id)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn create_approval_space_link(
+    space_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceLinkWriteResponse, CommandError> {
+    state
+        .create_approval_space_link(space_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn rotate_approval_space_link(
+    space_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceLinkWriteResponse, CommandError> {
+    state
+        .rotate_approval_space_link(space_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn revoke_approval_space_link(
+    space_id: String,
+    expected_room_revision: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceLinkRevokeResponse, CommandError> {
+    state
+        .revoke_approval_space_link(space_id, expected_room_revision)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn join_space_link(
+    link_text: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceJoinLinkResponse, CommandError> {
+    state.join_space_link(link_text).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn resume_space_approval_join(
+    resume_ref: String,
+    state: State<'_, DesktopState>,
+) -> Result<SpaceJoinResumeResponse, CommandError> {
+    state
+        .resume_space_approval_join(resume_ref)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
