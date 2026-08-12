@@ -309,13 +309,20 @@ export interface ClearConversationHistoryResponse {
 export type SpaceVisibility = "public" | "unlisted";
 export type SpaceJoinPolicy = "open" | "approval_required";
 export type SpaceRole = "owner" | "admin" | "member";
-export type SpaceSyncState =
-  | "bootstrap_pending"
-  | "catching_up"
-  | "retrying"
-  | "ready"
-  | "denied"
-  | "degraded";
+export type SpaceAccess =
+  | "bootstrap_required"
+  | "locally_usable"
+  | "denied";
+export type SpaceFreshness = "current" | "catching_up_quiet" | "stale";
+export interface SpaceFreshnessDiagnostic {
+  lane: "bootstrap" | "room_sync";
+  failure: "background_unavailable";
+}
+export interface SpaceUsability {
+  access: SpaceAccess;
+  freshness: SpaceFreshness;
+  diagnostic: SpaceFreshnessDiagnostic | null;
+}
 export type SpaceCapability =
   | "send_messages"
   | "manage_metadata"
@@ -356,7 +363,7 @@ export interface SpaceSummary {
   visibility: SpaceVisibility;
   joinPolicy: SpaceJoinPolicy;
   role: SpaceRole;
-  syncState: SpaceSyncState | null;
+  usability: SpaceUsability;
   unread: SpaceUnreadState;
   mentionUnread: SpaceUnreadState;
 }
@@ -458,7 +465,7 @@ export interface SpaceDetail {
   capabilities: SpaceCapability[];
   messageAuthoring: SpaceMessageAuthoring;
   runtimeRevision: string;
-  syncState: SpaceSyncState | null;
+  usability: SpaceUsability;
   unread: SpaceUnreadState;
   mentionUnread: SpaceUnreadState;
 }
@@ -964,6 +971,7 @@ export function clearConversationHistory(
 
 const U64_MAX = 18_446_744_073_709_551_615n;
 const U32_MAX = 4_294_967_295;
+const SPACE_LIST_PAGE_LIMIT = 100;
 const SPACE_DETAIL_COLLECTION_LIMIT = 500;
 const SPACE_CAPABILITIES = [
   "send_messages",
@@ -976,13 +984,15 @@ const SPACE_CAPABILITIES = [
   "manage_admins",
   "transfer_ownership",
 ] as const;
-const SPACE_SYNC_STATES = [
-  "bootstrap_pending",
-  "catching_up",
-  "retrying",
-  "ready",
+const SPACE_ACCESS_STATES = [
+  "bootstrap_required",
+  "locally_usable",
   "denied",
-  "degraded",
+] as const;
+const SPACE_FRESHNESS_STATES = [
+  "current",
+  "catching_up_quiet",
+  "stale",
 ] as const;
 const SPACE_ENTITY_ACTIONS = ["update", "archive"] as const;
 const SPACE_UNREAD_REASONS = [
@@ -994,6 +1004,7 @@ const SPACE_UNREAD_REASONS = [
 ] as const;
 const SPACE_AVATAR_ASSET_URL =
   /^(?:http:\/\/hub-avatar\.localhost|hub-avatar:\/\/localhost)\/v1\/([A-Za-z0-9_-]{21}[AQgw])$/;
+const SPACE_LIST_CURSOR = /^0101[0-9a-f]{192}$/u;
 const SPACE_JOIN_LINK = /^hubspace1:[A-Za-z0-9_-]+$/;
 const SPACE_JOIN_RESUME_REF = /^hubspacejoin1:[A-Za-z0-9_-]{92}$/;
 const SPACE_ATTACHMENT_FILE_LIMIT = 8;
@@ -1242,6 +1253,84 @@ export function spaceAvatarAssetUrl(assetUrl: string | null): string | null {
     : null;
 }
 
+export function parseSpacesPageResponse(value: unknown): SpacesPageResponse {
+  const response = record(value, "Spaces page response");
+  exactKeys(
+    response,
+    ["revision", "accountId", "spaces", "nextCursor"],
+    "Spaces page response",
+  );
+  assertCanonicalU64(response.revision, "Spaces page revision");
+  assertAuthorityId(response.accountId, "Spaces page accountId");
+  const spaces = array(response.spaces, "Spaces page entries");
+  if (spaces.length > SPACE_LIST_PAGE_LIMIT) {
+    throw new Error("Spaces page entries are invalid");
+  }
+  for (const entry of spaces) parseSpaceSummary(entry);
+  assertCanonicalOrder(
+    spaces as Array<{ spaceId: string }>,
+    (left, right) => compareId(left.spaceId, right.spaceId),
+    "Spaces page entries",
+  );
+  if (
+    response.nextCursor !== null &&
+    (typeof response.nextCursor !== "string" ||
+      !SPACE_LIST_CURSOR.test(response.nextCursor))
+  ) {
+    throw new Error("Spaces page nextCursor is invalid");
+  }
+  return value as SpacesPageResponse;
+}
+
+function parseSpaceSummary(value: unknown): SpaceSummary {
+  const space = record(value, "Space summary");
+  exactKeys(
+    space,
+    [
+      "spaceId",
+      "revision",
+      "name",
+      "avatarAsset",
+      "visibility",
+      "joinPolicy",
+      "role",
+      "usability",
+      "unread",
+      "mentionUnread",
+    ],
+    "Space summary",
+  );
+  assertAuthorityId(space.spaceId, "Space summary spaceId");
+  assertCanonicalU64(space.revision, "Space summary revision");
+  assertBoundedText(space.name, 128, false, "Space summary name");
+  if (
+    space.avatarAsset !== null &&
+    (typeof space.avatarAsset !== "string" ||
+      spaceAvatarAssetUrl(space.avatarAsset) === null)
+  ) {
+    throw new Error("Space summary avatarAsset is invalid");
+  }
+  assertClosedValue(
+    space.visibility,
+    ["public", "unlisted"],
+    "Space summary visibility",
+  );
+  assertClosedValue(
+    space.joinPolicy,
+    ["open", "approval_required"],
+    "Space summary joinPolicy",
+  );
+  assertClosedValue(
+    space.role,
+    ["owner", "admin", "member"],
+    "Space summary role",
+  );
+  parseSpaceUsability(space.usability);
+  parseSpaceUnreadState(space.unread, "Space summary unread");
+  parseSpaceUnreadState(space.mentionUnread, "Space summary mentionUnread");
+  return value as SpaceSummary;
+}
+
 export function parseSpaceDetailResponse(
   value: unknown,
 ): ValidatedSpaceDetailResponse {
@@ -1266,7 +1355,7 @@ export function parseSpaceDetailResponse(
       "capabilities",
       "messageAuthoring",
       "runtimeRevision",
-      "syncState",
+      "usability",
       "unread",
       "mentionUnread",
     ],
@@ -1340,12 +1429,47 @@ export function parseSpaceDetailResponse(
   );
   parseSpaceMessageAuthoring(space.messageAuthoring);
   assertCanonicalU64(space.runtimeRevision, "Space runtime revision");
-  if (space.syncState !== null) {
-    assertClosedValue(space.syncState, SPACE_SYNC_STATES, "Space syncState");
-  }
+  parseSpaceUsability(space.usability);
   parseSpaceUnreadState(space.unread, "Space unread");
   parseSpaceUnreadState(space.mentionUnread, "Space mentionUnread");
   return value as ValidatedSpaceDetailResponse;
+}
+
+function parseSpaceUsability(value: unknown): SpaceUsability {
+  const usability = record(value, "Space usability");
+  exactKeys(
+    usability,
+    ["access", "freshness", "diagnostic"],
+    "Space usability",
+  );
+  assertClosedValue(usability.access, SPACE_ACCESS_STATES, "Space access");
+  assertClosedValue(
+    usability.freshness,
+    SPACE_FRESHNESS_STATES,
+    "Space freshness",
+  );
+  if (usability.diagnostic !== null) {
+    const diagnostic = record(
+      usability.diagnostic,
+      "Space freshness diagnostic",
+    );
+    exactKeys(
+      diagnostic,
+      ["lane", "failure"],
+      "Space freshness diagnostic",
+    );
+    assertClosedValue(
+      diagnostic.lane,
+      ["bootstrap", "room_sync"],
+      "Space freshness diagnostic lane",
+    );
+    assertClosedValue(
+      diagnostic.failure,
+      ["background_unavailable"],
+      "Space freshness diagnostic failure",
+    );
+  }
+  return usability as unknown as SpaceUsability;
 }
 
 function parseSpaceMessageAuthoring(value: unknown): SpaceMessageAuthoring {
@@ -1799,7 +1923,9 @@ export function getSpacesPage(
   cursor: string | null,
   limit: number,
 ): Promise<SpacesPageResponse> {
-  return invoke<SpacesPageResponse>("get_spaces_page", { cursor, limit });
+  return invoke<unknown>("get_spaces_page", { cursor, limit }).then(
+    parseSpacesPageResponse,
+  );
 }
 
 export function exportOpenSpaceLink(

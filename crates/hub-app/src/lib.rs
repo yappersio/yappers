@@ -437,9 +437,10 @@ pub use room_membership_authoring::{
     RoomMembershipWrite, RoomMembershipWriteOutcome,
 };
 pub use room_runtime::{
-    JoinedSpaceLifecycleState, RoomDeliveryRuntimeEntry, RoomLifecycleRuntimeEntry,
-    RoomLifecycleRuntimeProjection, RoomRuntimeEntry, RoomRuntimeError, RoomRuntimeProjection,
-    RoomRuntimeState,
+    JoinedSpaceLifecycleState, RoomAccessState, RoomDeliveryRuntimeEntry, RoomFreshnessDiagnostic,
+    RoomFreshnessDiagnosticLane, RoomFreshnessFailure, RoomFreshnessState,
+    RoomLifecycleRuntimeEntry, RoomLifecycleRuntimeProjection, RoomRuntimeEntry, RoomRuntimeError,
+    RoomRuntimeProjection, RoomRuntimeState, RoomUsabilityProjection, current_room_usability,
 };
 pub use room_sibling_recovery::{
     RoomSiblingRecoveryCandidate, RoomSiblingRecoveryPlanError, RoomSiblingRecoverySource,

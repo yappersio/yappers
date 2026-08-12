@@ -47,7 +47,7 @@ export interface SpaceDockTarget {
     | "name"
     | "avatarAsset"
     | "role"
-    | "syncState"
+    | "usability"
     | "unread"
     | "mentionUnread"
   >;
@@ -116,7 +116,7 @@ export function deriveDockEntityTargets({
         name: space.name,
         avatarAsset: space.avatarAsset,
         role: space.role,
-        syncState: space.syncState,
+        usability: space.usability,
         unread: space.unread,
         mentionUnread: space.mentionUnread,
       },

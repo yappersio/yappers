@@ -39,6 +39,7 @@ import {
   parseSpaceChannelMutationResponse,
   pickSpaceAttachments,
   parseSpaceDetailResponse,
+  parseSpacesPageResponse,
   removeSpaceAvatar,
   removeSpaceAttachmentSelectionFile,
   resumeSpaceApprovalJoin,
@@ -238,7 +239,11 @@ describe("conversation history bridge contract", () => {
         expectedRoomRevision: "9007199254740993",
       },
       runtimeRevision: "9007199254740994",
-      syncState: "ready",
+      usability: {
+        access: "locally_usable",
+        freshness: "current",
+        diagnostic: null,
+      },
       unread: { kind: "unknown", reason: "incomplete_aggregate" },
       mentionUnread: { kind: "exact", count: 1 },
     },
@@ -325,8 +330,30 @@ describe("conversation history bridge contract", () => {
     ],
     ["unknown role", (value) => (value.space.role = "guest" as never)],
     [
-      "unknown sync state",
-      (value) => (value.space.syncState = "online" as never),
+      "unknown access state",
+      (value) => (value.space.usability.access = "available" as never),
+    ],
+    [
+      "unknown freshness state",
+      (value) => (value.space.usability.freshness = "delayed" as never),
+    ],
+    [
+      "unknown diagnostic lane",
+      (value) => {
+        value.space.usability.diagnostic = {
+          lane: "transport" as never,
+          failure: "background_unavailable",
+        };
+      },
+    ],
+    [
+      "unknown diagnostic failure",
+      (value) => {
+        value.space.usability.diagnostic = {
+          lane: "room_sync",
+          failure: "endpoint_unreachable" as never,
+        };
+      },
     ],
     [
       "unknown channel kind",
@@ -568,7 +595,11 @@ describe("conversation history bridge contract", () => {
         position: 0,
       },
     ];
-    value.space.syncState = null;
+    value.space.usability = {
+      access: "bootstrap_required",
+      freshness: "catching_up_quiet",
+      diagnostic: null,
+    };
 
     expect(parseSpaceDetailResponse(value)).toBe(value);
 
@@ -740,27 +771,32 @@ describe("Space share-link bridge contract", () => {
 
 describe("spaces query bridge contract", () => {
   const aboveSafeInteger = "18446744073709551615";
+  const accountAuthorityId = "9".repeat(64);
   const spaceAuthorityId = "a".repeat(64);
   const channelId = "b".repeat(64);
   const categoryId = "c".repeat(64);
   const spacesPage = {
     revision: aboveSafeInteger,
-    accountId: "account-id",
+    accountId: accountAuthorityId,
     spaces: [
       {
-        spaceId: "space-id",
+        spaceId: spaceAuthorityId,
         revision: "9007199254740993",
         name: "Cave",
         avatarAsset: "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
         visibility: "unlisted",
         joinPolicy: "approval_required",
         role: "owner",
-        syncState: "ready",
+        usability: {
+          access: "locally_usable",
+          freshness: "current",
+          diagnostic: null,
+        },
         unread: { kind: "exact", count: 2 },
         mentionUnread: { kind: "none" },
       },
     ],
-    nextCursor: "010203",
+    nextCursor: `0101${"01".repeat(96)}`,
   } satisfies SpacesPageResponse;
   const detail = {
     revision: aboveSafeInteger,
@@ -805,7 +841,14 @@ describe("spaces query bridge contract", () => {
         expectedRoomRevision: "9007199254740993",
       },
       runtimeRevision: "9007199254740994",
-      syncState: "ready",
+      usability: {
+        access: "locally_usable",
+        freshness: "stale",
+        diagnostic: {
+          lane: "room_sync",
+          failure: "background_unavailable",
+        },
+      },
       unread: { kind: "unknown", reason: "incomplete_aggregate" },
       mentionUnread: { kind: "exact", count: 1 },
     },
@@ -1035,7 +1078,7 @@ describe("spaces query bridge contract", () => {
       .mockResolvedValueOnce(joinRequestsPage)
       .mockResolvedValueOnce(membersPage);
 
-    await getSpacesPage(null, 25);
+    await expect(getSpacesPage(null, 25)).resolves.toBe(spacesPage);
     expect(invoke).toHaveBeenLastCalledWith("get_spaces_page", {
       cursor: null,
       limit: 25,
@@ -1096,6 +1139,108 @@ describe("spaces query bridge contract", () => {
     expect(members.members[0]?.profile?.displayName).toBe("Ada");
     expect(members.members[1]?.profile).toBeNull();
     expect(members.bans[0]?.bannedAtOperationId).toBe("ban-operation-id");
+  });
+
+  it.each([
+    [
+      "missing page field",
+      (value: SpacesPageResponse) =>
+        delete (value as unknown as Record<string, unknown>).revision,
+    ],
+    [
+      "extra summary field",
+      (value: SpacesPageResponse) =>
+        ((value.spaces[0] as unknown as Record<string, unknown>).endpoint =
+          "leak"),
+    ],
+    [
+      "missing usability",
+      (value: SpacesPageResponse) =>
+        delete (value.spaces[0] as unknown as Record<string, unknown>)
+          .usability,
+    ],
+    [
+      "extra usability field",
+      (value: SpacesPageResponse) =>
+        ((value.spaces[0]!.usability as unknown as Record<string, unknown>)[
+          "health"
+        ] = "healthy"),
+    ],
+    [
+      "missing access",
+      (value: SpacesPageResponse) =>
+        delete (
+          value.spaces[0]!.usability as unknown as Record<string, unknown>
+        ).access,
+    ],
+    [
+      "unknown access",
+      (value: SpacesPageResponse) =>
+        (value.spaces[0]!.usability.access = "available" as never),
+    ],
+    [
+      "unknown freshness",
+      (value: SpacesPageResponse) =>
+        (value.spaces[0]!.usability.freshness = "delayed" as never),
+    ],
+    [
+      "missing freshness",
+      (value: SpacesPageResponse) =>
+        delete (
+          value.spaces[0]!.usability as unknown as Record<string, unknown>
+        ).freshness,
+    ],
+    [
+      "missing diagnostic",
+      (value: SpacesPageResponse) =>
+        delete (
+          value.spaces[0]!.usability as unknown as Record<string, unknown>
+        ).diagnostic,
+    ],
+    [
+      "unknown diagnostic lane",
+      (value: SpacesPageResponse) => {
+        value.spaces[0]!.usability.diagnostic = {
+          lane: "transport" as never,
+          failure: "background_unavailable",
+        };
+      },
+    ],
+    [
+      "extra diagnostic field",
+      (value: SpacesPageResponse) => {
+        value.spaces[0]!.usability.diagnostic = {
+          lane: "room_sync",
+          failure: "background_unavailable",
+        };
+        (
+          value.spaces[0]!.usability.diagnostic as unknown as Record<
+            string,
+            unknown
+          >
+        ).peer = "leak";
+      },
+    ],
+    [
+      "unknown diagnostic failure",
+      (value: SpacesPageResponse) => {
+        value.spaces[0]!.usability.diagnostic = {
+          lane: "room_sync",
+          failure: "endpoint_unreachable" as never,
+        };
+      },
+    ],
+    [
+      "noncanonical cursor",
+      (value: SpacesPageResponse) => (value.nextCursor = "010203"),
+    ],
+  ])("rejects hostile Space list response: %s", async (_label, mutate) => {
+    const value = structuredClone(spacesPage);
+    mutate(value);
+    vi.mocked(invoke).mockResolvedValue(value);
+
+    await expect(getSpacesPage(null, 25)).rejects.toThrow(/invalid/u);
+    expect(() => parseSpacesPageResponse(value)).toThrow(/invalid/u);
   });
 
   it("keeps every Space u64 field above the safe integer boundary as text", () => {
