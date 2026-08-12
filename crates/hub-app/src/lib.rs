@@ -300,7 +300,11 @@ use hub_store::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult,
     TransportBindingInstallOutcome, TransportBindingStoreError,
 };
-pub use joined_space_lifecycle_runtime::JoinedSpaceLifecycleRuntimeError;
+pub use joined_space_lifecycle_runtime::{
+    JoinedSpaceLifecycleRuntimeError, RoomLifecycleRecoveryAvailability,
+    RoomLifecycleRecoveryCommandError, RoomLifecycleRecoveryDiagnostic,
+    RoomLifecycleRecoveryLifecycle, RoomLifecycleRecoveryOutcome,
+};
 pub use local_device::{
     LocalDeviceBindError, LocalDeviceNode, LocalDeviceUnlockError, LocalRootImportError,
     LocalRootUnlockError, LocalTransportBindingError, UnlockedLocalDevice,

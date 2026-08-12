@@ -633,6 +633,21 @@ impl AccountNetworkRuntime {
         *self.room_terminal_governance_retry.subscribe().borrow()
     }
 
+    pub async fn inspect_joined_space_lifecycle(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<crate::RoomLifecycleRecoveryDiagnostic, crate::RoomLifecycleRecoveryCommandError>
+    {
+        self.joined_space_lifecycle.inspect_room(room_id).await
+    }
+
+    pub async fn retry_joined_space_lifecycle(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<crate::RoomLifecycleRecoveryOutcome, crate::RoomLifecycleRecoveryCommandError> {
+        self.joined_space_lifecycle.retry_room(room_id).await
+    }
+
     #[must_use]
     pub fn room_durability_repair_snapshot(
         &self,

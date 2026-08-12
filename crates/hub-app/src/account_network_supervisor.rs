@@ -260,6 +260,29 @@ impl AccountNetworkSupervisor {
             .and_then(AccountNetworkRuntime::room_terminal_governance_retry_snapshot)
     }
 
+    pub async fn inspect_joined_space_lifecycle(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<crate::RoomLifecycleRecoveryDiagnostic, crate::RoomLifecycleRecoveryCommandError>
+    {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or(crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
+        runtime.inspect_joined_space_lifecycle(room_id).await
+    }
+
+    pub async fn retry_joined_space_lifecycle(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<crate::RoomLifecycleRecoveryOutcome, crate::RoomLifecycleRecoveryCommandError> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or(crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
+        runtime.retry_joined_space_lifecycle(room_id).await
+    }
+
     #[must_use]
     pub const fn restart_count(&self) -> u64 {
         self.restart_count
