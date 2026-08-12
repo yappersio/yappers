@@ -21,7 +21,7 @@ export async function exerciseUtilityLayer({
     utilityStore.getState().openModal({
       kind: "space-category-create",
       target: {
-        accountId: "a".repeat(64),
+        accountId: "9".repeat(64),
         spaceId: "space-a",
         baseRoomRevision: "7",
       },
@@ -39,7 +39,7 @@ export async function exerciseUtilityLayer({
     0,
     "descriptor-only Space modal fell through to profile editor",
   );
-  trace.push("modal:unsupported-space:fail-closed");
+  trace.push("modal:wrong-account-space:fail-closed");
 
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
