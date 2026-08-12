@@ -137,7 +137,9 @@ export interface UiLayoutState {
     target: MessagesAppearanceTarget,
     appearance: AppearanceConfig | AppearanceOverrides,
   ): Promise<UiLayoutCommitResult>;
-  retryWrite(): Promise<UiLayoutCommitResult>;
+  retryWrite(
+    expectedRetryToken?: UiLayoutRetryToken,
+  ): Promise<UiLayoutCommitResult>;
   reset(): Promise<UiLayoutCommitResult>;
 }
 
@@ -359,10 +361,18 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
         commit((document) =>
           commitMessagesAppearance(document, target, appearance),
         ),
-      async retryWrite() {
+      async retryWrite(expectedRetryToken) {
         const failed = failedWrite;
         if (failed === null) {
-          return { status: "noop", reason: "already_applied" };
+          return expectedRetryToken === undefined
+            ? { status: "noop", reason: "already_applied" }
+            : { status: "unavailable", reason: "superseded" };
+        }
+        if (
+          expectedRetryToken !== undefined &&
+          failed.retryToken !== expectedRetryToken
+        ) {
+          return { status: "unavailable", reason: "superseded" };
         }
         const operation = writeQueue.then(async () => {
           const current = get();
@@ -375,8 +385,12 @@ export function createUiLayoutStore(storage: UiLayoutStorage): UiLayoutStore {
           ) {
             return { status: "unavailable", reason: "not_ready" } as const;
           }
-          if (failedWrite !== failed) {
-            return { status: "noop", reason: "already_applied" } as const;
+          if (
+            failedWrite !== failed ||
+            (expectedRetryToken !== undefined &&
+              failed.retryToken !== expectedRetryToken)
+          ) {
+            return { status: "unavailable", reason: "superseded" } as const;
           }
           try {
             await storage.replace(

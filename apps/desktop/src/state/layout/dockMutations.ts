@@ -8,6 +8,13 @@ import type { DockFolder, UiLayoutDocument } from "./schema";
 export type DockMoveDirection = "up" | "down";
 export const DOCK_FOLDER_LABEL_MAX = 64;
 
+export function normalizeDockFolderLabel(label: string): string | null {
+  const normalized = label.trim().slice(0, DOCK_FOLDER_LABEL_MAX);
+  return normalized.length === 0 || /[\u0000-\u001f\u007f]/u.test(normalized)
+    ? null
+    : normalized;
+}
+
 export function pinDockEntity(
   document: UiLayoutDocument,
   ref: PersistedEntityRef,
@@ -23,7 +30,9 @@ export function unpinDockEntity(
   document: UiLayoutDocument,
   ref: PersistedEntityRef,
 ): UiLayoutDocument {
-  if (!document.dock.pinned.some((candidate) => sameEntityRef(candidate, ref))) {
+  if (
+    !document.dock.pinned.some((candidate) => sameEntityRef(candidate, ref))
+  ) {
     return document;
   }
   const dock = removeEntity(document, ref);
@@ -110,10 +119,10 @@ export function renameDockFolder(
   label: string,
 ): UiLayoutDocument {
   const folder = document.dock.folders[folderId];
-  const normalized = label.trim().slice(0, DOCK_FOLDER_LABEL_MAX);
+  const normalized = normalizeDockFolderLabel(label);
   if (
     folder === undefined ||
-    normalized.length === 0 ||
+    normalized === null ||
     normalized === folder.label
   ) {
     return document;

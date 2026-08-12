@@ -21,6 +21,7 @@ export const focusOrigins = [
   "canvas-create-trigger",
   "canvas-actions-trigger",
   "canvas-delete-trigger",
+  "dock-folder-actions-trigger",
   "space-channel-create-trigger",
   "space-channel-actions-trigger",
   "space-category-create-trigger",
@@ -100,6 +101,11 @@ export type ModalDescriptor =
       kind: "canvas-rename";
       target: { accountId: string; canvasId: string };
       origin: "canvas-actions-trigger";
+    }
+  | {
+      kind: "dock-folder-rename";
+      target: { accountId: string; folderId: string };
+      origin: "dock-folder-actions-trigger";
     }
   | {
       kind: "delete-canvas";
@@ -212,6 +218,11 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["canvas-actions-trigger"],
     targetIsValid: isCanvasTarget,
     focusTarget: (target) => `canvas:${target.canvasId}`,
+  },
+  "dock-folder-rename": {
+    origins: ["dock-folder-actions-trigger"],
+    targetIsValid: isDockFolderTarget,
+    focusTarget: (target) => `dock-folder:${target.folderId}`,
   },
   "delete-canvas": {
     origins: ["canvas-delete-trigger"],
@@ -413,6 +424,17 @@ function isCanvasTarget(
     hasExactKeys(value, ["accountId", "canvasId"]) &&
     hasNonEmptyString(value, "accountId") &&
     hasNonEmptyString(value, "canvasId")
+  );
+}
+
+function isDockFolderTarget(
+  value: unknown,
+): value is { accountId: string; folderId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["accountId", "folderId"]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "folderId")
   );
 }
 
@@ -881,6 +903,10 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "canvas-rename":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "dock-folder-rename":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

@@ -16,6 +16,7 @@ import { PairDeviceModal } from "../../features/devices/PairingFlow";
 import { RevokeDeviceModal } from "../../features/devices/RevokeModal";
 import { ClearConversationModal } from "../../features/messages/ClearConversationModal";
 import { CanvasModalHost } from "../../features/messages/CanvasModalHost";
+import { DockFolderModalHost } from "../../features/dock/DockFolderModalHost";
 import { DeleteCanvasModal } from "../../features/messages/DeleteCanvasModal";
 import { SpaceModalHost } from "../../features/spaces/SpaceModalHost";
 import { isSpaceModalDescriptor } from "../../features/spaces/spaceModalAuthority";
@@ -195,6 +196,23 @@ export function ModalAccountHost({
     }
     return (
       <CanvasModalHost
+        key={modal.sessionId}
+        sessionId={modal.sessionId}
+        descriptor={modal.descriptor}
+        onClose={() => void closeModal(modal.sessionId, "user")}
+        onInvalidTarget={() =>
+          void closeModal(modal.sessionId, "invalid-target-or-system")
+        }
+      />
+    );
+  }
+
+  if (modal.descriptor.kind === "dock-folder-rename") {
+    if (account.accountId !== modal.descriptor.target.accountId) {
+      return <CloseInvalidModal sessionId={modal.sessionId} />;
+    }
+    return (
+      <DockFolderModalHost
         key={modal.sessionId}
         sessionId={modal.sessionId}
         descriptor={modal.descriptor}
