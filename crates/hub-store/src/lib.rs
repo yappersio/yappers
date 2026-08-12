@@ -62,6 +62,7 @@ mod room_joined_closure;
 mod room_lifecycle_health;
 mod room_member_profile_cache;
 mod room_open_join;
+mod room_open_join_attempt;
 mod room_outbox_store;
 mod room_peer_sync_state;
 mod room_provider_store;
@@ -375,6 +376,11 @@ pub use room_open_join::{
     MAX_ROOM_OPEN_JOIN_BYTES_TOTAL, MAX_ROOM_OPEN_JOIN_RESULT_BYTES, MAX_ROOM_OPEN_JOIN_RESULTS,
     MAX_ROOM_OPEN_JOIN_RESULTS_PER_ROOM, RoomOpenJoinResultRecord, RoomOpenJoinResultRepository,
     RoomOpenJoinStoreError,
+};
+pub use room_open_join_attempt::{
+    MAX_ROOM_OPEN_JOIN_ATTEMPT_BYTES, MAX_ROOM_OPEN_JOIN_ATTEMPT_RECORDS,
+    RoomOpenJoinAttemptRecord, RoomOpenJoinAttemptRecordOutcome, RoomOpenJoinAttemptRepository,
+    RoomOpenJoinAttemptStoreError,
 };
 pub use room_outbox_store::{
     MAX_ROOM_OUTBOX_BYTES_TOTAL, MAX_ROOM_OUTBOX_QUERY_RECORDS, MAX_ROOM_OUTBOX_RECORD_BYTES,

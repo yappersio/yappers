@@ -116,6 +116,11 @@ impl Store {
                 ));
             }
         }
+        match crate::room_open_join_attempt::audit(&store.database) {
+            Ok(()) => {}
+            Err(crate::RoomOpenJoinAttemptStoreError::Store(error)) => return Err(error),
+            Err(_) => return Err(StoreError::Corrupt("room open-join attempt audit failed")),
+        }
         match crate::room_join_intake::audit(&store.database) {
             Ok(()) => {}
             Err(crate::RoomJoinIntakeStoreError::Store(error)) => return Err(error),
@@ -347,6 +352,11 @@ impl Store {
     #[must_use]
     pub fn room_open_join_results(&self) -> crate::RoomOpenJoinResultRepository<'_> {
         crate::RoomOpenJoinResultRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_open_join_attempts(&self) -> crate::RoomOpenJoinAttemptRepository<'_> {
+        crate::RoomOpenJoinAttemptRepository::new(self)
     }
 
     #[must_use]
