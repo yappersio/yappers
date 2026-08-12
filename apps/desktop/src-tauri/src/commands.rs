@@ -1485,6 +1485,7 @@ pub async fn change_space_governance(
 pub async fn send_space_message(
     space_id: String,
     channel_id: String,
+    expected_room_revision: String,
     text: Option<String>,
     mentioned_account_ids: Vec<String>,
     attachment_selection_token: Option<String>,
@@ -1494,6 +1495,7 @@ pub async fn send_space_message(
         .send_space_message(
             space_id,
             channel_id,
+            expected_room_revision,
             text,
             mentioned_account_ids,
             attachment_selection_token,

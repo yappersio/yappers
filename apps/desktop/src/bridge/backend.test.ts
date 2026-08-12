@@ -226,6 +226,10 @@ describe("conversation history bridge contract", () => {
         },
       ],
       capabilities: ["send_messages", "manage_channels"],
+      messageAuthoring: {
+        kind: "ready",
+        expectedRoomRevision: "9007199254740993",
+      },
       runtimeRevision: "9007199254740994",
       syncState: "ready",
       unread: { kind: "unknown", reason: "incomplete_aggregate" },
@@ -332,6 +336,27 @@ describe("conversation history bridge contract", () => {
     [
       "non-canonical capability order",
       (value) => value.space.capabilities.reverse(),
+    ],
+    [
+      "unknown message authoring state",
+      (value) =>
+        (value.space.messageAuthoring = { kind: "runtime_ready" } as never),
+    ],
+    [
+      "non-canonical message authoring revision",
+      (value) =>
+        (value.space.messageAuthoring = {
+          kind: "ready",
+          expectedRoomRevision: "01",
+        }),
+    ],
+    [
+      "extra denied message authoring key",
+      (value) =>
+        (value.space.messageAuthoring = {
+          kind: "denied",
+          expectedRoomRevision: "1",
+        } as never),
     ],
     [
       "unknown category action",
@@ -694,6 +719,10 @@ describe("spaces query bridge contract", () => {
         },
       ],
       capabilities: ["send_messages", "manage_channels"],
+      messageAuthoring: {
+        kind: "ready",
+        expectedRoomRevision: "9007199254740993",
+      },
       runtimeRevision: "9007199254740994",
       syncState: "ready",
       unread: { kind: "unknown", reason: "incomplete_aggregate" },
@@ -1418,6 +1447,7 @@ describe("spaces query bridge contract", () => {
 
     expect(
       await sendSpaceMessage("space-id", "channel-id", {
+        expectedRoomRevision: "18446744073709551614",
         text: "hello",
         mentionedAccountIds: ["1".repeat(64)],
         attachmentSelectionToken: null,
@@ -1426,6 +1456,7 @@ describe("spaces query bridge contract", () => {
     expect(invoke).toHaveBeenLastCalledWith("send_space_message", {
       spaceId: "space-id",
       channelId: "channel-id",
+      expectedRoomRevision: "18446744073709551614",
       text: "hello",
       mentionedAccountIds: ["1".repeat(64)],
       attachmentSelectionToken: null,

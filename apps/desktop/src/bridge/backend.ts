@@ -456,11 +456,17 @@ export interface SpaceDetail {
   categories: SpaceCategorySummary[];
   channels: SpaceChannelSummary[];
   capabilities: SpaceCapability[];
+  messageAuthoring: SpaceMessageAuthoring;
   runtimeRevision: string;
   syncState: SpaceSyncState | null;
   unread: SpaceUnreadState;
   mentionUnread: SpaceUnreadState;
 }
+
+export type SpaceMessageAuthoring =
+  | { kind: "ready"; expectedRoomRevision: string }
+  | { kind: "denied" }
+  | { kind: "device_unavailable" };
 
 export interface SpaceDetailResponse {
   revision: string;
@@ -532,6 +538,7 @@ export interface SendSpaceMessageResponse {
 }
 
 export interface SpaceMessageCreatePayload {
+  expectedRoomRevision: string;
   text: string | null;
   mentionedAccountIds: string[];
   attachmentSelectionToken: string | null;
@@ -984,6 +991,7 @@ export function parseSpaceDetailResponse(
       "categories",
       "channels",
       "capabilities",
+      "messageAuthoring",
       "runtimeRevision",
       "syncState",
       "unread",
@@ -1057,6 +1065,7 @@ export function parseSpaceDetailResponse(
     SPACE_CAPABILITIES,
     "Space capabilities",
   );
+  parseSpaceMessageAuthoring(space.messageAuthoring);
   assertCanonicalU64(space.runtimeRevision, "Space runtime revision");
   if (space.syncState !== null) {
     assertClosedValue(space.syncState, SPACE_SYNC_STATES, "Space syncState");
@@ -1064,6 +1073,29 @@ export function parseSpaceDetailResponse(
   parseSpaceUnreadState(space.unread, "Space unread");
   parseSpaceUnreadState(space.mentionUnread, "Space mentionUnread");
   return value as ValidatedSpaceDetailResponse;
+}
+
+function parseSpaceMessageAuthoring(value: unknown): SpaceMessageAuthoring {
+  const authoring = record(value, "Space message authoring");
+  assertClosedValue(
+    authoring.kind,
+    ["ready", "denied", "device_unavailable"],
+    "Space message authoring kind",
+  );
+  if (authoring.kind === "ready") {
+    exactKeys(
+      authoring,
+      ["kind", "expectedRoomRevision"],
+      "Space message authoring",
+    );
+    assertCanonicalU64(
+      authoring.expectedRoomRevision,
+      "Space message authoring revision",
+    );
+  } else {
+    exactKeys(authoring, ["kind"], "Space message authoring");
+  }
+  return authoring as unknown as SpaceMessageAuthoring;
 }
 
 function parseSpaceDetailCategory(value: unknown): {
@@ -1799,6 +1831,7 @@ export function sendSpaceMessage(
   return invoke<SendSpaceMessageResponse>("send_space_message", {
     spaceId,
     channelId,
+    expectedRoomRevision: payload.expectedRoomRevision,
     text: payload.text,
     mentionedAccountIds: payload.mentionedAccountIds,
     attachmentSelectionToken: payload.attachmentSelectionToken,

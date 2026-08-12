@@ -104,16 +104,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         }
         Command::Store { command } => commands::store::run(command, output)?,
-        Command::Account { command } => commands::account::run(command, output).await?,
-        Command::Device { command } => commands::device::run(command, output).await?,
-        Command::HubKey { command } => commands::hub_key::run(command, output).await?,
-        Command::Friend { command } => commands::friend::run(command, output).await?,
-        Command::Room { command } => commands::room::run(command, output).await?,
+        Command::Account { command } => Box::pin(commands::account::run(command, output)).await?,
+        Command::Device { command } => Box::pin(commands::device::run(command, output)).await?,
+        Command::HubKey { command } => Box::pin(commands::hub_key::run(command, output)).await?,
+        Command::Friend { command } => Box::pin(commands::friend::run(command, output)).await?,
+        Command::Room { command } => Box::pin(commands::room::run(command, output)).await?,
         Command::DirectSpike { data_root } => {
             if output.is_json() {
                 return Err("direct-spike does not support --json".into());
             }
-            direct_spike::run(&data_root).await?;
+            Box::pin(direct_spike::run(&data_root)).await?;
         }
     }
 
