@@ -29,6 +29,7 @@ export const focusOrigins = [
   "space-category-actions-trigger",
   "space-share-link-trigger",
   "space-join-link-trigger",
+  "space-settings-trigger",
   "messages-appearance-trigger",
   "command-shortcut",
   "inspector-help-trigger",
@@ -41,23 +42,76 @@ export type InspectorDescriptor =
   | {
       kind: "network-activity";
       target: { scope: "recent" };
-      origin: FocusOrigin;
+      origin: "activity-trigger";
     }
   | {
       kind: "device-detail";
       target: { deviceId: string; deviceGeneration: number };
-      origin: FocusOrigin;
+      origin: "device-trigger" | "command-shortcut";
     }
   | {
       kind: "conversation-profile";
       target: { accountId: string; peerAccountId: string };
-      origin: FocusOrigin;
+      origin:
+        "conversation-profile-trigger" | "command-shortcut" | "route-fallback";
     }
   | {
       kind: "messages-appearance";
       target: MessagesAppearanceTarget;
-      origin: FocusOrigin;
+      origin: "messages-appearance-trigger";
+    }
+  | {
+      kind: "space-settings";
+      target: SpaceInspectorTarget;
+      origin: "space-settings-trigger";
     };
+
+export interface SpaceInspectorTarget {
+  accountId: string;
+  spaceId: string;
+}
+
+type InspectorDescriptorKind = InspectorDescriptor["kind"];
+type InspectorDescriptorForKind<Kind extends InspectorDescriptorKind> = Extract<
+  InspectorDescriptor,
+  { kind: Kind }
+>;
+type InspectorDescriptorDefinition<Kind extends InspectorDescriptorKind> = {
+  origins: readonly InspectorDescriptorForKind<Kind>["origin"][];
+  targetIsValid(
+    target: unknown,
+  ): target is InspectorDescriptorForKind<Kind>["target"];
+};
+type InspectorDescriptorRegistry = {
+  [Kind in InspectorDescriptorKind]: InspectorDescriptorDefinition<Kind>;
+};
+
+export const inspectorDescriptorRegistry: InspectorDescriptorRegistry = {
+  "network-activity": {
+    origins: ["activity-trigger"],
+    targetIsValid: isRecentActivityTarget,
+  },
+  "device-detail": {
+    origins: ["device-trigger", "command-shortcut"],
+    targetIsValid: isDeviceTarget,
+  },
+  "conversation-profile": {
+    origins: [
+      "conversation-profile-trigger",
+      "command-shortcut",
+      "route-fallback",
+    ],
+    targetIsValid: isConversationTarget,
+  },
+  "messages-appearance": {
+    origins: ["messages-appearance-trigger"],
+    targetIsValid: isMessagesAppearanceTarget,
+  },
+  "space-settings": {
+    origins: ["space-settings-trigger"],
+    targetIsValid: isSpaceInspectorTarget,
+  },
+};
 
 export type ModalDescriptor =
   | {
@@ -471,6 +525,70 @@ function isDockFolderTarget(
   );
 }
 
+function isSpaceInspectorTarget(value: unknown): value is SpaceInspectorTarget {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["accountId", "spaceId"]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "spaceId")
+  );
+}
+
+function isRecentActivityTarget(
+  value: unknown,
+): value is Extract<
+  InspectorDescriptor,
+  { kind: "network-activity" }
+>["target"] {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, ["scope"]) &&
+    value.scope === "recent"
+  );
+}
+
+function isMessagesAppearanceTarget(
+  value: unknown,
+): value is MessagesAppearanceTarget {
+  if (!isRecord(value) || !hasNonEmptyString(value, "accountId")) return false;
+  switch (value.scope) {
+    case "defaults":
+    case "classic":
+      return hasExactKeys(value, ["accountId", "scope"]);
+    case "canvas":
+      return (
+        hasExactKeys(value, ["accountId", "canvasId", "scope"]) &&
+        hasNonEmptyString(value, "canvasId")
+      );
+    case "panel":
+      return (
+        hasExactKeys(value, ["accountId", "canvasId", "panelId", "scope"]) &&
+        hasNonEmptyString(value, "canvasId") &&
+        hasNonEmptyString(value, "panelId")
+      );
+    default:
+      return false;
+  }
+}
+
+export function isValidInspectorDescriptor(
+  descriptor: unknown,
+): descriptor is InspectorDescriptor {
+  if (
+    !isRecord(descriptor) ||
+    !hasExactKeys(descriptor, ["kind", "origin", "target"]) ||
+    !isInspectorDescriptorKind(descriptor.kind) ||
+    !isFocusOrigin(descriptor.origin)
+  ) {
+    return false;
+  }
+  return inspectorDescriptorMatchesKind({
+    kind: descriptor.kind,
+    origin: descriptor.origin,
+    target: descriptor.target,
+  });
+}
+
 function isSpaceModalTarget(value: unknown): value is SpaceModalTarget {
   return (
     isRecord(value) &&
@@ -526,6 +644,29 @@ function isModalDescriptorKind(value: unknown): value is ModalDescriptorKind {
 function isFocusOrigin(value: unknown): value is FocusOrigin {
   return (
     typeof value === "string" && focusOrigins.includes(value as FocusOrigin)
+  );
+}
+
+function isInspectorDescriptorKind(
+  value: unknown,
+): value is InspectorDescriptorKind {
+  return (
+    typeof value === "string" &&
+    Object.hasOwn(inspectorDescriptorRegistry, value)
+  );
+}
+
+function inspectorDescriptorMatchesKind<
+  Kind extends InspectorDescriptorKind,
+>(descriptor: {
+  kind: Kind;
+  origin: unknown;
+  target: unknown;
+}): descriptor is InspectorDescriptorForKind<Kind> {
+  const definition = inspectorDescriptorRegistry[descriptor.kind];
+  return (
+    definition.origins.some((origin) => origin === descriptor.origin) &&
+    definition.targetIsValid(descriptor.target)
   );
 }
 
@@ -588,6 +729,12 @@ function sameInspector(
         next.kind === current.kind &&
         sameMessagesAppearanceTarget(current.target, next.target)
       );
+    case "space-settings":
+      return (
+        next.kind === current.kind &&
+        current.target.accountId === next.target.accountId &&
+        current.target.spaceId === next.target.spaceId
+      );
   }
 }
 
@@ -604,7 +751,12 @@ export function createUtilityStore(): UtilityStore {
     appearancePreview: null,
     openInspector: (descriptor) => {
       const state = get();
-      if (state.modal.status === "open") return false;
+      if (
+        state.modal.status === "open" ||
+        !isValidInspectorDescriptor(descriptor)
+      ) {
+        return false;
+      }
       if (
         state.inspector.status === "open" &&
         sameInspector(state.inspector.descriptor, descriptor)
@@ -622,6 +774,7 @@ export function createUtilityStore(): UtilityStore {
       return true;
     },
     toggleInspector: (descriptor) => {
+      if (!isValidInspectorDescriptor(descriptor)) return false;
       const state = get();
       if (
         state.inspector.status === "open" &&
@@ -894,6 +1047,8 @@ function inspectorFocusTarget(descriptor: InspectorDescriptor): string | null {
     case "network-activity":
     case "messages-appearance":
       return null;
+    case "space-settings":
+      return `space-settings:${descriptor.target.spaceId}`;
   }
 }
 

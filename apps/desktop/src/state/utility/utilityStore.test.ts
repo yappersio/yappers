@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   createUtilityStore,
+  inspectorDescriptorRegistry,
+  isValidInspectorDescriptor,
   isValidModalDescriptor,
   modalDescriptorRegistry,
   type InspectorDescriptor,
@@ -23,6 +25,12 @@ const panelAppearance: InspectorDescriptor = {
     panelId: "panel-a",
   },
   origin: "messages-appearance-trigger",
+};
+
+const spaceSettings: InspectorDescriptor = {
+  kind: "space-settings",
+  target: { accountId: "account-a", spaceId: "space-a" },
+  origin: "space-settings-trigger",
 };
 
 const profileModal: ModalDescriptor = {
@@ -272,7 +280,12 @@ describe("utility slot ownership", () => {
     ]);
   });
 
-  it.each([...spaceModals, ...canvasModals, ...dockFolderModals, ...peopleModals])(
+  it.each([
+    ...spaceModals,
+    ...canvasModals,
+    ...dockFolderModals,
+    ...peopleModals,
+  ])(
     "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
     ({ descriptor, focusTarget }) => {
       const store = createUtilityStore();
@@ -515,6 +528,105 @@ describe("utility slot ownership", () => {
     const first = store.getState().inspector;
     store.getState().openInspector(activity);
     expect(store.getState().inspector).toEqual(first);
+  });
+
+  it("validates and restores the exact Space settings target", () => {
+    const store = createUtilityStore();
+    expect(isValidInspectorDescriptor(spaceSettings)).toBe(true);
+    expect(store.getState().openInspector(spaceSettings)).toBe(true);
+    expect(store.getState().closeInspector()).toBe(true);
+    expect(store.getState().focusReturn).toBe(spaceSettings.origin);
+    expect(store.getState().focusReturnTarget).toBe("space-settings:space-a");
+  });
+
+  it("accepts every live inspector kind and origin pair", () => {
+    const descriptors = [
+      activity,
+      {
+        kind: "device-detail",
+        target: { deviceId: "device-a", deviceGeneration: 1 },
+        origin: "device-trigger",
+      },
+      {
+        kind: "device-detail",
+        target: { deviceId: "device-a", deviceGeneration: 1 },
+        origin: "command-shortcut",
+      },
+      {
+        kind: "conversation-profile",
+        target: { accountId: "account-a", peerAccountId: "account-b" },
+        origin: "conversation-profile-trigger",
+      },
+      {
+        kind: "conversation-profile",
+        target: { accountId: "account-a", peerAccountId: "account-b" },
+        origin: "command-shortcut",
+      },
+      {
+        kind: "conversation-profile",
+        target: { accountId: "account-a", peerAccountId: "account-b" },
+        origin: "route-fallback",
+      },
+      panelAppearance,
+      spaceSettings,
+    ] as const satisfies readonly InspectorDescriptor[];
+
+    expect(Object.keys(inspectorDescriptorRegistry).sort()).toEqual([
+      "conversation-profile",
+      "device-detail",
+      "messages-appearance",
+      "network-activity",
+      "space-settings",
+    ]);
+    for (const descriptor of descriptors) {
+      expect(isValidInspectorDescriptor(descriptor)).toBe(true);
+    }
+  });
+
+  it("rejects malformed and prototype-backed inspector descriptors", () => {
+    const store = createUtilityStore();
+    const inheritedTarget = Object.create({
+      accountId: "account-a",
+      spaceId: "space-a",
+    });
+    const invalid = [
+      {
+        kind: "space-settings",
+        target: inheritedTarget,
+        origin: "space-settings-trigger",
+      },
+      {
+        kind: "space-settings",
+        target: { accountId: "account-a", spaceId: "space-a", extra: true },
+        origin: "space-settings-trigger",
+      },
+      {
+        kind: "space-settings",
+        target: { accountId: "account-a", spaceId: "space-a" },
+        origin: "space-share-link-trigger",
+      },
+    ];
+    for (const descriptor of invalid) {
+      expect(isValidInspectorDescriptor(descriptor)).toBe(false);
+      expect(
+        store.getState().openInspector(descriptor as InspectorDescriptor),
+      ).toBe(false);
+    }
+    expect(store.getState().inspector.status).toBe("closed");
+  });
+
+  it("rejects a malformed toggle before comparing its target", () => {
+    const store = createUtilityStore();
+    expect(store.getState().openInspector(spaceSettings)).toBe(true);
+    const open = store.getState().inspector;
+
+    expect(
+      store.getState().toggleInspector({
+        ...spaceSettings,
+        origin: "space-share-link-trigger",
+      } as unknown as InspectorDescriptor),
+    ).toBe(false);
+    expect(store.getState().inspector).toEqual(open);
   });
 
   it("retargets one inspector host with a new session", () => {
