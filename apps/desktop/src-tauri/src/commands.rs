@@ -12,20 +12,27 @@ use crate::state::{
     FetchSpaceAttachmentResponse, FriendControlResponse, IncomingSpaceInvitesPageResponse,
     JoinerPairingAttemptError, MarkConversationReadResponse, MarkSpaceChannelReadResponse,
     OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    RecentActivityResponse, SendSpaceMessageResponse, SpaceAttachmentStateResponse,
-    SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
-    SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
-    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinLinkResponse,
-    SpaceJoinPolicy, SpaceJoinRequestsPageResponse, SpaceJoinResumeResponse,
-    SpaceLinkExportResponse, SpaceLinkRevokeResponse, SpaceLinkWriteResponse,
-    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
-    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
-    StartedJoinerPairing, encode_id,
+    RecentActivityResponse, SendSpaceMessageResponse, SpaceAttachmentSelectionRefInput,
+    SpaceAttachmentStateResponse, SpaceCategoryMutationResponse,
+    SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
+    SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
+    SpaceGovernanceMutationResponse, SpaceJoinLinkResponse, SpaceJoinPolicy,
+    SpaceJoinRequestsPageResponse, SpaceJoinResumeResponse, SpaceLinkExportResponse,
+    SpaceLinkRevokeResponse, SpaceLinkWriteResponse, SpaceMembersPageResponse,
+    SpaceMessageActionInput, SpaceMessageSearchPageResponse, SpaceMessagesPageResponse,
+    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse, StartedJoinerPairing,
+    encode_id,
 };
 
 #[derive(Debug, Serialize)]
 pub struct CommandError {
     code: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSpaceAttachmentSelectionFileResponse {
+    selection: Option<PickSpaceAttachmentsResponse>,
 }
 
 impl From<DesktopStateError> for CommandError {
@@ -154,6 +161,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAttachmentSelectionExpired => {
                 "space_attachment_selection_expired"
             }
+            DesktopStateError::SpaceAttachmentSelectionInUse => "space_attachment_selection_in_use",
             DesktopStateError::SpaceAttachmentSelectionCapacity => {
                 "space_attachment_selection_capacity"
             }
@@ -1564,7 +1572,7 @@ pub async fn send_space_message(
     expected_room_revision: String,
     text: Option<String>,
     mentioned_account_ids: Vec<String>,
-    attachment_selection_token: Option<String>,
+    attachment_selection: Option<SpaceAttachmentSelectionRefInput>,
     state: State<'_, DesktopState>,
 ) -> Result<SendSpaceMessageResponse, CommandError> {
     state
@@ -1574,7 +1582,7 @@ pub async fn send_space_message(
             expected_room_revision,
             text,
             mentioned_account_ids,
-            attachment_selection_token,
+            attachment_selection,
         )
         .await
         .map_err(Into::into)
@@ -1630,6 +1638,27 @@ pub fn discard_space_attachment_selection(
 ) -> Result<DiscardSpaceAttachmentSelectionResponse, CommandError> {
     state
         .discard_space_attachment_selection(space_id, channel_id, selection_token)
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn remove_space_attachment_selection_file(
+    space_id: String,
+    channel_id: String,
+    selection_token: String,
+    attachment_index: u32,
+    expected_selection_generation: u32,
+    state: State<'_, DesktopState>,
+) -> Result<RemoveSpaceAttachmentSelectionFileResponse, CommandError> {
+    state
+        .remove_space_attachment_selection_file(
+            space_id,
+            channel_id,
+            selection_token,
+            attachment_index,
+            expected_selection_generation,
+        )
+        .map(|selection| RemoveSpaceAttachmentSelectionFileResponse { selection })
         .map_err(Into::into)
 }
 
@@ -2346,6 +2375,10 @@ mod tests {
             (
                 DesktopStateError::SpaceSearchReductionLimit,
                 "space_search_reduction_limit",
+            ),
+            (
+                DesktopStateError::SpaceAttachmentSelectionInUse,
+                "space_attachment_selection_in_use",
             ),
             (DesktopStateError::SpaceProjection, "backend_unavailable"),
             (

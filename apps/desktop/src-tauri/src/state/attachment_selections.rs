@@ -29,12 +29,14 @@ pub(crate) struct AttachmentSelectionSummary {
     pub(crate) token: String,
     pub(crate) files: Vec<SelectedAttachment>,
     pub(crate) expires_at_ms: u64,
+    pub(crate) generation: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AttachmentSelectionError {
     Invalid,
     Expired,
+    InUse,
     Capacity,
     SourceUnavailable,
     EntropyUnavailable,
@@ -61,6 +63,7 @@ struct SelectionEntry {
     idempotency_key: [u8; 32],
     files: Vec<SelectedAttachment>,
     expires_at_ms: u64,
+    generation: u32,
     state: SelectionState,
 }
 
@@ -107,6 +110,7 @@ impl AttachmentSelectionRegistry {
                 idempotency_key,
                 files: files.clone(),
                 expires_at_ms,
+                generation: 0,
                 state: SelectionState::Ready,
             },
         );
@@ -114,18 +118,50 @@ impl AttachmentSelectionRegistry {
             token,
             files,
             expires_at_ms,
+            generation: 0,
         })
     }
 
-    pub(crate) fn acquire(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn remove_file(
         &mut self,
         token: &str,
         account_id: AccountId,
         session_id: u64,
         room_id: RoomId,
         channel_id: RoomChannelId,
+        attachment_index: u32,
+        expected_generation: u32,
         now_ms: u64,
-    ) -> Result<AttachmentSelectionLease, AttachmentSelectionError> {
+    ) -> Result<Option<AttachmentSelectionSummary>, AttachmentSelectionError> {
+        let mut entropy = OsEntropy;
+        self.remove_file_with_entropy(
+            token,
+            account_id,
+            session_id,
+            room_id,
+            channel_id,
+            attachment_index,
+            expected_generation,
+            now_ms,
+            &mut entropy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn remove_file_with_entropy<E: EntropySource>(
+        &mut self,
+        token: &str,
+        account_id: AccountId,
+        session_id: u64,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        attachment_index: u32,
+        expected_generation: u32,
+        now_ms: u64,
+        entropy: &mut E,
+    ) -> Result<Option<AttachmentSelectionSummary>, AttachmentSelectionError> {
+        validate_selection_token(token)?;
         let binding = SelectionBinding {
             account_id,
             session_id,
@@ -135,12 +171,74 @@ impl AttachmentSelectionRegistry {
         let Some(entry) = self.entries.get(token) else {
             return Err(AttachmentSelectionError::Invalid);
         };
+        if entry.binding != binding || entry.generation != expected_generation {
+            return Err(AttachmentSelectionError::Invalid);
+        }
+        if entry.state != SelectionState::Ready {
+            return Err(AttachmentSelectionError::InUse);
+        }
+        if entry.expires_at_ms <= now_ms {
+            return Err(AttachmentSelectionError::Expired);
+        }
+        let index =
+            usize::try_from(attachment_index).map_err(|_| AttachmentSelectionError::Invalid)?;
+        if index >= entry.files.len() {
+            return Err(AttachmentSelectionError::Invalid);
+        }
+        if entry.files.len() == 1 {
+            self.entries.remove(token);
+            return Ok(None);
+        }
+        let generation = entry
+            .generation
+            .checked_add(1)
+            .ok_or(AttachmentSelectionError::Invalid)?;
+        let idempotency_key =
+            random_nonzero_secret_different_from_with(entropy, entry.idempotency_key)?;
+        let entry = self
+            .entries
+            .get_mut(token)
+            .expect("selection remains present");
+        entry.files.remove(index);
+        entry.generation = generation;
+        entry.idempotency_key = idempotency_key;
+        Ok(Some(AttachmentSelectionSummary {
+            token: token.to_owned(),
+            files: entry.files.clone(),
+            expires_at_ms: entry.expires_at_ms,
+            generation,
+        }))
+    }
+
+    pub(crate) fn acquire(
+        &mut self,
+        token: &str,
+        account_id: AccountId,
+        session_id: u64,
+        room_id: RoomId,
+        channel_id: RoomChannelId,
+        expected_generation: u32,
+        now_ms: u64,
+    ) -> Result<AttachmentSelectionLease, AttachmentSelectionError> {
+        validate_selection_token(token)?;
+        let binding = SelectionBinding {
+            account_id,
+            session_id,
+            room_id,
+            channel_id,
+        };
+        let Some(entry) = self.entries.get(token) else {
+            return Err(AttachmentSelectionError::Invalid);
+        };
+        if entry.binding != binding || entry.generation != expected_generation {
+            return Err(AttachmentSelectionError::Invalid);
+        }
+        if entry.state != SelectionState::Ready {
+            return Err(AttachmentSelectionError::InUse);
+        }
         if entry.expires_at_ms <= now_ms {
             self.entries.remove(token);
             return Err(AttachmentSelectionError::Expired);
-        }
-        if entry.binding != binding || entry.state != SelectionState::Ready {
-            return Err(AttachmentSelectionError::Invalid);
         }
         let entry = self
             .entries
@@ -177,6 +275,7 @@ impl AttachmentSelectionRegistry {
         channel_id: RoomChannelId,
         now_ms: u64,
     ) -> Result<(), AttachmentSelectionError> {
+        validate_selection_token(token)?;
         self.prune(now_ms);
         let binding = SelectionBinding {
             account_id,
@@ -242,9 +341,15 @@ fn selected_attachment(path: PathBuf) -> Result<SelectedAttachment, AttachmentSe
 }
 
 fn random_nonzero_secret() -> Result<[u8; 32], AttachmentSelectionError> {
+    random_nonzero_secret_with(&mut OsEntropy)
+}
+
+fn random_nonzero_secret_with<E: EntropySource>(
+    entropy: &mut E,
+) -> Result<[u8; 32], AttachmentSelectionError> {
     for _ in 0..4 {
         let mut value = [0_u8; 32];
-        OsEntropy
+        entropy
             .fill(&mut value)
             .map_err(|_| AttachmentSelectionError::EntropyUnavailable)?;
         if value != [0; 32] {
@@ -252,6 +357,39 @@ fn random_nonzero_secret() -> Result<[u8; 32], AttachmentSelectionError> {
         }
     }
     Err(AttachmentSelectionError::EntropyUnavailable)
+}
+
+fn random_nonzero_secret_different_from_with<E: EntropySource>(
+    entropy: &mut E,
+    previous: [u8; 32],
+) -> Result<[u8; 32], AttachmentSelectionError> {
+    for _ in 0..4 {
+        let mut value = [0_u8; 32];
+        entropy
+            .fill(&mut value)
+            .map_err(|_| AttachmentSelectionError::EntropyUnavailable)?;
+        if value != [0; 32] && value != previous {
+            return Ok(value);
+        }
+    }
+    Err(AttachmentSelectionError::EntropyUnavailable)
+}
+
+fn validate_selection_token(token: &str) -> Result<[u8; 32], AttachmentSelectionError> {
+    if token.len() != 43 {
+        return Err(AttachmentSelectionError::Invalid);
+    }
+    let mut decoded = [0_u8; 32];
+    let decoded_len = data_encoding::BASE64URL_NOPAD
+        .decode_mut(token.as_bytes(), &mut decoded)
+        .map_err(|_| AttachmentSelectionError::Invalid)?;
+    if decoded_len != decoded.len() || decoded == [0; 32] {
+        return Err(AttachmentSelectionError::Invalid);
+    }
+    if data_encoding::BASE64URL_NOPAD.encode(&decoded) != token {
+        return Err(AttachmentSelectionError::Invalid);
+    }
+    Ok(decoded)
 }
 
 #[cfg(test)]
@@ -267,6 +405,44 @@ mod tests {
         )
     }
 
+    fn register_files(
+        registry: &mut AttachmentSelectionRegistry,
+        names: &[&str],
+    ) -> (tempfile::TempDir, AttachmentSelectionSummary) {
+        let directory = tempfile::tempdir().unwrap();
+        let paths = names
+            .iter()
+            .map(|name| {
+                let path = directory.path().join(name);
+                std::fs::write(&path, name.as_bytes()).unwrap();
+                path
+            })
+            .collect();
+        let (account, session, room, channel) = binding();
+        let selection = registry
+            .register(account, session, room, channel, paths, 100)
+            .unwrap();
+        (directory, selection)
+    }
+
+    fn entry_snapshot(
+        registry: &AttachmentSelectionRegistry,
+        token: &str,
+    ) -> (Vec<PathBuf>, [u8; 32], u64, u32, SelectionState) {
+        let entry = registry.entries.get(token).unwrap();
+        (
+            entry
+                .files
+                .iter()
+                .map(|file| file.source_path.clone())
+                .collect(),
+            entry.idempotency_key,
+            entry.expires_at_ms,
+            entry.generation,
+            entry.state,
+        )
+    }
+
     #[test]
     fn selection_is_bound_leased_and_consumed() {
         let directory = tempfile::tempdir().unwrap();
@@ -279,6 +455,7 @@ mod tests {
             .unwrap();
         assert_eq!(selection.files[0].file_name.as_str(), "note.txt");
         assert_eq!(selection.files[0].size_bytes, 5);
+        assert_eq!(selection.generation, 0);
         assert!(matches!(
             registry.acquire(
                 &selection.token,
@@ -286,23 +463,24 @@ mod tests {
                 session,
                 room,
                 RoomChannelId::from_bytes([4; 32]),
+                0,
                 101
             ),
             Err(AttachmentSelectionError::Invalid)
         ));
         let lease = registry
-            .acquire(&selection.token, account, session, room, channel, 101)
+            .acquire(&selection.token, account, session, room, channel, 0, 101)
             .unwrap();
         assert_ne!(lease.idempotency_key, [0; 32]);
         assert!(
             registry
-                .acquire(&selection.token, account, session, room, channel, 102)
+                .acquire(&selection.token, account, session, room, channel, 0, 102)
                 .is_err()
         );
         registry.finish(&selection.token, false, 102);
         assert!(
             registry
-                .acquire(&selection.token, account, session, room, channel, 103)
+                .acquire(&selection.token, account, session, room, channel, 0, 103)
                 .is_err()
         );
     }
@@ -318,12 +496,12 @@ mod tests {
             .register(account, session, room, channel, vec![source], 100)
             .unwrap();
         registry
-            .acquire(&selection.token, account, session, room, channel, 101)
+            .acquire(&selection.token, account, session, room, channel, 0, 101)
             .unwrap();
         registry.finish(&selection.token, true, 102);
         assert!(
             registry
-                .acquire(&selection.token, account, session, room, channel, 103)
+                .acquire(&selection.token, account, session, room, channel, 0, 103)
                 .is_ok()
         );
         registry.finish(&selection.token, true, selection.expires_at_ms);
@@ -334,6 +512,7 @@ mod tests {
                 session,
                 room,
                 channel,
+                0,
                 selection.expires_at_ms
             ),
             Err(AttachmentSelectionError::Invalid)
@@ -351,15 +530,364 @@ mod tests {
             .register(account, session, room, channel, vec![source], 100)
             .unwrap();
         registry
-            .acquire(&selection.token, account, session, room, channel, 101)
+            .acquire(&selection.token, account, session, room, channel, 0, 101)
             .unwrap();
         registry
             .discard(&selection.token, account, session, room, channel, 102)
             .unwrap();
         registry.finish(&selection.token, true, 103);
         assert!(matches!(
-            registry.acquire(&selection.token, account, session, room, channel, 104),
+            registry.acquire(&selection.token, account, session, room, channel, 0, 104),
             Err(AttachmentSelectionError::Invalid)
         ));
+    }
+
+    #[test]
+    fn remove_file_rejects_wrong_binding_token_generation_and_index_without_mutation() {
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b", "c"]);
+        let (account, session, room, channel) = binding();
+        let before = entry_snapshot(&registry, &selection.token);
+        let cases = [
+            registry.remove_file(
+                "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+                account,
+                session,
+                room,
+                channel,
+                0,
+                0,
+                101,
+            ),
+            registry.remove_file(
+                &selection.token,
+                AccountId::from_bytes([9; 32]),
+                session,
+                room,
+                channel,
+                0,
+                0,
+                101,
+            ),
+            registry.remove_file(&selection.token, account, session, room, channel, 0, 1, 101),
+            registry.remove_file(&selection.token, account, session, room, channel, 3, 0, 101),
+        ];
+        assert!(
+            cases
+                .into_iter()
+                .all(|result| matches!(result, Err(AttachmentSelectionError::Invalid)))
+        );
+        assert_eq!(entry_snapshot(&registry, &selection.token), before);
+    }
+
+    #[test]
+    fn remove_file_preserves_order_and_deletes_final_selection() {
+        let (account, session, room, channel) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b", "c"]);
+        let summary = registry
+            .remove_file(&selection.token, account, session, room, channel, 1, 0, 101)
+            .unwrap()
+            .unwrap();
+        assert_eq!(summary.generation, 1);
+        assert_eq!(
+            summary
+                .files
+                .iter()
+                .map(|file| file.file_name.as_str())
+                .collect::<Vec<_>>(),
+            ["a", "c"]
+        );
+
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["only"]);
+        assert!(
+            registry
+                .remove_file(&selection.token, account, session, room, channel, 0, 0, 101,)
+                .unwrap()
+                .is_none()
+        );
+        assert!(!registry.entries.contains_key(&selection.token));
+    }
+
+    #[test]
+    fn nonempty_remove_rotates_idempotency_key_before_reuse() {
+        struct FixedEntropy(u8);
+
+        impl EntropySource for FixedEntropy {
+            fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+                destination.fill(self.0);
+                Ok(())
+            }
+        }
+
+        let (account, session, room, channel) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+        registry
+            .entries
+            .get_mut(&selection.token)
+            .unwrap()
+            .idempotency_key = [1; 32];
+        let summary = registry
+            .remove_file_with_entropy(
+                &selection.token,
+                account,
+                session,
+                room,
+                channel,
+                0,
+                0,
+                101,
+                &mut FixedEntropy(2),
+            )
+            .unwrap()
+            .unwrap();
+        let entry = registry.entries.get(&selection.token).unwrap();
+        assert_eq!(entry.idempotency_key, [2; 32]);
+        assert_eq!(entry.generation, 1);
+        assert_eq!(summary.generation, 1);
+    }
+
+    #[test]
+    fn nonempty_remove_retries_key_collisions_and_rolls_back_after_four() {
+        struct CollisionEntropy {
+            calls: usize,
+            fresh_after: Option<usize>,
+        }
+
+        impl EntropySource for CollisionEntropy {
+            fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+                self.calls += 1;
+                let byte = match self.fresh_after {
+                    Some(limit) if self.calls > limit => 2,
+                    _ => 1,
+                };
+                destination.fill(byte);
+                Ok(())
+            }
+        }
+
+        let (account, session, room, channel) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+        registry
+            .entries
+            .get_mut(&selection.token)
+            .unwrap()
+            .idempotency_key = [1; 32];
+        let mut eventually_fresh = CollisionEntropy {
+            calls: 0,
+            fresh_after: Some(2),
+        };
+        registry
+            .remove_file_with_entropy(
+                &selection.token,
+                account,
+                session,
+                room,
+                channel,
+                0,
+                0,
+                101,
+                &mut eventually_fresh,
+            )
+            .unwrap();
+        assert_eq!(eventually_fresh.calls, 3);
+        assert_eq!(registry.entries[&selection.token].idempotency_key, [2; 32]);
+
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+        registry
+            .entries
+            .get_mut(&selection.token)
+            .unwrap()
+            .idempotency_key = [1; 32];
+        let before = entry_snapshot(&registry, &selection.token);
+        let mut never_fresh = CollisionEntropy {
+            calls: 0,
+            fresh_after: None,
+        };
+        assert!(matches!(
+            registry.remove_file_with_entropy(
+                &selection.token,
+                account,
+                session,
+                room,
+                channel,
+                0,
+                0,
+                101,
+                &mut never_fresh,
+            ),
+            Err(AttachmentSelectionError::EntropyUnavailable)
+        ));
+        assert_eq!(never_fresh.calls, 4);
+        assert_eq!(entry_snapshot(&registry, &selection.token), before);
+    }
+
+    #[test]
+    fn stale_generation_cannot_acquire_selection_for_send() {
+        let (account, session, room, channel) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+        let current = registry
+            .remove_file(&selection.token, account, session, room, channel, 0, 0, 101)
+            .unwrap()
+            .unwrap();
+        let before = entry_snapshot(&registry, &selection.token);
+        assert!(matches!(
+            registry.acquire(&selection.token, account, session, room, channel, 0, 102),
+            Err(AttachmentSelectionError::Invalid)
+        ));
+        assert_eq!(entry_snapshot(&registry, &selection.token), before);
+        assert!(
+            registry
+                .acquire(
+                    &selection.token,
+                    account,
+                    session,
+                    room,
+                    channel,
+                    current.generation,
+                    102,
+                )
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn remove_file_rejects_expired_busy_and_overflow_states() {
+        let (account, session, room, channel) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, expired) = register_files(&mut registry, &["expired"]);
+        let before = entry_snapshot(&registry, &expired.token);
+        assert!(matches!(
+            registry.remove_file(
+                &expired.token,
+                account,
+                session,
+                room,
+                channel,
+                0,
+                0,
+                expired.expires_at_ms,
+            ),
+            Err(AttachmentSelectionError::Expired)
+        ));
+        assert_eq!(entry_snapshot(&registry, &expired.token), before);
+
+        for state in [SelectionState::InUse, SelectionState::DiscardPending] {
+            let mut registry = AttachmentSelectionRegistry::default();
+            let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+            registry.entries.get_mut(&selection.token).unwrap().state = state;
+            let before = entry_snapshot(&registry, &selection.token);
+            assert!(matches!(
+                registry.remove_file(
+                    &selection.token,
+                    account,
+                    session,
+                    room,
+                    channel,
+                    0,
+                    0,
+                    selection.expires_at_ms,
+                ),
+                Err(AttachmentSelectionError::InUse)
+            ));
+            assert_eq!(entry_snapshot(&registry, &selection.token), before);
+        }
+
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+        registry
+            .entries
+            .get_mut(&selection.token)
+            .unwrap()
+            .generation = u32::MAX;
+        let before = entry_snapshot(&registry, &selection.token);
+        assert!(matches!(
+            registry.remove_file(
+                &selection.token,
+                account,
+                session,
+                room,
+                channel,
+                0,
+                u32::MAX,
+                101,
+            ),
+            Err(AttachmentSelectionError::Invalid)
+        ));
+        assert_eq!(entry_snapshot(&registry, &selection.token), before);
+    }
+
+    #[test]
+    fn remove_file_entropy_failure_preserves_exact_entry() {
+        #[derive(Default)]
+        struct FailingEntropy;
+
+        impl EntropySource for FailingEntropy {
+            fn fill(&mut self, _destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+                Err(hub_crypto::EntropyError::Unavailable)
+            }
+        }
+
+        let (account, session, room, channel) = binding();
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["a", "b"]);
+        let before = entry_snapshot(&registry, &selection.token);
+        assert!(matches!(
+            registry.remove_file_with_entropy(
+                &selection.token,
+                account,
+                session,
+                room,
+                channel,
+                0,
+                0,
+                101,
+                &mut FailingEntropy,
+            ),
+            Err(AttachmentSelectionError::EntropyUnavailable)
+        ));
+        assert_eq!(entry_snapshot(&registry, &selection.token), before);
+
+        let mut registry = AttachmentSelectionRegistry::default();
+        let (_directory, selection) = register_files(&mut registry, &["only"]);
+        assert!(
+            registry
+                .remove_file_with_entropy(
+                    &selection.token,
+                    account,
+                    session,
+                    room,
+                    channel,
+                    0,
+                    0,
+                    101,
+                    &mut FailingEntropy,
+                )
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn selection_token_validation_is_exact_canonical_and_nonzero() {
+        let valid = data_encoding::BASE64URL_NOPAD.encode(&[7; 32]);
+        assert_eq!(validate_selection_token(&valid).unwrap(), [7; 32]);
+        for invalid in [
+            "A".repeat(42),
+            "A".repeat(43),
+            format!("{}B", "B".repeat(42)),
+            format!("{}=", "B".repeat(42)),
+            "A".repeat(1_000_000),
+        ] {
+            assert!(matches!(
+                validate_selection_token(&invalid),
+                Err(AttachmentSelectionError::Invalid)
+            ));
+        }
     }
 }
