@@ -3376,6 +3376,17 @@ async function failNextLayoutWrite(page, diagnostic) {
   }, diagnostic);
 }
 
+async function openActiveCanvasAction(page, action) {
+  const layout = await currentLayoutDocument(page);
+  const canvasId = layout.messages.lastDestination.canvasId;
+  const canvas = layout.messages.canvases[canvasId];
+  assert.ok(canvas, `active Canvas missing before ${action}`);
+  const trigger = page.getByRole("button", { name: `Actions for ${canvas.name}`, exact: true });
+  await trigger.click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+  return trigger;
+}
+
 async function exerciseMessagesCanvasLifecycle(browser) {
   const accountId = "a".repeat(64);
   const canvasState = mockState();
@@ -3443,9 +3454,19 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     "Uncommitted Canvas",
     "failed Canvas creation discarded the editable name",
   );
-  await page.reload();
-  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.getByRole("link", { name: "Messages", exact: true }).click();
+  await page.evaluate(async () => {
+    const { productRouter } = await import("/src/app/router/router.tsx");
+    globalThis.__canvasOriginalNavigate = productRouter.navigate;
+    productRouter.navigate = (to) => {
+      if (typeof to === "string" && to.startsWith("/messages/canvases/")) return Promise.reject(new Error("test_canvas_navigation_failed"));
+      return globalThis.__canvasOriginalNavigate(to);
+    };
+  });
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByRole("dialog", { name: "Create Canvas", exact: true }).waitFor({ state: "detached" });
+  assert.equal((await currentLayoutDocument(page)).messages.canvasOrder.length, 1, "retried Canvas creation did not commit exactly once");
+  assert.equal((await productRouterState(page)).pathname, routeBeforeFailedCreate, "navigation rejection changed the durable create fallback route");
+  await page.evaluate(async () => { const { productRouter } = await import("/src/app/router/router.tsx"); productRouter.navigate = globalThis.__canvasOriginalNavigate; delete globalThis.__canvasOriginalNavigate; });
   await page
     .getByRole("heading", { name: "Choose an accepted person", exact: true })
     .waitFor();
@@ -4738,7 +4759,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   await assertFocused(page, activeCanvasTab, "Messages last view tab");
 
   await failNextLayoutWrite(page, "test_canvas_rename_write_failed");
-  await page.getByRole("button", { name: "Rename Canvas", exact: true }).click();
+  await openActiveCanvasAction(page, "Rename Canvas");
   const renameInput = page.getByLabel("Canvas name", { exact: true });
   await renameInput.fill("Uncommitted name");
   await page.getByRole("button", { name: "Save name", exact: true }).click();
@@ -4758,26 +4779,24 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     "Archive",
     "failed Canvas rename changed committed layout",
   );
-  await page.reload();
-  await page.getByRole("heading", { name: "Home", exact: true }).waitFor();
-  await page.getByRole("link", { name: "Messages", exact: true }).click();
-  await page.getByRole("heading", { name: "Archive", exact: true }).waitFor();
-  await page.getByRole("button", { name: "Rename Canvas", exact: true }).click();
+  await page.getByRole("button", { name: "Retry", exact: true }).click();
+  await page.getByRole("heading", { name: "Uncommitted name", exact: true }).waitFor();
+  await page.evaluate(async () => { const { uiLayoutStore } = await import("/src/state/layout/uiLayoutStore.ts"); globalThis.__canvasOriginalRename = uiLayoutStore.getState().renameCanvas; uiLayoutStore.setState({ async renameCanvas(canvasId, name) { const result = await globalThis.__canvasOriginalRename(canvasId, name); return result.status === "committed" ? { status: "noop", reason: "already_applied" } : result; } }); });
+  await openActiveCanvasAction(page, "Rename Canvas");
   const recoveredRenameInput = page.getByLabel("Canvas name", { exact: true });
   await recoveredRenameInput.fill("Archive desk");
   await page.getByRole("button", { name: "Save name", exact: true }).click();
   await page
     .getByRole("heading", { name: "Archive desk", exact: true })
     .waitFor();
+  await page.evaluate(async () => { const { uiLayoutStore } = await import("/src/state/layout/uiLayoutStore.ts"); uiLayoutStore.setState({ renameCanvas: globalThis.__canvasOriginalRename }); delete globalThis.__canvasOriginalRename; });
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-rename.png"),
   });
 
   const beforeMove = await currentLayoutDocument(page);
   const activeCanvasId = beforeMove.messages.lastDestination.canvasId;
-  await page
-    .getByRole("button", { name: "Move Canvas backward", exact: true })
-    .click();
+  await openActiveCanvasAction(page, "Move Canvas backward");
   const afterMove = await currentLayoutDocument(page);
   assert.equal(
     afterMove.messages.canvasOrder.indexOf(activeCanvasId),
@@ -4827,8 +4846,6 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   for (const name of [
     "Create Canvas",
     "Customize Canvas appearance",
-    "Rename Canvas",
-    "Delete Canvas",
   ]) {
     assert.equal(
       await page.getByRole("button", { name, exact: true }).count(),
@@ -4836,6 +4853,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
       `Messages compact Canvas lost ${name}`,
     );
   }
+  assert.equal(await page.locator(".messages-canvas-actions-more").count(), 1, "Messages compact Canvas lost explicit actions menu");
   assert.equal(
     await page.locator(".messages-view-rail").count(),
     0,
@@ -4891,11 +4909,8 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     .getByRole("heading", { name: "Archive desk", exact: true })
     .waitFor();
 
-  const deleteTrigger = page.getByRole("button", {
-    name: "Delete Canvas",
-    exact: true,
-  });
-  await deleteTrigger.click();
+  await openActiveCanvasAction(page, "Delete Canvas");
+  const deleteFocusTarget = page.locator(`[data-focus-target="canvas:${activeCanvasId}"]`).first();
   await page
     .getByRole("heading", { name: "Delete this Canvas?", exact: true })
     .waitFor();
@@ -4930,15 +4945,15 @@ async function exerciseMessagesCanvasLifecycle(browser) {
   );
   await page.locator(".dialog-backdrop").dispatchEvent("mousedown");
   await deleteDialog.waitFor({ state: "detached" });
-  await assertFocused(page, deleteTrigger, "Canvas delete backdrop restoration");
+  await assertFocused(page, deleteFocusTarget, "Canvas delete backdrop exact Canvas restoration");
 
-  await deleteTrigger.click();
+  await openActiveCanvasAction(page, "Delete Canvas");
   await deleteDialog.waitFor();
   await page.keyboard.press("Escape");
   await deleteDialog.waitFor({ state: "detached" });
-  await assertFocused(page, deleteTrigger, "Canvas delete Escape restoration");
+  await assertFocused(page, deleteFocusTarget, "Canvas delete Escape exact Canvas restoration");
 
-  await deleteTrigger.click();
+  await openActiveCanvasAction(page, "Delete Canvas");
   await deleteDialog.waitFor();
   await page.evaluate(async () => {
     const { uiLayoutStore } = await import(
@@ -5005,7 +5020,7 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     .waitFor();
   await deleteDialog.getByRole("button", { name: "Close", exact: true }).click();
   await deleteDialog.waitFor({ state: "detached" });
-  await deleteTrigger.click();
+  await openActiveCanvasAction(page, "Delete Canvas");
   await deleteDialog.waitFor();
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-delete-confirmation.png"),

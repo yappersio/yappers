@@ -145,6 +145,34 @@
       "coverage": [["modal","src/shared/ui/utility/ModalFrame.tsx","aria-modal=\"true\"",1],["portal","src/shared/ui/utility/ModalFrame.tsx","<HubPortal>",1],["scroll","src/styles/components/utility-frames.css","overflow-y: auto;",1]]
     },
     {
+      "id": "modal.canvas-create",
+      "semanticKind": "modal",
+      "descriptorKind": "canvas-create",
+      "sourceComponent": "src/features/messages/CanvasModalHost.tsx",
+      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "classification": "conforming",
+      "targetPrimitive": "ModalFrame",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": "ModalFrame.body",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["Canvas creation"],
+      "coverage": []
+    },
+    {
+      "id": "modal.canvas-rename",
+      "semanticKind": "modal",
+      "descriptorKind": "canvas-rename",
+      "sourceComponent": "src/features/messages/CanvasModalHost.tsx",
+      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "classification": "conforming",
+      "targetPrimitive": "ModalFrame",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": "ModalFrame.body",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["Canvas renaming"],
+      "coverage": []
+    },
+    {
       "id": "modal.space-channel-create",
       "semanticKind": "modal",
       "descriptorKind": "space-channel-create",

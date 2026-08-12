@@ -126,6 +126,28 @@ const spaceModals = [
   focusTarget: string | null;
 }>;
 
+const canvasModals = [
+  {
+    descriptor: {
+      kind: "canvas-create",
+      target: { accountId: "account-a" },
+      origin: "canvas-create-trigger",
+    },
+    focusTarget: null,
+  },
+  {
+    descriptor: {
+      kind: "canvas-rename",
+      target: { accountId: "account-a", canvasId: "canvas-a" },
+      origin: "canvas-actions-trigger",
+    },
+    focusTarget: "canvas:canvas-a",
+  },
+] as const satisfies ReadonlyArray<{
+  descriptor: ModalDescriptor;
+  focusTarget: string | null;
+}>;
+
 const legacyModalDescriptors = [
   profileModal,
   {
@@ -178,6 +200,8 @@ const legacyModalDescriptors = [
 describe("utility slot ownership", () => {
   it("registers every modal kind with its exact target and origin contract", () => {
     expect(Object.keys(modalDescriptorRegistry).sort()).toEqual([
+      "canvas-create",
+      "canvas-rename",
       "clear-conversation",
       "delete-canvas",
       "enable-device-admin",
@@ -196,7 +220,7 @@ describe("utility slot ownership", () => {
     ]);
   });
 
-  it.each(spaceModals)(
+  it.each([...spaceModals, ...canvasModals])(
     "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
     ({ descriptor, focusTarget }) => {
       const store = createUtilityStore();
@@ -259,6 +283,16 @@ describe("utility slot ownership", () => {
       malformed,
       wrongOrigin,
       {
+        kind: "canvas-create",
+        target: { accountId: "account-a", canvasId: "canvas-a" },
+        origin: "canvas-create-trigger",
+      },
+      {
+        kind: "canvas-rename",
+        target: { accountId: "account-a", canvasId: "canvas-a" },
+        origin: "canvas-create-trigger",
+      },
+      {
         kind: "unknown-modal",
         target: { accountId: "account-a" },
         origin: "profile-trigger",
@@ -293,6 +327,21 @@ describe("utility slot ownership", () => {
     if (first.status !== "open") throw new Error("first Space modal missing");
     store.getState().closeModal(first.sessionId, "completed");
     store.getState().openModal(spaceModals[1].descriptor);
+    const replacement = store.getState().modal;
+
+    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
+      status: "stale-or-absent",
+    });
+    expect(store.getState().modal).toEqual(replacement);
+  });
+
+  it("rejects a stale Canvas modal session after a replacement opens", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(canvasModals[1].descriptor);
+    const first = store.getState().modal;
+    if (first.status !== "open") throw new Error("first Canvas modal missing");
+    store.getState().closeModal(first.sessionId, "invalid-target-or-system");
+    store.getState().openModal(canvasModals[0].descriptor);
     const replacement = store.getState().modal;
 
     expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({

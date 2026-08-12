@@ -147,9 +147,11 @@ async function exerciseCompactCanvas(page) {
   );
   await page.getByRole("button", { name: "Cancel", exact: true }).click();
   assert.equal(
-    await createTrigger.evaluate((element) => document.activeElement === element),
+    await createTrigger.evaluate(
+      (element) => document.activeElement === element,
+    ),
     true,
-    "compact Canvas create form did not restore exact opener focus",
+    "compact Canvas create modal did not restore exact opener focus",
   );
   await createTrigger.click();
   await assertMinimumTarget(
@@ -180,7 +182,8 @@ async function exerciseCompactCanvas(page) {
   await page.getByRole("button", { name: "Focus Lin panel" }).waitFor();
   await page.waitForFunction(
     () =>
-      document.querySelectorAll("[data-canvas-panel-container-id]").length === 2,
+      document.querySelectorAll("[data-canvas-panel-container-id]").length ===
+      2,
   );
 
   const desktopBaseline = await currentLayoutDocument(page);
@@ -199,7 +202,9 @@ async function exerciseCompactCanvas(page) {
         page.getByLabel("Canvas panel", { exact: true }),
         "390px compact-density Canvas panel switcher",
       );
-      const panelActions = page.getByLabel(/^Actions for .+ panel$/u);
+      const panelActions = page
+        .locator(".canvas-panel-host-compact summary")
+        .first();
       await panelActions.click();
       await assertMinimumTarget(
         page.locator(".canvas-panel-menu button:visible").first(),
@@ -242,7 +247,10 @@ async function exerciseCompactCanvas(page) {
       `${width}px compact panel did not fill workspace`,
     );
     assert.deepEqual(
-      await page.getByLabel("Canvas panel", { exact: true }).locator("option").allTextContents(),
+      await page
+        .getByLabel("Canvas panel", { exact: true })
+        .locator("option")
+        .allTextContents(),
       ["Ada", "Lin"],
       `${width}px panel switcher lost tree leaf order`,
     );
@@ -269,7 +277,8 @@ async function exerciseCompactCanvas(page) {
   await page.setViewportSize({ width: 640, height: 800 });
   await page.waitForFunction(
     () =>
-      document.querySelectorAll("[data-canvas-panel-container-id]").length === 2,
+      document.querySelectorAll("[data-canvas-panel-container-id]").length ===
+      2,
   );
   assert.equal(
     await page.getByLabel("Canvas panel", { exact: true }).count(),
@@ -293,10 +302,13 @@ async function exerciseCompactCanvas(page) {
   await page.setViewportSize({ width: 390, height: 800 });
   await setPreviewDensity(page, "compact");
   const renameTrigger = page.getByRole("button", {
-    name: "Rename Canvas",
+    name: "Actions for Compact planning",
     exact: true,
   });
   await renameTrigger.click();
+  await page
+    .getByRole("menuitem", { name: "Rename Canvas", exact: true })
+    .click();
   await assertMinimumTarget(
     page.getByRole("button", { name: "Save name", exact: true }),
     "390px compact-density Save name",
@@ -310,10 +322,19 @@ async function exerciseCompactCanvas(page) {
   await page
     .getByRole("heading", { name: "Compact renamed", exact: true })
     .waitFor();
+  const renamedActions = page.getByRole("button", {
+    name: "Actions for Compact renamed",
+    exact: true,
+  });
+  const canvasFocusTarget = page
+    .locator(`[data-focus-target="canvas:${canvasId}"]`)
+    .first();
   assert.equal(
-    await renameTrigger.evaluate((element) => document.activeElement === element),
+    await canvasFocusTarget.evaluate(
+      (element) => document.activeElement === element,
+    ),
     true,
-    "compact Canvas rename did not restore exact opener focus",
+    "compact Canvas rename did not restore exact Canvas focus",
   );
   await page.screenshot({
     path: path.join(artifacts, "compact-canvas-actions-390.png"),
@@ -352,35 +373,36 @@ async function exerciseCompactCanvas(page) {
     "compact Canvas appearance did not restore exact opener focus",
   );
 
-  const deleteTrigger = page.getByRole("button", {
-    name: "Delete Canvas",
-    exact: true,
-  });
+  const deleteTrigger = renamedActions;
   await deleteTrigger.click();
+  await page
+    .getByRole("menuitem", { name: "Delete Canvas", exact: true })
+    .click();
   await page.getByRole("dialog", { name: "Delete this Canvas?" }).waitFor();
   await page.getByRole("button", { name: "Close", exact: true }).click();
   assert.equal(
-    await deleteTrigger.evaluate((element) => document.activeElement === element),
+    await canvasFocusTarget.evaluate(
+      (element) => document.activeElement === element,
+    ),
     true,
-    "compact Canvas delete modal did not restore exact opener focus",
+    "compact Canvas delete modal did not restore exact Canvas focus",
   );
   await deleteTrigger.click();
+  await page
+    .getByRole("menuitem", { name: "Delete Canvas", exact: true })
+    .click();
   await page
     .getByRole("button", { name: "Delete Canvas", exact: true })
     .last()
     .click();
-  await page.waitForFunction(
-    async (deletedCanvasId) => {
-      const { uiLayoutStore } = await import(
-        "/src/state/layout/uiLayoutStore.ts"
-      );
-      return (
-        uiLayoutStore.getState().document?.messages.canvases[deletedCanvasId] ===
-        undefined
-      );
-    },
-    canvasId,
-  );
+  await page.waitForFunction(async (deletedCanvasId) => {
+    const { uiLayoutStore } =
+      await import("/src/state/layout/uiLayoutStore.ts");
+    return (
+      uiLayoutStore.getState().document?.messages.canvases[deletedCanvasId] ===
+      undefined
+    );
+  }, canvasId);
   assert.equal(
     (await currentLayoutDocument(page)).messages.canvases[canvasId],
     undefined,
@@ -394,16 +416,14 @@ async function exerciseCompactCanvas(page) {
 }
 
 async function assertCompactActionTargets(page, width) {
-  for (const name of [
-    "Create Canvas",
-    "Customize Canvas appearance",
-    "Rename Canvas",
-    "Delete Canvas",
-  ]) {
+  for (const name of ["Create Canvas", "Customize Canvas appearance"]) {
     const action = page.getByRole("button", { name, exact: true });
     assert.equal(await action.count(), 1, `${width}px lost ${name}`);
     await assertMinimumTarget(action, `${width}px ${name}`);
   }
+  const actions = page.locator(".messages-canvas-actions-more");
+  assert.equal(await actions.count(), 1, `${width}px lost Canvas actions`);
+  await assertMinimumTarget(actions, `${width}px Canvas actions`);
 }
 
 async function assertMinimumTarget(locator, label) {
@@ -415,24 +435,19 @@ async function assertMinimumTarget(locator, label) {
 }
 
 async function setPreviewDensity(page, density) {
-  await page.waitForFunction(
-    async (expected) => {
-      if (document.documentElement.dataset.hubDensity === expected) return true;
-      const { preferencesStore } = await import(
-        "/src/state/preferences/preferencesStore.ts"
-      );
-      preferencesStore.getState().previewPatch({ density: expected });
-      return false;
-    },
-    density,
-  );
+  await page.waitForFunction(async (expected) => {
+    if (document.documentElement.dataset.hubDensity === expected) return true;
+    const { preferencesStore } =
+      await import("/src/state/preferences/preferencesStore.ts");
+    preferencesStore.getState().previewPatch({ density: expected });
+    return false;
+  }, density);
 }
 
 async function currentLayoutDocument(page) {
   return page.evaluate(async () => {
-    const { uiLayoutStore } = await import(
-      "/src/state/layout/uiLayoutStore.ts"
-    );
+    const { uiLayoutStore } =
+      await import("/src/state/layout/uiLayoutStore.ts");
     return structuredClone(uiLayoutStore.getState().document);
   });
 }
