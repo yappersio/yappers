@@ -183,17 +183,21 @@ export function ModalAccountHost({
     );
   }
 
-  return (
-    <ProfileModal
-      key={modal.sessionId}
-      sessionId={modal.sessionId}
-      targetAccountId={modal.descriptor.target.accountId}
-      account={account}
-      snapshotRevision={snapshotRevision}
-      onSnapshot={onSnapshot}
-      onClose={() => void closeModal(modal.sessionId, "user")}
-    />
-  );
+  if (modal.descriptor.kind === "profile-edit") {
+    return (
+      <ProfileModal
+        key={modal.sessionId}
+        sessionId={modal.sessionId}
+        targetAccountId={modal.descriptor.target.accountId}
+        account={account}
+        snapshotRevision={snapshotRevision}
+        onSnapshot={onSnapshot}
+        onClose={() => void closeModal(modal.sessionId, "user")}
+      />
+    );
+  }
+
+  return <CloseInvalidModal sessionId={modal.sessionId} />;
 }
 
 function CloseInvalidModal({ sessionId }: { sessionId: number }) {

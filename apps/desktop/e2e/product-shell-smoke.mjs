@@ -4620,7 +4620,11 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     .getByRole("heading", { name: "Archive desk", exact: true })
     .waitFor();
 
-  await page.getByRole("button", { name: "Delete Canvas", exact: true }).click();
+  const deleteTrigger = page.getByRole("button", {
+    name: "Delete Canvas",
+    exact: true,
+  });
+  await deleteTrigger.click();
   await page
     .getByRole("heading", { name: "Delete this Canvas?", exact: true })
     .waitFor();
@@ -4638,6 +4642,100 @@ async function exerciseMessagesCanvasLifecycle(browser) {
     deleteDialog.getByRole("button", { name: "Close", exact: true }),
     "Canvas delete safe initial action",
   );
+  await page.keyboard.press("Shift+Tab");
+  await assertFocused(
+    page,
+    deleteDialog.getByRole("button", {
+      name: "Delete Canvas",
+      exact: true,
+    }),
+    "Canvas delete reverse Tab containment",
+  );
+  await page.keyboard.press("Tab");
+  await assertFocused(
+    page,
+    deleteDialog.getByRole("button", { name: "Close", exact: true }),
+    "Canvas delete forward Tab containment",
+  );
+  await page.locator(".dialog-backdrop").dispatchEvent("mousedown");
+  await deleteDialog.waitFor({ state: "detached" });
+  await assertFocused(page, deleteTrigger, "Canvas delete backdrop restoration");
+
+  await deleteTrigger.click();
+  await deleteDialog.waitFor();
+  await page.keyboard.press("Escape");
+  await deleteDialog.waitFor({ state: "detached" });
+  await assertFocused(page, deleteTrigger, "Canvas delete Escape restoration");
+
+  await deleteTrigger.click();
+  await deleteDialog.waitFor();
+  await page.evaluate(async () => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    globalThis.__canvasDeleteConfirmCount = 0;
+    globalThis.__canvasDeleteOriginalDelete =
+      uiLayoutStore.getState().deleteCanvas;
+    uiLayoutStore.setState({
+      deleteCanvas() {
+        globalThis.__canvasDeleteConfirmCount += 1;
+        return new Promise((resolve) => {
+          globalThis.__resolveHeldCanvasDelete = resolve;
+        });
+      },
+    });
+  });
+  const confirmDelete = deleteDialog.getByRole("button", {
+    name: "Delete Canvas",
+    exact: true,
+  });
+  await confirmDelete.click();
+  await confirmDelete.waitFor();
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector('[role="dialog"] button[aria-busy="true"]')
+        ?.hasAttribute("disabled") === true,
+  );
+  await confirmDelete.evaluate((button) => button.click());
+  assert.equal(
+    await page.evaluate(() => globalThis.__canvasDeleteConfirmCount),
+    1,
+    "destructive confirmation invoked its callback more than once",
+  );
+  await page.keyboard.press("Escape");
+  await page.locator(".dialog-backdrop").dispatchEvent("mousedown");
+  assert.equal(
+    await deleteDialog.count(),
+    1,
+    "busy destructive modal was dismissed",
+  );
+  await page.evaluate(async () => {
+    const { uiLayoutStore } = await import(
+      "/src/state/layout/uiLayoutStore.ts"
+    );
+    uiLayoutStore.setState({
+      deleteCanvas: globalThis.__canvasDeleteOriginalDelete,
+    });
+    globalThis.__resolveHeldCanvasDelete({
+      status: "unavailable",
+      reason: "superseded",
+    });
+    delete globalThis.__canvasDeleteOriginalDelete;
+    delete globalThis.__resolveHeldCanvasDelete;
+    delete globalThis.__canvasDeleteConfirmCount;
+  });
+  await page
+    .getByRole("alert")
+    .getByText(
+      "Canvas deletion is no longer available. Close this dialog and try again.",
+      { exact: true },
+    )
+    .waitFor();
+  await deleteDialog.getByRole("button", { name: "Close", exact: true }).click();
+  await deleteDialog.waitFor({ state: "detached" });
+  await deleteTrigger.click();
+  await deleteDialog.waitFor();
   await page.screenshot({
     path: path.join(artifacts, "messages-canvas-delete-confirmation.png"),
   });

@@ -46,6 +46,20 @@
   overscroll-behavior: var(--hub-scroll-overscroll);
 }
 
+.hub-modal-frame {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  max-height: calc(100dvh - var(--hub-space-10));
+  overflow: hidden;
+}
+
+.hub-modal-frame-body {
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: var(--hub-scroll-overscroll);
+}
+
 @media (max-width: 640px) {
   .utility-frame[data-utility-compact-presentation="sheet"],
   .utility-frame[data-utility-presentation="sheet"] {

@@ -14,6 +14,33 @@ export async function exerciseUtilityLayer({
   });
   const profileButton = page.getByRole("button", { name: "Edit profile" });
 
+  await page.evaluate(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    utilityStore.getState().openModal({
+      kind: "space-category-create",
+      target: {
+        accountId: "a".repeat(64),
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+      },
+      origin: "space-category-create-trigger",
+    });
+  });
+  await page.waitForFunction(async () => {
+    const { utilityStore } = await import(
+      "/src/state/utility/utilityStore.ts"
+    );
+    return utilityStore.getState().modal.status === "closed";
+  });
+  assert.equal(
+    await page.getByRole("dialog", { name: "Edit profile" }).count(),
+    0,
+    "descriptor-only Space modal fell through to profile editor",
+  );
+  trace.push("modal:unsupported-space:fail-closed");
+
   await activityButton.click();
   await page.getByRole("heading", { name: "Network activity" }).waitFor();
   await assertWideRail(page);

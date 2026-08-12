@@ -29,7 +29,125 @@ const profileModal: ModalDescriptor = {
   origin: "profile-trigger",
 };
 
+const spaceModals = [
+  {
+    descriptor: {
+      kind: "space-channel-create",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+      },
+      origin: "space-channel-create-trigger",
+    },
+    focusTarget: "space-channel-create:space-a",
+  },
+  {
+    descriptor: {
+      kind: "space-channel-edit",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        channelId: "channel-a",
+      },
+      origin: "space-channel-actions-trigger",
+    },
+    focusTarget: "space-channel:channel-a",
+  },
+  {
+    descriptor: {
+      kind: "space-channel-archive",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        channelId: "channel-a",
+      },
+      origin: "space-channel-actions-trigger",
+    },
+    focusTarget: "space-channel:channel-a",
+  },
+  {
+    descriptor: {
+      kind: "space-category-create",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+      },
+      origin: "space-category-create-trigger",
+    },
+    focusTarget: "space-category-create:space-a",
+  },
+  {
+    descriptor: {
+      kind: "space-category-edit",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        categoryId: "category-a",
+      },
+      origin: "space-category-actions-trigger",
+    },
+    focusTarget: "space-category:category-a",
+  },
+  {
+    descriptor: {
+      kind: "space-category-archive",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        categoryId: "category-a",
+      },
+      origin: "space-category-actions-trigger",
+    },
+    focusTarget: "space-category:category-a",
+  },
+] as const satisfies ReadonlyArray<{
+  descriptor: ModalDescriptor;
+  focusTarget: string;
+}>;
+
 describe("utility slot ownership", () => {
+  it.each(spaceModals)(
+    "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
+    ({ descriptor, focusTarget }) => {
+      const store = createUtilityStore();
+
+      expect(store.getState().openModal(descriptor)).toBe(true);
+      const open = store.getState().modal;
+      if (open.status !== "open") throw new Error("Space modal missing");
+      expect(JSON.parse(JSON.stringify(open))).toEqual(open);
+      expect(store.getState().openModal(profileModal)).toBe(false);
+      expect(store.getState().modal).toEqual(open);
+
+      expect(store.getState().closeModal(open.sessionId, "user")).toEqual({
+        status: "closed",
+        reason: "user",
+      });
+      expect(store.getState().focusReturn).toBe(descriptor.origin);
+      expect(store.getState().focusReturnTarget).toBe(focusTarget);
+    },
+  );
+
+  it("rejects a stale Space modal session after another target opens", () => {
+    const store = createUtilityStore();
+    store.getState().openModal(spaceModals[0].descriptor);
+    const first = store.getState().modal;
+    if (first.status !== "open") throw new Error("first Space modal missing");
+    store.getState().closeModal(first.sessionId, "completed");
+    store.getState().openModal(spaceModals[1].descriptor);
+    const replacement = store.getState().modal;
+
+    expect(store.getState().closeModal(first.sessionId, "completed")).toEqual({
+      status: "stale-or-absent",
+    });
+    expect(store.getState().modal).toEqual(replacement);
+  });
+
   it("binds appearance preview to target, session, and generation", () => {
     const store = createUtilityStore();
     store.getState().openInspector(panelAppearance);

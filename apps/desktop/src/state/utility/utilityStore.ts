@@ -19,6 +19,10 @@ export type FocusOrigin =
   | "conversation-profile-trigger"
   | "conversation-clear-trigger"
   | "canvas-delete-trigger"
+  | "space-channel-create-trigger"
+  | "space-channel-actions-trigger"
+  | "space-category-create-trigger"
+  | "space-category-actions-trigger"
   | "messages-appearance-trigger"
   | "command-shortcut"
   | "inspector-help-trigger"
@@ -86,7 +90,43 @@ export type ModalDescriptor =
       kind: "delete-canvas";
       target: { accountId: string; canvasId: string };
       origin: FocusOrigin;
+    }
+  | {
+      kind: "space-channel-create";
+      target: SpaceModalTarget;
+      origin: "space-channel-create-trigger";
+    }
+  | {
+      kind: "space-channel-edit";
+      target: SpaceModalTarget & { channelId: string };
+      origin: "space-channel-actions-trigger";
+    }
+  | {
+      kind: "space-channel-archive";
+      target: SpaceModalTarget & { channelId: string };
+      origin: "space-channel-actions-trigger";
+    }
+  | {
+      kind: "space-category-create";
+      target: SpaceModalTarget;
+      origin: "space-category-create-trigger";
+    }
+  | {
+      kind: "space-category-edit";
+      target: SpaceModalTarget & { categoryId: string };
+      origin: "space-category-actions-trigger";
+    }
+  | {
+      kind: "space-category-archive";
+      target: SpaceModalTarget & { categoryId: string };
+      origin: "space-category-actions-trigger";
     };
+
+interface SpaceModalTarget {
+  accountId: string;
+  spaceId: string;
+  baseRoomRevision: string;
+}
 
 export interface CommandDescriptor {
   kind: "command";
@@ -537,6 +577,16 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
       return `conversation:${descriptor.target.peerAccountId}`;
     case "delete-canvas":
       return `canvas:${descriptor.target.canvasId}`;
+    case "space-channel-create":
+      return `space-channel-create:${descriptor.target.spaceId}`;
+    case "space-channel-edit":
+    case "space-channel-archive":
+      return `space-channel:${descriptor.target.channelId}`;
+    case "space-category-create":
+      return `space-category-create:${descriptor.target.spaceId}`;
+    case "space-category-edit":
+    case "space-category-archive":
+      return `space-category:${descriptor.target.categoryId}`;
     case "profile-edit":
     case "friend-request":
     case "friend-code-qr":
