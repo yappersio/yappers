@@ -128,6 +128,7 @@ export function installTauriMock(initial) {
   let releaseNextFriendRequest = null;
   let nextRelationshipGate = null;
   let releaseNextRelationship = null;
+  let nextRelationshipFailure = null;
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: {
@@ -666,6 +667,12 @@ export function installTauriMock(initial) {
         }
         case "block_contact": {
           relationshipCalls.push(command);
+          const gate = nextRelationshipGate;
+          nextRelationshipGate = null;
+          if (gate !== null) await gate;
+          const failure = nextRelationshipFailure;
+          nextRelationshipFailure = null;
+          if (failure !== null) throw { code: failure };
           const contact = snapshot.account.contacts.find(
             (candidate) => candidate.accountId === args.peerAccountId,
           );
@@ -844,6 +851,9 @@ export function installTauriMock(initial) {
     releaseNextRelationship() {
       releaseNextRelationship?.();
       releaseNextRelationship = null;
+    },
+    failNextRelationship(code) {
+      nextRelationshipFailure = code;
     },
     setProfile(displayName, revision) {
       snapshot = {

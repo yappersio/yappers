@@ -112,6 +112,76 @@ describe("People feature session", () => {
       errorCode: "friend_decision_failed",
     });
   });
+
+  it("releases a claimed block generation when its modal invalidates", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const claim = store
+      .getState()
+      .claimRelationship("account-a", "contact-a", "block", "accepted");
+
+    expect(claim.isPending()).toBe(true);
+    expect(claim.abandon()).toBe(true);
+    expect(store.getState().relationship).toMatchObject({
+      generation: claim.generation,
+      phase: "idle",
+      accountId: null,
+      contactAccountId: null,
+    });
+  });
+
+  it("never lets stale claimed work release a newer relationship", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const stale = store
+      .getState()
+      .claimRelationship("account-a", "contact-a", "block", "accepted");
+    const current = store
+      .getState()
+      .claimRelationship("account-a", "contact-b", "block", "accepted");
+
+    expect(stale.abandon()).toBe(false);
+    expect(stale.complete()).toBe(false);
+    expect(store.getState().relationship).toMatchObject({
+      generation: current.generation,
+      phase: "pending",
+      contactAccountId: "contact-b",
+    });
+  });
+
+  it("keeps claim generations monotonic across account unmount and reactivation", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const stale = store
+      .getState()
+      .claimRelationship("account-a", "contact-a", "block", "accepted");
+    store.getState().deactivate("account-a");
+    store.getState().activate("account-a");
+    const current = store
+      .getState()
+      .claimRelationship("account-a", "contact-a", "block", "accepted");
+
+    expect(current.generation).toBeGreaterThan(stale.generation);
+    expect(stale.complete()).toBe(false);
+    expect(store.getState().relationship).toMatchObject({
+      generation: current.generation,
+      phase: "pending",
+    });
+  });
+
+  it("completes a claimed relationship only after caller accepted canonical state", () => {
+    const store = createPeopleSessionStore();
+    store.getState().activate("account-a");
+    const claim = store
+      .getState()
+      .claimRelationship("account-a", "contact-a", "block", "accepted");
+
+    expect(claim.complete()).toBe(true);
+    expect(store.getState().relationship).toMatchObject({
+      generation: claim.generation,
+      phase: "idle",
+    });
+  });
 });
 
 function contact(

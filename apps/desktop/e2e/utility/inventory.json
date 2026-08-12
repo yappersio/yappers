@@ -131,6 +131,20 @@
       "coverage": []
     },
     {
+      "id": "modal.block-contact",
+      "semanticKind": "modal",
+      "descriptorKind": "block-contact",
+      "sourceComponent": "src/features/people/BlockContactModal.tsx",
+      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx"],
+      "classification": "conforming",
+      "targetPrimitive": "DestructiveConfirmationModal",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": "ModalFrame.body",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["contact authority or transport mutation"],
+      "coverage": []
+    },
+    {
       "id": "modal.delete-canvas",
       "semanticKind": "modal",
       "descriptorKind": "delete-canvas",

@@ -1159,12 +1159,14 @@ async function capturePeopleLibraryEvidence({ browser, url, artifacts }) {
     "pending row exposed profile status text",
   );
   assert.equal(await page.getByRole("button", { name: "Accept Mert" }).count(), 1);
-  assert.equal(await page.getByRole("button", { name: "Ignore Mert" }).count(), 1);
-  assert.equal(await page.getByRole("button", { name: "Block Mert" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Ignore Mert" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "Block Mert" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "More actions for Mert" }).count(), 1);
   assert.equal(await page.getByRole("button", { name: "Accept Ada" }).count(), 0);
   assert.equal(await page.getByRole("button", { name: "Ignore Ada" }).count(), 0);
   await page.getByRole("tab", { name: /^Accepted / }).click();
-  assert.equal(await page.getByRole("button", { name: "Block Ada" }).count(), 1);
+  assert.equal(await page.getByRole("button", { name: "Block Ada" }).count(), 0);
+  assert.equal(await page.getByRole("button", { name: "More actions for Ada" }).count(), 1);
 
   const fetchesBeforeSearch = await page.evaluate(
     () => window.__HUB_TEST__.snapshotFetches(),
@@ -2917,15 +2919,19 @@ async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
   await page.evaluate(() => {
     window.__HUB_TEST__.failNext("block_contact", "friend_decision_failed");
   });
-  await page.getByRole("button", { name: "Block Ada" }).click();
-  const exactError = page.locator(
-    '[data-error-code="friend_decision_failed"]',
+  await choosePeopleAction(page, "Ada", "Block");
+  const blockDialog = page.getByRole("dialog", { name: "Block person" });
+  await blockDialog.getByRole("button", { name: "Block", exact: true }).click();
+  const exactError = blockDialog.getByText(
+    "Action failed (friend_decision_failed).",
+    { exact: true },
   );
   await exactError.waitFor();
   assert.match(await exactError.innerText(), /friend_decision_failed/);
+  await blockDialog.getByRole("button", { name: "Close", exact: true }).click();
 
   await page.getByRole("tab", { name: /^Pending / }).click();
-  await page.getByRole("button", { name: "Ignore Mert" }).click();
+  await choosePeopleAction(page, "Mert", "Ignore");
   await page.getByRole("tab", { name: /^Ignored / }).click();
   await page
     .locator('[data-contact-state="ignored"]')
@@ -2979,7 +2985,12 @@ async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
     .getByText("Nora", { exact: true })
     .waitFor();
 
-  await page.getByRole("button", { name: "Block Ada" }).click();
+  await choosePeopleAction(page, "Ada", "Block");
+  await blockDialog.getByRole("button", { name: "Block", exact: true }).click();
+  await blockDialog.waitFor({ state: "hidden" });
+  await page.waitForFunction(
+    () => document.activeElement?.id === "people-heading",
+  );
   await page.getByRole("tab", { name: /^Blocked / }).click();
   await page
     .locator('[data-contact-state="blocked"]')
@@ -2998,6 +3009,15 @@ async function captureRelationshipActionEvidence({ browser, url, artifacts }) {
     path: path.join(artifacts, "people-relationship-actions.png"),
   });
   await context.close();
+}
+
+async function choosePeopleAction(page, displayName, action) {
+  const label = `More actions for ${displayName}`;
+  await page.getByRole("button", { name: label, exact: true }).click();
+  await page.getByRole("menu", { name: label }).getByRole("menuitem", {
+    name: action,
+    exact: true,
+  }).click();
 }
 
 async function captureFriendFlowEvidence({ browser, url, artifacts }) {

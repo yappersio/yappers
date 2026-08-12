@@ -162,6 +162,20 @@ const dockFolderModals = [
   focusTarget: string | null;
 }>;
 
+const peopleModals = [
+  {
+    descriptor: {
+      kind: "block-contact",
+      target: { accountId: "account-a", peerAccountId: "account-b" },
+      origin: "people-row-actions-trigger",
+    },
+    focusTarget: "person:account-b",
+  },
+] as const satisfies ReadonlyArray<{
+  descriptor: ModalDescriptor;
+  focusTarget: string | null;
+}>;
+
 const legacyModalDescriptors = [
   profileModal,
   {
@@ -214,6 +228,7 @@ const legacyModalDescriptors = [
 describe("utility slot ownership", () => {
   it("registers every modal kind with its exact target and origin contract", () => {
     expect(Object.keys(modalDescriptorRegistry).sort()).toEqual([
+      "block-contact",
       "canvas-create",
       "canvas-rename",
       "clear-conversation",
@@ -235,7 +250,7 @@ describe("utility slot ownership", () => {
     ]);
   });
 
-  it.each([...spaceModals, ...canvasModals, ...dockFolderModals])(
+  it.each([...spaceModals, ...canvasModals, ...dockFolderModals, ...peopleModals])(
     "keeps $descriptor.kind JSON-safe, exclusive, and exactly focus-targeted",
     ({ descriptor, focusTarget }) => {
       const store = createUtilityStore();
