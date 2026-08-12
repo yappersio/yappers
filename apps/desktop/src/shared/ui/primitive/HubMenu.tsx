@@ -1,4 +1,6 @@
 import {
+  cloneElement,
+  isValidElement,
   useEffect,
   useId,
   useLayoutEffect,
@@ -8,12 +10,13 @@ import {
   type KeyboardEventHandler,
   type MouseEvent,
   type MouseEventHandler,
+  type ReactElement,
   type ReactNode,
   type RefObject,
 } from "react";
 
 import { GlassSurface } from "../material/Surfaces";
-import { HubButton } from "./HubButton";
+import { HubButton, HubIconButton } from "./HubButton";
 import { HubPortal } from "./HubPortal";
 import {
   edgeEnabledMenuIndex,
@@ -47,6 +50,36 @@ export interface ContextMenuViewport {
   height: number;
 }
 
+export interface MenuAnchorRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+export interface HubMenuTriggerProps {
+  ref: RefObject<HTMLButtonElement | null>;
+  type: "button";
+  "aria-haspopup": "menu";
+  "aria-expanded": boolean;
+  "aria-controls": string | undefined;
+  onClick: MouseEventHandler<HTMLButtonElement>;
+  onKeyDown: KeyboardEventHandler<HTMLButtonElement>;
+}
+
+export type HubMenuTrigger =
+  | {
+      kind: "icon";
+      icon: ReactNode;
+      size?: "compact" | "default";
+    }
+  | {
+      kind: "custom";
+      render(
+        props: HubMenuTriggerProps,
+      ): ReactElement<HubMenuTriggerProps, "button">;
+    };
+
 export interface HubContextMenuTargetProps {
   "aria-label": string;
   "aria-haspopup"?: "menu";
@@ -73,42 +106,120 @@ export function clampContextMenuPosition(
   };
 }
 
+export function clampMenuAnchorPosition(
+  anchor: MenuAnchorRect,
+  menu: ContextMenuSize,
+  viewport: ContextMenuViewport,
+  gutter: number,
+): ContextMenuPosition {
+  const safeGutter = Number.isFinite(gutter) && gutter >= 0 ? gutter : 0;
+  const viewportTop = viewport.top + safeGutter;
+  const viewportBottom = viewport.top + viewport.height - safeGutter;
+  const below = anchor.bottom + safeGutter;
+  const above = anchor.top - safeGutter - menu.height;
+  const spaceBelow = viewportBottom - below;
+  const spaceAbove = anchor.top - safeGutter - viewportTop;
+  return clampContextMenuPosition(
+    {
+      x: anchor.right - menu.width,
+      y: spaceBelow >= menu.height || spaceBelow >= spaceAbove ? below : above,
+    },
+    menu,
+    viewport,
+    safeGutter,
+  );
+}
+
 export function HubMenu({
   label,
   items,
+  trigger: triggerKind,
 }: {
   label: string;
   items: readonly HubMenuItem[];
+  trigger?: HubMenuTrigger;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
+  const triggerProps: HubMenuTriggerProps = {
+    ref: trigger,
+    type: "button",
+    "aria-haspopup": "menu",
+    "aria-expanded": open,
+    "aria-controls": open ? menuId : undefined,
+    onClick: () => {
+      trigger.current?.focus({ preventScroll: true });
+      setOpen((value) => !value);
+    },
+    onKeyDown: (event) => {
+      if (event.key !== "ArrowDown") return;
+      event.preventDefault();
+      setOpen(true);
+    },
+  };
 
-  return (
-    <span className="hub-menu-anchor">
-      <HubButton
-        ref={trigger}
-        variant="quiet"
-        type="button"
-        aria-haspopup="menu"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((value) => !value)}
-      >
+  const triggerElement =
+    triggerKind === undefined ? (
+      <HubButton variant="quiet" {...triggerProps}>
         {label}
       </HubButton>
+    ) : triggerKind.kind === "icon" ? (
+      <HubIconButton
+        {...triggerProps}
+        label={label}
+        size={triggerKind.size}
+      >
+        {triggerKind.icon}
+      </HubIconButton>
+    ) : (
+      requiredCustomTrigger(triggerKind.render(triggerProps), triggerProps)
+    );
+
+  return (
+    <span
+      className="hub-menu-anchor"
+      onPointerDownCapture={(event) => {
+        if (open && trigger.current?.contains(event.target as Node)) {
+          event.stopPropagation();
+        }
+      }}
+    >
+      {triggerElement}
       {open && (
-        <MenuLayer
-          id={menuId}
-          label={label}
-          layerRef={menu}
-          items={items}
-          onClose={() => setOpen(false)}
-        />
+        triggerKind === undefined ? (
+          <MenuLayer
+            id={menuId}
+            label={label}
+            layerRef={menu}
+            items={items}
+            onClose={() => setOpen(false)}
+          />
+        ) : (
+          <PortaledMenuLayer
+            id={menuId}
+            label={label}
+            layerRef={menu}
+            items={items}
+            anchorRef={trigger}
+            restoreFocusOnAction={false}
+            onClose={() => setOpen(false)}
+          />
+        )
       )}
     </span>
   );
+}
+
+function requiredCustomTrigger(
+  element: ReactElement<HubMenuTriggerProps, "button">,
+  props: HubMenuTriggerProps,
+) {
+  if (!isValidElement(element) || element.type !== "button") {
+    throw new Error("HubMenu custom trigger must render one button");
+  }
+  return cloneElement(element, props);
 }
 
 export function HubContextMenu({
@@ -196,16 +307,14 @@ export function HubContextMenu({
         renderTarget(targetProps)
       )}
       {!disabled && position !== null && (
-        <HubPortal>
-          <MenuLayer
-            id={menuId}
-            label={label}
-            layerRef={menu}
-            items={items}
-            position={position}
-            onClose={() => setPosition(null)}
-          />
-        </HubPortal>
+        <PortaledMenuLayer
+          id={menuId}
+          label={label}
+          layerRef={menu}
+          items={items}
+          position={position}
+          onClose={() => setPosition(null)}
+        />
       )}
     </>
   );
@@ -216,8 +325,18 @@ interface MenuLayerProps {
   label: string;
   items: readonly HubMenuItem[];
   position?: { x: number; y: number };
+  anchorRef?: RefObject<HTMLButtonElement | null>;
+  restoreFocusOnAction?: boolean;
   layerRef: RefObject<HTMLDivElement | null>;
   onClose(): void;
+}
+
+function PortaledMenuLayer(props: MenuLayerProps) {
+  return (
+    <HubPortal>
+      <MenuLayer {...props} />
+    </HubPortal>
+  );
 }
 
 function MenuLayer({
@@ -225,6 +344,8 @@ function MenuLayer({
   label,
   items,
   position,
+  anchorRef,
+  restoreFocusOnAction = true,
   layerRef,
   onClose,
 }: MenuLayerProps) {
@@ -262,7 +383,7 @@ function MenuLayer({
   }, [items, layerRef]);
 
   useLayoutEffect(() => {
-    if (position === undefined) return;
+    if (position === undefined && anchorRef === undefined) return;
     const element = layerRef.current;
     if (element === null) return;
     const viewport = window.visualViewport;
@@ -270,12 +391,33 @@ function MenuLayer({
 
     const measure = () => {
       const rect = element.getBoundingClientRect();
-      const next = clampContextMenuPosition(
-        position,
-        { width: rect.width, height: rect.height },
-        visualViewportBounds(contextMenuRootZoom()),
-        contextMenuViewportGutter(element),
-      );
+      const rootZoom = contextMenuRootZoom();
+      const menuSize =
+        anchorRef === undefined
+          ? { width: rect.width, height: rect.height }
+          : { width: rect.width / rootZoom, height: rect.height / rootZoom };
+      const viewportBounds = visualViewportBounds(rootZoom);
+      const gutter = contextMenuViewportGutter(element);
+      const anchor = anchorRef?.current?.getBoundingClientRect();
+      const next =
+        anchor === undefined
+          ? clampContextMenuPosition(
+              position!,
+              menuSize,
+              viewportBounds,
+              gutter,
+            )
+          : clampMenuAnchorPosition(
+              {
+                left: anchor.left / rootZoom,
+                top: anchor.top / rootZoom,
+                right: anchor.right / rootZoom,
+                bottom: anchor.bottom / rootZoom,
+              },
+              menuSize,
+              viewportBounds,
+              gutter,
+            );
       setResolvedPosition((current) =>
         current?.x === next.x && current.y === next.y ? current : next,
       );
@@ -290,6 +432,7 @@ function MenuLayer({
 
     measure();
     window.addEventListener("resize", scheduleMeasure);
+    window.addEventListener("scroll", scheduleMeasure, true);
     viewport?.addEventListener("resize", scheduleMeasure);
     viewport?.addEventListener("scroll", scheduleMeasure);
     const observer =
@@ -297,14 +440,18 @@ function MenuLayer({
         ? null
         : new ResizeObserver(scheduleMeasure);
     observer?.observe(element);
+    if (anchorRef?.current !== null && anchorRef?.current !== undefined) {
+      observer?.observe(anchorRef.current);
+    }
     return () => {
       window.removeEventListener("resize", scheduleMeasure);
+      window.removeEventListener("scroll", scheduleMeasure, true);
       viewport?.removeEventListener("resize", scheduleMeasure);
       viewport?.removeEventListener("scroll", scheduleMeasure);
       observer?.disconnect();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [layerRef, position]);
+  }, [anchorRef, layerRef, position]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const buttons = [
@@ -336,16 +483,22 @@ function MenuLayer({
       surfaceRef={layerRef}
       id={id}
       material="floating"
-      className={position === undefined ? "hub-menu" : "hub-menu hub-context-menu"}
+      className={
+        anchorRef !== undefined
+          ? "hub-menu hub-anchored-menu"
+          : position === undefined
+            ? "hub-menu"
+            : "hub-menu hub-context-menu"
+      }
       role="menu"
       aria-label={label}
       aria-busy={pending || undefined}
       style={
-        position === undefined
+        position === undefined && anchorRef === undefined
           ? undefined
           : {
-              left: (resolvedPosition ?? position).x,
-              top: (resolvedPosition ?? position).y,
+              left: (resolvedPosition ?? position)?.x ?? 0,
+              top: (resolvedPosition ?? position)?.y ?? 0,
             }
       }
       onKeyDown={handleKeyDown}
@@ -357,6 +510,7 @@ function MenuLayer({
           role="menuitem"
           disabled={pending || item.disabled}
           onClick={() => {
+            restoreFocus.current = restoreFocusOnAction;
             const result = item.onSelect();
             if (result === undefined) {
               onClose();

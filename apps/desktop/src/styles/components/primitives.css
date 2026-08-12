@@ -374,7 +374,8 @@
   padding: var(--hub-space-2);
 }
 
-.hub-context-menu {
+.hub-context-menu,
+.hub-anchored-menu {
   --hub-context-menu-viewport-gutter: var(--hub-space-2);
 
   position: fixed;
@@ -392,7 +393,8 @@
   overflow: auto;
 }
 
-.hub-context-menu [role="menuitem"] > span {
+.hub-context-menu [role="menuitem"] > span,
+.hub-anchored-menu [role="menuitem"] > span {
   min-width: 0;
   overflow-wrap: anywhere;
 }

@@ -366,6 +366,7 @@ try {
   await captureActivityRouteEvidence({ browser, url, artifacts });
   await captureSettingsEvidence({ browser, url, artifacts });
   await captureContentContributionEvidence({ browser, url, artifacts });
+  await exerciseExplicitMenuTriggers({ browser, url, artifacts });
   await capturePrimitiveEvidence({
     browser,
     url,
@@ -414,6 +415,276 @@ async function waitForServer(target) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error("Vite did not start");
+}
+
+async function exerciseExplicitMenuTriggers({ browser, url, artifacts }) {
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    hasTouch: true,
+  });
+  const page = await context.newPage();
+  await page.goto(new URL("/e2e/primitive-fixture.html", url).href);
+  await page.getByRole("heading", { name: "Foundation primitives" }).waitFor();
+  await page.evaluate(async () => {
+    const menuSource = await fetch(
+      "/src/shared/ui/primitive/HubMenu.tsx",
+    ).then((response) => response.text());
+    const reactPath = menuSource.match(
+      /from "([^"]*\/react\.js\?v=[^"]+)"/u,
+    )?.[1];
+    if (reactPath === undefined) throw new Error("HubMenu React import missing");
+    const dependencyVersion = new URL(reactPath, location.href).search;
+    const [react, reactDomClient, { HubMenu }] =
+      await Promise.all([
+        import(reactPath),
+        import(`/node_modules/.vite/deps/react-dom_client.js${dependencyVersion}`),
+        import("/src/shared/ui/primitive/HubMenu.tsx"),
+      ]);
+    const { createElement, useState } = react.createElement ? react : react.default;
+    const createRoot = reactDomClient.createRoot ?? reactDomClient.default.createRoot;
+    const host = document.createElement("div");
+    host.id = "hub-menu-trigger-fixture-root";
+    document.body.append(host);
+
+    function Fixture() {
+      const [result, setResult] = useState("none");
+      const iconItems = [
+        {
+          id: "icon-action",
+          label: "Choose icon action",
+          onSelect: () => setResult("icon"),
+        },
+      ];
+      const customItems = [
+        {
+          id: "custom-action",
+          label: "Choose custom action",
+          onSelect: () => setResult("custom"),
+        },
+        {
+          id: "async-action",
+          label: "Choose async action",
+          onSelect: () =>
+            new Promise((resolve) => {
+              globalThis.__resolveExplicitMenuAction = () => {
+                setResult("async");
+                resolve();
+              };
+            }),
+        },
+      ];
+      return createElement(
+        "section",
+        {
+          id: "hub-menu-trigger-fixture",
+          "aria-label": "Explicit menu trigger fixture",
+          style: {
+            position: "fixed",
+            right: "8px",
+            bottom: "8px",
+            zIndex: "var(--hub-layer-popover)",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            padding: "8px",
+          },
+        },
+        createElement("span", { "data-menu-result": result }, result),
+        createElement("span", { "data-menu-outside": "" }, "Outside"),
+        createElement(HubMenu, {
+          label: "Icon more",
+          items: iconItems,
+          trigger: {
+            kind: "icon",
+            icon: createElement(
+              "svg",
+              { "aria-hidden": "true", viewBox: "0 0 24 24" },
+              createElement("circle", { cx: "5", cy: "12", r: "1" }),
+              createElement("circle", { cx: "12", cy: "12", r: "1" }),
+              createElement("circle", { cx: "19", cy: "12", r: "1" }),
+            ),
+          },
+        }),
+        createElement(HubMenu, {
+          label: "Custom more",
+          items: customItems,
+          trigger: {
+            kind: "custom",
+            render: (props) =>
+              createElement(
+                "button",
+                { ...props, "data-custom-menu-trigger": "" },
+                "Custom more",
+              ),
+          },
+        }),
+      );
+    }
+
+    globalThis.__explicitMenuRoot = createRoot(host);
+    globalThis.__explicitMenuRoot.render(createElement(Fixture));
+  });
+
+  const iconTrigger = page.getByRole("button", { name: "Icon more", exact: true });
+  const customTrigger = page.getByRole("button", {
+    name: "Custom more",
+    exact: true,
+  });
+  await iconTrigger.waitFor();
+  assert.equal(await iconTrigger.getAttribute("type"), "button");
+  assert.equal(await iconTrigger.getAttribute("aria-haspopup"), "menu");
+  assert.equal(await iconTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(await iconTrigger.getAttribute("aria-controls"), null);
+  assert.equal(await iconTrigger.locator("svg").count(), 1, "icon trigger lost its icon");
+  assert.equal(
+    await iconTrigger.evaluate((button) => button.classList.contains("hub-icon-button")),
+    true,
+    "icon trigger did not use HubIconButton",
+  );
+  assert.equal(await customTrigger.getAttribute("type"), "button");
+  assert.equal(await customTrigger.getAttribute("aria-haspopup"), "menu");
+  assert.equal(await customTrigger.getAttribute("aria-expanded"), "false");
+  assert.equal(await customTrigger.getAttribute("aria-controls"), null);
+  assert.equal(await customTrigger.getAttribute("data-custom-menu-trigger"), "");
+
+  await iconTrigger.click();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor();
+  await iconTrigger.click();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor({
+    state: "detached",
+  });
+  assert.equal(await iconTrigger.getAttribute("aria-expanded"), "false");
+
+  await iconTrigger.click();
+  let menu = page.getByRole("menu", { name: "Icon more", exact: true });
+  await menu.waitFor();
+  assert.equal(await iconTrigger.getAttribute("aria-expanded"), "true");
+  assert.equal(await iconTrigger.getAttribute("aria-controls"), await menu.getAttribute("id"));
+  assert.equal(
+    await menu.evaluate((element) => element.parentElement === document.body),
+    true,
+    "explicit menu did not render through HubPortal",
+  );
+  await menu.getByRole("menuitem", { name: "Choose icon action" }).click();
+  await menu.waitFor({ state: "detached" });
+  assert.equal(await page.locator("[data-menu-result]").textContent(), "icon");
+  assert.equal(
+    await iconTrigger.evaluate((button) => document.activeElement === button),
+    false,
+    "menu action restored trigger focus instead of yielding",
+  );
+
+  await iconTrigger.click();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor();
+  await page.locator("[data-menu-outside]").click();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor({
+    state: "detached",
+  });
+  assert.equal(
+    await iconTrigger.evaluate((button) => document.activeElement === button),
+    false,
+    "outside dismissal restored trigger focus",
+  );
+
+  for (const key of ["Enter", "Space"]) {
+    await iconTrigger.focus();
+    await page.keyboard.press(key);
+    await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor();
+    await page.keyboard.press("Escape");
+    await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor({
+      state: "detached",
+    });
+    await assertFocused(page, iconTrigger, `explicit menu native ${key}`);
+  }
+
+  await iconTrigger.tap();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor();
+  await iconTrigger.tap();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor({
+    state: "detached",
+  });
+  await iconTrigger.tap();
+  await page.getByRole("menu", { name: "Icon more", exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await assertFocused(page, iconTrigger, "explicit menu touch Escape");
+
+  await customTrigger.focus();
+  await page.keyboard.press("ArrowDown");
+  menu = page.getByRole("menu", { name: "Custom more", exact: true });
+  await menu.waitFor();
+  assert.equal(
+    await menu
+      .getByRole("menuitem", { name: "Choose custom action" })
+      .evaluate((item) => document.activeElement === item),
+    true,
+    "ArrowDown did not focus first enabled menu action",
+  );
+  await page.keyboard.press("Escape");
+  await assertFocused(page, customTrigger, "custom menu exact trigger ref");
+
+  await customTrigger.click();
+  menu = page.getByRole("menu", { name: "Custom more", exact: true });
+  await menu.getByRole("menuitem", { name: "Choose async action" }).click();
+  assert.equal(await menu.getAttribute("aria-busy"), "true");
+  assert.equal(await menu.getByRole("menuitem").first().isDisabled(), true);
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  await assertFocused(page, customTrigger, "pending menu Escape");
+  await page.evaluate(() => globalThis.__resolveExplicitMenuAction());
+  assert.equal(
+    await page.getByRole("menu", { name: "Custom more", exact: true }).count(),
+    0,
+    "settled stale async action reopened or retained its menu",
+  );
+
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "2";
+  });
+  await iconTrigger.click();
+  menu = page.getByRole("menu", { name: "Icon more", exact: true });
+  await menu.waitFor();
+  const bounds = await menu.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const viewport = window.visualViewport;
+    return {
+      position: getComputedStyle(element).position,
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      viewportLeft: viewport?.offsetLeft ?? 0,
+      viewportTop: viewport?.offsetTop ?? 0,
+      viewportRight: (viewport?.offsetLeft ?? 0) + (viewport?.width ?? innerWidth),
+      viewportBottom: (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight),
+    };
+  });
+  assert.equal(bounds.position, "fixed", "explicit menu was not viewport anchored");
+  assert.ok(bounds.left >= bounds.viewportLeft - 1, "200% menu overflowed left");
+  assert.ok(bounds.top >= bounds.viewportTop - 1, "200% menu overflowed top");
+  assert.ok(bounds.right <= bounds.viewportRight + 1, "200% menu overflowed right");
+  assert.ok(bounds.bottom <= bounds.viewportBottom + 1, "200% menu overflowed bottom");
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    document.documentElement.style.zoom = "";
+  });
+
+  await page.emulateMedia({ forcedColors: "active" });
+  await customTrigger.click();
+  menu = page.getByRole("menu", { name: "Custom more", exact: true });
+  await page.keyboard.press("ArrowDown");
+  const forcedItem = menu.getByRole("menuitem").last();
+  assert.equal(
+    await forcedItem.evaluate((item) => getComputedStyle(item).forcedColorAdjust),
+    "auto",
+    "forced colors did not preserve native menu action colors",
+  );
+  assert.notEqual(
+    await forcedItem.evaluate((item) => getComputedStyle(item).outlineStyle),
+    "none",
+    "forced colors removed menu action focus",
+  );
+  await page.screenshot({ path: path.join(artifacts, "menu-trigger-forced-colors.png") });
+  await context.close();
 }
 
 async function captureDockEvidence({ browser, url, artifacts }) {
