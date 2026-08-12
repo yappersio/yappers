@@ -15,6 +15,7 @@ export type InvalidationScope =
   | { kind: "space"; spaceId: string }
   | { kind: "spaceChannel"; spaceId: string; channelId: string }
   | { kind: "spaceLifecycle"; spaceId: string }
+  | { kind: "spaceJoinRequests"; spaceId: string }
   | { kind: "spaceRuntime"; spaceId: string };
 
 export interface AppInvalidatedEvent {

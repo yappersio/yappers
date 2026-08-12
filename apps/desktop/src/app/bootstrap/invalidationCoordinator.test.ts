@@ -79,6 +79,9 @@ function harness() {
     spaceLifecycle(account, spaceId, revision) {
       calls.push(`lifecycle:${account}:${spaceId}:${revision}`);
     },
+    spaceJoinRequests(account, spaceId, revision) {
+      calls.push(`join-requests:${account}:${spaceId}:${revision}`);
+    },
     spaceRuntime(account, spaceId, revision) {
       calls.push(`runtime:${account}:${spaceId}:${revision}`);
     },
@@ -153,6 +156,7 @@ describe("invalidation coordinator", () => {
         { kind: "space", spaceId: "space" },
         { kind: "spaceChannel", spaceId: "space", channelId: "channel" },
         { kind: "spaceLifecycle", spaceId: "space" },
+        { kind: "spaceJoinRequests", spaceId: "space" },
         { kind: "spaceRuntime", spaceId: "space" },
       ]),
     );
@@ -164,6 +168,7 @@ describe("invalidation coordinator", () => {
       "space:account-a:space:8",
       "channel:account-a:space:channel:8",
       "lifecycle:account-a:space:8",
+      "join-requests:account-a:space:8",
       "runtime:account-a:space:8",
     ]);
   });

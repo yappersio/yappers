@@ -82,9 +82,9 @@ pub use rooms::{
     SpaceAttachmentStateResponse, SpaceCategoryMutationResponse,
     SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
     SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
-    SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse, SpaceMembersPageResponse,
-    SpaceMessageActionInput, SpaceMessageSearchPageResponse, SpaceMessagesPageResponse,
-    SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+    SpaceGovernanceMutationResponse, SpaceJoinPolicy, SpaceJoinRequestsPageResponse,
+    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
+    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
 };
 
 pub struct DesktopState {

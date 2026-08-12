@@ -15,10 +15,10 @@ use crate::state::{
     RecentActivityResponse, SendSpaceMessageResponse, SpaceAttachmentStateResponse,
     SpaceCategoryMutationResponse, SpaceChannelCategoryAssignmentInput,
     SpaceChannelMutationResponse, SpaceChannelTopicChangeInput, SpaceDetailResponse,
-    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinRequestsPageResponse,
-    SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
-    SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
-    StartedJoinerPairing, encode_id,
+    SpaceGovernanceChangeInput, SpaceGovernanceMutationResponse, SpaceJoinPolicy,
+    SpaceJoinRequestsPageResponse, SpaceMembersPageResponse, SpaceMessageActionInput,
+    SpaceMessageSearchPageResponse, SpaceMessagesPageResponse, SpaceMetadataMutationResponse,
+    SpaceVisibility, SpacesPageResponse, StartedJoinerPairing, encode_id,
 };
 
 #[derive(Debug, Serialize)]
@@ -1156,10 +1156,11 @@ pub async fn get_recent_activity(
 pub async fn create_space(
     name: String,
     visibility: SpaceVisibility,
+    join_policy: SpaceJoinPolicy,
     state: State<'_, DesktopState>,
 ) -> Result<CreateSpaceResponse, CommandError> {
     state
-        .create_space(name, visibility)
+        .create_space(name, visibility, join_policy)
         .await
         .map_err(Into::into)
 }

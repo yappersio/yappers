@@ -260,6 +260,7 @@ describe("spaces query bridge contract", () => {
         avatarAsset:
           "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
         visibility: "unlisted",
+        joinPolicy: "approval_required",
         role: "owner",
         syncState: "ready",
         unread: { kind: "exact", count: 2 },
@@ -276,6 +277,7 @@ describe("spaces query bridge contract", () => {
       name: "Cave",
       avatarAsset: null,
       visibility: "unlisted",
+      joinPolicy: "approval_required",
       role: "owner",
       isMember: true,
       isBanned: false,
@@ -632,10 +634,13 @@ describe("spaces query bridge contract", () => {
       .mockResolvedValueOnce(mutatedChannel)
       .mockResolvedValueOnce(mutatedChannel);
 
-    await expect(createSpace("Cave", "unlisted")).resolves.toEqual(createdSpace);
+    await expect(
+      createSpace("Cave", "unlisted", "approval_required"),
+    ).resolves.toEqual(createdSpace);
     expect(invoke).toHaveBeenLastCalledWith("create_space", {
       name: "Cave",
       visibility: "unlisted",
+      joinPolicy: "approval_required",
     });
 
     await expect(

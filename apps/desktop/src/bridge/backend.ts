@@ -309,6 +309,7 @@ export interface ClearConversationHistoryResponse {
 }
 
 export type SpaceVisibility = "public" | "unlisted";
+export type SpaceJoinPolicy = "open" | "approval_required";
 export type SpaceRole = "owner" | "admin" | "member";
 export type SpaceSyncState =
   | "bootstrap_pending"
@@ -358,6 +359,7 @@ export interface SpaceSummary {
   name: string;
   avatarAsset: string | null;
   visibility: SpaceVisibility;
+  joinPolicy: SpaceJoinPolicy;
   role: SpaceRole;
   syncState: SpaceSyncState | null;
   unread: SpaceUnreadState;
@@ -455,6 +457,7 @@ export interface SpaceDetail {
   name: string;
   avatarAsset: string | null;
   visibility: SpaceVisibility;
+  joinPolicy: SpaceJoinPolicy;
   role: SpaceRole;
   isMember: boolean;
   isBanned: boolean;
@@ -1087,8 +1090,13 @@ export function getSpacesPage(
 export function createSpace(
   name: string,
   visibility: SpaceVisibility,
+  joinPolicy: SpaceJoinPolicy,
 ): Promise<CreateSpaceResponse> {
-  return invoke<CreateSpaceResponse>("create_space", { name, visibility });
+  return invoke<CreateSpaceResponse>("create_space", {
+    name,
+    visibility,
+    joinPolicy,
+  });
 }
 
 export function createSpaceChannel(

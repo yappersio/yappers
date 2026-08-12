@@ -40,6 +40,9 @@ pub(crate) enum InvalidationScope {
     SpaceLifecycle {
         space_id: String,
     },
+    SpaceJoinRequests {
+        space_id: String,
+    },
     SpaceRuntime {
         space_id: String,
     },
@@ -240,6 +243,11 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
         StateInvalidationScope::SpaceLifecycle { room_id } => InvalidationScope::SpaceLifecycle {
             space_id: encode_id(room_id.as_bytes()),
         },
+        StateInvalidationScope::SpaceJoinRequests { room_id } => {
+            InvalidationScope::SpaceJoinRequests {
+                space_id: encode_id(room_id.as_bytes()),
+            }
+        }
         StateInvalidationScope::SpaceRuntime { room_id } => InvalidationScope::SpaceRuntime {
             space_id: encode_id(room_id.as_bytes()),
         },

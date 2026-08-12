@@ -58,6 +58,7 @@ describe("Dock target registry", () => {
         name: "Project room",
         avatarAsset: null,
         visibility: "unlisted",
+        joinPolicy: "approval_required",
         role: "member",
         syncState: "ready",
         unread: { kind: "marker_only", reason: "retention_boundary" },

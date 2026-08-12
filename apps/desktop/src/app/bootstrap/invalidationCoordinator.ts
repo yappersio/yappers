@@ -40,6 +40,7 @@ export interface ScopedInvalidationTargets {
     revision: number,
   ): void;
   spaceLifecycle(accountId: string, spaceId: string, revision: number): void;
+  spaceJoinRequests(accountId: string, spaceId: string, revision: number): void;
   spaceRuntime(accountId: string, spaceId: string, revision: number): void;
   full(accountId: string | null, revision: number): void;
 }
@@ -284,6 +285,15 @@ function routeScope(
         );
       }
       break;
+    case "spaceJoinRequests":
+      if (accountId !== null) {
+        dependencies.targets.spaceJoinRequests(
+          accountId,
+          scope.spaceId,
+          revision,
+        );
+      }
+      break;
     case "spaceRuntime":
       if (accountId !== null) {
         dependencies.targets.spaceRuntime(accountId, scope.spaceId, revision);
@@ -304,6 +314,7 @@ function scopeKey(scope: InvalidationScope): string {
       return `${scope.kind}:${scope.peerAccountId}:${scope.deliveryId}`;
     case "space":
     case "spaceLifecycle":
+    case "spaceJoinRequests":
     case "spaceRuntime":
       return `${scope.kind}:${scope.spaceId}`;
     case "spaceChannel":
@@ -366,6 +377,13 @@ export function createDesktopInvalidationCoordinator(
       },
       spaceLifecycle(accountId, spaceId, revision) {
         void spaceQueryAdapter.invalidateLifecycle(
+          accountId,
+          spaceId,
+          revision,
+        );
+      },
+      spaceJoinRequests(accountId, spaceId, revision) {
+        void spaceQueryAdapter.invalidateJoinRequests(
           accountId,
           spaceId,
           revision,
