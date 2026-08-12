@@ -34,6 +34,7 @@ import {
   markConversationRead,
   markSpaceChannelRead,
   pickSpaceAttachments,
+  parseSpaceDetailResponse,
   removeSpaceAvatar,
   revokeSpaceInvite,
   resumeAccountBackup,
@@ -112,12 +113,15 @@ describe("account backup bridge contract", () => {
   it.each([
     ["create_account", createAccount],
     ["resume_account_backup", resumeAccountBackup],
-  ] as const)("preserves backend verification positions for %s", async (command, call) => {
-    const result = await call();
+  ] as const)(
+    "preserves backend verification positions for %s",
+    async (command, call) => {
+      const result = await call();
 
-    expect(invoke).toHaveBeenCalledWith(command);
-    expect(result.verificationPositions).toEqual([0, 4, 8]);
-  });
+      expect(invoke).toHaveBeenCalledWith(command);
+      expect(result.verificationPositions).toEqual([0, 4, 8]);
+    },
+  );
 });
 
 describe("desktop bridge contact contract", () => {
@@ -184,6 +188,387 @@ describe("conversation history bridge contract", () => {
     vi.mocked(invoke).mockReset();
   });
 
+  const aboveSafeInteger = "18446744073709551615";
+  const categoryId = "c".repeat(64);
+  const detail = {
+    revision: aboveSafeInteger,
+    space: {
+      spaceId: "a".repeat(64),
+      revision: "9007199254740993",
+      name: "Cave",
+      avatarAsset: null,
+      visibility: "unlisted",
+      joinPolicy: "approval_required",
+      role: "owner",
+      isMember: true,
+      isBanned: false,
+      categories: [
+        {
+          categoryId,
+          name: "Roadmap",
+          position: 0,
+          allowedActions: ["update", "archive"],
+        },
+      ],
+      channels: [
+        {
+          channelId: "b".repeat(64),
+          kind: "text",
+          name: "general",
+          topic: null,
+          position: 0,
+          categoryId,
+          archived: false,
+          allowedActions: ["update", "archive"],
+          unread: { kind: "marker_only", reason: "retention_boundary" },
+          mentionUnread: { kind: "exact", count: 1 },
+        },
+      ],
+      capabilities: ["send_messages", "manage_channels"],
+      runtimeRevision: "9007199254740994",
+      syncState: "ready",
+      unread: { kind: "unknown", reason: "incomplete_aggregate" },
+      mentionUnread: { kind: "exact", count: 1 },
+    },
+  } satisfies SpaceDetailResponse;
+
+  const invalidSpaceDetails: Array<
+    [string, (value: SpaceDetailResponse) => void]
+  > = [
+    [
+      "extra response key",
+      (value) => void Object.assign(value, { extra: true }),
+    ],
+    [
+      "missing response key",
+      (value) => void delete (value as { revision?: string }).revision,
+    ],
+    [
+      "extra Space key",
+      (value) => void Object.assign(value.space, { extra: true }),
+    ],
+    [
+      "extra category key",
+      (value) =>
+        void Object.assign(value.space.categories[0]!, { extra: true }),
+    ],
+    [
+      "extra channel key",
+      (value) => void Object.assign(value.space.channels[0]!, { extra: true }),
+    ],
+    [
+      "extra unread key",
+      (value) => void Object.assign(value.space.unread, { extra: true }),
+    ],
+    ["non-canonical response revision", (value) => (value.revision = "01")],
+    [
+      "overflow Space revision",
+      (value) => (value.space.revision = "18446744073709551616"),
+    ],
+    [
+      "overflow runtime revision",
+      (value) => (value.space.runtimeRevision = "18446744073709551616"),
+    ],
+    ["uppercase Space id", (value) => (value.space.spaceId = "A".repeat(64))],
+    [
+      "zero category id",
+      (value) => (value.space.categories[0]!.categoryId = "0".repeat(64)),
+    ],
+    ["short channel id", (value) => (value.space.channels[0]!.channelId = "b")],
+    [
+      "Space/category ID collision",
+      (value) => (value.space.categories[0]!.categoryId = value.space.spaceId),
+    ],
+    [
+      "duplicate combined entity id",
+      (value) => (value.space.channels[0]!.channelId = categoryId),
+    ],
+    [
+      "missing category reference",
+      (value) => (value.space.channels[0]!.categoryId = "d".repeat(64)),
+    ],
+    [
+      "too many categories",
+      (value) =>
+        (value.space.categories = Array.from(
+          { length: 501 },
+          () => value.space.categories[0]!,
+        )),
+    ],
+    [
+      "too many channels",
+      (value) =>
+        (value.space.channels = Array.from(
+          { length: 501 },
+          () => value.space.channels[0]!,
+        )),
+    ],
+    [
+      "unknown visibility",
+      (value) => (value.space.visibility = "private" as never),
+    ],
+    [
+      "unknown join policy",
+      (value) => (value.space.joinPolicy = "invite" as never),
+    ],
+    ["unknown role", (value) => (value.space.role = "guest" as never)],
+    [
+      "unknown sync state",
+      (value) => (value.space.syncState = "online" as never),
+    ],
+    [
+      "unknown channel kind",
+      (value) => (value.space.channels[0]!.kind = "voice" as never),
+    ],
+    [
+      "unknown capability",
+      (value) => value.space.capabilities.push("unknown" as never),
+    ],
+    [
+      "duplicate capability",
+      (value) => value.space.capabilities.push("manage_channels"),
+    ],
+    [
+      "non-canonical capability order",
+      (value) => value.space.capabilities.reverse(),
+    ],
+    [
+      "unknown category action",
+      (value) =>
+        value.space.categories[0]!.allowedActions.push("delete" as never),
+    ],
+    [
+      "duplicate channel action",
+      (value) => value.space.channels[0]!.allowedActions.push("archive"),
+    ],
+    ["non-boolean membership", (value) => (value.space.isMember = 1 as never)],
+    ["non-boolean ban", (value) => (value.space.isBanned = null as never)],
+    [
+      "generic avatar URL",
+      (value) => (value.space.avatarAsset = "https://example.com/avatar.png"),
+    ],
+    [
+      "data avatar URL",
+      (value) => (value.space.avatarAsset = "data:image/png;base64,AAAA"),
+    ],
+    [
+      "file avatar URL",
+      (value) => (value.space.avatarAsset = "file:///tmp/avatar.png"),
+    ],
+    [
+      "wrong avatar host",
+      (value) =>
+        (value.space.avatarAsset =
+          "hub-avatar://other/v1/AAAAAAAAAAAAAAAAAAAAAA"),
+    ],
+    [
+      "wrong avatar path",
+      (value) =>
+        (value.space.avatarAsset =
+          "hub-avatar://localhost/v2/AAAAAAAAAAAAAAAAAAAAAA"),
+    ],
+    [
+      "short avatar token",
+      (value) =>
+        (value.space.avatarAsset =
+          "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAA"),
+    ],
+    [
+      "padded avatar token",
+      (value) =>
+        (value.space.avatarAsset =
+          "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAA="),
+    ],
+    [
+      "noncanonical avatar token",
+      (value) =>
+        (value.space.avatarAsset =
+          "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAB"),
+    ],
+    [
+      "archived detail channel",
+      (value) => (value.space.channels[0]!.archived = true),
+    ],
+    ["empty Space name", (value) => (value.space.name = "")],
+    ["oversize Space name", (value) => (value.space.name = "a".repeat(129))],
+    [
+      "control in category name",
+      (value) => (value.space.categories[0]!.name = "bad\nname"),
+    ],
+    [
+      "untrimmed channel name",
+      (value) => (value.space.channels[0]!.name = " general"),
+    ],
+    [
+      "oversize channel name",
+      (value) => (value.space.channels[0]!.name = "é".repeat(51)),
+    ],
+    [
+      "non-string topic",
+      (value) => (value.space.channels[0]!.topic = 1 as never),
+    ],
+    ["untrimmed topic", (value) => (value.space.channels[0]!.topic = " topic")],
+    [
+      "control in topic",
+      (value) => (value.space.channels[0]!.topic = "bad\u0000topic"),
+    ],
+    [
+      "oversize topic",
+      (value) => (value.space.channels[0]!.topic = "é".repeat(513)),
+    ],
+    [
+      "negative category position",
+      (value) => (value.space.categories[0]!.position = -1),
+    ],
+    [
+      "fractional channel position",
+      (value) => (value.space.channels[0]!.position = 0.5),
+    ],
+    [
+      "overflow channel position",
+      (value) => (value.space.channels[0]!.position = 4_294_967_296),
+    ],
+    [
+      "zero exact unread count",
+      (value) => (value.space.mentionUnread = { kind: "exact", count: 0 }),
+    ],
+    [
+      "overflow exact unread count",
+      (value) =>
+        (value.space.channels[0]!.mentionUnread = {
+          kind: "exact",
+          count: 4_294_967_296,
+        }),
+    ],
+    [
+      "unknown unread reason",
+      (value) =>
+        (value.space.unread = {
+          kind: "unknown",
+          reason: "missing" as never,
+        }),
+    ],
+    [
+      "wrong unread shape",
+      (value) => void Object.assign(value.space.unread, { count: 1 }),
+    ],
+    [
+      "non-canonical category order",
+      (value) => {
+        value.space.categories.unshift({
+          ...value.space.categories[0]!,
+          categoryId: "d".repeat(64),
+        });
+      },
+    ],
+    [
+      "non-canonical channel group order",
+      (value) => {
+        value.space.channels.unshift({
+          ...value.space.channels[0]!,
+          channelId: "d".repeat(64),
+          categoryId: null,
+        });
+      },
+    ],
+    [
+      "non-canonical channel ID order",
+      (value) => {
+        value.space.channels.push({
+          ...value.space.channels[0]!,
+          channelId: "1".repeat(64),
+        });
+      },
+    ],
+  ];
+
+  it.each(invalidSpaceDetails)(
+    "rejects invalid Space detail: %s",
+    (_name, mutate) => {
+      const value: SpaceDetailResponse = structuredClone(detail);
+      mutate(value);
+      expect(() => parseSpaceDetailResponse(value)).toThrow(/invalid/u);
+    },
+  );
+
+  it("accepts exact UTF-8, u32, u64, unread, and ordering boundaries", () => {
+    const value: SpaceDetailResponse = structuredClone(detail);
+    value.revision = aboveSafeInteger;
+    value.space.revision = "0";
+    value.space.runtimeRevision = "1";
+    value.space.name = "🪨".repeat(32);
+    value.space.categories = [
+      {
+        categoryId: "1".repeat(64),
+        name: "é".repeat(50),
+        position: 0,
+        allowedActions: [],
+      },
+      {
+        categoryId: "2".repeat(64),
+        name: "n",
+        position: 0,
+        allowedActions: ["update", "archive"],
+      },
+    ];
+    value.space.channels = [
+      {
+        ...value.space.channels[0]!,
+        channelId: "3".repeat(64),
+        name: "é".repeat(50),
+        topic: "é".repeat(512),
+        categoryId: "1".repeat(64),
+        position: 4_294_967_295,
+        unread: { kind: "none" },
+        mentionUnread: { kind: "exact", count: 4_294_967_295 },
+      },
+      {
+        ...value.space.channels[0]!,
+        channelId: "4".repeat(64),
+        categoryId: "2".repeat(64),
+        position: 0,
+      },
+      {
+        ...value.space.channels[0]!,
+        channelId: "5".repeat(64),
+        categoryId: null,
+        position: 0,
+      },
+    ];
+    value.space.syncState = null;
+
+    expect(parseSpaceDetailResponse(value)).toBe(value);
+
+    for (const avatarAsset of [
+      "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
+      "http://hub-avatar.localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
+    ]) {
+      value.space.avatarAsset = avatarAsset;
+      expect(parseSpaceDetailResponse(value)).toBe(value);
+    }
+
+    const authorityId = (number: number) =>
+      number.toString(16).padStart(64, "0");
+    value.space.categories = Array.from({ length: 500 }, (_, index) => ({
+      categoryId: authorityId(index + 1),
+      name: "n",
+      position: 0,
+      allowedActions: [] as Array<"update" | "archive">,
+    }));
+    value.space.channels = value.space.categories.map((category, index) => ({
+      ...value.space.channels[0]!,
+      channelId: authorityId(index + 501),
+      name: "n",
+      topic: "",
+      position: 0,
+      categoryId: category.categoryId,
+      allowedActions: [] as Array<"update" | "archive">,
+      unread: { kind: "none" } as const,
+      mentionUnread: { kind: "none" } as const,
+    }));
+    expect(parseSpaceDetailResponse(value)).toBe(value);
+  });
+
   it("passes nullable and older-page cursors using exact registered arguments", async () => {
     vi.mocked(invoke).mockResolvedValue(conversationPage);
 
@@ -248,6 +633,8 @@ describe("conversation history bridge contract", () => {
 
 describe("spaces query bridge contract", () => {
   const aboveSafeInteger = "18446744073709551615";
+  const spaceAuthorityId = "a".repeat(64);
+  const channelId = "b".repeat(64);
   const categoryId = "c".repeat(64);
   const spacesPage = {
     revision: aboveSafeInteger,
@@ -257,8 +644,7 @@ describe("spaces query bridge contract", () => {
         spaceId: "space-id",
         revision: "9007199254740993",
         name: "Cave",
-        avatarAsset:
-          "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
+        avatarAsset: "hub-avatar://localhost/v1/AAAAAAAAAAAAAAAAAAAAAA",
         visibility: "unlisted",
         joinPolicy: "approval_required",
         role: "owner",
@@ -272,7 +658,7 @@ describe("spaces query bridge contract", () => {
   const detail = {
     revision: aboveSafeInteger,
     space: {
-      spaceId: "space-id",
+      spaceId: spaceAuthorityId,
       revision: "9007199254740993",
       name: "Cave",
       avatarAsset: null,
@@ -291,7 +677,7 @@ describe("spaces query bridge contract", () => {
       ],
       channels: [
         {
-          channelId: "channel-id",
+          channelId,
           kind: "text",
           name: "general",
           topic: null,
@@ -571,15 +957,15 @@ describe("spaces query bridge contract", () => {
     expect(search.results[0]?.messageId).toBe("message-id");
     expect(search.nextCursor).toHaveLength(220);
     await getIncomingSpaceInvitesPage("030405", 20);
-    expect(invoke).toHaveBeenLastCalledWith(
-      "get_incoming_space_invites_page",
-      { cursor: "030405", limit: 20 },
-    );
+    expect(invoke).toHaveBeenLastCalledWith("get_incoming_space_invites_page", {
+      cursor: "030405",
+      limit: 20,
+    });
     await getOutgoingSpaceInvitesPage("040506", 20);
-    expect(invoke).toHaveBeenLastCalledWith(
-      "get_outgoing_space_invites_page",
-      { cursor: "040506", limit: 20 },
-    );
+    expect(invoke).toHaveBeenLastCalledWith("get_outgoing_space_invites_page", {
+      cursor: "040506",
+      limit: 20,
+    });
     await getSpaceJoinRequests("space-id", "050607", 20);
     expect(invoke).toHaveBeenLastCalledWith("get_space_join_requests", {
       spaceId: "space-id",
@@ -800,7 +1186,13 @@ describe("spaces query bridge contract", () => {
 
   it("rejects malformed category DTOs, revisions, assignments, and detail shapes", async () => {
     expect(() =>
-      updateSpaceCategory("space-id", "not-a-category", aboveSafeInteger, null, 0),
+      updateSpaceCategory(
+        "space-id",
+        "not-a-category",
+        aboveSafeInteger,
+        null,
+        0,
+      ),
     ).toThrow("categoryId is invalid");
     expect(() =>
       archiveSpaceCategory(
@@ -822,9 +1214,9 @@ describe("spaces query bridge contract", () => {
       ...mutatedCategory,
       category: { ...mutatedCategory.category, unexpected: true },
     });
-    await expect(
-      createSpaceCategory("space-id", "Roadmap", 0),
-    ).rejects.toThrow("shape is invalid");
+    await expect(createSpaceCategory("space-id", "Roadmap", 0)).rejects.toThrow(
+      "shape is invalid",
+    );
 
     vi.mocked(invoke).mockResolvedValueOnce({
       ...detail,
@@ -833,7 +1225,9 @@ describe("spaces query bridge contract", () => {
         channels: [{ ...detail.space.channels[0]!, categoryId: "malformed" }],
       },
     });
-    await expect(getSpaceDetail("space-id")).rejects.toThrow("categoryId is invalid");
+    await expect(getSpaceDetail("space-id")).rejects.toThrow(
+      "categoryId is invalid",
+    );
   });
 
   it("uses exact avatar mutation names and camelCase arguments", async () => {
@@ -994,7 +1388,9 @@ describe("spaces query bridge contract", () => {
       .mockResolvedValueOnce(selection)
       .mockResolvedValueOnce({ discarded: true });
 
-    expect(await pickSpaceAttachments("space-id", "channel-id")).toEqual(selection);
+    expect(await pickSpaceAttachments("space-id", "channel-id")).toEqual(
+      selection,
+    );
     expect(invoke).toHaveBeenNthCalledWith(1, "pick_space_attachments", {
       spaceId: "space-id",
       channelId: "channel-id",
@@ -1004,11 +1400,15 @@ describe("spaces query bridge contract", () => {
       "channel-id",
       selection.selectionToken,
     );
-    expect(invoke).toHaveBeenNthCalledWith(2, "discard_space_attachment_selection", {
-      spaceId: "space-id",
-      channelId: "channel-id",
-      selectionToken: "opaque-selection",
-    });
+    expect(invoke).toHaveBeenNthCalledWith(
+      2,
+      "discard_space_attachment_selection",
+      {
+        spaceId: "space-id",
+        channelId: "channel-id",
+        selectionToken: "opaque-selection",
+      },
+    );
   });
 
   it("reads the exact Space attachment state projection", async () => {
@@ -1048,7 +1448,9 @@ describe("spaces query bridge contract", () => {
     } satisfies FetchSpaceAttachmentResponse;
     vi.mocked(invoke).mockResolvedValue(fetched);
 
-    expect(await fetchSpaceAttachment("room-id", "attachment-id")).toEqual(fetched);
+    expect(await fetchSpaceAttachment("room-id", "attachment-id")).toEqual(
+      fetched,
+    );
     expect(invoke).toHaveBeenLastCalledWith("fetch_space_attachment", {
       roomId: "room-id",
       attachmentId: "attachment-id",
@@ -1072,12 +1474,16 @@ describe("spaces query bridge contract", () => {
       .mockResolvedValueOnce(cancelled)
       .mockResolvedValueOnce(exported);
 
-    expect(await exportSpaceAttachment("room-id", "attachment-id")).toEqual(cancelled);
+    expect(await exportSpaceAttachment("room-id", "attachment-id")).toEqual(
+      cancelled,
+    );
     expect(invoke).toHaveBeenNthCalledWith(1, "export_space_attachment", {
       roomId: "room-id",
       attachmentId: "attachment-id",
     });
-    expect(await exportSpaceAttachment("room-id", "attachment-id")).toEqual(exported);
+    expect(await exportSpaceAttachment("room-id", "attachment-id")).toEqual(
+      exported,
+    );
     expect(invoke).toHaveBeenNthCalledWith(2, "export_space_attachment", {
       roomId: "room-id",
       attachmentId: "attachment-id",
@@ -1121,36 +1527,39 @@ describe("spaces query bridge contract", () => {
     { kind: "remove_reaction", reaction: "stone" },
     { kind: "pin" },
     { kind: "unpin" },
-  ])("applies Space message action $kind with exact revision", async (action) => {
-    const applied = {
-      spaceId: "space-id",
-      channelId: "channel-id",
-      messageId: "message-id",
-      operationId: "operation-id",
-      roomRevision: "18446744073709551615",
-      write: "inserted",
-      outboxWrite: "enqueued",
-      durabilityState: "pending",
-    } satisfies SpaceMessageActionResponse;
-    vi.mocked(invoke).mockResolvedValue(applied);
+  ])(
+    "applies Space message action $kind with exact revision",
+    async (action) => {
+      const applied = {
+        spaceId: "space-id",
+        channelId: "channel-id",
+        messageId: "message-id",
+        operationId: "operation-id",
+        roomRevision: "18446744073709551615",
+        write: "inserted",
+        outboxWrite: "enqueued",
+        durabilityState: "pending",
+      } satisfies SpaceMessageActionResponse;
+      vi.mocked(invoke).mockResolvedValue(applied);
 
-    await expect(
-      applySpaceMessageAction(
-        "space-id",
-        "channel-id",
-        "message-id",
-        aboveSafeInteger,
+      await expect(
+        applySpaceMessageAction(
+          "space-id",
+          "channel-id",
+          "message-id",
+          aboveSafeInteger,
+          action,
+        ),
+      ).resolves.toEqual(applied);
+      expect(invoke).toHaveBeenLastCalledWith("apply_space_message_action", {
+        spaceId: "space-id",
+        channelId: "channel-id",
+        messageId: "message-id",
+        expectedRoomRevision: aboveSafeInteger,
         action,
-      ),
-    ).resolves.toEqual(applied);
-    expect(invoke).toHaveBeenLastCalledWith("apply_space_message_action", {
-      spaceId: "space-id",
-      channelId: "channel-id",
-      messageId: "message-id",
-      expectedRoomRevision: aboveSafeInteger,
-      action,
-    });
-  });
+      });
+    },
+  );
 
   it("preserves nullable no-change Space message action outcome", async () => {
     const unchanged = {

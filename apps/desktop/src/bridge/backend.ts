@@ -39,10 +39,7 @@ export type JoinerPairingSnapshot =
   | { state: "failed"; reason: PairingFailure };
 
 export type PairingFailure =
-  | "timed_out"
-  | "source_unavailable"
-  | "interrupted"
-  | "failed";
+  "timed_out" | "source_unavailable" | "interrupted" | "failed";
 
 export interface ProfileSnapshot {
   displayName: string;
@@ -217,7 +214,8 @@ export interface ContentProviderActivitySnapshot {
   authorizedPeerAccountId: string | null;
 }
 
-export type ContentConditionPolicy = "require_allowed" | "allow_unknown" | "allow_constrained";
+export type ContentConditionPolicy =
+  "require_allowed" | "allow_unknown" | "allow_constrained";
 
 export interface ContentResourceSettings {
   revision: number;
@@ -329,10 +327,7 @@ export type SpaceCapability =
   | "transfer_ownership"
   | "ban_members";
 export type SpaceControlDeliveryState =
-  | "not_started"
-  | "pending"
-  | "received"
-  | "retired";
+  "not_started" | "pending" | "received" | "retired";
 export type SpaceMembershipState =
   | "unavailable"
   | "not_member"
@@ -400,9 +395,7 @@ export interface CreateSpaceResponse {
 }
 
 export type SpaceChannelTopicChange =
-  | { kind: "unchanged" }
-  | { kind: "set"; value: string }
-  | { kind: "clear" };
+  { kind: "unchanged" } | { kind: "set"; value: string } | { kind: "clear" };
 
 export interface AuthoredSpaceChannel {
   channelId: string;
@@ -439,8 +432,7 @@ export interface SpaceCategoryMutationResponse {
 }
 
 export type SpaceChannelCategoryAssignment =
-  | { kind: "clear" }
-  | { kind: "set"; categoryId: string };
+  { kind: "clear" } | { kind: "set"; categoryId: string };
 
 export interface SpaceAvatarMutationResponse {
   spaceId: string;
@@ -475,18 +467,18 @@ export interface SpaceDetailResponse {
   space: SpaceDetail;
 }
 
+declare const validatedSpaceDetailResponseBrand: unique symbol;
+export type ValidatedSpaceDetailResponse = SpaceDetailResponse & {
+  readonly [validatedSpaceDetailResponseBrand]: true;
+};
+
 export interface SpaceMessageReaction {
   accountId: string;
   reaction: string;
 }
 
 export type SpaceMessageAllowedAction =
-  | "edit"
-  | "delete"
-  | "add_reaction"
-  | "remove_reaction"
-  | "pin"
-  | "unpin";
+  "edit" | "delete" | "add_reaction" | "remove_reaction" | "pin" | "unpin";
 
 export interface SpaceMessageAttachment {
   attachmentId: string;
@@ -629,12 +621,7 @@ export interface SpaceMessageActionResponse {
   roomRevision: string;
   write: "inserted" | "no_change";
   outboxWrite: "enqueued" | "duplicate" | null;
-  durabilityState:
-    | "pending"
-    | "replicated"
-    | "expired"
-    | "dead_letter"
-    | null;
+  durabilityState: "pending" | "replicated" | "expired" | "dead_letter" | null;
 }
 
 export interface IncomingSpaceInvite {
@@ -704,11 +691,7 @@ export interface SpaceJoinRequestsPageResponse {
 
 export type SpaceMemberRole = "owner" | "admin" | "member";
 export type SpaceMemberAllowedAction =
-  | "grant_admin"
-  | "revoke_admin"
-  | "transfer_ownership"
-  | "remove"
-  | "ban";
+  "grant_admin" | "revoke_admin" | "transfer_ownership" | "remove" | "ban";
 
 export interface SpaceMemberProfile {
   displayName: string;
@@ -784,7 +767,9 @@ export function resumeAccountBackup(): Promise<AccountBackupResponse> {
   return invoke<AccountBackupResponse>("resume_account_backup");
 }
 
-export function confirmAccountBackup(verificationWords: string[]): Promise<AppSnapshot> {
+export function confirmAccountBackup(
+  verificationWords: string[],
+): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("confirm_account_backup", { verificationWords });
 }
 
@@ -808,7 +793,9 @@ export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("enable_device_admin", { words });
 }
 
-export function approvePairing(pairingCode: string): Promise<ApprovedPairingResponse> {
+export function approvePairing(
+  pairingCode: string,
+): Promise<ApprovedPairingResponse> {
   return invoke<ApprovedPairingResponse>("approve_pairing", { pairingCode });
 }
 
@@ -838,10 +825,15 @@ export function requestFriend(
   friendInvite: string,
   displayName: string,
 ): Promise<FriendControlResponse> {
-  return invoke<FriendControlResponse>("request_friend", { friendInvite, displayName });
+  return invoke<FriendControlResponse>("request_friend", {
+    friendInvite,
+    displayName,
+  });
 }
 
-export function acceptContact(requestId: string): Promise<FriendControlResponse> {
+export function acceptContact(
+  requestId: string,
+): Promise<FriendControlResponse> {
   return invoke<FriendControlResponse>("accept_contact", { requestId });
 }
 
@@ -868,7 +860,9 @@ export function getContentResourceSettings(): Promise<ContentResourceSettings> {
 export function updateContentResourceSettings(
   settings: ContentResourcePolicyInput,
 ): Promise<ContentResourceSettings> {
-  return invoke<ContentResourceSettings>("update_content_resource_settings", { settings });
+  return invoke<ContentResourceSettings>("update_content_resource_settings", {
+    settings,
+  });
 }
 
 export function getActivityPage(
@@ -920,31 +914,383 @@ export function markConversationRead(
 export function clearConversationHistory(
   peerAccountId: string,
 ): Promise<ClearConversationHistoryResponse> {
-  return invoke<ClearConversationHistoryResponse>("clear_conversation_history", {
-    peerAccountId,
-  });
+  return invoke<ClearConversationHistoryResponse>(
+    "clear_conversation_history",
+    {
+      peerAccountId,
+    },
+  );
 }
 
-function parseSpaceDetailResponse(value: unknown): SpaceDetailResponse {
+const U64_MAX = 18_446_744_073_709_551_615n;
+const U32_MAX = 4_294_967_295;
+const SPACE_DETAIL_COLLECTION_LIMIT = 500;
+const SPACE_CAPABILITIES = [
+  "send_messages",
+  "manage_metadata",
+  "manage_channels",
+  "invite_members",
+  "review_join_requests",
+  "manage_members",
+  "ban_members",
+  "manage_admins",
+  "transfer_ownership",
+] as const;
+const SPACE_SYNC_STATES = [
+  "bootstrap_pending",
+  "catching_up",
+  "retrying",
+  "ready",
+  "denied",
+  "degraded",
+] as const;
+const SPACE_ENTITY_ACTIONS = ["update", "archive"] as const;
+const SPACE_UNREAD_REASONS = [
+  "incomplete_history",
+  "retention_boundary",
+  "cursor_unavailable",
+  "incomplete_aggregate",
+  "local_unavailable",
+] as const;
+const SPACE_AVATAR_ASSET_URL =
+  /^(?:http:\/\/hub-avatar\.localhost|hub-avatar:\/\/localhost)\/v1\/([A-Za-z0-9_-]{21}[AQgw])$/;
+
+/** Returns an exact process-local avatar handle, or `null` for untrusted input. */
+export function spaceAvatarAssetUrl(assetUrl: string | null): string | null {
+  return assetUrl !== null && SPACE_AVATAR_ASSET_URL.test(assetUrl)
+    ? assetUrl
+    : null;
+}
+
+export function parseSpaceDetailResponse(
+  value: unknown,
+): ValidatedSpaceDetailResponse {
   const response = record(value, "Space detail response");
   exactKeys(response, ["revision", "space"], "Space detail response");
-  assertRevision(response.revision);
+  assertCanonicalU64(response.revision, "response revision");
   const space = record(response.space, "Space detail");
+  exactKeys(
+    space,
+    [
+      "spaceId",
+      "revision",
+      "name",
+      "avatarAsset",
+      "visibility",
+      "joinPolicy",
+      "role",
+      "isMember",
+      "isBanned",
+      "categories",
+      "channels",
+      "capabilities",
+      "runtimeRevision",
+      "syncState",
+      "unread",
+      "mentionUnread",
+    ],
+    "Space detail",
+  );
+  assertAuthorityId(space.spaceId, "spaceId");
+  assertCanonicalU64(space.revision, "Space revision");
+  assertBoundedText(space.name, 128, false, "Space name");
+  if (
+    space.avatarAsset !== null &&
+    (typeof space.avatarAsset !== "string" ||
+      spaceAvatarAssetUrl(space.avatarAsset) === null)
+  ) {
+    throw new Error("Space avatarAsset is invalid");
+  }
+  assertClosedValue(
+    space.visibility,
+    ["public", "unlisted"],
+    "Space visibility",
+  );
+  assertClosedValue(
+    space.joinPolicy,
+    ["open", "approval_required"],
+    "Space joinPolicy",
+  );
+  assertClosedValue(space.role, ["owner", "admin", "member"], "Space role");
+  assertBoolean(space.isMember, "Space isMember");
+  assertBoolean(space.isBanned, "Space isBanned");
+
   const categories = array(space.categories, "Space detail categories");
+  assertCollectionLimit(categories, "Space detail categories");
+  const categoryOrder = new Map<string, number>();
+  const entityIds = new Set<string>([space.spaceId as string]);
   for (const category of categories) {
-    parseSpaceCategorySummary(category);
+    const entry = parseSpaceDetailCategory(category);
+    assertUniqueEntityId(entry.categoryId, entityIds);
+    categoryOrder.set(entry.categoryId, categoryOrder.size);
   }
+  assertCanonicalOrder(
+    categories as Array<{ categoryId: string; position: number }>,
+    (left, right) =>
+      left.position - right.position ||
+      compareId(left.categoryId, right.categoryId),
+    "Space detail categories",
+  );
+
   const channels = array(space.channels, "Space detail channels");
+  assertCollectionLimit(channels, "Space detail channels");
   for (const channel of channels) {
-    const entry = record(channel, "Space detail channel");
-    if (!("categoryId" in entry)) {
-      throw new Error("Space detail channel categoryId is missing");
+    const entry = parseSpaceDetailChannel(channel, categoryOrder);
+    assertUniqueEntityId(entry.channelId, entityIds);
+  }
+  assertCanonicalOrder(
+    channels as Array<{
+      channelId: string;
+      position: number;
+      categoryId: string | null;
+    }>,
+    (left, right) =>
+      channelCategoryOrder(left.categoryId, categoryOrder) -
+        channelCategoryOrder(right.categoryId, categoryOrder) ||
+      left.position - right.position ||
+      compareId(left.channelId, right.channelId),
+    "Space detail channels",
+  );
+
+  assertClosedUniqueOrdered(
+    space.capabilities,
+    SPACE_CAPABILITIES,
+    "Space capabilities",
+  );
+  assertCanonicalU64(space.runtimeRevision, "Space runtime revision");
+  if (space.syncState !== null) {
+    assertClosedValue(space.syncState, SPACE_SYNC_STATES, "Space syncState");
+  }
+  parseSpaceUnreadState(space.unread, "Space unread");
+  parseSpaceUnreadState(space.mentionUnread, "Space mentionUnread");
+  return value as ValidatedSpaceDetailResponse;
+}
+
+function parseSpaceDetailCategory(value: unknown): {
+  categoryId: string;
+  position: number;
+} {
+  const category = record(value, "Space detail category");
+  exactKeys(
+    category,
+    ["categoryId", "name", "position", "allowedActions"],
+    "Space detail category",
+  );
+  assertAuthorityId(category.categoryId, "categoryId");
+  assertBoundedText(category.name, 100, false, "Space category name");
+  assertU32(category.position, "Space category position");
+  assertClosedUniqueOrdered(
+    category.allowedActions,
+    SPACE_ENTITY_ACTIONS,
+    "Space category actions",
+  );
+  return category as { categoryId: string; position: number };
+}
+
+function parseSpaceDetailChannel(
+  value: unknown,
+  categoryOrder: ReadonlyMap<string, number>,
+): { channelId: string; position: number; categoryId: string | null } {
+  const channel = record(value, "Space detail channel");
+  exactKeys(
+    channel,
+    [
+      "channelId",
+      "kind",
+      "name",
+      "topic",
+      "position",
+      "categoryId",
+      "archived",
+      "allowedActions",
+      "unread",
+      "mentionUnread",
+    ],
+    "Space detail channel",
+  );
+  assertAuthorityId(channel.channelId, "channelId");
+  assertClosedValue(channel.kind, ["text"], "Space channel kind");
+  assertBoundedText(channel.name, 100, false, "Space channel name");
+  if (channel.topic !== null) {
+    assertBoundedText(channel.topic, 1_024, true, "Space channel topic");
+  }
+  assertU32(channel.position, "Space channel position");
+  if (
+    channel.categoryId !== null &&
+    (typeof channel.categoryId !== "string" ||
+      !categoryOrder.has(channel.categoryId))
+  ) {
+    throw new Error("Space channel categoryId is invalid");
+  }
+  if (channel.archived !== false) {
+    throw new Error("Space detail channel archived is invalid");
+  }
+  assertClosedUniqueOrdered(
+    channel.allowedActions,
+    SPACE_ENTITY_ACTIONS,
+    "Space channel actions",
+  );
+  parseSpaceUnreadState(channel.unread, "Space channel unread");
+  parseSpaceUnreadState(channel.mentionUnread, "Space channel mentionUnread");
+  return channel as {
+    channelId: string;
+    position: number;
+    categoryId: string | null;
+  };
+}
+
+function parseSpaceUnreadState(value: unknown, context: string): void {
+  const unread = record(value, context);
+  if (unread.kind === "none") {
+    exactKeys(unread, ["kind"], context);
+    return;
+  }
+  if (unread.kind === "exact") {
+    exactKeys(unread, ["kind", "count"], context);
+    assertU32(unread.count, `${context} count`, true);
+    return;
+  }
+  if (unread.kind === "marker_only" || unread.kind === "unknown") {
+    exactKeys(unread, ["kind", "reason"], context);
+    assertClosedValue(unread.reason, SPACE_UNREAD_REASONS, `${context} reason`);
+    return;
+  }
+  throw new Error(`${context} kind is invalid`);
+}
+
+function assertAuthorityId(
+  value: unknown,
+  field: string,
+): asserts value is string {
+  if (
+    typeof value !== "string" ||
+    !/^[0-9a-f]{64}$/u.test(value) ||
+    /^0{64}$/u.test(value)
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertCanonicalU64(
+  value: unknown,
+  field: string,
+): asserts value is string {
+  if (
+    typeof value !== "string" ||
+    !/^(0|[1-9][0-9]*)$/u.test(value) ||
+    BigInt(value) > U64_MAX
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertU32(
+  value: unknown,
+  field: string,
+  positive = false,
+): asserts value is number {
+  if (
+    typeof value !== "number" ||
+    !Number.isInteger(value) ||
+    value < (positive ? 1 : 0) ||
+    value > U32_MAX
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertBoundedText(
+  value: unknown,
+  maxBytes: number,
+  allowEmpty: boolean,
+  field: string,
+): asserts value is string {
+  if (
+    typeof value !== "string" ||
+    (!allowEmpty && value.length === 0) ||
+    value.trim() !== value ||
+    /\p{Cc}/u.test(value) ||
+    new TextEncoder().encode(value).length > maxBytes
+  ) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertBoolean(
+  value: unknown,
+  field: string,
+): asserts value is boolean {
+  if (typeof value !== "boolean") throw new Error(`${field} is invalid`);
+}
+
+function assertClosedValue(
+  value: unknown,
+  allowed: readonly string[],
+  field: string,
+): asserts value is string {
+  if (typeof value !== "string" || !allowed.includes(value)) {
+    throw new Error(`${field} is invalid`);
+  }
+}
+
+function assertClosedUniqueOrdered(
+  value: unknown,
+  allowed: readonly string[],
+  field: string,
+): void {
+  const values = array(value, field);
+  let previous = -1;
+  const seen = new Set<unknown>();
+  for (const entry of values) {
+    const index = allowed.indexOf(entry as string);
+    if (
+      typeof entry !== "string" ||
+      index < 0 ||
+      seen.has(entry) ||
+      index <= previous
+    ) {
+      throw new Error(`${field} is invalid`);
     }
-    if (entry.categoryId !== null) {
-      assertCategoryId(entry.categoryId);
+    seen.add(entry);
+    previous = index;
+  }
+}
+
+function assertCollectionLimit(value: readonly unknown[], field: string): void {
+  if (value.length > SPACE_DETAIL_COLLECTION_LIMIT)
+    throw new Error(`${field} is invalid`);
+}
+
+function assertUniqueEntityId(value: string, seen: Set<string>): void {
+  if (seen.has(value)) {
+    throw new Error("Space detail entity IDs are invalid");
+  }
+  seen.add(value);
+}
+
+function channelCategoryOrder(
+  categoryId: string | null,
+  categoryOrder: ReadonlyMap<string, number>,
+): number {
+  return categoryId === null
+    ? categoryOrder.size
+    : categoryOrder.get(categoryId)!;
+}
+
+function compareId(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
+}
+
+function assertCanonicalOrder<T>(
+  values: readonly T[],
+  compare: (left: T, right: T) => number,
+  field: string,
+): void {
+  for (let index = 1; index < values.length; index += 1) {
+    if (compare(values[index - 1]!, values[index]!) >= 0) {
+      throw new Error(`${field} order is invalid`);
     }
   }
-  return value as SpaceDetailResponse;
 }
 
 function parseSpaceCategoryMutationResponse(
@@ -953,14 +1299,7 @@ function parseSpaceCategoryMutationResponse(
   const response = record(value, "Space category mutation response");
   exactKeys(
     response,
-    [
-      "spaceId",
-      "operationId",
-      "roomRevision",
-      "write",
-      "archived",
-      "category",
-    ],
+    ["spaceId", "operationId", "roomRevision", "write", "archived", "category"],
     "Space category mutation response",
   );
   assertId(response.spaceId, "spaceId");
@@ -984,7 +1323,10 @@ function parseSpaceCategorySummary(value: unknown): void {
     "Space category summary",
   );
   assertCategoryId(category.categoryId);
-  if (typeof category.name !== "string" || !Number.isSafeInteger(category.position)) {
+  if (
+    typeof category.name !== "string" ||
+    !Number.isSafeInteger(category.position)
+  ) {
     throw new Error("Space category summary is invalid");
   }
   assertCategoryActions(category.allowedActions);
@@ -1225,7 +1567,9 @@ export function removeSpaceAvatar(
   });
 }
 
-export function getSpaceDetail(spaceId: string): Promise<SpaceDetailResponse> {
+export function getSpaceDetail(
+  spaceId: string,
+): Promise<ValidatedSpaceDetailResponse> {
   return invoke<unknown>("get_space_detail", { spaceId }).then(
     parseSpaceDetailResponse,
   );
@@ -1359,15 +1703,12 @@ export function approveSpaceJoinRequest(
   requestNonce: string,
   expectedRoomRevision: string,
 ): Promise<ApproveSpaceJoinRequestResponse> {
-  return invoke<ApproveSpaceJoinRequestResponse>(
-    "approve_space_join_request",
-    {
-      spaceId,
-      requesterAccountId,
-      requestNonce,
-      expectedRoomRevision,
-    },
-  );
+  return invoke<ApproveSpaceJoinRequestResponse>("approve_space_join_request", {
+    spaceId,
+    requesterAccountId,
+    requestNonce,
+    expectedRoomRevision,
+  });
 }
 
 export function changeSpaceGovernance(
