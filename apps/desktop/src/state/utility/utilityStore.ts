@@ -27,6 +27,7 @@ export const focusOrigins = [
   "space-channel-actions-trigger",
   "space-category-create-trigger",
   "space-category-actions-trigger",
+  "space-share-link-trigger",
   "messages-appearance-trigger",
   "command-shortcut",
   "inspector-help-trigger",
@@ -148,6 +149,11 @@ export type ModalDescriptor =
       kind: "space-category-archive";
       target: SpaceModalTarget & { categoryId: string };
       origin: "space-category-actions-trigger";
+    }
+  | {
+      kind: "space-share-link";
+      target: SpaceModalTarget;
+      origin: "space-share-link-trigger";
     };
 
 export interface SpaceModalTarget {
@@ -274,6 +280,11 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["space-category-actions-trigger"],
     targetIsValid: isSpaceCategoryTarget,
     focusTarget: (target) => `space-category-create:${target.spaceId}`,
+  },
+  "space-share-link": {
+    origins: ["space-share-link-trigger"],
+    targetIsValid: isSpaceModalTarget,
+    focusTarget: (target) => `space-share-link:${target.spaceId}`,
   },
 };
 
@@ -950,6 +961,10 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "space-category-archive":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-share-link":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );

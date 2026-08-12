@@ -285,6 +285,20 @@
       "coverage": []
     },
     {
+      "id": "modal.space-share-link",
+      "semanticKind": "modal",
+      "descriptorKind": "space-share-link",
+      "sourceComponent": "src/features/spaces/SpaceShareLinkModal.tsx",
+      "styleOwners": ["src/shared/ui/utility/ModalFrame.tsx","src/styles/features/spaces.css"],
+      "classification": "conforming",
+      "targetPrimitive": "ModalFrame",
+      "compactBehavior": "blocking-fit",
+      "scrollOwner": "ModalFrame.body",
+      "phase002Invariant": "preserve-modal-session-focus",
+      "nonGoals": ["Persisting or routing raw Space links"],
+      "coverage": []
+    },
+    {
       "id": "modal.command",
       "semanticKind": "exception",
       "descriptorKind": null,

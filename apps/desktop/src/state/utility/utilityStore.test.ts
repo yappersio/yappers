@@ -121,6 +121,18 @@ const spaceModals = [
     },
     focusTarget: "space-category-create:space-a",
   },
+  {
+    descriptor: {
+      kind: "space-share-link",
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+      },
+      origin: "space-share-link-trigger",
+    },
+    focusTarget: "space-share-link:space-a",
+  },
 ] as const satisfies ReadonlyArray<{
   descriptor: ModalDescriptor;
   focusTarget: string | null;
@@ -247,6 +259,7 @@ describe("utility slot ownership", () => {
       "space-channel-assign-category",
       "space-channel-create",
       "space-channel-edit",
+      "space-share-link",
     ]);
   });
 
@@ -331,6 +344,16 @@ describe("utility slot ownership", () => {
         kind: "dock-folder-rename",
         target: { accountId: "account-a", folderId: "folder-a", extra: true },
         origin: "dock-folder-actions-trigger",
+      },
+      {
+        kind: "space-share-link",
+        target: {
+          accountId: "account-a",
+          spaceId: "space-a",
+          baseRoomRevision: "7",
+          linkText: "hubspace1:secret",
+        },
+        origin: "space-share-link-trigger",
       },
       {
         kind: "unknown-modal",
