@@ -848,6 +848,7 @@ export interface AcceptSpaceInviteResponse {
 export interface ApproveSpaceJoinRequestResponse {
   spaceId: string;
   requesterAccountId: string;
+  requestNonce: string;
   grantOperationId: string;
   roomRevision: string;
   write: "inserted" | "already_approved";
@@ -1599,6 +1600,71 @@ function parseSpaceApprovalJoinRequestMutationResponse(
     throw new Error("Space approval join request mutation scope is invalid");
   }
   return value as SpaceApprovalJoinRequestMutationResponse;
+}
+
+type SpaceJoinApprovalSnapshot = Readonly<{
+  spaceId: string;
+  requesterAccountId: string;
+  requestNonce: string;
+  expectedRoomRevision: string;
+}>;
+
+function spaceJoinApprovalSnapshot(
+  spaceId: string,
+  requesterAccountId: string,
+  requestNonce: string,
+  expectedRoomRevision: string,
+): SpaceJoinApprovalSnapshot {
+  assertAuthorityId(spaceId, "spaceId");
+  assertAuthorityId(requesterAccountId, "requesterAccountId");
+  assertAuthorityId(requestNonce, "requestNonce");
+  assertCanonicalU64(expectedRoomRevision, "expectedRoomRevision");
+  return Object.freeze({ spaceId, requesterAccountId, requestNonce, expectedRoomRevision });
+}
+
+function parseApproveSpaceJoinRequestResponse(
+  value: unknown,
+  request: SpaceJoinApprovalSnapshot,
+): ApproveSpaceJoinRequestResponse {
+  const response = record(value, "Approve Space join request response");
+  exactKeys(
+    response,
+    [
+      "spaceId",
+      "requesterAccountId",
+      "requestNonce",
+      "grantOperationId",
+      "roomRevision",
+      "write",
+    ],
+    "Approve Space join request response",
+  );
+  assertAuthorityId(response.spaceId, "Approve Space join request spaceId");
+  assertAuthorityId(
+    response.requesterAccountId,
+    "Approve Space join request requesterAccountId",
+  );
+  assertAuthorityId(response.requestNonce, "Approve Space join request requestNonce");
+  assertAuthorityId(
+    response.grantOperationId,
+    "Approve Space join request grantOperationId",
+  );
+  assertCanonicalU64(response.roomRevision, "Approve Space join request roomRevision");
+  assertClosedValue(
+    response.write,
+    ["inserted", "already_approved"],
+    "Approve Space join request write",
+  );
+  if (
+    response.spaceId !== request.spaceId ||
+    response.requesterAccountId !== request.requesterAccountId ||
+    response.requestNonce !== request.requestNonce ||
+    (response.write === "inserted" &&
+      BigInt(response.roomRevision) <= BigInt(request.expectedRoomRevision))
+  ) {
+    throw new Error("Approve Space join request scope is invalid");
+  }
+  return value as ApproveSpaceJoinRequestResponse;
 }
 
 type SpaceGovernanceMutationSnapshot = Readonly<{
@@ -2755,12 +2821,18 @@ export function approveSpaceJoinRequest(
   requestNonce: string,
   expectedRoomRevision: string,
 ): Promise<ApproveSpaceJoinRequestResponse> {
-  return invoke<ApproveSpaceJoinRequestResponse>("approve_space_join_request", {
+  const request = spaceJoinApprovalSnapshot(
     spaceId,
     requesterAccountId,
     requestNonce,
     expectedRoomRevision,
-  });
+  );
+  return invoke<unknown>("approve_space_join_request", {
+    spaceId: request.spaceId,
+    requesterAccountId: request.requesterAccountId,
+    requestNonce: request.requestNonce,
+    expectedRoomRevision: request.expectedRoomRevision,
+  }).then((value) => parseApproveSpaceJoinRequestResponse(value, request));
 }
 
 export function acceptSpaceApprovalJoinRequest(

@@ -964,6 +964,8 @@ describe("spaces query bridge contract", () => {
   const spaceAuthorityId = "a".repeat(64);
   const channelId = "b".repeat(64);
   const categoryId = "c".repeat(64);
+  const approvalRequestNonce = "d".repeat(64);
+  const approvalGrantOperationId = "e".repeat(64);
   const spacesPage = {
     revision: aboveSafeInteger,
     accountId: accountAuthorityId,
@@ -1254,10 +1256,11 @@ describe("spaces query bridge contract", () => {
     write: "inserted",
   } satisfies AcceptSpaceInviteResponse;
   const approvedJoinRequest = {
-    spaceId: "space-id",
-    requesterAccountId: "requester-id",
-    grantOperationId: "grant-operation-id",
-    roomRevision: aboveSafeInteger,
+    spaceId: spaceAuthorityId,
+    requesterAccountId: accountAuthorityId,
+    requestNonce: approvalRequestNonce,
+    grantOperationId: approvalGrantOperationId,
+    roomRevision: governanceResponseRevision,
     write: "inserted",
   } satisfies ApproveSpaceJoinRequestResponse;
 
@@ -1454,7 +1457,7 @@ describe("spaces query bridge contract", () => {
     expect(createdSpace.roomRevision).toBe(aboveSafeInteger);
     expect(mutatedChannel.roomRevision).toBe(aboveSafeInteger);
     expect(governanceMutation.roomRevision).toBe(governanceResponseRevision);
-    expect(approvedJoinRequest.roomRevision).toBe(aboveSafeInteger);
+    expect(approvedJoinRequest.roomRevision).toBe(governanceResponseRevision);
     expect(avatarMutation.roomRevision).toBe(aboveSafeInteger);
   });
 
@@ -1817,17 +1820,17 @@ describe("spaces query bridge contract", () => {
 
     await expect(
       approveSpaceJoinRequest(
-        "space-id",
-        "requester-id",
-        "request-nonce",
-        aboveSafeInteger,
+        spaceAuthorityId,
+        accountAuthorityId,
+        approvalRequestNonce,
+        governanceExpectedRevision,
       ),
     ).resolves.toEqual(approvedJoinRequest);
     expect(invoke).toHaveBeenLastCalledWith("approve_space_join_request", {
-      spaceId: "space-id",
-      requesterAccountId: "requester-id",
-      requestNonce: "request-nonce",
-      expectedRoomRevision: aboveSafeInteger,
+      spaceId: spaceAuthorityId,
+      requesterAccountId: accountAuthorityId,
+      requestNonce: approvalRequestNonce,
+      expectedRoomRevision: governanceExpectedRevision,
     });
 
     await expect(
@@ -2012,8 +2015,69 @@ describe("spaces query bridge contract", () => {
     expect(unchanged.roomRevision).toBe(governanceResponseRevision);
     expect(alreadyAccepted.deliveryRevision).toBe(4_294_967_295);
     expect(alreadyAccepted.write).toBe("already_accepted");
-    expect(alreadyApproved.roomRevision).toBe(aboveSafeInteger);
+    expect(alreadyApproved.roomRevision).toBe(governanceResponseRevision);
     expect(alreadyApproved.write).toBe("already_approved");
+  });
+
+  it.each([
+    ["wrong space", { ...approvedJoinRequest, spaceId: "f".repeat(64) }],
+    [
+      "wrong requester",
+      { ...approvedJoinRequest, requesterAccountId: "f".repeat(64) },
+    ],
+    ["wrong nonce", { ...approvedJoinRequest, requestNonce: "f".repeat(64) }],
+    ["zero nonce", { ...approvedJoinRequest, requestNonce: "0".repeat(64) }],
+    [
+      "zero grant operation",
+      { ...approvedJoinRequest, grantOperationId: "0".repeat(64) },
+    ],
+    [
+      "inserted at expected revision",
+      { ...approvedJoinRequest, roomRevision: governanceExpectedRevision },
+    ],
+    ["unknown write", { ...approvedJoinRequest, write: "approved" }],
+    ["secret field", { ...approvedJoinRequest, bootstrapNonce: "secret" }],
+  ])("rejects hostile join approval response: %s", async (_label, hostile) => {
+    vi.mocked(invoke).mockResolvedValue(hostile);
+
+    await expect(
+      approveSpaceJoinRequest(
+        spaceAuthorityId,
+        accountAuthorityId,
+        approvalRequestNonce,
+        governanceExpectedRevision,
+      ),
+    ).rejects.toThrow(/invalid/u);
+  });
+
+  it("rejects inherited approval identity and accepts an older exact retry", async () => {
+    const { requestNonce: _requestNonce, ...withoutNonce } = approvedJoinRequest;
+    vi.mocked(invoke)
+      .mockResolvedValueOnce(
+        Object.assign(Object.create({ requestNonce: approvalRequestNonce }), withoutNonce),
+      )
+      .mockResolvedValueOnce({
+        ...approvedJoinRequest,
+        roomRevision: "1",
+        write: "already_approved",
+      });
+
+    await expect(
+      approveSpaceJoinRequest(
+        spaceAuthorityId,
+        accountAuthorityId,
+        approvalRequestNonce,
+        governanceExpectedRevision,
+      ),
+    ).rejects.toThrow(/invalid/u);
+    await expect(
+      approveSpaceJoinRequest(
+        spaceAuthorityId,
+        accountAuthorityId,
+        approvalRequestNonce,
+        governanceExpectedRevision,
+      ),
+    ).resolves.toMatchObject({ roomRevision: "1", write: "already_approved" });
   });
 
   it("sends typed text and explicit mention identities", async () => {

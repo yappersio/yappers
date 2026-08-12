@@ -491,6 +491,7 @@ fn room_join_body(
     sender: &AccountFixture,
     receiver_manifest: &hub_core::manifest::DeviceManifest,
     request: &RoomJoinRequest,
+    marker: u8,
 ) -> FriendPacketBody {
     let plaintext = encode_canonical_body(request).unwrap();
     let packet = encrypt_packet(
@@ -498,9 +499,9 @@ fn room_join_body(
         &sender.proof.manifest,
         receiver_manifest,
         PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([63; 16]),
+            delivery_id: DeliveryId::from_bytes([marker; 16]),
             delivery_revision: 0,
-            packet_seq: 2,
+            packet_seq: u64::from(marker),
             created_at_ms: 1_200,
             expires_at_ms: None,
             kind: PacketKind::GENERIC,
@@ -509,7 +510,7 @@ fn room_join_body(
             payload_class: PayloadClass::INLINE,
         },
         &plaintext,
-        &mut PatternEntropy(64),
+        &mut PatternEntropy(marker.wrapping_add(1)),
     )
     .unwrap();
     FriendPacketBody {
@@ -1563,7 +1564,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         requester_account_id: sender_account,
         request_nonce: [73; 32],
     };
-    let body = room_join_body(&sender, &receiver.proof.manifest, &request);
+    let body = room_join_body(&sender, &receiver.proof.manifest, &request, 63);
     let packet_id = body.packet.packet_id;
     let packet_ingress = FriendPacketIngress::with_clock(
         Arc::clone(&app),
@@ -1575,6 +1576,16 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
     let first_receipt = packet_ingress.receive(live.peer(), body.clone()).unwrap();
     let replayed_receipt = packet_ingress.receive(live.peer(), body).unwrap();
     assert_eq!(first_receipt, replayed_receipt);
+    let replacement = RoomJoinRequest {
+        request_nonce: [74; 32],
+        ..request.clone()
+    };
+    packet_ingress
+        .receive(
+            live.peer(),
+            room_join_body(&sender, &receiver.proof.manifest, &replacement, 74),
+        )
+        .unwrap();
     assert!(
         app.store()
             .inbox()
@@ -1598,7 +1609,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .rooms()
         .pending_join_requests_page(receiver_account, room.room_id, None, 10)
         .unwrap();
-    assert_eq!(pending.records.len(), 1);
+    assert_eq!(pending.records.len(), 2);
     assert_eq!(pending.records[0].room_id, room.room_id);
     assert_eq!(pending.records[0].requester_account_id, sender_account);
     assert_eq!(
@@ -1676,6 +1687,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .await
         .unwrap();
     assert_eq!(approved.write, RoomJoinApprovalWrite::Inserted);
+    assert_eq!(approved.request_nonce, request.request_nonce);
     assert_eq!(approved.grant.bootstrap_membership.room_id, room.room_id);
     assert_eq!(
         approved.grant.bootstrap_membership.member_account_id,
@@ -1699,12 +1711,13 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
             .grant,
         approved.grant
     );
-    assert!(
-        app.rooms()
-            .pending_join_requests(receiver_account, room.room_id, 10)
-            .unwrap()
-            .is_empty()
-    );
+    let remaining = app
+        .rooms()
+        .pending_join_requests(receiver_account, room.room_id, 10)
+        .unwrap();
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].request_nonce, replacement.request_nonce);
+    assert!(remaining[0].allowed_actions.is_empty());
     assert!(
         app.current_room_authority(room.room_id)
             .unwrap()
@@ -1726,6 +1739,8 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         .await
         .unwrap();
     assert_eq!(repeated.write, RoomJoinApprovalWrite::AlreadyApproved);
+    assert_eq!(repeated.request_nonce, request.request_nonce);
+    assert_ne!(repeated.request_nonce, replacement.request_nonce);
     assert_eq!(repeated.grant_operation_id, approved.grant_operation_id);
     assert_eq!(repeated.grant, approved.grant);
     drop(packet_ingress);
