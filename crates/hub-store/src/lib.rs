@@ -343,7 +343,8 @@ pub use room_join_grant::{
     RoomJoinGrantStoreError,
 };
 pub use room_join_intake::{
-    MAX_ROOM_APPROVAL_BOOTSTRAP_LEASE_MS, PreparedRoomJoinIntakeAccept, RoomApprovalBootstrapClaim,
+    MAX_ROOM_APPROVAL_BOOTSTRAP_LEASE_MS, PreparedRoomJoinIntakeAccept,
+    PreparedRoomJoinIntakeRequesterAuthority, RoomApprovalBootstrapClaim,
     RoomApprovalBootstrapIntent, RoomApprovalBootstrapState, RoomJoinIntakeAdmitOutcome,
     RoomJoinIntakeAdmittingGuard, RoomJoinIntakeDenyOutcome, RoomJoinIntakeHistoricalResolution,
     RoomJoinIntakeMaintenance, RoomJoinIntakePage, RoomJoinIntakePendingCount,
