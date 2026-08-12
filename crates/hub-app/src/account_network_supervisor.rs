@@ -142,6 +142,12 @@ pub struct AccountNetworkSupervisor {
 }
 
 impl AccountNetworkSupervisor {
+    pub fn room_join_client(&mut self) -> Result<crate::RoomJoinClient<'_>, crate::RoomJoinError> {
+        self.active_runtime()
+            .map_err(|_| crate::RoomJoinError::SupervisorStopped)?;
+        Ok(crate::RoomJoinClient::new(self))
+    }
+
     pub async fn start(
         app: Arc<HubApp>,
         mode: EndpointMode,

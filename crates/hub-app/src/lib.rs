@@ -13,6 +13,7 @@ mod account_protocol_server;
 mod account_recovery;
 mod account_recovery_discovery;
 mod account_room_branding;
+mod account_room_join;
 mod account_space_attachment;
 mod account_sync;
 mod account_sync_runtime;
@@ -160,6 +161,10 @@ pub use account_projection::{
 pub use account_protocol_server::{AccountProtocolServer, AccountProtocolServerError};
 pub use account_recovery::AccountRecoveryError;
 pub use account_room_branding::AccountRoomBrandingError;
+pub use account_room_join::{
+    RoomApprovalJoinClosure, RoomApprovalJoinProgress, RoomJoinClient, RoomJoinError,
+    RoomJoinOutcome, RoomOpenJoinProgress,
+};
 pub use account_space_attachment::AccountSpaceAttachmentError;
 pub use account_sync::{
     AccountDocumentSyncReport, AccountSyncDisposition, AccountSyncError, AccountSyncReport,
