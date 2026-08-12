@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -18,6 +19,7 @@ import {
   edgeEnabledMenuIndex,
   nextEnabledMenuIndex,
 } from "./menuModel";
+import { targetDefersToDesktopContextMenu } from "./desktopContextMenuModel";
 import { useDismissibleLayer } from "./useDismissibleLayer";
 
 export interface HubMenuItem {
@@ -25,7 +27,7 @@ export interface HubMenuItem {
   label: string;
   icon?: ReactNode;
   disabled?: boolean;
-  onSelect(): void;
+  onSelect(): void | Promise<void>;
 }
 
 export interface ContextMenuPosition {
@@ -99,6 +101,7 @@ export function HubMenu({
       {open && (
         <MenuLayer
           id={menuId}
+          label={label}
           layerRef={menu}
           items={items}
           onClose={() => setOpen(false)}
@@ -134,7 +137,7 @@ export function HubContextMenu({
 
   function handleContextMenu(event: MouseEvent<HTMLElement>) {
     if (disabled) return;
-    if (targetUsesNativeContextMenu(event.target)) return;
+    if (targetDefersToDesktopContextMenu(event.target)) return;
     event.preventDefault();
     const eventTarget =
       event.target instanceof Element
@@ -158,7 +161,7 @@ export function HubContextMenu({
     if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) {
       return;
     }
-    if (targetUsesNativeContextMenu(event.target)) return;
+    if (targetDefersToDesktopContextMenu(event.target)) return;
     event.preventDefault();
     const rect = event.currentTarget.getBoundingClientRect();
     openAt(rect.left + rect.width / 2, rect.top + rect.height / 2);
@@ -196,6 +199,7 @@ export function HubContextMenu({
         <HubPortal>
           <MenuLayer
             id={menuId}
+            label={label}
             layerRef={menu}
             items={items}
             position={position}
@@ -207,26 +211,9 @@ export function HubContextMenu({
   );
 }
 
-export function targetUsesNativeContextMenu(target: EventTarget | null): boolean {
-  if (!(target instanceof Element)) return false;
-  if (target.closest("input, textarea, select") !== null) return true;
-  const editable = target.closest("[contenteditable]");
-  return (
-    editable !== null &&
-    contentEditableUsesNativeContextMenu(
-      editable.getAttribute("contenteditable"),
-    )
-  );
-}
-
-export function contentEditableUsesNativeContextMenu(
-  value: string | null,
-): boolean {
-  return value !== null && value.trim().toLowerCase() !== "false";
-}
-
 interface MenuLayerProps {
   id: string;
+  label: string;
   items: readonly HubMenuItem[];
   position?: { x: number; y: number };
   layerRef: RefObject<HTMLDivElement | null>;
@@ -235,13 +222,23 @@ interface MenuLayerProps {
 
 function MenuLayer({
   id,
+  label,
   items,
   position,
   layerRef,
   onClose,
 }: MenuLayerProps) {
   const [resolvedPosition, setResolvedPosition] = useState(position);
+  const [pending, setPending] = useState(false);
+  const actionGeneration = useRef(0);
   const restoreFocus = useRef(true);
+
+  useEffect(
+    () => () => {
+      actionGeneration.current += 1;
+    },
+    [],
+  );
 
   useDismissibleLayer({
     container: layerRef,
@@ -276,7 +273,7 @@ function MenuLayer({
       const next = clampContextMenuPosition(
         position,
         { width: rect.width, height: rect.height },
-        visualViewportBounds(),
+        visualViewportBounds(contextMenuRootZoom()),
         contextMenuViewportGutter(element),
       );
       setResolvedPosition((current) =>
@@ -341,6 +338,8 @@ function MenuLayer({
       material="floating"
       className={position === undefined ? "hub-menu" : "hub-menu hub-context-menu"}
       role="menu"
+      aria-label={label}
+      aria-busy={pending || undefined}
       style={
         position === undefined
           ? undefined
@@ -356,10 +355,20 @@ function MenuLayer({
           key={item.id}
           type="button"
           role="menuitem"
-          disabled={item.disabled}
+          disabled={pending || item.disabled}
           onClick={() => {
-            item.onSelect();
-            onClose();
+            const result = item.onSelect();
+            if (result === undefined) {
+              onClose();
+              return;
+            }
+            const generation = actionGeneration.current + 1;
+            actionGeneration.current = generation;
+            setPending(true);
+            const settle = () => {
+              if (actionGeneration.current === generation) onClose();
+            };
+            void result.then(settle, settle);
           }}
         >
           {item.icon}
@@ -370,14 +379,46 @@ function MenuLayer({
   );
 }
 
-function visualViewportBounds(): ContextMenuViewport {
+export function HubContextMenuLayer({
+  label,
+  items,
+  position,
+  onClose,
+}: {
+  label: string;
+  items: readonly HubMenuItem[];
+  position: ContextMenuPosition;
+  onClose(): void;
+}) {
+  const menu = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+  return (
+    <HubPortal>
+      <MenuLayer
+        id={menuId}
+        label={label}
+        layerRef={menu}
+        items={items}
+        position={position}
+        onClose={onClose}
+      />
+    </HubPortal>
+  );
+}
+
+function visualViewportBounds(scale = 1): ContextMenuViewport {
   const viewport = window.visualViewport;
   return {
-    left: viewport?.offsetLeft ?? 0,
-    top: viewport?.offsetTop ?? 0,
-    width: viewport?.width ?? window.innerWidth,
-    height: viewport?.height ?? window.innerHeight,
+    left: (viewport?.offsetLeft ?? 0) / scale,
+    top: (viewport?.offsetTop ?? 0) / scale,
+    width: (viewport?.width ?? window.innerWidth) / scale,
+    height: (viewport?.height ?? window.innerHeight) / scale,
   };
+}
+
+function contextMenuRootZoom(): number {
+  const value = Number.parseFloat(getComputedStyle(document.documentElement).zoom);
+  return Number.isFinite(value) && value > 0 ? value : 1;
 }
 
 function contextMenuViewportGutter(element: HTMLElement): number {

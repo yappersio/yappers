@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   clampContextMenuPosition,
-  contentEditableUsesNativeContextMenu,
 } from "./HubMenu";
 
 describe("context menu viewport placement", () => {
@@ -29,15 +28,5 @@ describe("context menu viewport placement", () => {
         8,
       ),
     ).toEqual({ x: 48, y: 68 });
-  });
-});
-
-describe("native editor context menu", () => {
-  it("preserves browser menus for every editable value except explicit false", () => {
-    expect(contentEditableUsesNativeContextMenu("")).toBe(true);
-    expect(contentEditableUsesNativeContextMenu("true")).toBe(true);
-    expect(contentEditableUsesNativeContextMenu("plaintext-only")).toBe(true);
-    expect(contentEditableUsesNativeContextMenu("FALSE")).toBe(false);
-    expect(contentEditableUsesNativeContextMenu(null)).toBe(false);
   });
 });

@@ -4,13 +4,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { I18nProvider } from "../i18n/I18nProvider";
 import { resolveLocale } from "../i18n/locale";
 import { HubMotionProvider } from "../shared/ui/motion/HubMotionProvider";
-import { targetUsesNativeContextMenu } from "../shared/ui/primitive/HubMenu";
 import { App } from "./App";
 import { SnapshotOwner } from "./bootstrap/SnapshotOwner";
+import { DesktopContextMenuOwner } from "./DesktopContextMenuOwner";
 
 let desktopRoot: Root | null = null;
 let contextMenuOwner: {
-  container: HTMLElement;
+  container: Document;
   listener: (event: MouseEvent) => void;
 } | null = null;
 
@@ -21,16 +21,10 @@ export function mountDesktopApp(container: HTMLElement): void {
   const locale = resolveLocale(document.documentElement.lang);
   document.documentElement.lang = locale;
   const listener = (event: MouseEvent) => {
-    if (
-      event.target instanceof Node &&
-      container.contains(event.target) &&
-      !targetUsesNativeContextMenu(event.target)
-    ) {
-      event.preventDefault();
-    }
+    event.preventDefault();
   };
-  container.addEventListener("contextmenu", listener);
-  contextMenuOwner = { container, listener };
+  document.addEventListener("contextmenu", listener, { capture: true });
+  contextMenuOwner = { container: document, listener };
   desktopRoot = createRoot(container);
   desktopRoot.render(
     <StrictMode>
@@ -39,6 +33,7 @@ export function mountDesktopApp(container: HTMLElement): void {
           <SnapshotOwner>
             <App />
           </SnapshotOwner>
+          <DesktopContextMenuOwner root={document} />
         </HubMotionProvider>
       </I18nProvider>
     </StrictMode>,
@@ -51,6 +46,7 @@ export function unmountDesktopApp(): void {
     contextMenuOwner.container.removeEventListener(
       "contextmenu",
       contextMenuOwner.listener,
+      { capture: true },
     );
     contextMenuOwner = null;
   }

@@ -254,7 +254,7 @@
       "scrollOwner": ".hub-context-menu",
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["menu semantics"],
-      "coverage": [["portal","src/shared/ui/primitive/HubMenu.tsx","<HubPortal>",1],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
+      "coverage": [["portal","src/shared/ui/primitive/HubMenu.tsx","<HubPortal>",2],["fixed","src/styles/components/primitives.css","position: fixed;",1],["scroll","src/styles/components/primitives.css","overflow: auto;",1]]
     },
     {
       "id": "portal.canvas-panel-tools",
@@ -535,6 +535,20 @@
       "phase002Invariant": "no-modal-contract",
       "nonGoals": ["mention identity semantics"],
       "coverage": [["scroll","src/styles/features/spaces.css","overflow: auto;",1]]
+    },
+    {
+      "id": "scroll.space-attachment-strip",
+      "semanticKind": "scroll-owner",
+      "descriptorKind": null,
+      "sourceComponent": "src/features/spaces/SpaceAttachmentSelectionPanel.tsx",
+      "styleOwners": ["src/styles/features/spaces.css"],
+      "classification": "frame-only",
+      "targetPrimitive": "BoundedLocalScroll",
+      "compactBehavior": "local-popover",
+      "scrollOwner": ".space-attachment-list",
+      "phase002Invariant": "no-modal-contract",
+      "nonGoals": ["attachment selection ownership"],
+      "coverage": [["scroll","src/styles/features/spaces.css","overflow-x: auto;",1]]
     },
     {
       "id": "scroll.people-tabs",

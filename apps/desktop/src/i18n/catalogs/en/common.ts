@@ -8,6 +8,14 @@ export const commonMessages = {
   retry: "Retry",
   loading: "Loading",
   unknownPeer: "Unknown peer",
+  textEditing: {
+    menuLabel: "Text editing actions",
+    undo: "Undo",
+    cut: "Cut",
+    copy: "Copy",
+    paste: "Paste",
+    selectAll: "Select all",
+  },
   generation: (value: number) => `Generation ${value}`,
   units: {
     byte: "B",

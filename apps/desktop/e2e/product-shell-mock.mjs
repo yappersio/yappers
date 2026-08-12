@@ -131,6 +131,9 @@ export function installTauriMock(initial) {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: {
+      async readText() {
+        return clipboardText ?? "";
+      },
       async writeText(value) {
         clipboardText = value;
       },
@@ -703,6 +706,9 @@ export function installTauriMock(initial) {
   window.__HUB_TEST__ = {
     startupOrder: () => startupOrder.slice(),
     clipboardText: () => clipboardText,
+    resetClipboardText: () => {
+      clipboardText = null;
+    },
     friendRequestCalls: () => friendRequestCalls,
     relationshipCalls: () => relationshipCalls.slice(),
     governanceCalls: () => governanceCalls.slice(),
