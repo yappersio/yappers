@@ -30,6 +30,7 @@ export const focusOrigins = [
   "space-share-link-trigger",
   "space-join-link-trigger",
   "space-settings-trigger",
+  "space-join-requests",
   "messages-appearance-trigger",
   "command-shortcut",
   "inspector-help-trigger",
@@ -64,6 +65,11 @@ export type InspectorDescriptor =
       kind: "space-settings";
       target: SpaceInspectorTarget;
       origin: "space-settings-trigger";
+    }
+  | {
+      kind: "space-join-requests";
+      target: SpaceInspectorTarget;
+      origin: "space-join-requests";
     };
 
 export interface SpaceInspectorTarget {
@@ -109,6 +115,10 @@ export const inspectorDescriptorRegistry: InspectorDescriptorRegistry = {
   },
   "space-settings": {
     origins: ["space-settings-trigger"],
+    targetIsValid: isSpaceInspectorTarget,
+  },
+  "space-join-requests": {
+    origins: ["space-join-requests"],
     targetIsValid: isSpaceInspectorTarget,
   },
 };
@@ -730,6 +740,7 @@ function sameInspector(
         sameMessagesAppearanceTarget(current.target, next.target)
       );
     case "space-settings":
+    case "space-join-requests":
       return (
         next.kind === current.kind &&
         current.target.accountId === next.target.accountId &&
@@ -1049,6 +1060,8 @@ function inspectorFocusTarget(descriptor: InspectorDescriptor): string | null {
       return null;
     case "space-settings":
       return `space-settings:${descriptor.target.spaceId}`;
+    case "space-join-requests":
+      return `space-join-requests:${descriptor.target.spaceId}`;
   }
 }
 

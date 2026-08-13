@@ -33,6 +33,12 @@ const spaceSettings: InspectorDescriptor = {
   origin: "space-settings-trigger",
 };
 
+const spaceJoinRequests: InspectorDescriptor = {
+  kind: "space-join-requests",
+  target: { accountId: "account-a", spaceId: "space-a" },
+  origin: "space-join-requests",
+};
+
 const profileModal: ModalDescriptor = {
   kind: "profile-edit",
   target: { accountId: "account-a" },
@@ -539,6 +545,17 @@ describe("utility slot ownership", () => {
     expect(store.getState().focusReturnTarget).toBe("space-settings:space-a");
   });
 
+  it("validates and restores the exact Space join-request target", () => {
+    const store = createUtilityStore();
+    expect(isValidInspectorDescriptor(spaceJoinRequests)).toBe(true);
+    expect(store.getState().openInspector(spaceJoinRequests)).toBe(true);
+    expect(store.getState().closeInspector()).toBe(true);
+    expect(store.getState().focusReturn).toBe(spaceJoinRequests.origin);
+    expect(store.getState().focusReturnTarget).toBe(
+      "space-join-requests:space-a",
+    );
+  });
+
   it("accepts every live inspector kind and origin pair", () => {
     const descriptors = [
       activity,
@@ -569,6 +586,7 @@ describe("utility slot ownership", () => {
       },
       panelAppearance,
       spaceSettings,
+      spaceJoinRequests,
     ] as const satisfies readonly InspectorDescriptor[];
 
     expect(Object.keys(inspectorDescriptorRegistry).sort()).toEqual([
@@ -576,6 +594,7 @@ describe("utility slot ownership", () => {
       "device-detail",
       "messages-appearance",
       "network-activity",
+      "space-join-requests",
       "space-settings",
     ]);
     for (const descriptor of descriptors) {

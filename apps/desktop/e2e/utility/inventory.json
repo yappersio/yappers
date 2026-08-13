@@ -397,6 +397,20 @@
       "coverage": []
     },
     {
+      "id": "inspector.space-join-requests",
+      "semanticKind": "inspector",
+      "descriptorKind": "space-join-requests",
+      "sourceComponent": "src/features/spaces/SpaceJoinRequestsInspector.tsx",
+      "styleOwners": ["src/styles/components/utility-frames.css","src/styles/features/spaces.css"],
+      "classification": "conforming",
+      "targetPrimitive": "InspectorFrame",
+      "compactBehavior": "same-session-sheet",
+      "scrollOwner": ".space-join-requests-body",
+      "phase002Invariant": "preserve-utility-slot-focus",
+      "nonGoals": ["Targeted invitations and member mutations"],
+      "coverage": []
+    },
+    {
       "id": "sheet.settings-navigator",
       "semanticKind": "sheet",
       "descriptorKind": null,

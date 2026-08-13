@@ -4,6 +4,7 @@ import { DeviceInspector } from "../../features/devices/DeviceInspector";
 import { ConversationProfileDrawer } from "../../features/messages/ConversationProfileDrawer";
 import { MessagesAppearanceInspector } from "../../features/messages/appearance/MessagesAppearanceInspector";
 import { SpaceAccessInspector } from "../../features/spaces/SpaceAccessInspector";
+import { SpaceJoinRequestsInspector } from "../../features/spaces/SpaceJoinRequestsInspector";
 import { projectReadyDevices } from "../../features/devices/deviceModel";
 import {
   canonicalStore,
@@ -41,7 +42,8 @@ export function InspectorHost() {
         ? `${descriptor.target.deviceId}:${descriptor.target.deviceGeneration}`
         : descriptor.kind === "conversation-profile"
           ? descriptor.target.peerAccountId
-          : descriptor.kind === "space-settings"
+          : descriptor.kind === "space-settings" ||
+              descriptor.kind === "space-join-requests"
             ? descriptor.target.spaceId
             : descriptor.target.scope;
   const openHelp = () =>
@@ -105,6 +107,14 @@ export function InspectorHost() {
         />
       ) : descriptor.kind === "space-settings" ? (
         <SpaceAccessInspector
+          descriptor={descriptor}
+          currentAccountId={accountId}
+          canonicalRevision={loadState.snapshot.revision}
+          sessionId={sessionId}
+          onClose={() => void closeInspector(sessionId)}
+        />
+      ) : descriptor.kind === "space-join-requests" ? (
+        <SpaceJoinRequestsInspector
           descriptor={descriptor}
           currentAccountId={accountId}
           canonicalRevision={loadState.snapshot.revision}
