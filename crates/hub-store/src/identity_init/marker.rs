@@ -13,7 +13,10 @@ use hub_crypto::VaultRecordKind;
 use hub_viewbase::validate_complete_governance;
 use serde::{Deserialize, Serialize};
 
-use crate::{Store, StoreError, StoreResult, VaultKey};
+use crate::{
+    Store, StoreError, StoreResult, VaultKey,
+    durable_fs::{MoveFileMode, move_file, sync_parent},
+};
 
 pub(super) const MARKER_FILE: &str = "identity.current";
 const MARKER_TEMP_FILE: &str = "identity.current.tmp";
@@ -178,9 +181,9 @@ pub(super) fn ensure(store: &Store, identity: &LocalIdentity) -> StoreResult<()>
         .map_err(|source| super::identity_io("write marker", &temp, source))?;
     file.sync_all()
         .map_err(|source| super::identity_io("sync marker", &temp, source))?;
-    super::publish_pending(&temp, &path)
+    move_file(&temp, &path, MoveFileMode::PublishNew)
         .map_err(|source| super::identity_io("publish marker", &path, source))?;
-    super::sync_parent(store.data_dir())
+    sync_parent(store.data_dir())
         .map_err(|source| super::identity_io("sync identity directory", store.data_dir(), source))
 }
 
@@ -367,7 +370,7 @@ fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
 fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {
     let path = data_dir.join(MARKER_TEMP_FILE);
     match std::fs::remove_file(&path) {
-        Ok(()) => super::sync_parent(data_dir)
+        Ok(()) => sync_parent(data_dir)
             .map_err(|source| super::identity_io("sync identity directory", data_dir, source)),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(super::identity_io("remove stale marker", &path, source)),

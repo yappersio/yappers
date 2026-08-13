@@ -18,9 +18,12 @@ use hub_core::{
 use hub_crypto::{VaultRecord, VaultRecordKind, verify_pairing_authorization_proposal};
 use serde::{Deserialize, Serialize};
 
-use crate::{Store, StoreError, StoreResult};
+use crate::{
+    Store, StoreError, StoreResult,
+    durable_fs::{MoveFileMode, move_file, sync_parent},
+};
 
-use super::{marker, publish_pending, read_optional, sync_parent};
+use super::{marker, read_optional};
 
 const JOURNAL_FILE: &str = "paired-identity.pending";
 const JOURNAL_TEMP_FILE: &str = "paired-identity.pending.tmp";
@@ -297,7 +300,7 @@ fn stage(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
         .map_err(|source| super::identity_io("write paired marker", &temp, source))?;
     file.sync_all()
         .map_err(|source| super::identity_io("sync paired marker", &temp, source))?;
-    publish_pending(&temp, &path)
+    move_file(&temp, &path, MoveFileMode::PublishNew)
         .map_err(|source| super::identity_io("publish paired marker", &path, source))?;
     sync_parent(data_dir)
         .map_err(|source| super::identity_io("sync paired identity directory", data_dir, source))
