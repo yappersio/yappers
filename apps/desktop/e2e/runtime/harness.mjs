@@ -240,6 +240,12 @@ const EVIDENCE_VALUE_PATTERNS = Object.freeze({
 const reservedCdpPorts = new Set();
 const runtimeOwners = new WeakMap();
 const IS_LINUX = process.platform === "linux";
+const NETWORK_MODE = process.env.HUB_E2E_NETWORK_MODE ?? "local";
+
+assert.ok(
+  NETWORK_MODE === "local" || NETWORK_MODE === "public",
+  "HUB_E2E_NETWORK_MODE must be local or public",
+);
 
 export class RuntimeOperationTimeoutError extends Error {
   constructor(message) {
@@ -382,10 +388,11 @@ export async function launchDesktopClient({
     const env = { ...process.env, ...extraEnv };
     delete env.HUB_NETWORK_DISABLED;
     delete env.HUB_DEFAULT_MAILBOX_CONFIG;
+    delete env.HUB_NETWORK_LOCAL_ONLY;
     Object.assign(env, {
       HUB_DATA_DIR: client.dataDir,
-      HUB_NETWORK_LOCAL_ONLY: "1",
     });
+    if (NETWORK_MODE === "local") env.HUB_NETWORK_LOCAL_ONLY = "1";
     if (IS_LINUX) {
       Object.assign(env, {
         TAURI_WEBDRIVER_PORT: String(port),
