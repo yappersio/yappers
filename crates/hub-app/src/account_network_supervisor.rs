@@ -16,6 +16,7 @@ const MAX_AUTHORITY_RESTART_ATTEMPTS: usize = 4;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkFailureClass {
     SupervisorStopped,
+    CleanupAmbiguous,
     RestartCounterExhausted,
     AuthorityUnstable,
     MailboxRoute,
@@ -66,6 +67,7 @@ impl AccountNetworkFailureClass {
     pub const fn as_code(self) -> &'static str {
         match self {
             Self::SupervisorStopped => "supervisor_stopped",
+            Self::CleanupAmbiguous => "cleanup_ambiguous",
             Self::RestartCounterExhausted => "restart_counter_exhausted",
             Self::AuthorityUnstable => "authority_unstable",
             Self::MailboxRoute => "mailbox_route",
@@ -115,6 +117,23 @@ impl AccountNetworkFailureClass {
             Self::RoomLive => "room_live",
             Self::PairingRuntime => "pairing_runtime",
             Self::LocalAccountActivation => "local_account_activation",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupDisposition {
+    ProvenClean,
+    Ambiguous,
+}
+
+impl CleanupDisposition {
+    #[must_use]
+    pub const fn combine(self, other: Self) -> Self {
+        if matches!(self, Self::Ambiguous) || matches!(other, Self::Ambiguous) {
+            Self::Ambiguous
+        } else {
+            Self::ProvenClean
         }
     }
 }
@@ -687,6 +706,8 @@ fn classify_rebuild_failure(error: &crate::RebuildAccountViewError) -> AccountNe
 pub enum AccountNetworkSupervisorError {
     #[error("account network supervisor is stopped")]
     Stopped,
+    #[error("a previous network owner did not prove clean shutdown")]
+    CleanupAmbiguous,
     #[error("account network supervisor restart counter is exhausted")]
     RestartCounterExhausted,
     #[error("account network authority did not stabilize during bounded restart")]
@@ -724,6 +745,7 @@ impl AccountNetworkSupervisorError {
     pub fn failure_class(&self) -> AccountNetworkFailureClass {
         match self {
             Self::Stopped => AccountNetworkFailureClass::SupervisorStopped,
+            Self::CleanupAmbiguous => AccountNetworkFailureClass::CleanupAmbiguous,
             Self::RestartCounterExhausted => AccountNetworkFailureClass::RestartCounterExhausted,
             Self::AuthorityUnstable => AccountNetworkFailureClass::AuthorityUnstable,
             Self::MailboxRoute(_) => AccountNetworkFailureClass::MailboxRoute,
@@ -736,6 +758,33 @@ impl AccountNetworkSupervisorError {
             Self::RestartValidationStopFailed { .. } => {
                 AccountNetworkFailureClass::RestartValidationStopFailed
             }
+        }
+    }
+
+    #[must_use]
+    pub fn cleanup_disposition(&self) -> CleanupDisposition {
+        match self {
+            Self::CleanupAmbiguous
+            | Self::RefreshStopFailed { .. }
+            | Self::Shutdown(_)
+            | Self::RestartValidationStopFailed { .. } => CleanupDisposition::Ambiguous,
+            Self::IncomingAudio(error) | Self::Restart(error)
+                if matches!(
+                    classify_runtime_failure(error),
+                    AccountNetworkFailureClass::ChildShutdown
+                        | AccountNetworkFailureClass::StartupCleanup
+                ) =>
+            {
+                CleanupDisposition::Ambiguous
+            }
+            Self::Stopped
+            | Self::RestartCounterExhausted
+            | Self::AuthorityUnstable
+            | Self::MailboxRoute(_)
+            | Self::IncomingAudio(_)
+            | Self::Restart(_)
+            | Self::RefreshStopped(_)
+            | Self::RestartValidation(_) => CleanupDisposition::ProvenClean,
         }
     }
 }
@@ -840,6 +889,41 @@ mod tests {
         assert_eq!(
             AccountNetworkSupervisorError::Stopped.failure_class(),
             AccountNetworkFailureClass::SupervisorStopped
+        );
+    }
+
+    #[test]
+    fn cleanup_disposition_uses_cleanup_result_not_primary_failure() {
+        let startup_cleanup = AccountNetworkRuntimeError::StartupCleanup {
+            startup: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
+        };
+        assert_eq!(
+            AccountNetworkSupervisorError::Restart(Box::new(startup_cleanup)).cleanup_disposition(),
+            CleanupDisposition::Ambiguous
+        );
+        assert_eq!(
+            AccountNetworkSupervisorError::RefreshStopped(Box::new(
+                AccountNetworkRuntimeError::StartupCleanup {
+                    startup: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
+                },
+            ))
+            .cleanup_disposition(),
+            CleanupDisposition::ProvenClean
+        );
+        assert_eq!(
+            AccountNetworkSupervisorError::RestartValidation(Box::new(
+                AccountNetworkRuntimeError::Shutdown,
+            ))
+            .cleanup_disposition(),
+            CleanupDisposition::ProvenClean
+        );
+        assert_eq!(
+            AccountNetworkSupervisorError::RestartValidationStopFailed {
+                validation: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
+                shutdown: Box::new(AccountNetworkRuntimeError::Shutdown),
+            }
+            .cleanup_disposition(),
+            CleanupDisposition::Ambiguous
         );
     }
 

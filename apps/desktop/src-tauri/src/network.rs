@@ -1,16 +1,20 @@
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use hub_app::{
     AccountContentRuntimeConfig, AccountFriendControlError, AccountFriendControlReport,
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
     AccountPairingApprovalReport, AccountSpaceAttachmentError, AccountSyncRuntimeSnapshot,
-    DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery, HubApp,
-    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
-    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
-    RoomApprovalJoinProgress, RoomJoinLink, RoomJoinOutcome, RoomLifecycleRecoveryCommandError,
-    RoomLifecycleRecoveryDiagnostic, RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome,
-    RoomShareLinkWriteOutcome, SpaceAttachmentFetchOutcome,
+    CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport,
+    FriendPacketDelivery, HubApp, RelationshipPublicationRuntime,
+    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
+    RelationshipPublicationRuntimeSnapshot, RoomApprovalJoinProgress, RoomJoinLink,
+    RoomJoinOutcome, RoomLifecycleRecoveryCommandError, RoomLifecycleRecoveryDiagnostic,
+    RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome, RoomShareLinkWriteOutcome,
+    SpaceAttachmentFetchOutcome,
 };
 use hub_core::{
     friend::FriendDisplayName,
@@ -69,6 +73,7 @@ pub struct DesktopNetwork {
     config: Option<DesktopNetworkConfig>,
     content: Option<AccountContentRuntimeConfig>,
     owner: Option<DesktopNetworkOwner>,
+    cleanup: CleanupLatch,
     #[cfg(all(test, windows))]
     full_owner_generation: u64,
 }
@@ -82,12 +87,63 @@ enum DesktopNetworkOwner {
     ShuttingDown(tokio::task::JoinHandle<Result<(), DesktopNetworkShutdownError>>),
 }
 
+#[derive(Clone, Debug, Default)]
+struct CleanupLatch(Arc<AtomicBool>);
+
+impl CleanupLatch {
+    fn observe(&self, disposition: CleanupDisposition) {
+        if matches!(disposition, CleanupDisposition::Ambiguous) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
+    fn is_ambiguous(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn require_clear(&self) -> Result<(), AccountNetworkSupervisorError> {
+        if self.is_ambiguous() {
+            Err(AccountNetworkSupervisorError::CleanupAmbiguous)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct CleanupAttemptGuard {
+    cleanup: CleanupLatch,
+    completed: bool,
+}
+
+impl CleanupAttemptGuard {
+    fn new(cleanup: &CleanupLatch) -> Self {
+        Self {
+            cleanup: cleanup.clone(),
+            completed: false,
+        }
+    }
+
+    fn complete(mut self, disposition: CleanupDisposition) {
+        self.cleanup.observe(disposition);
+        self.completed = true;
+    }
+}
+
+impl Drop for CleanupAttemptGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.cleanup.observe(CleanupDisposition::Ambiguous);
+        }
+    }
+}
+
 impl DesktopNetwork {
-    pub const fn new(config: Option<DesktopNetworkConfig>) -> Self {
+    pub fn new(config: Option<DesktopNetworkConfig>) -> Self {
         Self {
             config,
             content: None,
             owner: None,
+            cleanup: CleanupLatch::default(),
             #[cfg(all(test, windows))]
             full_owner_generation: 0,
         }
@@ -152,6 +208,10 @@ impl DesktopNetwork {
             None => {}
         }
 
+        if self.cleanup.is_ambiguous() {
+            return Err(DesktopRecoveryNetworkError::CleanupAmbiguous);
+        }
+
         let runtime = RelationshipPublicationRuntime::spawn(
             app,
             account_id,
@@ -168,7 +228,7 @@ impl DesktopNetwork {
     pub fn take_recovery(
         &mut self,
         account_id: AccountId,
-    ) -> Result<Option<RelationshipPublicationRuntime>, DesktopRecoveryNetworkError> {
+    ) -> Result<Option<DetachedRecoveryRuntime>, DesktopRecoveryNetworkError> {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(_)) => {
                 return Err(DesktopRecoveryNetworkError::FullNetworkActive);
@@ -185,7 +245,10 @@ impl DesktopNetwork {
             _ => {}
         }
         Ok(match self.owner.take() {
-            Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(runtime),
+            Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(DetachedRecoveryRuntime {
+                runtime: Some(runtime),
+                cleanup: self.cleanup.clone(),
+            }),
             None => None,
             Some(DesktopNetworkOwner::Full(_)) => unreachable!("full owner checked above"),
             Some(DesktopNetworkOwner::ShuttingDown(_)) => {
@@ -348,12 +411,26 @@ impl DesktopNetwork {
             return Ok(false);
         };
 
+        let replacement_needed = match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.identity().is_none(),
+            None => true,
+            Some(DesktopNetworkOwner::Recovery { .. } | DesktopNetworkOwner::ShuttingDown(_)) => {
+                false
+            }
+        };
+        if replacement_needed {
+            self.cleanup.require_clear()?;
+        }
+
         match self.owner.as_mut() {
             Some(DesktopNetworkOwner::Full(supervisor)) if supervisor.identity().is_some() => {
                 Ok(true)
             }
             Some(DesktopNetworkOwner::Full(supervisor)) => {
-                supervisor.recover().await?;
+                let guard = CleanupAttemptGuard::new(&self.cleanup);
+                let result = supervisor.recover().await;
+                guard.complete(supervisor_result_disposition(&result));
+                result?;
                 Ok(true)
             }
             Some(DesktopNetworkOwner::Recovery { .. }) => {
@@ -369,13 +446,16 @@ impl DesktopNetwork {
                 if !run_before_full_network_start_hook(&app, session) {
                     return Err(AccountNetworkSupervisorError::Stopped);
                 }
-                let supervisor = AccountNetworkSupervisor::start_with_content(
+                let guard = CleanupAttemptGuard::new(&self.cleanup);
+                let result = AccountNetworkSupervisor::start_with_content(
                     app,
                     config.mode,
                     config.mailbox.clone(),
                     content,
                 )
-                .await?;
+                .await;
+                guard.complete(supervisor_result_disposition(&result));
+                let supervisor = result?;
                 #[cfg(all(test, windows))]
                 {
                     self.full_owner_generation = self
@@ -396,14 +476,24 @@ impl DesktopNetwork {
         let Some(owner) = self.owner.as_mut() else {
             return self.ensure_running(app).await;
         };
+        if matches!(owner, DesktopNetworkOwner::Full(supervisor) if supervisor.identity().is_none())
+        {
+            self.cleanup.require_clear()?;
+        }
         let DesktopNetworkOwner::Full(supervisor) = owner else {
             return Err(AccountNetworkSupervisorError::Stopped);
         };
-        if supervisor.identity().is_none() {
-            supervisor.recover().await?;
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = if supervisor.identity().is_none() {
+            supervisor.recover().await.map(|_| ())
         } else {
-            let _: AccountNetworkRefresh = supervisor.refresh_after_mutation().await?;
-        }
+            supervisor
+                .refresh_after_mutation()
+                .await
+                .map(|_: AccountNetworkRefresh| ())
+        };
+        guard.complete(supervisor_result_disposition(&result));
+        result?;
         Ok(true)
     }
 
@@ -415,11 +505,18 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
-        self.full_supervisor_mut()
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = self
+            .full_supervisor_mut()
             .ok_or(DesktopPairingNetworkError::Unconfigured)?
             .approve_pairing(qr)
-            .await
-            .map_err(Into::into)
+            .await;
+        let disposition = result
+            .as_ref()
+            .err()
+            .map_or(CleanupDisposition::ProvenClean, pairing_cleanup_disposition);
+        guard.complete(disposition);
+        result.map_err(Into::into)
     }
 
     pub async fn prepare_friend_invite(
@@ -430,11 +527,14 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        self.full_supervisor_mut()
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = self
+            .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
             .prepare_friend_invite(now_ms)
-            .await
-            .map_err(Into::into)
+            .await;
+        guard.complete(friend_invite_result_disposition(&result));
+        result.map_err(Into::into)
     }
 
     pub async fn prepare_friend_invite_if_running(
@@ -444,12 +544,14 @@ impl DesktopNetwork {
         if !self.is_running() {
             return Ok(None);
         }
-        self.full_supervisor_mut()
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = self
+            .full_supervisor_mut()
             .expect("running network has a full supervisor")
             .prepare_friend_invite(now_ms)
-            .await
-            .map(Some)
-            .map_err(Into::into)
+            .await;
+        guard.complete(friend_invite_result_disposition(&result));
+        result.map(Some).map_err(Into::into)
     }
 
     pub async fn request_friend_invite(
@@ -462,11 +564,14 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        self.full_supervisor_mut()
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = self
+            .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
             .request_friend_invite(invite, display_name, now_ms)
-            .await
-            .map_err(Into::into)
+            .await;
+        guard.complete(friend_control_result_disposition(&result));
+        result.map_err(Into::into)
     }
 
     pub async fn accept_friend(
@@ -478,11 +583,14 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        self.full_supervisor_mut()
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = self
+            .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
             .accept_friend(request_id, now_ms)
-            .await
-            .map_err(Into::into)
+            .await;
+        guard.complete(friend_control_result_disposition(&result));
+        result.map_err(Into::into)
     }
 
     pub async fn send_packet(
@@ -677,6 +785,9 @@ impl DesktopNetwork {
             _ => unreachable!("network owner must be a shutdown task"),
         };
         self.owner = None;
+        if let Err(error) = &result {
+            self.cleanup.observe(error.cleanup_disposition());
+        }
         result?;
         Ok(true)
     }
@@ -712,6 +823,36 @@ impl DesktopNetwork {
     }
 }
 
+pub struct DetachedRecoveryRuntime {
+    runtime: Option<RelationshipPublicationRuntime>,
+    cleanup: CleanupLatch,
+}
+
+impl DetachedRecoveryRuntime {
+    pub async fn shutdown(mut self) -> Result<(), RelationshipPublicationRuntimeError> {
+        let runtime = self
+            .runtime
+            .take()
+            .expect("detached recovery runtime is present");
+        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let result = runtime.shutdown().await;
+        guard.complete(if result.is_ok() {
+            CleanupDisposition::ProvenClean
+        } else {
+            CleanupDisposition::Ambiguous
+        });
+        result
+    }
+}
+
+impl Drop for DetachedRecoveryRuntime {
+    fn drop(&mut self) {
+        if self.runtime.is_some() {
+            self.cleanup.observe(CleanupDisposition::Ambiguous);
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopRecoveryNetworkError {
     #[error("full account network is active during relationship recovery")]
@@ -720,6 +861,8 @@ pub enum DesktopRecoveryNetworkError {
     AccountMismatch,
     #[error("desktop network owner is shutting down")]
     ShuttingDown,
+    #[error("a previous network owner did not prove clean shutdown")]
+    CleanupAmbiguous,
     #[cfg(test)]
     #[error("relationship recovery is not running")]
     RecoveryNotRunning,
@@ -735,6 +878,65 @@ pub enum DesktopNetworkShutdownError {
     Recovery(#[from] RelationshipPublicationRuntimeError),
     #[error("desktop network shutdown task failed: {0}")]
     Join(tokio::task::JoinError),
+}
+
+impl DesktopNetworkShutdownError {
+    fn cleanup_disposition(&self) -> CleanupDisposition {
+        match self {
+            Self::Supervisor(error) => error.cleanup_disposition(),
+            Self::Recovery(_) | Self::Join(_) => CleanupDisposition::Ambiguous,
+        }
+    }
+}
+
+fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDisposition {
+    match error {
+        AccountPairingApprovalError::Network(error) => error.cleanup_disposition(),
+        AccountPairingApprovalError::AccountStateRefreshFailed(error) => {
+            error.as_ref().cleanup_disposition()
+        }
+        AccountPairingApprovalError::AuthorizationRefreshFailed { refresh, .. }
+        | AccountPairingApprovalError::ActivationRefreshFailed { refresh, .. } => {
+            refresh.cleanup_disposition()
+        }
+        AccountPairingApprovalError::AccountNotInitialized
+        | AccountPairingApprovalError::ClockUnavailable
+        | AccountPairingApprovalError::ClockOverflow
+        | AccountPairingApprovalError::RootUnlock(_)
+        | AccountPairingApprovalError::Activation(_)
+        | AccountPairingApprovalError::PairingRuntime(_)
+        | AccountPairingApprovalError::LocalHubCard(_)
+        | AccountPairingApprovalError::PairingClient(_)
+        | AccountPairingApprovalError::Approval(_)
+        | AccountPairingApprovalError::Crypto(_) => CleanupDisposition::ProvenClean,
+    }
+}
+
+fn supervisor_result_disposition<T>(
+    result: &Result<T, AccountNetworkSupervisorError>,
+) -> CleanupDisposition {
+    result.as_ref().err().map_or(
+        CleanupDisposition::ProvenClean,
+        AccountNetworkSupervisorError::cleanup_disposition,
+    )
+}
+
+fn friend_invite_result_disposition(
+    result: &Result<AccountFriendInviteReport, AccountFriendControlError>,
+) -> CleanupDisposition {
+    match result {
+        Ok(report) => report.network_refresh.cleanup_disposition(),
+        Err(error) => error.cleanup_disposition(),
+    }
+}
+
+fn friend_control_result_disposition(
+    result: &Result<AccountFriendControlReport, AccountFriendControlError>,
+) -> CleanupDisposition {
+    match result {
+        Ok(report) => report.network_refresh.cleanup_disposition(),
+        Err(error) => error.cleanup_disposition(),
+    }
 }
 
 #[cfg(test)]
@@ -890,6 +1092,68 @@ mod tests {
         release.send(()).expect("release shutdown task");
         assert!(network.shutdown().await.unwrap());
         assert_eq!(network.owner_kind(), None);
+    }
+
+    #[tokio::test]
+    async fn shutdown_join_failure_stickily_blocks_replacement() {
+        let mut network = DesktopNetwork::new(None);
+        network.owner = Some(DesktopNetworkOwner::ShuttingDown(tokio::spawn(
+            async move {
+                panic!("deterministic shutdown task failure");
+                #[allow(unreachable_code)]
+                Ok(())
+            },
+        )));
+
+        assert!(matches!(
+            network.shutdown().await,
+            Err(DesktopNetworkShutdownError::Join(_))
+        ));
+        assert!(network.cleanup.is_ambiguous());
+        network.cleanup.observe(CleanupDisposition::ProvenClean);
+        assert!(matches!(
+            network.cleanup.require_clear(),
+            Err(AccountNetworkSupervisorError::CleanupAmbiguous)
+        ));
+    }
+
+    #[tokio::test]
+    async fn owner_cleanup_failure_poisons_latch() {
+        let mut network = DesktopNetwork::new(None);
+        network.owner = Some(DesktopNetworkOwner::ShuttingDown(tokio::spawn(
+            async move {
+                Err(DesktopNetworkShutdownError::Supervisor(
+                    AccountNetworkSupervisorError::Shutdown(Box::new(
+                        hub_app::AccountNetworkRuntimeError::Shutdown,
+                    )),
+                ))
+            },
+        )));
+
+        assert!(matches!(
+            network.shutdown().await,
+            Err(DesktopNetworkShutdownError::Supervisor(_))
+        ));
+        assert!(network.cleanup.is_ambiguous());
+    }
+
+    #[test]
+    fn cancelled_lifecycle_attempt_poisons_latch() {
+        let cleanup = CleanupLatch::default();
+        let guard = CleanupAttemptGuard::new(&cleanup);
+        drop(guard);
+
+        assert!(cleanup.is_ambiguous());
+        cleanup.observe(CleanupDisposition::ProvenClean);
+        assert!(cleanup.is_ambiguous());
+    }
+
+    #[test]
+    fn completed_clean_lifecycle_attempt_keeps_latch_clear() {
+        let cleanup = CleanupLatch::default();
+        CleanupAttemptGuard::new(&cleanup).complete(CleanupDisposition::ProvenClean);
+
+        assert!(!cleanup.is_ambiguous());
     }
 
     #[tokio::test]

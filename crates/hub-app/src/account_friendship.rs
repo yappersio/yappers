@@ -10,8 +10,8 @@ use hub_crypto::OsEntropy;
 
 use crate::{
     AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
-    AccountNetworkSupervisorError, FriendCodeResolutionError, FriendControlDelivery,
-    FriendControlOutboundError, LocalHubCardError,
+    AccountNetworkSupervisorError, CleanupDisposition, FriendCodeResolutionError,
+    FriendControlDelivery, FriendControlOutboundError, LocalHubCardError,
     friend_code_resolution::{import_friend_invite_on_endpoint, resolve_friend_code_on_endpoint},
     friend_request_outbound::{send_friend_accept_on_endpoint, send_friend_request_on_endpoint},
 };
@@ -38,7 +38,10 @@ pub struct AccountFriendControlReport {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkRefreshOutcome {
     Refreshed(AccountNetworkRefresh),
-    Failed(AccountNetworkFailureClass),
+    Failed {
+        failure: AccountNetworkFailureClass,
+        cleanup: CleanupDisposition,
+    },
 }
 
 impl AccountNetworkRefreshOutcome {
@@ -46,7 +49,15 @@ impl AccountNetworkRefreshOutcome {
     pub const fn failure(self) -> Option<AccountNetworkFailureClass> {
         match self {
             Self::Refreshed(_) => None,
-            Self::Failed(failure) => Some(failure),
+            Self::Failed { failure, .. } => Some(failure),
+        }
+    }
+
+    #[must_use]
+    pub const fn cleanup_disposition(self) -> CleanupDisposition {
+        match self {
+            Self::Refreshed(_) => CleanupDisposition::ProvenClean,
+            Self::Failed { cleanup, .. } => cleanup,
         }
     }
 }
@@ -316,7 +327,10 @@ impl AccountNetworkSupervisor {
             }
             (Ok(value), Err(error)) => Ok((
                 value,
-                AccountNetworkRefreshOutcome::Failed(error.failure_class()),
+                AccountNetworkRefreshOutcome::Failed {
+                    failure: error.failure_class(),
+                    cleanup: error.cleanup_disposition(),
+                },
             )),
             (Err(operation), Ok(_)) => Err(operation),
             (Err(operation), Err(refresh)) => {
@@ -348,4 +362,41 @@ pub enum AccountFriendControlError {
     Resolution(#[from] FriendCodeResolutionError),
     #[error(transparent)]
     Outbound(#[from] FriendControlOutboundError),
+}
+
+impl AccountFriendControlError {
+    #[must_use]
+    pub fn cleanup_disposition(&self) -> CleanupDisposition {
+        match self {
+            Self::OperationAndRefreshFailed { operation, refresh } => operation
+                .cleanup_disposition()
+                .combine(refresh.cleanup_disposition()),
+            Self::Network(error) => error.cleanup_disposition(),
+            Self::LocalHubCard(_)
+            | Self::FriendInvite(_)
+            | Self::Crypto(_)
+            | Self::Resolution(_)
+            | Self::Outbound(_) => CleanupDisposition::ProvenClean,
+        }
+    }
+}
+
+#[cfg(test)]
+mod cleanup_tests {
+    use super::*;
+    use crate::AccountNetworkRuntimeError;
+
+    #[test]
+    fn friend_error_keeps_nested_refresh_cleanup_ambiguity() {
+        let error = AccountFriendControlError::OperationAndRefreshFailed {
+            operation: Box::new(AccountFriendControlError::Network(
+                AccountNetworkSupervisorError::Stopped,
+            )),
+            refresh: Box::new(AccountNetworkSupervisorError::Shutdown(Box::new(
+                AccountNetworkRuntimeError::Shutdown,
+            ))),
+        };
+
+        assert_eq!(error.cleanup_disposition(), CleanupDisposition::Ambiguous);
+    }
 }

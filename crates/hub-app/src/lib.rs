@@ -153,7 +153,7 @@ pub use account_network_runtime::{
 };
 pub use account_network_supervisor::{
     AccountNetworkFailureClass, AccountNetworkRefresh, AccountNetworkSupervisor,
-    AccountNetworkSupervisorError, AccountNetworkTransportReadinessError,
+    AccountNetworkSupervisorError, AccountNetworkTransportReadinessError, CleanupDisposition,
 };
 pub use account_packet::AccountPacketError;
 pub use account_pairing_approval::{AccountPairingApprovalError, AccountPairingApprovalReport};
