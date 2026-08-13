@@ -1,14 +1,18 @@
 use std::{
     collections::BTreeMap,
+    future::Future,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, UdpSocket},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 
 use hub_crypto::OsEntropy;
 use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId};
-use tokio::task::JoinHandle;
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::{JoinError, JoinHandle, JoinSet},
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -23,6 +27,124 @@ const DISCOVERY_PORT_COUNT: u16 = 32;
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(5);
 const RETRY_COOLDOWN: Duration = Duration::from_secs(20);
 const MAX_RECENT_PEERS: usize = 32;
+const MAX_CONCURRENT_RECOVERY_DIALS: usize = 4;
+const RECOVERY_DIAL_SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
+static RECOVERY_DIAL_PERMITS: OnceLock<Arc<Semaphore>> = OnceLock::new();
+
+struct RecoveryDialTasks {
+    cancel: CancellationToken,
+    permits: Arc<Semaphore>,
+    active: BTreeMap<[u8; 32], OwnedSemaphorePermit>,
+    tasks: JoinSet<[u8; 32]>,
+}
+
+impl RecoveryDialTasks {
+    fn new(parent_cancel: &CancellationToken) -> Self {
+        Self::with_permits(
+            parent_cancel,
+            Arc::clone(
+                RECOVERY_DIAL_PERMITS
+                    .get_or_init(|| Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_DIALS))),
+            ),
+        )
+    }
+
+    fn with_permits(parent_cancel: &CancellationToken, permits: Arc<Semaphore>) -> Self {
+        Self {
+            cancel: parent_cancel.child_token(),
+            permits,
+            active: BTreeMap::new(),
+            tasks: JoinSet::new(),
+        }
+    }
+
+    fn try_spawn<F, Fut>(
+        &mut self,
+        endpoint: [u8; 32],
+        attempted: &mut BTreeMap<[u8; 32], Instant>,
+        attempted_at: Instant,
+        task: F,
+    ) -> bool
+    where
+        F: FnOnce(CancellationToken) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        if self.active.contains_key(&endpoint) {
+            return false;
+        }
+        let Ok(permit) = Arc::clone(&self.permits).try_acquire_owned() else {
+            return false;
+        };
+        let cancel = self.cancel.child_token();
+        self.tasks.spawn(async move {
+            tokio::select! {
+                _ = cancel.cancelled() => {}
+                _ = task(cancel.clone()) => {}
+            }
+            endpoint
+        });
+        self.active.insert(endpoint, permit);
+        attempted.insert(endpoint, attempted_at);
+        true
+    }
+
+    async fn join_next(&mut self) -> Result<(), JoinError> {
+        if let Some(joined) = self.tasks.join_next().await {
+            let endpoint = joined?;
+            self.active.remove(&endpoint);
+        }
+        Ok(())
+    }
+
+    async fn shutdown(mut self, mut failure: Option<JoinError>) -> Option<JoinError> {
+        self.cancel.cancel();
+        if tokio::time::timeout(RECOVERY_DIAL_SHUTDOWN_GRACE, async {
+            while let Some(joined) = self.tasks.join_next().await {
+                self.record_join(joined, false, &mut failure);
+            }
+        })
+        .await
+        .is_err()
+        {
+            self.tasks.abort_all();
+            while let Some(joined) = self.tasks.join_next().await {
+                self.record_join(joined, true, &mut failure);
+            }
+        }
+        self.active.clear();
+        failure
+    }
+
+    fn record_join(
+        &mut self,
+        joined: Result<[u8; 32], JoinError>,
+        allow_cancelled: bool,
+        failure: &mut Option<JoinError>,
+    ) {
+        match joined {
+            Ok(endpoint) => {
+                self.active.remove(&endpoint);
+            }
+            Err(error) if allow_cancelled && error.is_cancelled() => {}
+            Err(error) => {
+                let replace = match failure.as_ref() {
+                    None => true,
+                    Some(existing) => !existing.is_panic() && error.is_panic(),
+                };
+                if replace {
+                    *failure = Some(error);
+                }
+            }
+        }
+    }
+}
+
+fn propagate_dial_failure(error: JoinError) -> ! {
+    if error.is_panic() {
+        std::panic::resume_unwind(error.into_panic());
+    }
+    panic!("recovery dial task cancelled unexpectedly: {error}");
+}
 
 pub(crate) struct AccountRecoveryDiscoveryRuntime {
     cancel: CancellationToken,
@@ -70,6 +192,10 @@ fn bind_socket() -> Result<tokio::net::UdpSocket, io::Error> {
     Err(last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::AddrInUse, "no recovery port")))
 }
 
+fn retain_recent_attempts(attempted: &mut BTreeMap<[u8; 32], Instant>, now: Instant) {
+    attempted.retain(|_, instant| now.saturating_duration_since(*instant) < RETRY_COOLDOWN);
+}
+
 async fn run(
     app: Arc<HubApp>,
     endpoint: IrohEndpoint,
@@ -82,12 +208,18 @@ async fn run(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut buffer = [0_u8; DISCOVERY_BYTES];
     let mut attempted = BTreeMap::<[u8; 32], Instant>::new();
-    loop {
+    let mut dials = RecoveryDialTasks::new(&cancel);
+    let failure = loop {
         tokio::select! {
-            _ = cancel.cancelled() => return,
+            _ = cancel.cancelled() => break None,
+            joined = dials.join_next(), if !dials.tasks.is_empty() => {
+                if let Err(error) = joined {
+                    break Some(error);
+                }
+            }
             _ = interval.tick() => {
                 announce(&socket, &advertisement).await;
-                attempted.retain(|_, instant| instant.elapsed() < RETRY_COOLDOWN);
+                retain_recent_attempts(&mut attempted, Instant::now());
             }
             received = socket.recv_from(&mut buffer) => {
                 let Ok((length, _)) = received else {
@@ -113,11 +245,14 @@ async fn run(
                 let Some(peer_socket) = decode_socket_address(&buffer[72..]) else {
                     continue;
                 };
-                attempted.insert(endpoint_bytes, Instant::now());
                 let app = Arc::clone(&app);
                 let endpoint = endpoint.clone();
                 let context = context.clone();
-                tokio::spawn(async move {
+                dials.try_spawn(
+                    endpoint_bytes,
+                    &mut attempted,
+                    Instant::now(),
+                    move |_| async move {
                     let mut entropy = OsEntropy;
                     let _ = recover_from_endpoint(
                         &app,
@@ -130,6 +265,9 @@ async fn run(
                 });
             }
         }
+    };
+    if let Some(error) = dials.shutdown(failure).await {
+        propagate_dial_failure(error);
     }
 }
 
@@ -205,6 +343,196 @@ async fn announce(socket: &tokio::net::UdpSocket, advertisement: &[u8; DISCOVERY
         let _ = socket
             .send_to(advertisement, SocketAddrV4::new(Ipv4Addr::BROADCAST, port))
             .await;
+    }
+}
+
+#[cfg(test)]
+mod task_tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use tokio::sync::{Barrier, Notify};
+
+    use super::*;
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(2);
+
+    async fn within_timeout<F: std::future::Future>(future: F) -> F::Output {
+        tokio::time::timeout(TEST_TIMEOUT, future)
+            .await
+            .expect("recovery dial test timed out")
+    }
+
+    struct ActiveGuard(Arc<AtomicUsize>);
+
+    impl Drop for ActiveGuard {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn recovery_dials_cap_at_four_and_capacity_does_not_spawn() {
+        let parent = CancellationToken::new();
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_DIALS));
+        let mut tasks = RecoveryDialTasks::with_permits(&parent, Arc::clone(&permits));
+        let release = Arc::new(Notify::new());
+        let started = Arc::new(Barrier::new(MAX_CONCURRENT_RECOVERY_DIALS + 1));
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut attempted = BTreeMap::new();
+        let attempted_at = Instant::now();
+
+        for index in 0..MAX_CONCURRENT_RECOVERY_DIALS {
+            let release = Arc::clone(&release);
+            let started = Arc::clone(&started);
+            let active = Arc::clone(&active);
+            assert!(tasks.try_spawn(
+                [index as u8; 32],
+                &mut attempted,
+                attempted_at,
+                move |_| async move {
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let _guard = ActiveGuard(active);
+                    started.wait().await;
+                    release.notified().await;
+                }
+            ));
+        }
+        within_timeout(started.wait()).await;
+        assert_eq!(active.load(Ordering::SeqCst), MAX_CONCURRENT_RECOVERY_DIALS);
+        assert!(!tasks.try_spawn([u8::MAX; 32], &mut attempted, attempted_at, |_| async {}));
+        assert!(!tasks.active.contains_key(&[u8::MAX; 32]));
+        assert!(!attempted.contains_key(&[u8::MAX; 32]));
+        assert_eq!(tasks.tasks.len(), MAX_CONCURRENT_RECOVERY_DIALS);
+
+        release.notify_one();
+        within_timeout(tasks.join_next()).await.unwrap();
+        assert!(tasks.try_spawn([u8::MAX; 32], &mut attempted, attempted_at, |_| async {}));
+        assert!(attempted.contains_key(&[u8::MAX; 32]));
+        assert!(within_timeout(tasks.shutdown(None)).await.is_none());
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(permits.available_permits(), MAX_CONCURRENT_RECOVERY_DIALS);
+    }
+
+    #[tokio::test]
+    async fn recovery_dial_shutdown_cancels_and_joins_every_child() {
+        let parent = CancellationToken::new();
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_DIALS));
+        let mut tasks = RecoveryDialTasks::with_permits(&parent, Arc::clone(&permits));
+        let started = Arc::new(Barrier::new(MAX_CONCURRENT_RECOVERY_DIALS + 1));
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut attempted = BTreeMap::new();
+        let attempted_at = Instant::now();
+
+        for index in 0..MAX_CONCURRENT_RECOVERY_DIALS {
+            let started = Arc::clone(&started);
+            let active = Arc::clone(&active);
+            assert!(tasks.try_spawn(
+                [index as u8; 32],
+                &mut attempted,
+                attempted_at,
+                move |_| async move {
+                    active.fetch_add(1, Ordering::SeqCst);
+                    let _guard = ActiveGuard(active);
+                    started.wait().await;
+                    std::future::pending::<()>().await;
+                }
+            ));
+        }
+        within_timeout(started.wait()).await;
+        assert_eq!(active.load(Ordering::SeqCst), MAX_CONCURRENT_RECOVERY_DIALS);
+
+        parent.cancel();
+        assert!(within_timeout(tasks.shutdown(None)).await.is_none());
+        assert_eq!(active.load(Ordering::SeqCst), 0);
+        assert_eq!(permits.available_permits(), MAX_CONCURRENT_RECOVERY_DIALS);
+
+        let replacement_parent = CancellationToken::new();
+        let mut replacement =
+            RecoveryDialTasks::with_permits(&replacement_parent, Arc::clone(&permits));
+        let mut replacement_attempted = BTreeMap::new();
+        assert!(replacement.try_spawn(
+            [u8::MAX; 32],
+            &mut replacement_attempted,
+            Instant::now(),
+            |_| async {}
+        ));
+        assert!(within_timeout(replacement.shutdown(None)).await.is_none());
+        assert_eq!(permits.available_permits(), MAX_CONCURRENT_RECOVERY_DIALS);
+    }
+
+    #[tokio::test]
+    async fn active_endpoint_denies_duplicate_after_cooldown_expires() {
+        let parent = CancellationToken::new();
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_DIALS));
+        let mut tasks = RecoveryDialTasks::with_permits(&parent, permits);
+        let endpoint = [7_u8; 32];
+        let release = Arc::new(Notify::new());
+        let started = Arc::new(Barrier::new(2));
+        let task_release = Arc::clone(&release);
+        let task_started = Arc::clone(&started);
+        let attempted_at = Instant::now();
+        let mut attempted = BTreeMap::new();
+        assert!(tasks.try_spawn(
+            endpoint,
+            &mut attempted,
+            attempted_at,
+            move |_| async move {
+                task_started.wait().await;
+                task_release.notified().await;
+            }
+        ));
+        within_timeout(started.wait()).await;
+
+        retain_recent_attempts(&mut attempted, attempted_at + RETRY_COOLDOWN);
+        assert!(!attempted.contains_key(&endpoint));
+        assert!(!tasks.try_spawn(
+            endpoint,
+            &mut attempted,
+            attempted_at + RETRY_COOLDOWN,
+            |_| async {}
+        ));
+        assert!(!attempted.contains_key(&endpoint));
+        assert!(tasks.active.contains_key(&endpoint));
+
+        release.notify_one();
+        within_timeout(tasks.join_next()).await.unwrap();
+        assert!(!tasks.active.contains_key(&endpoint));
+        assert!(tasks.try_spawn(
+            endpoint,
+            &mut attempted,
+            attempted_at + RETRY_COOLDOWN,
+            |_| async {}
+        ));
+        assert!(attempted.contains_key(&endpoint));
+        assert!(within_timeout(tasks.shutdown(None)).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn recovery_dial_panic_reaches_owner_join_handle() {
+        let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_RECOVERY_DIALS));
+        let owner_permits = Arc::clone(&permits);
+        let owner = tokio::spawn(async move {
+            let parent = CancellationToken::new();
+            let mut tasks = RecoveryDialTasks::with_permits(&parent, owner_permits);
+            let mut attempted = BTreeMap::new();
+            assert!(
+                tasks.try_spawn([9_u8; 32], &mut attempted, Instant::now(), |_| async {
+                    panic!("recovery dial panic");
+                })
+            );
+            let failure = within_timeout(tasks.join_next()).await.unwrap_err();
+            let failure = within_timeout(tasks.shutdown(Some(failure)))
+                .await
+                .expect("child panic must survive shutdown drain");
+            propagate_dial_failure(failure);
+        });
+
+        let error = within_timeout(owner).await.unwrap_err();
+        assert!(error.is_panic());
+        assert_eq!(permits.available_permits(), MAX_CONCURRENT_RECOVERY_DIALS);
     }
 }
 
