@@ -23,7 +23,7 @@ use hub_net::{
     EndpointMode, HubProtocol, HubRouterBuilder, HubTransportPath,
     live_audio::{AudioSessionInitiatorAuth, LiveAudioClient, LiveAudioProtocolHandler},
 };
-use tokio::time::{sleep, timeout};
+use tokio::time::{advance, pause, sleep, timeout};
 
 struct AcceptedPair {
     _sender_dir: tempfile::TempDir,
@@ -694,6 +694,100 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
             .unwrap(),
         receiver_session_before
     );
+}
+
+#[tokio::test]
+async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
+    let pair = accepted_pair().await;
+    let context = context(&pair);
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    establish_audio_controls(&pair, context, now_ms);
+
+    drop(pair.sender_live);
+    drop(pair.receiver_live);
+    tokio::task::yield_now().await;
+
+    let receiver_endpoint = hub_net::EndpointConfig::new(
+        pair.receiver_endpoint_secret.clone(),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let (responder, mut incoming) =
+        incoming_audio_responder(AudioSessionResponderAuthService::new(
+            Arc::clone(&pair.receiver_app),
+            pair.receiver_account,
+            Arc::clone(&pair.receiver_device),
+        ));
+    let receiver_router = HubRouterBuilder::new(receiver_endpoint.clone())
+        .accept_handler(
+            HubProtocol::LiveAudio,
+            LiveAudioProtocolHandler::new(
+                pair.receiver_manifest.id_body.active_devices.as_slice()[0]
+                    .transport_binding
+                    .unsigned
+                    .iroh_endpoint_id,
+                responder,
+            ),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let sender_endpoint =
+        hub_net::EndpointConfig::new(pair.sender_endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let prepared = prepare_audio_session(
+        Arc::clone(&pair.sender_app),
+        pair.sender_account,
+        Arc::clone(&pair.sender_device),
+        context.session_id,
+    )
+    .unwrap();
+    let client = LiveAudioClient::new(
+        pair.sender_manifest.id_body.active_devices.as_slice()[0]
+            .transport_binding
+            .unsigned
+            .iroh_endpoint_id,
+        Arc::new(prepared.authorization),
+    );
+    let sender_session = client
+        .connect(
+            &sender_endpoint,
+            receiver_router.endpoint().addr(),
+            prepared.hello,
+        )
+        .await
+        .unwrap();
+    let receiver_session = timeout(Duration::from_secs(5), incoming.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .into_session();
+    let (_sender_media, sender_io) = live_audio_media_channel();
+    let (_receiver_media, receiver_io) = live_audio_media_channel();
+
+    pause();
+    let sender_task = tokio::spawn(run_live_audio_session(sender_session, sender_io));
+    let receiver_task = tokio::spawn(run_live_audio_session(receiver_session, receiver_io));
+    tokio::task::yield_now().await;
+    advance(Duration::from_secs(10)).await;
+    tokio::task::yield_now().await;
+
+    for task in [sender_task, receiver_task] {
+        let report = task.await.unwrap().unwrap();
+        assert_eq!(report.end, LiveAudioSessionEnd::Idle);
+        assert_eq!(report.duration_ms, 10_000);
+    }
+
+    sender_endpoint.close().await;
+    receiver_router.shutdown().await.unwrap();
+    receiver_endpoint.close().await;
 }
 
 fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, now_ms: u64) {

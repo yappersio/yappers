@@ -1,8 +1,9 @@
 use std::time::Duration;
 
 use hub_audio::{
-    DecodedPlayout, LiveMediaEngine, LiveMediaEngineError, MediaBinding, MediaDatagramError,
-    PlayoutSource, ReceiverReport, decode_media_datagram, encode_media_datagram,
+    DecodedPlayout, JitterPush, LiveMediaEngine, LiveMediaEngineError, MediaBinding,
+    MediaDatagramError, PlayoutSource, ReceiverReport, decode_media_datagram,
+    encode_media_datagram,
 };
 use hub_core::{
     audio_session::{AudioReceiverReport, AudioSessionParameters, AudioSessionShapeError},
@@ -16,7 +17,7 @@ use iroh::endpoint::{ConnectionError, SendDatagramError, VarInt};
 use tokio::{
     sync::mpsc,
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval, sleep},
+    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until},
 };
 
 use super::{
@@ -25,6 +26,7 @@ use super::{
 
 const CONTROL_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 const AUTHORITY_REVALIDATE_INTERVAL: Duration = Duration::from_secs(5);
+const USEFUL_IDLE_TIMEOUT: Duration = Duration::from_secs(10);
 const CONTROL_EVENT_CAPACITY: usize = 4;
 const REPORT_QUEUE_CAPACITY: usize = 2;
 const NORMAL_CLOSE_CODE: u32 = 0;
@@ -32,6 +34,7 @@ const NORMAL_CLOSE_CODE: u32 = 0;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LiveAudioSessionEnd {
     LocalStop,
+    Idle,
     Deadline,
     AuthorityChanged,
 }
@@ -95,6 +98,8 @@ pub async fn run_live_audio_session(
     authority_tick.tick().await;
     let deadline = sleep(remaining);
     tokio::pin!(deadline);
+    let useful_idle_deadline = sleep_until(Instant::now() + USEFUL_IDLE_TIMEOUT);
+    tokio::pin!(useful_idle_deadline);
 
     let mut report_sequence = 1_u64;
     let mut last_peer_report_sequence = 0_u64;
@@ -107,6 +112,7 @@ pub async fn run_live_audio_session(
             biased;
             _ = media.stop_token().cancelled() => break Ok(LiveAudioSessionEnd::LocalStop),
             _ = &mut deadline => break Ok(LiveAudioSessionEnd::Deadline),
+            _ = &mut useful_idle_deadline => break Ok(LiveAudioSessionEnd::Idle),
             _ = authority_tick.tick() => {
                 match session.authorization().revalidate() {
                     Ok(()) => {}
@@ -167,7 +173,12 @@ pub async fn run_live_audio_session(
             datagram = session.connection().read_datagram() => {
                 let datagram = datagram.map_err(LiveAudioTransportError::DatagramRead)?;
                 let frame = decode_media_datagram(&datagram, binding)?;
-                engine.ingest(frame, elapsed_us(started))?;
+                let push = engine.ingest(frame, elapsed_us(started))?;
+                if useful_media_activity(push) {
+                    useful_idle_deadline
+                        .as_mut()
+                        .reset(Instant::now() + USEFUL_IDLE_TIMEOUT);
+                }
             }
             _ = playout_tick.tick() => {
                 if let DecodedPlayout::Frame { sequence, pcm, source } = engine.playout()? {
@@ -203,6 +214,9 @@ pub async fn run_live_audio_session(
                         engine.apply_receiver_report(feedback)?;
                         send_pressure_drops = 0;
                         last_peer_report_sequence = report.report_sequence;
+                        useful_idle_deadline
+                            .as_mut()
+                            .reset(Instant::now() + USEFUL_IDLE_TIMEOUT);
                     }
                     ControlEvent::Failed(error) => break Err(error.into()),
                 }
@@ -239,6 +253,15 @@ pub async fn run_live_audio_session(
         b"live audio session ended",
     );
     result
+}
+
+fn useful_media_activity(push: JitterPush) -> bool {
+    match push {
+        JitterPush::Queued | JitterPush::QueuedAfterDropping { .. } => true,
+        JitterPush::Duplicate | JitterPush::Replay | JitterPush::Late | JitterPush::Overflow => {
+            false
+        }
+    }
 }
 
 #[derive(Default)]
@@ -471,3 +494,50 @@ pub enum LiveAudioTransportError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod useful_idle_tests {
+    use super::*;
+    use tokio::time::advance;
+
+    #[test]
+    fn only_playout_candidates_are_useful_media_activity() {
+        assert!(useful_media_activity(JitterPush::Queued));
+        assert!(useful_media_activity(JitterPush::QueuedAfterDropping {
+            sequence: 17,
+        }));
+        for push in [
+            JitterPush::Duplicate,
+            JitterPush::Replay,
+            JitterPush::Late,
+            JitterPush::Overflow,
+        ] {
+            assert!(!useful_media_activity(push));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn rejected_media_trickle_does_not_extend_useful_idle() {
+        let started = Instant::now();
+        let deadline = sleep_until(started + USEFUL_IDLE_TIMEOUT);
+        tokio::pin!(deadline);
+
+        for push in [
+            JitterPush::Duplicate,
+            JitterPush::Replay,
+            JitterPush::Late,
+            JitterPush::Overflow,
+        ] {
+            advance(Duration::from_secs(2)).await;
+            if useful_media_activity(push) {
+                deadline
+                    .as_mut()
+                    .reset(Instant::now() + USEFUL_IDLE_TIMEOUT);
+            }
+        }
+        advance(Duration::from_secs(2)).await;
+        deadline.await;
+
+        assert_eq!(started.elapsed(), USEFUL_IDLE_TIMEOUT);
+    }
+}
