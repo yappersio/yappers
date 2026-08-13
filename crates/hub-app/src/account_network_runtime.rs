@@ -29,7 +29,7 @@ use crate::room_durability_repair_runtime::{
     RoomDurabilityRepairRuntime, RoomDurabilityRepairRuntimeConfig,
     RoomDurabilityRepairRuntimeError,
 };
-use crate::room_live_delivery_runtime::{RoomLiveDeliveryRuntime, RoomLivePeerRoute};
+use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
 use crate::sync::{
     RoomSyncNetworkAuth, RoomSyncNetworkError, RoomTerminalGovernanceAcceptanceNetworkClientError,
     RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
@@ -101,10 +101,10 @@ pub struct AccountNetworkRouteReport {
     pub account_sync_routes: u16,
     pub unresolved_account_sync_devices: u16,
     pub joined_space_peer_routes: u16,
-    /// Live candidates assembled from accepted contacts only.
-    pub room_live_contact_routes: u16,
-    /// Live candidates assembled from this account's other current devices.
-    pub room_live_same_account_device_routes: u16,
+    /// Static accepted-contact route candidates available to legacy consumers.
+    pub static_contact_route_candidates: u16,
+    /// Static sibling-device route candidates available to legacy consumers.
+    pub static_same_account_device_route_candidates: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -472,7 +472,6 @@ impl AccountNetworkRuntime {
         let delivery_peers = routes.delivery_peers.clone();
         let room_join_bootstrap_peers = routes.room_join_bootstrap_peers.clone();
         let joined_space_peer_routes = routes.joined_space_peer_routes.clone();
-        let room_live_peer_routes = routes.room_live_peer_routes.clone();
         let manifest_devices = routes.manifest_devices.clone();
         let endpoint = server.endpoint().clone();
         let room_invite_driver = Arc::new(ProductionRoomInviteRetryDriver::new(Arc::clone(&app)));
@@ -518,7 +517,6 @@ impl AccountNetworkRuntime {
             endpoint.clone(),
             identity,
             Arc::clone(&device),
-            room_live_peer_routes,
         )
         .map_err(|error| AccountNetworkRuntimeError::RoomLive(Box::new(error)))?;
         let mut room_durability_repair = RoomDurabilityRepairRuntime::spawn(
@@ -716,7 +714,6 @@ impl AccountNetworkRuntime {
         let manifest_routes_applied = routes.manifest_refresh.len() as u16;
         let account_sync_routes_applied = routes.account_sync.len() as u16;
         let joined_space_peer_routes = routes.joined_space_peer_routes.clone();
-        let room_live_peer_routes = routes.room_live_peer_routes.clone();
         let mailbox_destinations_changed = self
             .mailbox_poll
             .replace_destinations(mailbox_destinations)
@@ -736,10 +733,6 @@ impl AccountNetworkRuntime {
         self.joined_space_lifecycle
             .replace_peer_routes(joined_space_peer_routes)
             .await?;
-        self.room_live_delivery
-            .replace_routes(room_live_peer_routes)
-            .await
-            .map_err(|_| AccountNetworkRuntimeError::Shutdown)?;
         for peer_account in &stale_delivery {
             self.delivery_retry
                 .remove_route(identity.account_id(), *peer_account)
@@ -907,7 +900,6 @@ struct AccountNetworkRoutes {
     delivery: Vec<DeliveryRetryRoute>,
     room_join_bootstrap: Vec<RoomJoinBootstrapRoute>,
     joined_space_peer_routes: Vec<JoinedSpacePeerRoute>,
-    room_live_peer_routes: Vec<RoomLivePeerRoute>,
     manifest_refresh: Vec<ManifestRefreshRetryRoute>,
     account_sync: Vec<AccountSyncRoute>,
 }
@@ -929,9 +921,8 @@ fn build_routes(
     let mut delivery = Vec::new();
     let mut room_join_bootstrap = Vec::new();
     let mut joined_space_peer_routes = Vec::new();
-    let mut room_live_peer_routes = Vec::new();
-    let mut room_live_contact_routes = 0_u16;
-    let mut room_live_same_account_device_routes = 0_u16;
+    let mut static_contact_route_candidates = 0_u16;
+    let mut static_same_account_device_route_candidates = 0_u16;
     let mut delivery_peers = BTreeSet::new();
     let mut room_join_bootstrap_peers = BTreeSet::new();
     let mut direct_only_peers = 0_u16;
@@ -987,8 +978,8 @@ fn build_routes(
                     JoinedSpacePeerRoute::new(contact.peer_account, destination)
                 }),
             );
-            let mut live_bindings = snapshot.transport_bindings().to_vec();
-            live_bindings.sort_unstable_by_key(|binding| {
+            let mut static_bindings = snapshot.transport_bindings().to_vec();
+            static_bindings.sort_unstable_by_key(|binding| {
                 (
                     binding.unsigned.device_id,
                     binding.unsigned.device_generation,
@@ -996,17 +987,14 @@ fn build_routes(
                     binding.unsigned.addressing_generation,
                 )
             });
-            live_bindings.dedup_by_key(|binding| binding.unsigned.iroh_endpoint_id);
-            live_bindings.truncate(usize::from(
+            static_bindings.dedup_by_key(|binding| binding.unsigned.iroh_endpoint_id);
+            static_bindings.truncate(usize::from(
                 RoomScaleLimitProfile::v1()
                     .config()
                     .active_candidates_per_account,
             ));
-            room_live_contact_routes = room_live_contact_routes
-                .saturating_add(u16::try_from(live_bindings.len()).unwrap_or(u16::MAX));
-            room_live_peer_routes.extend(live_bindings.into_iter().map(|binding| {
-                RoomLivePeerRoute::from_transport_binding(contact.peer_account, binding)
-            }));
+            static_contact_route_candidates = static_contact_route_candidates
+                .saturating_add(u16::try_from(static_bindings.len()).unwrap_or(u16::MAX));
             room_join_bootstrap.push(RoomJoinBootstrapRoute::new(
                 Arc::clone(&device),
                 identity.account_id(),
@@ -1071,12 +1059,8 @@ fn build_routes(
             identity.account_id(),
             destination.clone(),
         ));
-        room_live_peer_routes.push(RoomLivePeerRoute::from_transport_binding(
-            identity.account_id(),
-            binding.clone(),
-        ));
-        room_live_same_account_device_routes =
-            room_live_same_account_device_routes.saturating_add(1);
+        static_same_account_device_route_candidates =
+            static_same_account_device_route_candidates.saturating_add(1);
         manifest_refresh.push(ManifestRefreshRetryRoute::new(
             identity.account_id(),
             entry.device_id,
@@ -1096,8 +1080,8 @@ fn build_routes(
         account_sync_routes: account_sync.len() as u16,
         unresolved_account_sync_devices: unresolved_manifest_devices,
         joined_space_peer_routes: joined_space_peer_routes.len() as u16,
-        room_live_contact_routes,
-        room_live_same_account_device_routes,
+        static_contact_route_candidates,
+        static_same_account_device_route_candidates,
     };
     Ok(AccountNetworkRoutes {
         authority_manifest_id: manifest.manifest_id,
@@ -1108,7 +1092,6 @@ fn build_routes(
         delivery,
         room_join_bootstrap,
         joined_space_peer_routes,
-        room_live_peer_routes,
         manifest_refresh,
         account_sync,
     })
