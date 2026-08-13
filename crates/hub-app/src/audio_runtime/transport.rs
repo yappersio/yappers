@@ -17,7 +17,7 @@ use iroh::endpoint::{ConnectionError, SendDatagramError, VarInt};
 use tokio::{
     sync::mpsc,
     task::JoinHandle,
-    time::{Instant, MissedTickBehavior, interval, sleep, sleep_until},
+    time::{Instant, MissedTickBehavior, interval_at, sleep, sleep_until},
 };
 
 use super::{
@@ -85,20 +85,20 @@ pub async fn run_live_audio_session(
     let (report_tx, mut control_events, tasks) = spawn_control_tasks(control, remaining);
 
     let started = Instant::now();
-    let mut playout_tick = interval(Duration::from_millis(hub_audio::FRAME_DURATION_MS.into()));
-    let mut report_tick = interval(Duration::from_millis(
-        hub_audio::RECEIVER_REPORT_INTERVAL_MS.into(),
-    ));
-    let mut authority_tick = interval(AUTHORITY_REVALIDATE_INTERVAL);
+    let frame_interval = Duration::from_millis(hub_audio::FRAME_DURATION_MS.into());
+    let report_interval = Duration::from_millis(hub_audio::RECEIVER_REPORT_INTERVAL_MS.into());
+    let mut playout_tick = interval_at(started + frame_interval, frame_interval);
+    let mut report_tick = interval_at(started + report_interval, report_interval);
+    let mut authority_tick = interval_at(
+        started + AUTHORITY_REVALIDATE_INTERVAL,
+        AUTHORITY_REVALIDATE_INTERVAL,
+    );
     playout_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     report_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     authority_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    playout_tick.tick().await;
-    report_tick.tick().await;
-    authority_tick.tick().await;
     let deadline = sleep(remaining);
     tokio::pin!(deadline);
-    let useful_idle_deadline = sleep_until(Instant::now() + USEFUL_IDLE_TIMEOUT);
+    let useful_idle_deadline = sleep_until(started + USEFUL_IDLE_TIMEOUT);
     tokio::pin!(useful_idle_deadline);
 
     let mut report_sequence = 1_u64;

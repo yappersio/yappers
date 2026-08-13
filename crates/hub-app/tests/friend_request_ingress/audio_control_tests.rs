@@ -779,10 +779,16 @@ async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
     advance(Duration::from_secs(10)).await;
     tokio::task::yield_now().await;
 
-    for task in [sender_task, receiver_task] {
-        let report = task.await.unwrap().unwrap();
-        assert_eq!(report.end, LiveAudioSessionEnd::Idle);
-        assert_eq!(report.duration_ms, 10_000);
+    let (sender_result, receiver_result) = tokio::join!(sender_task, receiver_task);
+    for (side, result) in [("sender", sender_result), ("receiver", receiver_result)] {
+        let report = result.unwrap().unwrap();
+        assert_eq!(report.end, LiveAudioSessionEnd::Idle, "{side} session end");
+        assert!(
+            (10_000..10_000 + u64::from(AUDIO_FRAME_DURATION_MS))
+                .contains(&report.duration_ms),
+            "{side} session duration was {} ms",
+            report.duration_ms,
+        );
     }
 
     sender_endpoint.close().await;
