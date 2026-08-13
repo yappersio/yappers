@@ -131,6 +131,7 @@ try {
   const createdSpace = await invoke(app("owner-a1"), "create_space", {
     name: "Runtime Space",
     visibility: "unlisted",
+    joinPolicy: "open",
   });
   assertMutationWrite(createdSpace, "inserted");
   const spaceId = createdSpace.spaceId;
@@ -752,7 +753,7 @@ async function joinSpace({ owner, target, ownerAccount, targetAccount, spaceId }
     throw new Error(
       `${String(error)}; provider=${JSON.stringify({
         revision: provider.space.revision,
-        syncState: provider.space.syncState,
+        usability: provider.space.usability,
         outgoingInvite: outgoingInvite === undefined
           ? null
           : {
@@ -1163,9 +1164,11 @@ async function waitForSpaceReady(current, spaceId, label) {
       failureKind = "not_ready";
       return listed !== undefined &&
         listed.revision === detail.space.revision &&
-        listed.syncState === "ready" &&
+        listed.usability.access === "locally_usable" &&
+        listed.usability.freshness === "current" &&
         detail.space.isMember &&
-        detail.space.syncState === "ready"
+        detail.space.usability.access === "locally_usable" &&
+        detail.space.usability.freshness === "current"
         ? detail
         : null;
     } catch (error) {
@@ -1236,7 +1239,7 @@ async function waitForSpaceAccessDenied(current, spaceId, label) {
         ? {
             state: "available",
             isMember: detailResult.value.space.isMember,
-            syncState: detailResult.value.space.syncState,
+            usability: detailResult.value.space.usability,
           }
         : { state: detailDenied ? "denied" : "query_failed" },
       list: listResult.ok ? { state: "available", listed } : { state: "query_failed" },
