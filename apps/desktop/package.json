@@ -24,6 +24,7 @@
     "test:messages-runtime": "node e2e/messages-runtime-smoke.mjs",
     "test:spaces-shell": "node e2e/spaces-shell-smoke.mjs",
     "test:spaces-runtime": "node e2e/spaces-runtime-smoke.mjs",
+    "test:spaces-product-dom": "node e2e/spaces-product-dom-smoke.mjs",
     "test:canvas-shell": "node e2e/canvas-shell-smoke.mjs",
     "test:canvas-runtime": "node e2e/canvas-runtime-smoke.mjs",
     "test:deep-links-runtime": "node e2e/deep-links-runtime-smoke.mjs",
