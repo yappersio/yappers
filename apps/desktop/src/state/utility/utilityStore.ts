@@ -245,11 +245,13 @@ export type SpaceMemberGovernanceModalKind =
   | "space-member-remove"
   | "space-member-ban";
 
-export interface SpaceMemberGovernanceModalDescriptor {
-  kind: SpaceMemberGovernanceModalKind;
-  target: SpaceModalTarget & { targetAccountId: string };
-  origin: "space-member-actions-trigger";
-}
+export type SpaceMemberGovernanceModalDescriptor = {
+  [Kind in SpaceMemberGovernanceModalKind]: {
+    kind: Kind;
+    target: SpaceModalTarget & { targetAccountId: string };
+    origin: "space-member-actions-trigger";
+  };
+}[SpaceMemberGovernanceModalKind];
 
 type ModalDescriptorKind = ModalDescriptor["kind"];
 type ModalDescriptorForKind<Kind extends ModalDescriptorKind> = Extract<
@@ -1194,6 +1196,12 @@ function modalFocusTarget(descriptor: ModalDescriptor): string | null {
         descriptor.target,
       );
     case "space-join-link":
+      return modalDescriptorRegistry[descriptor.kind].focusTarget(
+        descriptor.target,
+      );
+    case "space-member-transfer-ownership":
+    case "space-member-remove":
+    case "space-member-ban":
       return modalDescriptorRegistry[descriptor.kind].focusTarget(
         descriptor.target,
       );
