@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fmt,
     path::{Path, PathBuf},
     sync::{
@@ -185,7 +186,9 @@ pub(crate) struct SiblingRecoveryDiagnostic {
     pub(crate) sources: Option<u16>,
     pub(crate) candidates: Option<u16>,
     pub(crate) failure: Option<&'static str>,
-    pub(crate) joined_space_states: Vec<(hub_core::ids::RoomId, &'static str, &'static str)>,
+    pub(crate) joined_space_states: Vec<(&'static str, &'static str, u16)>,
+    pub(crate) target_lifecycle_state: Option<&'static str>,
+    pub(crate) target_authority_state: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -645,12 +648,16 @@ impl DesktopState {
         self.network.lock().await.route_report()
     }
 
-    pub fn sibling_recovery_diagnostic(&self) -> SiblingRecoveryDiagnostic {
+    pub fn sibling_recovery_diagnostic(
+        &self,
+        space_id: Option<&str>,
+    ) -> Result<SiblingRecoveryDiagnostic, DesktopStateError> {
+        let target_room_id = space_id.map(rooms::parse_room_id).transpose()?;
         let Ok(Some(identity)) = self.app.store().local_identity() else {
-            return SiblingRecoveryDiagnostic {
+            return Ok(SiblingRecoveryDiagnostic {
                 failure: Some("identity_unavailable"),
                 ..SiblingRecoveryDiagnostic::default()
-            };
+            });
         };
         let created_rooms = self
             .app
@@ -659,47 +666,60 @@ impl DesktopState {
             .and_then(|checkpoint| {
                 u16::try_from(checkpoint.snapshot.id_body.created_rooms.len()).ok()
             });
+        let mut target_lifecycle_state = None;
         let joined_space_states = self
             .app
             .room_lifecycle_runtime_projection(identity.account_id())
             .map(|projection| {
-                projection
-                    .rooms
+                let mut counts = BTreeMap::new();
+                for room in projection.rooms {
+                    let Some(state) = room.joined_space_state else {
+                        continue;
+                    };
+                    let state = joined_space_state_name(state);
+                    if target_room_id == Some(room.room_id) {
+                        target_lifecycle_state = Some(state);
+                    }
+                    let key = (state, room_authority_state(&self.app, room.room_id));
+                    let count = counts.entry(key).or_insert(0_u16);
+                    *count = count.saturating_add(1);
+                }
+                counts
                     .into_iter()
-                    .filter_map(|room| {
-                        room.joined_space_state.map(|state| {
-                            (
-                                room.room_id,
-                                joined_space_state_name(state),
-                                room_authority_state(&self.app, room.room_id),
-                            )
-                        })
-                    })
+                    .map(|((state, authority), count)| (state, authority, count))
                     .collect()
             })
             .unwrap_or_default();
-        match self.app.plan_room_sibling_recovery_sources(identity) {
-            Ok(plan) => SiblingRecoveryDiagnostic {
-                account_created_rooms: created_rooms,
-                sources: u16::try_from(plan.sources.len()).ok(),
-                candidates: u16::try_from(
-                    plan.sources
-                        .iter()
-                        .map(|source| source.candidates.len())
-                        .sum::<usize>(),
-                )
-                .ok(),
-                failure: None,
-                joined_space_states,
+        let target_authority_state =
+            target_room_id.map(|room_id| room_authority_state(&self.app, room_id));
+        Ok(
+            match self.app.plan_room_sibling_recovery_sources(identity) {
+                Ok(plan) => SiblingRecoveryDiagnostic {
+                    account_created_rooms: created_rooms,
+                    sources: u16::try_from(plan.sources.len()).ok(),
+                    candidates: u16::try_from(
+                        plan.sources
+                            .iter()
+                            .map(|source| source.candidates.len())
+                            .sum::<usize>(),
+                    )
+                    .ok(),
+                    failure: None,
+                    joined_space_states,
+                    target_lifecycle_state,
+                    target_authority_state,
+                },
+                Err(error) => SiblingRecoveryDiagnostic {
+                    account_created_rooms: created_rooms,
+                    sources: None,
+                    candidates: None,
+                    failure: Some(classify_sibling_plan_failure(&error)),
+                    joined_space_states,
+                    target_lifecycle_state,
+                    target_authority_state,
+                },
             },
-            Err(error) => SiblingRecoveryDiagnostic {
-                account_created_rooms: created_rooms,
-                sources: None,
-                candidates: None,
-                failure: Some(classify_sibling_plan_failure(&error)),
-                joined_space_states,
-            },
-        }
+        )
     }
 
     pub async fn account_sync_diagnostic(&self) -> Option<hub_app::AccountSyncRuntimeSnapshot> {

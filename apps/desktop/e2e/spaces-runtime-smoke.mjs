@@ -426,7 +426,9 @@ try {
         return ["received", "retired"].includes(lastJoinDeliveryState) ? incoming : null;
       });
     } catch (error) {
-      const network = await captureInvoke(app("invitee-d1"), "get_space_network_diagnostic");
+      const network = await captureInvoke(app("invitee-d1"), "get_space_network_diagnostic", {
+        spaceId,
+      });
       throw new Error(
         `revoked invite join request did not settle; state=${lastJoinDeliveryState}; delivery=${JSON.stringify(diagnosticValue(network)?.delivery ?? null)}; ${String(error)}`,
       );
@@ -738,8 +740,8 @@ async function joinSpace({ owner, target, ownerAccount, targetAccount, spaceId }
       invoke(owner, "get_space_join_requests", { spaceId, cursor: null, limit: 32 }),
       invoke(target, "get_recent_activity"),
       invoke(owner, "get_recent_activity"),
-      captureInvoke(owner, "get_space_network_diagnostic"),
-      captureInvoke(target, "get_space_network_diagnostic"),
+      captureInvoke(owner, "get_space_network_diagnostic", { spaceId }),
+      captureInvoke(target, "get_space_network_diagnostic", { spaceId }),
       captureInvoke(owner, "get_account_sync_diagnostic"),
       captureInvoke(target, "get_account_sync_diagnostic"),
     ]);
@@ -824,7 +826,7 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
       record.contentStorageDegraded = backend.contentStorageDegraded;
     }
   }
-  const result = await captureInvoke(current, "get_space_network_diagnostic");
+  const result = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
   if (result.ok) {
     const diagnostic = result.value;
     if (typeof diagnostic.networkState === "string") {
@@ -859,12 +861,11 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
       record.aggregateRouteState = joinedRoutes === 0 ? "routes_unavailable" : "routes_available";
     }
 
-    const joined = Array.isArray(diagnostic.joinedSpaceStates)
-      ? diagnostic.joinedSpaceStates.find((state) => state.roomId === spaceId)
-      : undefined;
-    if (joined !== undefined) {
-      if (typeof joined.state === "string") record.lifecycleState = joined.state;
-      if (typeof joined.authority === "string") record.authorityState = joined.authority;
+    if (typeof diagnostic.targetLifecycleState === "string") {
+      record.lifecycleState = diagnostic.targetLifecycleState;
+    }
+    if (typeof diagnostic.targetAuthorityState === "string") {
+      record.authorityState = diagnostic.targetAuthorityState;
     }
 
     const roomSync = Array.isArray(diagnostic.roomSync)
@@ -958,7 +959,7 @@ async function sendMessage(current, spaceId, channelId, text) {
     attachmentSelectionToken: null,
   });
   if (!result.ok) {
-    const network = await captureInvoke(current, "get_space_network_diagnostic");
+    const network = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
     throw new Error(
       `send_space_message failed with backend code ${errorCode(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
     );
@@ -1025,7 +1026,7 @@ async function invokeFreshRoomMutation(current, spaceId, label, command, args) {
     });
     if (result.ok) return { response: result.value, roomRevision: detail.space.revision };
     if (errorCode(result.error) !== "space_stale_revision") {
-      const network = await captureInvoke(current, "get_space_network_diagnostic");
+      const network = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
       throw new Error(
         `${command} failed with backend code ${errorCode(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
       );

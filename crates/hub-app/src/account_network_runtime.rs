@@ -101,6 +101,10 @@ pub struct AccountNetworkRouteReport {
     pub account_sync_routes: u16,
     pub unresolved_account_sync_devices: u16,
     pub joined_space_peer_routes: u16,
+    /// Live candidates assembled from accepted contacts only.
+    pub room_live_contact_routes: u16,
+    /// Live candidates assembled from this account's other current devices.
+    pub room_live_same_account_device_routes: u16,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -921,6 +925,8 @@ fn build_routes(
     let mut room_join_bootstrap = Vec::new();
     let mut joined_space_peer_routes = Vec::new();
     let mut room_live_peer_routes = Vec::new();
+    let mut room_live_contact_routes = 0_u16;
+    let mut room_live_same_account_device_routes = 0_u16;
     let mut delivery_peers = BTreeSet::new();
     let mut room_join_bootstrap_peers = BTreeSet::new();
     let mut direct_only_peers = 0_u16;
@@ -991,6 +997,8 @@ fn build_routes(
                     .config()
                     .active_candidates_per_account,
             ));
+            room_live_contact_routes = room_live_contact_routes
+                .saturating_add(u16::try_from(live_bindings.len()).unwrap_or(u16::MAX));
             room_live_peer_routes.extend(live_bindings.into_iter().map(|binding| {
                 RoomLivePeerRoute::from_transport_binding(contact.peer_account, binding)
             }));
@@ -1062,6 +1070,8 @@ fn build_routes(
             identity.account_id(),
             binding.clone(),
         ));
+        room_live_same_account_device_routes =
+            room_live_same_account_device_routes.saturating_add(1);
         manifest_refresh.push(ManifestRefreshRetryRoute::new(
             identity.account_id(),
             entry.device_id,
@@ -1081,6 +1091,8 @@ fn build_routes(
         account_sync_routes: account_sync.len() as u16,
         unresolved_account_sync_devices: unresolved_manifest_devices,
         joined_space_peer_routes: joined_space_peer_routes.len() as u16,
+        room_live_contact_routes,
+        room_live_same_account_device_routes,
     };
     Ok(AccountNetworkRoutes {
         authority_manifest_id: manifest.manifest_id,

@@ -819,7 +819,14 @@ async fn paired_joiner_syncs_friendship_created_after_pairing() {
                 .any(|contact| contact.peer_account == sender_account
                     && contact.state == ContactState::ACCEPTED)
         );
-        owner_network.refresh_after_mutation().await.unwrap();
+        let AccountNetworkRefresh::Reconciled(reconciled) =
+            owner_network.refresh_after_mutation().await.unwrap()
+        else {
+            panic!("friendship mutation must preserve paired account authority");
+        };
+        assert_eq!(reconciled.routes.room_live_contact_routes, 1);
+        assert_eq!(reconciled.routes.room_live_same_account_device_routes, 1);
+        assert_eq!(reconciled.routes.joined_space_peer_routes, 2);
 
         let joiner_node = joiner
             .unlock_local_device_windows()

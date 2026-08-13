@@ -24,12 +24,25 @@ use hub_net::{EndpointMode, FilesystemBlobStore};
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DesktopSpaceNetworkDiagnosticSnapshot {
+    pub network_owner: &'static str,
     pub routes: Option<hub_app::AccountNetworkRouteReport>,
     pub delivery: Option<hub_app::DeliveryRetryRuntimeSnapshot>,
     pub terminal_governance: Option<hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot>,
     pub last_refresh_failure: Option<&'static str>,
+}
+
+impl Default for DesktopSpaceNetworkDiagnosticSnapshot {
+    fn default() -> Self {
+        Self {
+            network_owner: "stopped",
+            routes: None,
+            delivery: None,
+            terminal_governance: None,
+            last_refresh_failure: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -252,14 +265,26 @@ impl DesktopNetwork {
     }
 
     pub fn space_diagnostic_snapshot(&self) -> DesktopSpaceNetworkDiagnosticSnapshot {
-        let Some(DesktopNetworkOwner::Full(supervisor)) = self.owner.as_ref() else {
-            return DesktopSpaceNetworkDiagnosticSnapshot::default();
-        };
-        DesktopSpaceNetworkDiagnosticSnapshot {
-            routes: supervisor.route_report(),
-            delivery: supervisor.delivery_retry_snapshot(),
-            terminal_governance: supervisor.room_terminal_governance_retry_snapshot(),
-            last_refresh_failure: supervisor.last_refresh_failure(),
+        match self.owner.as_ref() {
+            Some(DesktopNetworkOwner::Full(supervisor)) => DesktopSpaceNetworkDiagnosticSnapshot {
+                network_owner: "full",
+                routes: supervisor.route_report(),
+                delivery: supervisor.delivery_retry_snapshot(),
+                terminal_governance: supervisor.room_terminal_governance_retry_snapshot(),
+                last_refresh_failure: supervisor.last_refresh_failure(),
+            },
+            Some(DesktopNetworkOwner::Recovery { .. }) => DesktopSpaceNetworkDiagnosticSnapshot {
+                network_owner: "recovery",
+                ..DesktopSpaceNetworkDiagnosticSnapshot::default()
+            },
+            Some(DesktopNetworkOwner::ShuttingDown(_)) => DesktopSpaceNetworkDiagnosticSnapshot {
+                network_owner: "shutting_down",
+                ..DesktopSpaceNetworkDiagnosticSnapshot::default()
+            },
+            None => DesktopSpaceNetworkDiagnosticSnapshot {
+                network_owner: "stopped",
+                ..DesktopSpaceNetworkDiagnosticSnapshot::default()
+            },
         }
     }
 
@@ -837,6 +862,12 @@ pub enum DesktopSpaceFreshnessNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_diagnostic_snapshot_marks_absent_owner_stopped() {
+        let network = DesktopNetwork::new(None);
+        assert_eq!(network.space_diagnostic_snapshot().network_owner, "stopped");
+    }
 
     #[tokio::test]
     async fn shutdown_task_survives_caller_cancellation() {

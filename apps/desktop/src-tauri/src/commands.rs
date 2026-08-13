@@ -421,6 +421,8 @@ pub struct NetworkRouteDiagnostic {
     account_sync_routes: u16,
     unresolved_account_sync_devices: u16,
     joined_space_peer_routes: u16,
+    room_live_contact_routes: u16,
+    room_live_same_account_device_routes: u16,
 }
 
 fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> NetworkRouteDiagnostic {
@@ -434,6 +436,8 @@ fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> Netwo
         account_sync_routes: routes.account_sync_routes,
         unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
         joined_space_peer_routes: routes.joined_space_peer_routes,
+        room_live_contact_routes: routes.room_live_contact_routes,
+        room_live_same_account_device_routes: routes.room_live_same_account_device_routes,
     }
 }
 
@@ -445,12 +449,18 @@ pub struct SpaceNetworkDiagnostic {
     terminal_governance: Option<TerminalGovernanceRetryDiagnostic>,
     network_state: &'static str,
     network_failure: Option<&'static str>,
+    network_owner: &'static str,
     last_refresh_failure: Option<&'static str>,
     account_created_rooms: Option<u16>,
     sibling_recovery_sources: Option<u16>,
     sibling_recovery_candidates: Option<u16>,
     sibling_recovery_failure: Option<&'static str>,
     joined_space_states: Vec<JoinedSpaceStateDiagnostic>,
+    target_lifecycle_state: Option<&'static str>,
+    target_authority_state: Option<&'static str>,
+    room_live_selection_source: &'static str,
+    room_live_provider_directory: &'static str,
+    room_join_request_route_selection: &'static str,
     sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
     room_sync: Vec<DeviceSyncDiagnostic>,
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
@@ -809,13 +819,14 @@ fn terminal_governance_diagnostic(
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JoinedSpaceStateDiagnostic {
-    room_id: String,
     state: &'static str,
     authority: &'static str,
+    count: u16,
 }
 
 #[tauri::command]
 pub async fn get_space_network_diagnostic(
+    space_id: Option<String>,
     state: State<'_, DesktopState>,
 ) -> Result<SpaceNetworkDiagnostic, CommandError> {
     let network_diagnostic = state.space_network_diagnostic_snapshot().await;
@@ -847,13 +858,14 @@ pub async fn get_space_network_diagnostic(
     let terminal_governance = network_diagnostic
         .terminal_governance
         .map(terminal_governance_diagnostic);
-    let recovery = state.sibling_recovery_diagnostic();
+    let recovery = state.sibling_recovery_diagnostic(space_id.as_deref())?;
     Ok(SpaceNetworkDiagnostic {
         routes,
         delivery,
         terminal_governance,
         network_state,
         network_failure,
+        network_owner: network_diagnostic.network_owner,
         last_refresh_failure,
         account_created_rooms: recovery.account_created_rooms,
         sibling_recovery_sources: recovery.sources,
@@ -862,12 +874,17 @@ pub async fn get_space_network_diagnostic(
         joined_space_states: recovery
             .joined_space_states
             .into_iter()
-            .map(|(room_id, state, authority)| JoinedSpaceStateDiagnostic {
-                room_id: encode_id(room_id.as_bytes()),
+            .map(|(state, authority, count)| JoinedSpaceStateDiagnostic {
                 state,
                 authority,
+                count,
             })
             .collect(),
+        target_lifecycle_state: recovery.target_lifecycle_state,
+        target_authority_state: recovery.target_authority_state,
+        room_live_selection_source: "accepted_contacts_and_same_account_devices",
+        room_live_provider_directory: "not_wired",
+        room_join_request_route_selection: "deterministic_known_contact_delivery_route",
         sibling_bootstrap,
         room_sync,
         friend_packet_rejections,
@@ -2186,7 +2203,7 @@ mod tests {
         FriendPacketRejectionDiagnostic, SpaceApprovalJoinRequest, SpaceApprovalJoinRequestAction,
         SpaceApprovalJoinRequestMutationResponse, SpaceApprovalJoinRequestWrite,
         SpaceApprovalJoinRequestsPageResponse, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
-        export_selected_space_attachment, terminal_governance_diagnostic,
+        export_selected_space_attachment, network_route_diagnostic, terminal_governance_diagnostic,
         terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
     };
@@ -2266,12 +2283,18 @@ mod tests {
             terminal_governance: Some(terminal_governance),
             network_state: "ready",
             network_failure: None,
+            network_owner: "full",
             last_refresh_failure: None,
             account_created_rooms: None,
             sibling_recovery_sources: None,
             sibling_recovery_candidates: None,
             sibling_recovery_failure: None,
             joined_space_states: Vec::new(),
+            target_lifecycle_state: None,
+            target_authority_state: None,
+            room_live_selection_source: "accepted_contacts_and_same_account_devices",
+            room_live_provider_directory: "not_wired",
+            room_join_request_route_selection: "deterministic_known_contact_delivery_route",
             sibling_bootstrap: Vec::new(),
             room_sync: Vec::new(),
             friend_packet_rejections: vec![FriendPacketRejectionDiagnostic {
@@ -2404,6 +2427,69 @@ mod tests {
             None,
             None,
         );
+    }
+
+    #[test]
+    fn space_network_diagnostic_uses_closed_route_labels_and_redacts_room_ids() {
+        let value = serde_json::to_value(SpaceNetworkDiagnostic {
+            routes: Some(network_route_diagnostic(
+                hub_app::AccountNetworkRouteReport {
+                    delivery_routes: 1,
+                    room_live_contact_routes: 3,
+                    room_live_same_account_device_routes: 2,
+                    ..hub_app::AccountNetworkRouteReport::default()
+                },
+            )),
+            delivery: None,
+            terminal_governance: None,
+            network_state: "ready",
+            network_failure: None,
+            network_owner: "full",
+            last_refresh_failure: None,
+            account_created_rooms: Some(2),
+            sibling_recovery_sources: Some(2),
+            sibling_recovery_candidates: Some(3),
+            sibling_recovery_failure: None,
+            joined_space_states: vec![super::JoinedSpaceStateDiagnostic {
+                state: "ready",
+                authority: "current",
+                count: 2,
+            }],
+            target_lifecycle_state: Some("ready"),
+            target_authority_state: Some("current"),
+            room_live_selection_source: "accepted_contacts_and_same_account_devices",
+            room_live_provider_directory: "not_wired",
+            room_join_request_route_selection: "deterministic_known_contact_delivery_route",
+            sibling_bootstrap: Vec::new(),
+            room_sync: Vec::new(),
+            friend_packet_rejections: Vec::new(),
+        })
+        .unwrap();
+
+        assert_eq!(
+            value["roomLiveSelectionSource"],
+            "accepted_contacts_and_same_account_devices"
+        );
+        assert_eq!(value["roomLiveProviderDirectory"], "not_wired");
+        assert_eq!(
+            value["roomJoinRequestRouteSelection"],
+            "deterministic_known_contact_delivery_route"
+        );
+        assert_eq!(value["targetLifecycleState"], "ready");
+        assert_eq!(value["targetAuthorityState"], "current");
+        assert_eq!(value["routes"]["deliveryRoutes"], 1);
+        assert_eq!(value["routes"]["roomLiveContactRoutes"], 3);
+        assert_eq!(value["routes"]["roomLiveSameAccountDeviceRoutes"], 2);
+        assert!(
+            value["routes"]
+                .get("roomJoinRequestReceiverRoutes")
+                .is_none()
+        );
+        assert_eq!(
+            value["joinedSpaceStates"],
+            serde_json::json!([{ "state": "ready", "authority": "current", "count": 2 }])
+        );
+        assert!(value["joinedSpaceStates"][0].get("roomId").is_none());
     }
 
     #[test]
