@@ -147,8 +147,8 @@ pub use governance_dag::{
 pub use lifecycle_directory::{
     MAX_ROOM_LIFECYCLE_DIRECTORY_INPUTS, RoomLifecycleDirectoryCandidate,
     RoomLifecycleDirectoryError, RoomLifecycleDirectoryInput, RoomLifecycleDirectoryPeer,
-    admit_room_lifecycle_authority_candidate, admit_room_lifecycle_provider_candidate,
-    select_room_lifecycle_peers,
+    RoomLifecycleLocalDevice, admit_room_lifecycle_authority_candidate,
+    admit_room_lifecycle_provider_candidate, select_room_lifecycle_peers,
 };
 pub use lifecycle_scheduler::{
     RoomSyncAuthorityProvenance, RoomSyncDeferred, RoomSyncDeferredReason, RoomSyncDispatch,
