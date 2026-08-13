@@ -145,9 +145,9 @@ pub(crate) use room_open_join::{RoomOpenJoinError, accept_open_join, issue_open_
 pub(crate) use room_open_join_network::fail_next_open_result_after_commit;
 pub(crate) use room_open_join_network::{RoomOpenJoinNetwork, RoomOpenJoinNetworkError};
 pub(crate) use room_provider::{
-    RoomAuthorityRoute, apply_room_provider_hint, author_room_provider_hint,
-    revalidate_room_authority_route, revalidate_room_provider_route, room_authority_route,
-    room_provider_routes, room_sibling_authority_route,
+    RoomAuthorityRoute, apply_bootstrap_room_provider_hint, apply_room_provider_hint,
+    author_room_provider_hint, revalidate_room_authority_route, revalidate_room_provider_route,
+    room_authority_route, room_provider_routes, room_sibling_authority_route,
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub use room_registry::{
