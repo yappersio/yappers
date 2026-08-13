@@ -40,5 +40,4 @@ security-framework.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-data-encoding.workspace = true
 tokio.workspace = true

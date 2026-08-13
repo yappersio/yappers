@@ -33,4 +33,3 @@ zeroize.workspace = true
 
 [dev-dependencies]
 image.workspace = true
-iroh-blobs.workspace = true
