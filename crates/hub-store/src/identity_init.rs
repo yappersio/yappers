@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     GovernanceManifestCommitError, GovernanceStoreError, ManifestStoreError, Store, StoreError,
     StoreResult, VaultKey,
+    durable_fs::{MoveFileMode, move_file, sync_parent},
 };
 
 pub(crate) mod marker;
@@ -185,7 +186,8 @@ fn stage_journal(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
         .map_err(|source| identity_io("write", &temp, source))?;
     file.sync_all()
         .map_err(|source| identity_io("sync", &temp, source))?;
-    publish_pending(&temp, &path).map_err(|source| identity_io("publish", &path, source))?;
+    move_file(&temp, &path, MoveFileMode::PublishNew)
+        .map_err(|source| identity_io("publish", &path, source))?;
     sync_parent(data_dir).map_err(|source| identity_io("sync directory", data_dir, source))
 }
 
@@ -454,52 +456,6 @@ fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(identity_io("remove stale temp", &path, source)),
     }
-}
-
-#[cfg(windows)]
-fn publish_pending(from: &Path, to: &Path) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::{
-        Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
-        core::PCWSTR,
-    };
-
-    let from = from
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let to = to
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(from.as_ptr()),
-            PCWSTR(to.as_ptr()),
-            MOVEFILE_WRITE_THROUGH,
-        )
-    }
-    .map_err(|error| {
-        let win32_code = (error.code().0 as u32 & 0xffff) as i32;
-        std::io::Error::from_raw_os_error(win32_code)
-    })
-}
-
-#[cfg(not(windows))]
-fn publish_pending(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)
-}
-
-#[cfg(windows)]
-fn sync_parent(_: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn sync_parent(path: &Path) -> std::io::Result<()> {
-    File::open(path)?.sync_all()
 }
 
 fn identity_io(operation: &'static str, path: &Path, source: std::io::Error) -> StoreError {

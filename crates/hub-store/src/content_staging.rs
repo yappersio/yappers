@@ -11,7 +11,7 @@ use std::{
 use hub_core::ids::ContentId;
 use hub_crypto::VerifiedContent;
 
-use crate::ContentStagingToken;
+use crate::{ContentStagingToken, durable_fs::sync_parent};
 
 const STAGING_PREFIX: &str = ".hub-stage-";
 const STAGING_SUFFIX: &str = ".part";
@@ -557,16 +557,6 @@ fn is_reparse_point(metadata: &fs::Metadata) -> bool {
 #[cfg(not(windows))]
 const fn is_reparse_point(_: &fs::Metadata) -> bool {
     false
-}
-
-#[cfg(windows)]
-fn sync_parent(_: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn sync_parent(path: &Path) -> std::io::Result<()> {
-    File::open(path)?.sync_all()
 }
 
 fn remove_if_present(path: &Path) -> Result<(), ContentStagingError> {

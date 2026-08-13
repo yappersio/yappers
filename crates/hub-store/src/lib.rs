@@ -19,6 +19,7 @@ mod data_dir;
 mod db;
 mod document_recovery;
 mod documents;
+mod durable_fs;
 mod error;
 mod governance;
 mod hub_card;

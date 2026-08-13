@@ -10,7 +10,10 @@ use hub_crypto::{
     VaultProtectorKind, VaultRecord, VaultRecordKind,
 };
 
-use crate::{Store, StoreError, StoreResult};
+use crate::{
+    Store, StoreError, StoreResult,
+    durable_fs::{MoveFileMode, move_file, sync_parent},
+};
 
 const VAULT_DIR: &str = "vault";
 const MAGIC: &[u8; 8] = b"HUBVST1\0";
@@ -528,59 +531,16 @@ fn persist_bundle_with_hook(
             .map_err(|source| vault_io("sync temp", &temp, source))?;
         drop(file);
         hook(AtomicWriteStage::TempSynced)?;
-        atomic_replace(&temp, path)?;
+        move_file(&temp, path, MoveFileMode::ReplaceExisting)
+            .map_err(|source| vault_io("atomic replace", path, source))?;
         hook(AtomicWriteStage::Replaced)?;
-        sync_parent(parent)?;
+        sync_parent(parent).map_err(|source| vault_io("sync directory", parent, source))?;
         Ok(())
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temp);
     }
     result
-}
-
-#[cfg(windows)]
-fn atomic_replace(from: &Path, to: &Path) -> StoreResult<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::Win32::Storage::FileSystem::{
-        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-    };
-    use windows::core::PCWSTR;
-
-    let from_wide: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
-    let to_wide: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
-    unsafe {
-        MoveFileExW(
-            PCWSTR(from_wide.as_ptr()),
-            PCWSTR(to_wide.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    }
-    .map_err(|error| {
-        let win32_code = (error.code().0 as u32 & 0xffff) as i32;
-        vault_io(
-            "atomic replace",
-            to,
-            std::io::Error::from_raw_os_error(win32_code),
-        )
-    })
-}
-
-#[cfg(not(windows))]
-fn atomic_replace(from: &Path, to: &Path) -> StoreResult<()> {
-    fs::rename(from, to).map_err(|source| vault_io("atomic replace", to, source))
-}
-
-#[cfg(windows)]
-fn sync_parent(_parent: &Path) -> StoreResult<()> {
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn sync_parent(parent: &Path) -> StoreResult<()> {
-    File::open(parent)
-        .and_then(|directory| directory.sync_all())
-        .map_err(|source| vault_io("sync directory", parent, source))
 }
 
 fn vault_io(operation: &'static str, path: &Path, source: std::io::Error) -> StoreError {

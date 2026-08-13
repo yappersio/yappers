@@ -6,7 +6,10 @@ use std::{
 
 use hub_core::ids::AccountId;
 
-use crate::{Store, StoreError, StoreResult};
+use crate::{
+    Store, StoreError, StoreResult,
+    durable_fs::{MoveFileMode, move_file, sync_parent},
+};
 
 const MARKER_FILE: &str = "account-backup.pending";
 const MARKER_TEMP_FILE: &str = "account-backup.pending.tmp";
@@ -201,14 +204,16 @@ fn read_marker(data_dir: &Path) -> StoreResult<Option<BackupMarker>> {
 fn publish_new(data_dir: &Path, bytes: &[u8]) -> StoreResult<()> {
     let temp = stage_temp(data_dir, bytes)?;
     let marker = data_dir.join(MARKER_FILE);
-    publish_pending(&temp, &marker).map_err(|source| backup_io("publish", &marker, source))?;
+    move_file(&temp, &marker, MoveFileMode::PublishNew)
+        .map_err(|source| backup_io("publish", &marker, source))?;
     sync_parent(data_dir).map_err(|source| backup_io("sync directory", data_dir, source))
 }
 
 fn replace_marker(data_dir: &Path, bytes: &[u8]) -> StoreResult<()> {
     let temp = stage_temp(data_dir, bytes)?;
     let marker = data_dir.join(MARKER_FILE);
-    atomic_replace(&temp, &marker).map_err(|source| backup_io("replace", &marker, source))?;
+    move_file(&temp, &marker, MoveFileMode::ReplaceExisting)
+        .map_err(|source| backup_io("replace", &marker, source))?;
     sync_parent(data_dir).map_err(|source| backup_io("sync directory", data_dir, source))
 }
 
@@ -241,67 +246,6 @@ fn remove_stale_temp(data_dir: &Path) -> StoreResult<()> {
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(source) => Err(backup_io("remove stale temp", &path, source)),
     }
-}
-
-#[cfg(windows)]
-fn publish_pending(from: &Path, to: &Path) -> std::io::Result<()> {
-    move_file(from, to, false)
-}
-
-#[cfg(windows)]
-fn atomic_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    move_file(from, to, true)
-}
-
-#[cfg(windows)]
-fn move_file(from: &Path, to: &Path, replace: bool) -> std::io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows::{
-        Win32::Storage::FileSystem::{
-            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
-        },
-        core::PCWSTR,
-    };
-
-    let from = from
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let to = to
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
-    let flags = if replace {
-        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH
-    } else {
-        MOVEFILE_WRITE_THROUGH
-    };
-    unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }.map_err(|error| {
-        let win32_code = (error.code().0 as u32 & 0xffff) as i32;
-        std::io::Error::from_raw_os_error(win32_code)
-    })
-}
-
-#[cfg(not(windows))]
-fn publish_pending(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)
-}
-
-#[cfg(not(windows))]
-fn atomic_replace(from: &Path, to: &Path) -> std::io::Result<()> {
-    fs::rename(from, to)
-}
-
-#[cfg(windows)]
-fn sync_parent(_: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn sync_parent(path: &Path) -> std::io::Result<()> {
-    File::open(path)?.sync_all()
 }
 
 fn backup_io(operation: &'static str, path: &Path, source: std::io::Error) -> StoreError {
