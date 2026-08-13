@@ -10,7 +10,6 @@ import {
   createRuntimeRoot,
   launchDesktopClient,
   launchDesktopClients,
-  nullOnRetryableFailure,
   pollUntil,
   prepareRuntimeClients,
   removeRuntimeRoot,
@@ -1037,12 +1036,21 @@ async function invokeFreshRoomMutation(current, spaceId, label, command, args) {
 
 async function waitForConvergence(participants, spaceId, channelId, label) {
   let failureKind = "query_failed";
+  const lastQueryFailures = new Map();
   return poll(`${label} timed out`, async () => {
     const stateResults = await Promise.all(
-      participants.map(async (current) => ({
-        current,
-        state: await nullOnRetryableFailure(canonicalState(current, spaceId, channelId)),
-      })),
+      participants.map(async (current) => {
+        try {
+          const state = await canonicalState(current, spaceId, channelId);
+          lastQueryFailures.delete(current.client.clientId);
+          return { current, state };
+        } catch (error) {
+          rethrowIfOperationTimeout(error);
+          const failure = canonicalQueryFailure(error);
+          lastQueryFailures.set(current.client.clientId, failure);
+          return { current, state: null };
+        }
+      }),
     );
     if (stateResults.some(({ state }) => state === null)) {
       failureKind = "query_failed";
@@ -1067,34 +1075,43 @@ async function waitForConvergence(participants, spaceId, channelId, label) {
         recordFailureDiagnostic(current, spaceId, "convergence", failureKind),
       ),
     ).then(() => {
-      throw new Error(`${label} timed out`);
+      const failures = [...lastQueryFailures]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([clientId, failure]) => ({ clientId, ...failure }));
+      throw new Error(
+        failures.length === 0
+          ? `${label} timed out`
+          : `${label} timed out; lastQueries=${JSON.stringify(failures)}`,
+      );
     });
   });
 }
 
 async function canonicalState(current, spaceId, channelId) {
-  const detail = await spaceDetail(current, spaceId);
-  let history;
-  try {
-    history = await invoke(current, "get_space_messages", {
-      spaceId,
-      channelId,
-      cursor: null,
-      limit: 100,
-    });
-  } catch (error) {
-    rethrowIfOperationTimeout(error);
-    throw new Error(
-      `${String(error)}; revision=${detail.space.revision}; channelMetadata=${
-        detail.space.channels.some((channel) => channel.channelId === channelId) ? "present" : "missing"
-      }`,
-    );
+  const detail = await canonicalInvoke(current, "detail", "get_space_detail", { spaceId });
+  const history = await canonicalInvoke(current, "messages", "get_space_messages", {
+    spaceId,
+    channelId,
+    cursor: null,
+    limit: 100,
+  });
+  const roster = await canonicalInvoke(current, "members", "get_space_members", {
+    spaceId,
+    cursor: null,
+    limit: 100,
+  });
+  if (history.spaceRevision !== detail.space.revision) {
+    throw new CanonicalQueryError("messages", "revision_mismatch");
   }
-  const roster = await invoke(current, "get_space_members", { spaceId, cursor: null, limit: 100 });
-  assert.equal(history.spaceRevision, detail.space.revision, "query projections disagree");
-  assert.equal(roster.spaceRevision, detail.space.revision, "member projection disagrees");
-  assert.equal(history.nextCursor, null, "runtime history exceeded bounded acceptance page");
-  assert.equal(roster.nextCursor, null, "runtime roster exceeded bounded acceptance page");
+  if (roster.spaceRevision !== detail.space.revision) {
+    throw new CanonicalQueryError("members", "revision_mismatch");
+  }
+  if (history.nextCursor !== null) {
+    throw new CanonicalQueryError("messages", "page_truncated");
+  }
+  if (roster.nextCursor !== null) {
+    throw new CanonicalQueryError("members", "page_truncated");
+  }
   return {
     name: detail.space.name,
     visibility: detail.space.visibility,
@@ -1146,6 +1163,42 @@ async function canonicalState(current, spaceId, channelId) {
       .sort(byId("accountId")),
   };
 }
+
+async function canonicalInvoke(current, component, command, args) {
+  const result = await captureInvoke(current, command, args);
+  if (result.ok) return result.value;
+  throw new CanonicalQueryError(component, canonicalBackendCode(result.error));
+}
+
+function canonicalQueryFailure(error) {
+  return error instanceof CanonicalQueryError
+    ? { component: error.component, code: error.code }
+    : { component: "projection", code: "other" };
+}
+
+function canonicalBackendCode(error) {
+  const code = errorCode(error);
+  return canonicalBackendCodes.has(code) ? code : "other";
+}
+
+class CanonicalQueryError extends Error {
+  constructor(component, code) {
+    super(`canonical ${component} query failed with ${code}`);
+    this.component = component;
+    this.code = code;
+  }
+}
+
+const canonicalBackendCodes = new Set([
+  "backend_unavailable",
+  "invalid_space_cursor",
+  "space_access_denied",
+  "space_authority_unavailable",
+  "space_channel_not_found",
+  "space_history_unavailable",
+  "space_not_found",
+  "space_page_limit_invalid",
+]);
 
 async function waitForSpaceReady(current, spaceId, label) {
   let failureKind = "query_failed";
