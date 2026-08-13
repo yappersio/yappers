@@ -74,6 +74,7 @@ mod room_revision_audit;
 mod room_segment;
 mod room_sibling_authority_audit;
 mod room_sibling_completion;
+mod room_sibling_provider_route;
 mod room_terminal_governance;
 mod room_transport_binding;
 mod schema;
@@ -421,6 +422,12 @@ pub use room_segment::{
 pub use room_sibling_completion::{
     MAX_ROOM_SIBLING_COMPLETION_BYTES_TOTAL, RoomSiblingCompletionInsertOutcome,
     RoomSiblingCompletionRepository, RoomSiblingCompletionStoreError,
+};
+pub use room_sibling_provider_route::{
+    RoomSiblingProviderRouteAdmission, RoomSiblingProviderRouteAdmitOutcome,
+    RoomSiblingProviderRouteRecheck, RoomSiblingProviderRouteRepository,
+    RoomSiblingProviderRouteSelection, RoomSiblingProviderRouteStale,
+    RoomSiblingProviderRouteStoreError,
 };
 pub use room_terminal_governance::{
     DueRoomTerminalGovernanceAcceptanceRetryCursor, DueRoomTerminalGovernanceAcceptanceRetryPage,
