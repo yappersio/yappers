@@ -4,13 +4,13 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest_authority::{
-        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
-        ManifestAuthoritySubject,
-    },
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls, TransportBindingUnsigned,
+    },
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthoritySubject,
     },
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,

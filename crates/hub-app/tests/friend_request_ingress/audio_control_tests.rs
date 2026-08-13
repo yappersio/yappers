@@ -784,8 +784,7 @@ async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
         let report = result.unwrap().unwrap();
         assert_eq!(report.end, LiveAudioSessionEnd::Idle, "{side} session end");
         assert!(
-            (10_000..10_000 + u64::from(AUDIO_FRAME_DURATION_MS))
-                .contains(&report.duration_ms),
+            (10_000..10_000 + u64::from(AUDIO_FRAME_DURATION_MS)).contains(&report.duration_ms),
             "{side} session duration was {} ms",
             report.duration_ms,
         );
