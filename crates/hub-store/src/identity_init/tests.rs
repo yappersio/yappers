@@ -4,10 +4,13 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
+    manifest_authority::{
+        ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
+        ManifestAuthoritySubject,
+    },
     manifest::{
-        ActiveDeviceEntry, DeviceManifest, DirectAddresses, ManifestGovernanceProof,
-        ManifestIdBody, ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
-        derive_manifest_id,
+        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls, TransportBindingUnsigned,
     },
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
@@ -19,6 +22,7 @@ use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     VaultPassword, VaultRecord, VaultRecordKind, create_pairing_authorization_proposal,
 };
+use hub_viewbase::validate_complete_governance;
 
 use super::*;
 
@@ -322,7 +326,11 @@ fn identity(seed: u8) -> (InitialIdentity, AccountId) {
 }
 
 fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
-    let account_id = AccountId::from_bytes([30; 32]);
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let account_id = root.account_id();
     let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
     let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
     let transport_binding = approver
@@ -337,33 +345,49 @@ fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTra
             relay_urls: BoundedVec::new(Vec::new()).unwrap(),
         })
         .unwrap();
-    let id_body = ManifestIdBody {
-        version: WireVersion::new(),
-        account_id,
-        generation: 1,
-        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
-        active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
-            device_id: approver.device_id(),
-            device_generation: approver.generation(),
-            signing_public_key: approver.signing_key().public_key(),
-            encryption_public_key: approver.encryption_key().public_key(),
-            transport_binding: transport_binding.clone(),
-        }])
-        .unwrap(),
-        mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
-    };
-    let manifest_id = derive_manifest_id(&id_body).unwrap();
+    let authorization = root
+        .authorize_device(
+            &approver,
+            transport_binding,
+            MailboxInboxId::from_bytes([33; 32]),
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let governance_operations = vec![authorization];
+    let manifest = validate_complete_governance(account_id, &governance_operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
     let proof = ManifestGovernanceProof {
         version: WireVersion::new(),
-        manifest: DeviceManifest {
-            version: WireVersion::new(),
-            manifest_id,
-            id_body,
-        },
-        governance_operations: BoundedVec::new(Vec::new()).unwrap(),
+        manifest: manifest.clone(),
+        governance_operations: GovernanceProofOperations::new(governance_operations).unwrap(),
         checkpoint: None,
     };
     let session_id = PairingSessionId::from_bytes([40; 16]);
+    let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &proof.manifest,
+        proof.governance_operations.as_slice(),
+    )
+    .unwrap();
+    let binding = approver
+        .sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::Pairing(session_id),
+            signer_device_id: approver.device_id(),
+            signer_device_generation: approver.generation(),
+            commitment,
+        })
+        .unwrap();
+    let manifest_authority = ManifestAuthorityCarrier {
+        version: WireVersion::new(),
+        binding,
+        inline_manifest_proof: Some(proof_bytes),
+    };
     PairingPreAuthorizationTranscript {
         version: WireVersion::new(),
         offer: PairingSessionOffer {
@@ -391,19 +415,13 @@ fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTra
             approver_endpoint_id,
             approver_device_id: approver.device_id(),
             approver_device_generation: approver.generation(),
-            approver_manifest_id: manifest_id,
+            approver_manifest_id: manifest.manifest_id,
             approver_encryption_public_key: approver.encryption_key().public_key(),
-            approver_transport_binding: transport_binding,
+            approver_transport_binding: manifest.id_body.active_devices.as_slice()[0]
+                .transport_binding
+                .clone(),
             approver_nonce: PairingNonce::from_bytes([43; 32]),
-            manifest_authority:
-                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
-                    ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
-                    session_id,
-                    approver.device_id(),
-                    approver.generation(),
-                    hub_core::wire::Ed25519Signature::from_bytes([44; 64]),
-                )
-                .unwrap(),
+            manifest_authority,
         },
     }
 }
