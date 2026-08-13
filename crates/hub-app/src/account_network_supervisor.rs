@@ -230,6 +230,32 @@ impl AccountNetworkSupervisor {
             .map(AccountNetworkRuntime::endpoint_addr)
     }
 
+    /// Proves the owned endpoint and router are usable for the configured
+    /// transport mode. This exposes no dial authority or raw endpoint handle.
+    pub async fn wait_transport_ready(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<(), AccountNetworkTransportReadinessError> {
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or(AccountNetworkTransportReadinessError::Closed)?;
+        let endpoint = runtime.endpoint();
+        if !runtime.transport_is_active() {
+            return Err(AccountNetworkTransportReadinessError::Closed);
+        }
+        if endpoint.bound_sockets().is_empty() {
+            return Err(AccountNetworkTransportReadinessError::Unbound);
+        }
+        if self.mode != EndpointMode::LocalOnly {
+            wait_for_endpoint_online(endpoint, timeout).await?;
+        }
+        if !runtime.transport_is_active() {
+            return Err(AccountNetworkTransportReadinessError::Closed);
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn route_report(&self) -> Option<AccountNetworkRouteReport> {
         self.runtime
@@ -495,6 +521,29 @@ impl AccountNetworkSupervisor {
     }
 }
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+pub enum AccountNetworkTransportReadinessError {
+    #[error("account transport is closed")]
+    Closed,
+    #[error("account transport has no bound socket")]
+    Unbound,
+    #[error("account transport readiness deadline elapsed")]
+    Timeout,
+}
+
+async fn wait_for_endpoint_online(
+    endpoint: &iroh::Endpoint,
+    timeout: std::time::Duration,
+) -> Result<(), AccountNetworkTransportReadinessError> {
+    tokio::select! {
+        biased;
+        () = endpoint.closed() => Err(AccountNetworkTransportReadinessError::Closed),
+        result = tokio::time::timeout(timeout, endpoint.online()) => {
+            result.map_err(|_| AccountNetworkTransportReadinessError::Timeout)
+        }
+    }
+}
+
 fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetworkFailureClass {
     match error {
         AccountNetworkRuntimeError::AccountNotInitialized => {
@@ -694,6 +743,29 @@ impl AccountNetworkSupervisorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn online_wait_reports_endpoint_close_instead_of_timeout() {
+        let endpoint = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0xa2; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let waiting_endpoint = endpoint.clone();
+        let waiting = tokio::spawn(async move {
+            wait_for_endpoint_online(&waiting_endpoint, std::time::Duration::from_secs(30)).await
+        });
+
+        tokio::task::yield_now().await;
+        endpoint.close().await;
+
+        assert!(matches!(
+            waiting.await.unwrap(),
+            Err(AccountNetworkTransportReadinessError::Closed)
+        ));
+    }
 
     #[test]
     fn supervisor_startup_wrappers_preserve_primary_failure_class() {

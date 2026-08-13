@@ -428,6 +428,11 @@ impl AccountProtocolServer {
     }
 
     #[must_use]
+    pub(crate) fn transport_is_active(&self) -> bool {
+        !self.router.is_shutdown() && !self.router.endpoint().is_closed()
+    }
+
+    #[must_use]
     pub fn endpoint_addr(&self) -> IrohEndpointAddr {
         self.router.endpoint().addr()
     }
@@ -615,6 +620,7 @@ mod sibling_protocol_tests {
         let server = AccountProtocolServer::start(Arc::clone(&app), EndpointMode::LocalOnly)
             .await
             .unwrap();
+        assert!(server.transport_is_active());
         let client =
             EndpointConfig::new(SecretKey::from_bytes(&[0xd3; 32]), EndpointMode::LocalOnly)
                 .bind()
@@ -637,6 +643,9 @@ mod sibling_protocol_tests {
             connection.close(0_u32.into(), b"registration proven");
         }
 
+        let router = server.router.clone();
+        router.shutdown().await.unwrap();
+        assert!(!server.transport_is_active());
         server.shutdown().await.unwrap();
         client.close().await;
     }

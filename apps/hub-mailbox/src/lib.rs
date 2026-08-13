@@ -23,7 +23,7 @@ pub use policy::{
     AdaptiveProofOfWorkPolicy, MailboxAbusePolicy, MailboxPolicyError,
     MailboxProofOfWorkRequirement, MailboxSubmitSource,
 };
-pub use service::{MailboxService, MailboxServiceError};
+pub use service::{MailboxService, MailboxServiceError, MailboxTransportReadinessError};
 pub use store::{
     LeaseAckOutcome, MailboxControlOutcome, MailboxFetchLease, MailboxQueueItem, MailboxStore,
     MailboxStoreError, MailboxStoreHealthSnapshot, QueueItemSnapshot, QueueSubmitOutcome,

@@ -597,6 +597,11 @@ impl AccountNetworkRuntime {
         self.server.endpoint()
     }
 
+    #[must_use]
+    pub(crate) fn transport_is_active(&self) -> bool {
+        self.server.transport_is_active()
+    }
+
     pub(crate) fn signing_device(&self) -> Arc<hub_crypto::DeviceKeyBundle> {
         self.server.signing_device()
     }
