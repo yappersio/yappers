@@ -167,28 +167,6 @@ pub fn reduce_profile(
 
 // Path-local integration fixtures compile this module without the account reducer.
 #[allow(dead_code)]
-pub(crate) fn reduce_profile_with_external(
-    account_id: AccountId,
-    owner_operations: &[DecodedDomainOperation],
-    external_operations: &[DecodedDomainOperation],
-) -> Result<ProfileReduction, ProfileReduceError> {
-    let owner_nodes: Vec<_> = owner_operations
-        .iter()
-        .map(CausalDomainNode::from_decoded)
-        .collect();
-    let external_nodes: Vec<_> = external_operations
-        .iter()
-        .map(CausalDomainNode::from_decoded)
-        .collect();
-    reduce_profile_with_external_causal(
-        account_id,
-        owner_operations,
-        external_operations,
-        &owner_nodes,
-        &external_nodes,
-    )
-}
-
 pub(crate) fn reduce_profile_with_external_causal(
     account_id: AccountId,
     owner_operations: &[DecodedDomainOperation],
