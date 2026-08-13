@@ -26,6 +26,7 @@ import {
   resolveDeclaredBaselinePath,
   resolveRegisteredVisualFixture,
 } from "./manifest.mjs";
+import { registerSpaceVisualFixtures } from "./space-fixtures.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..", "..");
@@ -189,6 +190,7 @@ const visualFixtures = {
     arrange: arrangeCssRootScaledSettingsAppearance,
   },
 };
+registerSpaceVisualFixtures(visualFixtures);
 
 assert.equal(manifest.mode, "baseline", "visual manifest is not capture-ready");
 if (!runMode.ciArtifact) {
@@ -365,6 +367,9 @@ async function renderScenario({ browser, scenario, actualPath }) {
     });
   }
   await context.addInitScript(installTauriMock, state);
+  if (fixture.install !== undefined) {
+    await context.addInitScript(fixture.install);
+  }
   await context.addInitScript(freezeRuntime, {
     timestamp: fixtureTimestamp,
     uuidSeed: scenario.id,
