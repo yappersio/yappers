@@ -6,6 +6,7 @@ use automerge::{
     sync::{Message, State, SyncDoc},
     transaction::Transactable,
 };
+use data_encoding::HEXLOWER;
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{DocumentIdBody, ScopeIdBody, SignedOp, derive_document_id, derive_scope_id},
@@ -725,13 +726,9 @@ fn ensure_no_schema_rejections(extracted: &ExtractedDocument) -> Result<(), Docu
 }
 
 fn operation_key(operation_id: OperationId) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut key = String::with_capacity(OPERATION_KEY_PREFIX.len() + OPERATION_KEY_HEX_BYTES);
     key.push_str(OPERATION_KEY_PREFIX);
-    for byte in operation_id.as_bytes() {
-        key.push(HEX[(byte >> 4) as usize] as char);
-        key.push(HEX[(byte & 0x0f) as usize] as char);
-    }
+    key.push_str(&HEXLOWER.encode(operation_id.as_bytes()));
     key
 }
 
@@ -739,26 +736,15 @@ fn parse_operation_key(key: &str) -> Result<OperationId, RejectedDocumentOperati
     let Some(hex) = key.strip_prefix(OPERATION_KEY_PREFIX) else {
         return Err(RejectedDocumentOperationReason::UnknownRootKey);
     };
-    if hex.len() != OPERATION_KEY_HEX_BYTES
-        || !hex
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if hex.len() != OPERATION_KEY_HEX_BYTES {
         return Err(RejectedDocumentOperationReason::MalformedOperationKey);
     }
-    let mut bytes = [0_u8; OperationId::BYTE_LEN];
-    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
-        bytes[index] = (hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]);
-    }
+    let bytes = HEXLOWER
+        .decode(hex.as_bytes())
+        .map_err(|_| RejectedDocumentOperationReason::MalformedOperationKey)?
+        .try_into()
+        .map_err(|_| RejectedDocumentOperationReason::MalformedOperationKey)?;
     Ok(OperationId::from_bytes(bytes))
-}
-
-fn hex_nibble(byte: u8) -> u8 {
-    match byte {
-        b'0'..=b'9' => byte - b'0',
-        b'a'..=b'f' => byte - b'a' + 10,
-        _ => unreachable!("operation key was validated"),
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -956,6 +942,26 @@ mod tests {
             DocumentLimits::production(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn operation_keys_are_canonical_lowercase_and_strictly_parsed() {
+        let operation_id = OperationId::from_bytes([0xab; OperationId::BYTE_LEN]);
+        let key = operation_key(operation_id);
+        assert_eq!(key, format!("{OPERATION_KEY_PREFIX}{}", "ab".repeat(32)));
+        assert_eq!(parse_operation_key(&key), Ok(operation_id));
+
+        for malformed in [
+            format!("{OPERATION_KEY_PREFIX}{}", "AB".repeat(32)),
+            format!("{OPERATION_KEY_PREFIX}{}", "gg".repeat(32)),
+            format!("{OPERATION_KEY_PREFIX}{}", "a".repeat(63)),
+            format!("{OPERATION_KEY_PREFIX}{}", "aa".repeat(33)),
+        ] {
+            assert_eq!(
+                parse_operation_key(&malformed),
+                Err(RejectedDocumentOperationReason::MalformedOperationKey)
+            );
+        }
     }
 
     #[test]

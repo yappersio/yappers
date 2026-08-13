@@ -8,6 +8,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use data_encoding::HEXLOWER;
 use hub_app::{
     DeliveryMailboxTarget, DeliveryRetryRoute, DeliveryRetryRuntime, DeliveryRetryRuntimeConfig,
     DeliveryRetryTarget, FriendPacketIngress, FriendRequestIngress, HubApp, LocalDiagnosticRuntime,
@@ -662,11 +663,5 @@ fn now_ms() -> u64 {
 }
 
 fn hex_account(account: AccountId) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut encoded = String::with_capacity(AccountId::BYTE_LEN * 2);
-    for byte in account.as_bytes() {
-        encoded.push(HEX[usize::from(byte >> 4)] as char);
-        encoded.push(HEX[usize::from(byte & 0x0f)] as char);
-    }
-    encoded
+    HEXLOWER.encode(account.as_bytes())
 }
