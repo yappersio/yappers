@@ -155,6 +155,23 @@ const spaceModals = [
     },
     focusTarget: "space-join-link:account-a",
   },
+  ...([
+    "space-member-transfer-ownership",
+    "space-member-remove",
+    "space-member-ban",
+  ] as const).map((kind) => ({
+    descriptor: {
+      kind,
+      target: {
+        accountId: "account-a",
+        spaceId: "space-a",
+        baseRoomRevision: "7",
+        targetAccountId: "account-b",
+      },
+      origin: "space-member-actions-trigger" as const,
+    },
+    focusTarget: "space-member:account-b",
+  })),
 ] as const satisfies ReadonlyArray<{
   descriptor: ModalDescriptor;
   focusTarget: string | null;
@@ -282,6 +299,9 @@ describe("utility slot ownership", () => {
       "space-channel-create",
       "space-channel-edit",
       "space-join-link",
+      "space-member-ban",
+      "space-member-remove",
+      "space-member-transfer-ownership",
       "space-share-link",
     ]);
   });
@@ -353,6 +373,36 @@ describe("utility slot ownership", () => {
       { kind: "profile-edit", target: null, origin: "profile-trigger" },
       malformed,
       wrongOrigin,
+      {
+        kind: "space-member-remove",
+        target: {
+          accountId: "account-a",
+          spaceId: "space-a",
+          baseRoomRevision: "7",
+        },
+        origin: "space-member-actions-trigger",
+      },
+      {
+        kind: "space-member-remove",
+        target: {
+          accountId: "account-a",
+          spaceId: "space-a",
+          baseRoomRevision: "7",
+          targetAccountId: "account-b",
+          operationId: "not-session-state",
+        },
+        origin: "space-member-actions-trigger",
+      },
+      {
+        kind: "space-member-remove",
+        target: {
+          accountId: "account-a",
+          spaceId: "space-a",
+          baseRoomRevision: "7",
+          targetAccountId: "account-b",
+        },
+        origin: "space-channel-actions-trigger",
+      },
       {
         kind: "canvas-create",
         target: { accountId: "account-a", canvasId: "canvas-a" },

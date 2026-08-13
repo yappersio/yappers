@@ -31,6 +31,7 @@ export const focusOrigins = [
   "space-join-link-trigger",
   "space-settings-trigger",
   "space-join-requests",
+  "space-member-actions-trigger",
   "messages-appearance-trigger",
   "command-shortcut",
   "inspector-help-trigger",
@@ -224,7 +225,8 @@ export type ModalDescriptor =
       kind: "space-join-link";
       target: { accountId: string };
       origin: "space-join-link-trigger";
-    };
+    }
+  | SpaceMemberGovernanceModalDescriptor;
 
 export interface SpaceModalTarget {
   accountId: string;
@@ -236,6 +238,17 @@ export interface SpaceChannelAssignCategoryModalDescriptor {
   kind: "space-channel-assign-category";
   target: SpaceModalTarget & { channelId: string };
   origin: "space-channel-actions-trigger";
+}
+
+export type SpaceMemberGovernanceModalKind =
+  | "space-member-transfer-ownership"
+  | "space-member-remove"
+  | "space-member-ban";
+
+export interface SpaceMemberGovernanceModalDescriptor {
+  kind: SpaceMemberGovernanceModalKind;
+  target: SpaceModalTarget & { targetAccountId: string };
+  origin: "space-member-actions-trigger";
 }
 
 type ModalDescriptorKind = ModalDescriptor["kind"];
@@ -360,6 +373,21 @@ export const modalDescriptorRegistry: ModalDescriptorRegistry = {
     origins: ["space-join-link-trigger"],
     targetIsValid: isAccountTarget,
     focusTarget: (target) => `space-join-link:${target.accountId}`,
+  },
+  "space-member-transfer-ownership": {
+    origins: ["space-member-actions-trigger"],
+    targetIsValid: isSpaceMemberTarget,
+    focusTarget: (target) => `space-member:${target.targetAccountId}`,
+  },
+  "space-member-remove": {
+    origins: ["space-member-actions-trigger"],
+    targetIsValid: isSpaceMemberTarget,
+    focusTarget: (target) => `space-member:${target.targetAccountId}`,
+  },
+  "space-member-ban": {
+    origins: ["space-member-actions-trigger"],
+    targetIsValid: isSpaceMemberTarget,
+    focusTarget: (target) => `space-member:${target.targetAccountId}`,
   },
 };
 
@@ -642,6 +670,24 @@ function isSpaceCategoryTarget(
     hasNonEmptyString(value, "spaceId") &&
     hasNonEmptyString(value, "baseRoomRevision") &&
     hasNonEmptyString(value, "categoryId")
+  );
+}
+
+function isSpaceMemberTarget(
+  value: unknown,
+): value is SpaceModalTarget & { targetAccountId: string } {
+  return (
+    isRecord(value) &&
+    hasExactKeys(value, [
+      "accountId",
+      "baseRoomRevision",
+      "spaceId",
+      "targetAccountId",
+    ]) &&
+    hasNonEmptyString(value, "accountId") &&
+    hasNonEmptyString(value, "spaceId") &&
+    hasNonEmptyString(value, "baseRoomRevision") &&
+    hasNonEmptyString(value, "targetAccountId")
   );
 }
 
