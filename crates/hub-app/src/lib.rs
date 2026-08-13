@@ -1556,6 +1556,7 @@ impl HubApp {
             authority_guards,
             metadata_authority_guard,
             provider_account_id,
+            _provider_governance,
             provider_authority_guard,
             freezes,
             genesis_freezes,
@@ -1581,6 +1582,61 @@ impl HubApp {
             &freezes,
             &genesis_freezes,
         )?;
+        drop(_guard);
+        self.publish_room_invalidation(
+            local_account_id,
+            RoomInvalidation::Core {
+                room_id,
+                lifecycle: true,
+            },
+        );
+        Ok(revision)
+    }
+
+    pub(crate) fn install_joined_room_with_provider_hint(
+        &self,
+        admitted: sync::AdmittedJoinedRoomClosure,
+        provider_hint: hub_core::room_live::SignedRoomProviderHint,
+        now_ms: u64,
+    ) -> Result<u64, sync::RoomAuthorityRegistryError> {
+        let (
+            local_account_id,
+            closure,
+            prepared_authorities,
+            authority_guards,
+            metadata_authority_guard,
+            provider_account_id,
+            provider_governance,
+            provider_authority_guard,
+            freezes,
+            genesis_freezes,
+        ) = admitted.into_parts();
+        let room_id = closure.recovery().room_core().room_id();
+        let owner = self
+            .room_owners
+            .owner(room_id)
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let _guard = owner
+            .lock()
+            .map_err(|_| sync::RoomAuthorityRegistryError::Unavailable)?;
+        let prepared = self.room_authority.prepare_joined_room_install(closure)?;
+        let revision = self
+            .room_authority
+            .install_prepared_joined_room_with_provider_hint(
+                self.store(),
+                prepared,
+                local_account_id,
+                &prepared_authorities,
+                &authority_guards,
+                metadata_authority_guard.as_ref(),
+                provider_account_id,
+                &provider_governance,
+                &provider_authority_guard,
+                &provider_hint,
+                now_ms,
+                &freezes,
+                &genesis_freezes,
+            )?;
         drop(_guard);
         self.publish_room_invalidation(
             local_account_id,
