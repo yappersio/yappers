@@ -421,8 +421,8 @@ pub struct NetworkRouteDiagnostic {
     account_sync_routes: u16,
     unresolved_account_sync_devices: u16,
     joined_space_peer_routes: u16,
-    room_live_contact_routes: u16,
-    room_live_same_account_device_routes: u16,
+    static_contact_route_candidates: u16,
+    static_same_account_device_route_candidates: u16,
 }
 
 fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> NetworkRouteDiagnostic {
@@ -436,8 +436,9 @@ fn network_route_diagnostic(routes: hub_app::AccountNetworkRouteReport) -> Netwo
         account_sync_routes: routes.account_sync_routes,
         unresolved_account_sync_devices: routes.unresolved_account_sync_devices,
         joined_space_peer_routes: routes.joined_space_peer_routes,
-        room_live_contact_routes: routes.room_live_contact_routes,
-        room_live_same_account_device_routes: routes.room_live_same_account_device_routes,
+        static_contact_route_candidates: routes.static_contact_route_candidates,
+        static_same_account_device_route_candidates: routes
+            .static_same_account_device_route_candidates,
     }
 }
 
@@ -882,8 +883,8 @@ pub async fn get_space_network_diagnostic(
             .collect(),
         target_lifecycle_state: recovery.target_lifecycle_state,
         target_authority_state: recovery.target_authority_state,
-        room_live_selection_source: "accepted_contacts_and_same_account_devices",
-        room_live_provider_directory: "not_wired",
+        room_live_selection_source: "current_room_authority_and_provider_hints",
+        room_live_provider_directory: "wired_current_room_provider_book",
         room_join_request_route_selection: "deterministic_known_contact_delivery_route",
         sibling_bootstrap,
         room_sync,
@@ -2292,8 +2293,8 @@ mod tests {
             joined_space_states: Vec::new(),
             target_lifecycle_state: None,
             target_authority_state: None,
-            room_live_selection_source: "accepted_contacts_and_same_account_devices",
-            room_live_provider_directory: "not_wired",
+            room_live_selection_source: "current_room_authority_and_provider_hints",
+            room_live_provider_directory: "wired_current_room_provider_book",
             room_join_request_route_selection: "deterministic_known_contact_delivery_route",
             sibling_bootstrap: Vec::new(),
             room_sync: Vec::new(),
@@ -2435,8 +2436,8 @@ mod tests {
             routes: Some(network_route_diagnostic(
                 hub_app::AccountNetworkRouteReport {
                     delivery_routes: 1,
-                    room_live_contact_routes: 3,
-                    room_live_same_account_device_routes: 2,
+                    static_contact_route_candidates: 3,
+                    static_same_account_device_route_candidates: 2,
                     ..hub_app::AccountNetworkRouteReport::default()
                 },
             )),
@@ -2457,8 +2458,8 @@ mod tests {
             }],
             target_lifecycle_state: Some("ready"),
             target_authority_state: Some("current"),
-            room_live_selection_source: "accepted_contacts_and_same_account_devices",
-            room_live_provider_directory: "not_wired",
+            room_live_selection_source: "current_room_authority_and_provider_hints",
+            room_live_provider_directory: "wired_current_room_provider_book",
             room_join_request_route_selection: "deterministic_known_contact_delivery_route",
             sibling_bootstrap: Vec::new(),
             room_sync: Vec::new(),
@@ -2468,9 +2469,12 @@ mod tests {
 
         assert_eq!(
             value["roomLiveSelectionSource"],
-            "accepted_contacts_and_same_account_devices"
+            "current_room_authority_and_provider_hints"
         );
-        assert_eq!(value["roomLiveProviderDirectory"], "not_wired");
+        assert_eq!(
+            value["roomLiveProviderDirectory"],
+            "wired_current_room_provider_book"
+        );
         assert_eq!(
             value["roomJoinRequestRouteSelection"],
             "deterministic_known_contact_delivery_route"
@@ -2478,8 +2482,9 @@ mod tests {
         assert_eq!(value["targetLifecycleState"], "ready");
         assert_eq!(value["targetAuthorityState"], "current");
         assert_eq!(value["routes"]["deliveryRoutes"], 1);
-        assert_eq!(value["routes"]["roomLiveContactRoutes"], 3);
-        assert_eq!(value["routes"]["roomLiveSameAccountDeviceRoutes"], 2);
+        assert_eq!(value["routes"]["staticContactRouteCandidates"], 3);
+        assert_eq!(value["routes"]["staticSameAccountDeviceRouteCandidates"], 2);
+        assert!(value["routes"].get("roomLiveContactRoutes").is_none());
         assert!(
             value["routes"]
                 .get("roomJoinRequestReceiverRoutes")
