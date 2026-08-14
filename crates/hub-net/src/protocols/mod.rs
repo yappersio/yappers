@@ -16,6 +16,7 @@ mod room_join_io;
 mod room_live;
 mod room_live_admission;
 mod room_live_io;
+mod room_live_pool;
 mod room_session_transport;
 mod room_sibling_bootstrap;
 mod room_sibling_bootstrap_io;

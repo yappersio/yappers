@@ -409,6 +409,14 @@ impl ProtocolLimits {
         }
     }
 
+    #[must_use]
+    pub(crate) const fn transport_max_bi_streams(self, protocol: HubProtocol) -> usize {
+        match protocol {
+            HubProtocol::RoomLive => 8,
+            _ => self.max_bi_streams,
+        }
+    }
+
     const fn new(
         max_connections: usize,
         max_inbound_connections_per_endpoint: usize,
@@ -605,6 +613,31 @@ impl ProtocolRuntime {
             .clone()
             .try_acquire_owned()
             .map_err(|_| ProtocolResourceError::StreamLimit)
+    }
+}
+
+#[cfg(test)]
+mod protocol_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn room_live_stream_limit_is_shared_and_bounded_at_thirty_two() {
+        let runtime = ProtocolRuntime::new(ProtocolLimits::for_protocol(HubProtocol::RoomLive));
+        let clone = runtime.clone();
+        let mut permits = Vec::new();
+        for index in 0..32 {
+            permits.push(if index % 2 == 0 {
+                runtime.try_acquire_stream().unwrap()
+            } else {
+                clone.try_acquire_stream().unwrap()
+            });
+        }
+        assert_eq!(
+            clone.try_acquire_stream().unwrap_err(),
+            ProtocolResourceError::StreamLimit
+        );
+        drop(permits.pop());
+        assert!(runtime.try_acquire_stream().is_ok());
     }
 }
 
@@ -1492,7 +1525,9 @@ impl HubDialer {
         .await
         .map_err(|_| HubConnectError::Timeout)??;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_bi_streams as u32,
+            self.runtime
+                .limits()
+                .transport_max_bi_streams(self.protocol) as u32,
         ));
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,
@@ -1584,6 +1619,11 @@ impl HubConnection {
     /// Waits until the authenticated Iroh connection closes.
     pub async fn closed(&self) -> iroh::endpoint::ConnectionError {
         self.inner.closed().await
+    }
+
+    #[must_use]
+    pub(crate) fn close_reason(&self) -> Option<iroh::endpoint::ConnectionError> {
+        self.inner.close_reason()
     }
 
     #[must_use]

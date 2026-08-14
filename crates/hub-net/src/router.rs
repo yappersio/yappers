@@ -270,7 +270,9 @@ impl<H: HubProtocolHandler> ProtocolHandler for BoundedProtocolHandler<H> {
             .try_acquire_inbound_connection(connection.remote_id())
             .map_err(iroh::protocol::AcceptError::from_err)?;
         connection.set_max_concurrent_bi_streams(iroh::endpoint::VarInt::from_u32(
-            self.runtime.limits().max_bi_streams as u32,
+            self.runtime
+                .limits()
+                .transport_max_bi_streams(self.protocol) as u32,
         ));
         connection.set_max_concurrent_uni_streams(iroh::endpoint::VarInt::from_u32(
             self.runtime.limits().max_uni_streams as u32,
