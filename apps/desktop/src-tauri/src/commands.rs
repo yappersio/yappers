@@ -1,5 +1,5 @@
 use serde::Serialize;
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, pin::Pin};
 use tauri::{AppHandle, Manager, State};
 
 use hub_app::{
@@ -34,6 +34,8 @@ use crate::state::{
 pub struct CommandError {
     code: &'static str,
 }
+
+type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1077,15 +1079,17 @@ fn sync_diagnostic(record: hub_app::LocalDiagnosticRecord) -> DeviceSyncDiagnost
     }
 }
 
-#[tauri::command]
-pub async fn create_account(
+#[tauri::command(async)]
+pub fn create_account(
     app: AppHandle,
     state: State<'_, DesktopState>,
-) -> Result<AccountBackupResponse, CommandError> {
-    let response = state.create_account().await.map_err(CommandError::from)?;
-    emit_revision(&app, response.revision());
-    crate::spawn_network_start(app);
-    Ok(response)
+) -> BoxedCommandFuture<'_, AccountBackupResponse> {
+    Box::pin(async move {
+        let response = state.create_account().await.map_err(CommandError::from)?;
+        emit_revision(&app, response.revision());
+        crate::spawn_network_start(app);
+        Ok(response)
+    })
 }
 
 #[tauri::command]
@@ -1112,19 +1116,21 @@ pub async fn confirm_account_backup(
     Ok(snapshot)
 }
 
-#[tauri::command]
-pub async fn import_account(
+#[tauri::command(async)]
+pub fn import_account(
     words: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
-) -> Result<AppSnapshot, CommandError> {
-    let snapshot = state
-        .import_account(words)
-        .await
-        .map_err(CommandError::from)?;
-    emit_revision(&app, snapshot.revision());
-    crate::spawn_network_start(app);
-    Ok(snapshot)
+) -> BoxedCommandFuture<'_, AppSnapshot> {
+    Box::pin(async move {
+        let snapshot = state
+            .import_account(words)
+            .await
+            .map_err(CommandError::from)?;
+        emit_revision(&app, snapshot.revision());
+        crate::spawn_network_start(app);
+        Ok(snapshot)
+    })
 }
 
 #[tauri::command]
