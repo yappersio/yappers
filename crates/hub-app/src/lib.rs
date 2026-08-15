@@ -486,6 +486,7 @@ pub use rooms::{
     RoomBanRecord, RoomCapability, RoomCategoryAction, RoomCategoryCreate, RoomCategorySummary,
     RoomCategoryUpdate, RoomCategoryWrite, RoomCategoryWriteOutcome, RoomChannelAction,
     RoomChannelAuthoringError, RoomChannelCategoryAssignment, RoomChannelCreate,
+    RoomChannelCreateWithActiveSegmentError, RoomChannelCreateWithActiveSegmentOutcome,
     RoomChannelHistory, RoomChannelSummary, RoomChannelTopicChange, RoomChannelUnread,
     RoomChannelUpdate, RoomChannelWrite, RoomChannelWriteOutcome, RoomControlDeliveryState,
     RoomCreate, RoomCreateOutcome, RoomCreateWrite, RoomCreationError, RoomDeliveryError,
