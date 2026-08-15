@@ -1,5 +1,241 @@
 use super::*;
 
+#[cfg(windows)]
+use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
+
+#[cfg(windows)]
+#[tokio::test]
+async fn product_space_channel_creation_opens_active_segment() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    let space = serde_json::to_value(
+        state
+            .create_space(
+                "product-ready channel".to_owned(),
+                SpaceVisibility::Unlisted,
+                SpaceJoinPolicy::Open,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let space_id = space["spaceId"].as_str().unwrap().to_owned();
+    let channel = serde_json::to_value(
+        state
+            .create_space_channel(space_id.clone(), "general".to_owned(), None, 0)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let channel_id = channel["channel"]["channelId"].as_str().unwrap();
+    let room_id = hub_core::ids::RoomId::from_bytes(decode_test_id(&space_id));
+    let channel_id = hub_core::ids::RoomChannelId::from_bytes(decode_test_id(channel_id));
+    let account_id = state
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
+    let history = state
+        .app
+        .rooms()
+        .messages(account_id, room_id, channel_id, None, 1)
+        .unwrap();
+    assert_eq!(
+        channel["roomRevision"].as_str().unwrap(),
+        history.room_revision.to_string()
+    );
+}
+
+#[cfg(windows)]
+fn decode_test_id(value: &str) -> [u8; 32] {
+    assert_eq!(value.len(), 64);
+    let mut bytes = [0_u8; 32];
+    for (index, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    bytes
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stalled_friend_invite_publication_does_not_block_text_message_persistence() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(
+        DesktopState::open_with_network(
+            Some(account_directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap(),
+    );
+    state.create_account().await.unwrap();
+    state.start_network().await.unwrap();
+
+    let created = state
+        .create_space(
+            "friend invite lock regression".to_owned(),
+            SpaceVisibility::Unlisted,
+            SpaceJoinPolicy::ApprovalRequired,
+        )
+        .await
+        .unwrap();
+    let created = serde_json::to_value(created).unwrap();
+    let space_id = created["spaceId"].as_str().unwrap().to_owned();
+    state
+        .create_space_channel(
+            space_id.clone(),
+            "general".to_owned(),
+            Some("friend invite lock regression".to_owned()),
+            0,
+        )
+        .await
+        .unwrap();
+    let detail = serde_json::to_value(state.space_detail(space_id.clone()).await.unwrap()).unwrap();
+    let channel_id = detail["space"]["channels"][0]["channelId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let room_revision = detail["space"]["messageAuthoring"]["expectedRoomRevision"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let gate = FriendInvitePublicationTestGate::default();
+    *state.friend_invite_publication_gates.lock().await = FriendInvitePublicationTestGates {
+        before_network: Some(gate.clone()),
+        before_commit: None,
+    };
+    let publication_state = Arc::clone(&state);
+    let publication = tokio::spawn(async move {
+        publication_state
+            .prepare_friend_invite_if_network_running()
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_entered())
+        .await
+        .expect("friend invite publication must reach the network gate");
+
+    let sent = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.send_space_message(
+            space_id.clone(),
+            channel_id.clone(),
+            room_revision,
+            Some("text survives stalled friend publication".to_owned()),
+            Vec::new(),
+            None,
+        ),
+    )
+    .await
+    .expect("text send must not wait for friend publication")
+    .expect("text send must durably persist");
+    let sent = serde_json::to_value(sent).unwrap();
+    assert_eq!(sent["write"], "inserted");
+    let messages = serde_json::to_value(
+        state
+            .space_messages(space_id.clone(), channel_id, None, 16)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        messages["messages"][0]["text"],
+        "text survives stalled friend publication"
+    );
+
+    gate.release();
+    tokio::time::timeout(std::time::Duration::from_secs(10), publication)
+        .await
+        .expect("friend invite publication must finish after gate release")
+        .unwrap()
+        .unwrap();
+    *state.friend_invite_publication_gates.lock().await =
+        FriendInvitePublicationTestGates::default();
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn stale_friend_invite_result_cannot_commit_after_network_generation_changes() {
+    use hub_mailbox::{MailboxService, MailboxServiceConfig};
+    use hub_net::EndpointMode;
+
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let account_directory = tempfile::tempdir().unwrap();
+    let state = Arc::new(
+        DesktopState::open_with_network(
+            Some(account_directory.path()),
+            Some(DesktopNetworkConfig::local(route)),
+        )
+        .unwrap(),
+    );
+    state.create_account().await.unwrap();
+    state.start_network().await.unwrap();
+
+    let gate = FriendInvitePublicationTestGate::default();
+    *state.friend_invite_publication_gates.lock().await = FriendInvitePublicationTestGates {
+        before_network: None,
+        before_commit: Some(gate.clone()),
+    };
+    let publication_state = Arc::clone(&state);
+    let publication = tokio::spawn(async move {
+        publication_state
+            .prepare_friend_invite_if_network_running()
+            .await
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), gate.wait_until_entered())
+        .await
+        .expect("friend invite result must reach the final commit gate");
+
+    let revision_before = state.revision();
+    let invite_before = state.friend_invite.lock().unwrap().clone();
+    let network_before = state.network_diagnostic_condition();
+    state.begin_network_generation();
+    gate.release();
+    assert!(matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(5), publication)
+            .await
+            .expect("stale friend invite task must finish")
+            .unwrap(),
+        Err(DesktopStateError::FriendNetworkUnavailable)
+    ));
+    assert_eq!(state.revision(), revision_before);
+    assert_eq!(*state.friend_invite.lock().unwrap(), invite_before);
+    assert_eq!(state.network_diagnostic_condition(), network_before);
+
+    *state.friend_invite_publication_gates.lock().await =
+        FriendInvitePublicationTestGates::default();
+    state.shutdown_network().await;
+    mailbox.shutdown().await.unwrap();
+}
+
 #[test]
 fn platform_vault_failures_keep_stable_redacted_classes() {
     assert!(matches!(

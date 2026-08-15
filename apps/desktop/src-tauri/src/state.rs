@@ -48,6 +48,8 @@ static NEXT_DESKTOP_SESSION_ID: AtomicU64 = AtomicU64::new(1);
 
 mod friendship;
 pub use friendship::FriendControlResponse;
+#[cfg(test)]
+use friendship::FriendInvitePublicationTestGates;
 mod joiner_pairing;
 pub(crate) use joiner_pairing::{JoinerPairingAttemptError, StartedJoinerPairing};
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
@@ -120,6 +122,8 @@ pub struct DesktopState {
     network_generation_exhausted: AtomicBool,
     network_generation: tokio::sync::broadcast::Sender<u64>,
     friend_invite: Mutex<Option<String>>,
+    #[cfg(test)]
+    friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
@@ -873,6 +877,10 @@ impl DesktopState {
             network_generation_exhausted: AtomicBool::new(false),
             network_generation,
             friend_invite: Mutex::new(None),
+            #[cfg(test)]
+            friend_invite_publication_gates: AsyncMutex::new(
+                FriendInvitePublicationTestGates::default(),
+            ),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
@@ -1232,7 +1240,13 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return None;
         }
-        let generation = self.begin_network_generation();
+        let generation = {
+            let _operation = self.operations.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return None;
+            }
+            self.begin_network_generation()
+        };
         {
             let network = self.network.lock().await;
             if !network.is_configured() {
@@ -1774,8 +1788,11 @@ impl DesktopState {
         cleanup_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
         self.app.close_content_operations();
-        self.shutting_down.store(true, Ordering::Release);
-        self.begin_network_generation();
+        {
+            let _operation = self.operations.lock().await;
+            self.shutting_down.store(true, Ordering::Release);
+            self.begin_network_generation();
+        }
         let _lifecycle = self.lifecycle_serialization.lock().await;
         let cached = self
             .terminal_shutdown_outcome
@@ -2016,6 +2033,35 @@ impl DesktopState {
             return;
         };
         if self.shutting_down.load(Ordering::Acquire) {
+            return;
+        }
+        let condition = if let Some(failure) = failure {
+            NetworkCondition::failed(DesktopNetworkFailure::Supervisor(failure))
+        } else if !configured {
+            NetworkCondition::healthy(NetworkStatus::Unconfigured)
+        } else if running {
+            NetworkCondition::healthy(NetworkStatus::Ready)
+        } else if current.status == NetworkStatus::Error {
+            *current
+        } else {
+            NetworkCondition::failed(DesktopNetworkFailure::RuntimeUnavailable)
+        };
+        self.commit_network_condition(&mut current, condition);
+    }
+
+    fn set_runtime_network_status_for_generation(
+        &self,
+        generation: u64,
+        configured: bool,
+        running: bool,
+        failure: Option<AccountNetworkFailureClass>,
+    ) {
+        let Ok(mut current) = self.network_condition.lock() else {
+            return;
+        };
+        if self.shutting_down.load(Ordering::Acquire)
+            || !self.network_generation_is_current(generation)
+        {
             return;
         }
         let condition = if let Some(failure) = failure {

@@ -24,6 +24,7 @@ use hub_core::{
     wire::ContentType,
 };
 use hub_net::{EndpointMode, FilesystemBlobStore};
+use hub_store::LocalIdentity;
 
 pub const HUB_NETWORK_DISABLED_ENV: &str = "HUB_NETWORK_DISABLED";
 pub const HUB_NETWORK_LOCAL_ONLY_ENV: &str = "HUB_NETWORK_LOCAL_ONLY";
@@ -552,6 +553,11 @@ impl DesktopNetwork {
             .await;
         guard.complete(friend_invite_result_disposition(&result));
         result.map(Some).map_err(Into::into)
+    }
+
+    pub fn running_identity(&self) -> Option<LocalIdentity> {
+        self.full_supervisor()
+            .and_then(|supervisor| supervisor.identity())
     }
 
     pub async fn request_friend_invite(

@@ -60,6 +60,43 @@ pub(super) enum FriendDeliveryPathSnapshot {
     Deferred,
 }
 
+#[derive(Clone, Copy)]
+struct FriendInviteOperationContext {
+    session_id: u64,
+    network_generation: u64,
+    identity: hub_store::LocalIdentity,
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct FriendInvitePublicationTestGate {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(test)]
+impl FriendInvitePublicationTestGate {
+    pub(super) async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    pub(super) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    async fn enter(&self) {
+        self.entered.notify_one();
+        self.release.notified().await;
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct FriendInvitePublicationTestGates {
+    pub(super) before_network: Option<FriendInvitePublicationTestGate>,
+    pub(super) before_commit: Option<FriendInvitePublicationTestGate>,
+}
+
 impl DesktopState {
     pub async fn prepare_friend_invite(&self) -> Result<AppSnapshot, DesktopStateError> {
         self.prepare_friend_invite_inner(true)
@@ -77,34 +114,82 @@ impl DesktopState {
         &self,
         allow_network_start: bool,
     ) -> Result<Option<AppSnapshot>, DesktopStateError> {
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::FriendNetworkUnavailable);
-        }
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::FriendNetworkUnavailable);
-        }
-        self.ensure_embedded_mailbox().await?;
-        let account = self.ready_account()?;
-        let result = {
+        let context = self.capture_friend_invite_operation_context().await?;
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            if !self.friend_invite_operation_is_current(context) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            self.ensure_embedded_mailbox().await?;
+            if !self.friend_invite_operation_is_current(context) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            #[cfg(test)]
+            if let Some(gate) = self
+                .friend_invite_publication_gates
+                .lock()
+                .await
+                .before_network
+                .clone()
+            {
+                gate.enter().await;
+            }
             let mut network = self.network.lock().await;
             let now_ms = now_ms()?;
-            let result = if allow_network_start {
-                network
+            let result = match (allow_network_start, network.running_identity()) {
+                (false, None) => Ok(None),
+                (_, Some(identity)) if identity == context.identity => {
+                    if allow_network_start {
+                        network
+                            .prepare_friend_invite(Arc::clone(&self.app), now_ms)
+                            .await
+                            .map(Some)
+                    } else {
+                        network.prepare_friend_invite_if_running(now_ms).await
+                    }
+                }
+                (true, None) => network
                     .prepare_friend_invite(Arc::clone(&self.app), now_ms)
                     .await
-                    .map(Some)
-            } else {
-                network.prepare_friend_invite_if_running(now_ms).await
+                    .map(Some),
+                _ => return Err(DesktopStateError::FriendNetworkUnavailable),
             };
             let failure = match result.as_ref() {
                 Ok(Some(report)) => report.network_refresh.failure(),
                 Ok(None) => None,
                 Err(error) => friend_network_failure(Some(error)),
             };
-            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
-            result
+            if !matches!(&result, Ok(None)) && network.running_identity() != Some(context.identity)
+            {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            (
+                result,
+                network.is_configured(),
+                network.is_running(),
+                failure,
+            )
         };
+        #[cfg(test)]
+        if let Some(gate) = self
+            .friend_invite_publication_gates
+            .lock()
+            .await
+            .before_commit
+            .clone()
+        {
+            gate.enter().await;
+        }
+        let _operation = self.operations.lock().await;
+        if !self.friend_invite_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        self.set_runtime_network_status_for_generation(
+            context.network_generation,
+            configured,
+            running,
+            failure,
+        );
         let Some(report) = result.map_err(|error| {
             if let Ok(mut invite) = self.friend_invite.lock() {
                 *invite = None;
@@ -121,7 +206,9 @@ impl DesktopState {
                 .is_some();
             if cleared {
                 let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-                return self.build_snapshot(account, revision).map(Some);
+                return self
+                    .build_snapshot(StartupAccount::Ready(context.identity), revision)
+                    .map(Some);
             }
             return Ok(None);
         };
@@ -134,7 +221,34 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)? = Some(encoded);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision).map(Some)
+        self.build_snapshot(StartupAccount::Ready(context.identity), revision)
+            .map(Some)
+    }
+
+    async fn capture_friend_invite_operation_context(
+        &self,
+    ) -> Result<FriendInviteOperationContext, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account");
+        };
+        Ok(FriendInviteOperationContext {
+            session_id: self.session_id,
+            network_generation: self.network_generation_value.load(Ordering::Acquire),
+            identity,
+        })
+    }
+
+    fn friend_invite_operation_is_current(&self, context: FriendInviteOperationContext) -> bool {
+        !self.shutting_down.load(Ordering::Acquire)
+            && self.session_id == context.session_id
+            && self.network_generation_is_current(context.network_generation)
+            && self.account.lock().is_ok_and(|account| {
+                matches!(*account, StartupAccount::Ready(identity) if identity == context.identity)
+            })
     }
 
     pub async fn request_friend(
