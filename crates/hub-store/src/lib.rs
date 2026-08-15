@@ -254,7 +254,7 @@ pub use room_account_authority::{
     MAX_ROOM_ACCOUNT_AUTHORITY_MANIFEST_ROWS_TOTAL, MAX_ROOM_ACCOUNT_AUTHORITY_STATE_ROWS,
     MAX_ROOM_ACCOUNT_AUTHORITY_STORED_BYTES_TOTAL, PreparedRoomAccountAuthorityCommit,
     RoomAccountAuthorityApplyOutcome, RoomAccountAuthorityRepository, RoomAccountAuthoritySnapshot,
-    RoomAccountAuthorityStoreError,
+    RoomAccountAuthorityStateToken, RoomAccountAuthorityStoreError,
 };
 pub use room_approval_join_attempt::{
     RoomApprovalJoinAttemptRecord, RoomApprovalJoinAttemptRecordOutcome,
@@ -295,7 +295,7 @@ pub use room_core::{
     MAX_ROOM_CORE_RECORDS, MAX_ROOM_CORE_STORED_BYTES_TOTAL, PersistedRoomCoreSnapshot,
     RoomAuthorityRebindCommit, RoomAuthorityRebindDocumentAuthority,
     RoomAuthorityRebindStableState, RoomCoreRepository, RoomCoreScanEntry, RoomCoreScanPage,
-    RoomCoreStoreError,
+    RoomCoreStoreError, RoomDocumentSyncStateSnapshot,
 };
 pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,

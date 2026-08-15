@@ -1,6 +1,0 @@
-[env]
-# Debug-mode async test futures (automerge load chains, iroh endpoints, large
-# room fixtures) exceed libtest's default 2 MiB test-thread stack and overflow
-# on fixed-cost sync loads. Pin one deterministic stack budget for every host
-# and CI lane instead of splitting each affected test.
-RUST_MIN_STACK = "16777216"
