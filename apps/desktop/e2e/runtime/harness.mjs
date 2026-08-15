@@ -32,7 +32,7 @@ const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "
 const FORBIDDEN_EVIDENCE_KEY =
   /^(?:account(?:Id|_id)?|client_id|device(?:Id|_id)?|room(?:Id|_id)?|channel(?:Id|_id)?|message(?:Id|_id)?|endpoint(?:Id|_id)?|address|(?:output)?Path|mnemonic|seed(?:Words)?|backup(?:Words)?|password|private(?:Key)?|secret(?:Key)?|nonce|token|key|log|(?:backend)?Error|digest)$/iu;
 const ALLOWED_EVIDENCE_STRING_KEY =
-  /^(?:action|aggregateRouteState|authorityState|clientId|direction|failureKind|failureStage|lastRefreshFailure|lifecycleState|mailboxState|networkFailure|networkState|outcome|phase|retryReason|status)$/u;
+  /^(?:action|aggregateRouteState|authorityState|clientId|diagnosticReason|diagnosticStatus|direction|failureKind|failureStage|lastRefreshFailure|lifecycleState|mailboxState|networkFailure|networkState|outcome|phase|retryReason|sendState|status)$/u;
 const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
@@ -206,6 +206,13 @@ const EVIDENCE_ENUMS = Object.freeze({
   ]),
   phase: new Set(["offline", "online", "reconnect", "restart", "setup", "teardown"]),
   status: new Set(["converged", "denied", "failed", "passed", "pending", "ready", "synced", "unavailable"]),
+  diagnosticStatus: new Set(["available", "unavailable"]),
+  diagnosticReason: new Set([
+    "captured", "invoke_failed", "panel_missing", "shape_rejected", "space_id_invalid",
+  ]),
+  sendState: new Set([
+    "not_started", "ready", "locally_authored", "explicit_alert", "pending_timeout", "unchanged",
+  ]),
   networkState: new Set([
     "unconfigured", "waiting_for_account", "starting", "ready", "error", "stopped",
   ]),
