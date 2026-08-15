@@ -87,7 +87,13 @@ pub use room_live::{
     RoomLiveClient, RoomLiveClientError, RoomLiveHandler, RoomLiveInitiatorService,
     RoomLiveProtocolError, RoomLiveResponderService, RoomLiveServiceError, RoomLiveSession,
 };
-pub use room_live_io::{RoomLiveIoError, RoomLiveSessionIo};
+pub use room_live_io::{
+    RoomLiveIoError, RoomLiveSessionBinding, RoomLiveSessionIdentity, RoomLiveSessionIo,
+    SessionBoundContentProviderClaim, SessionBoundRoomBrandingProviderClaim,
+    SessionBoundRoomDurabilityClaim, SessionBoundRoomLiveHeads, SessionBoundRoomLiveKeepalive,
+    SessionBoundRoomLiveOperation, SessionBoundRoomLiveRecord, SessionBoundRoomPresence,
+    SessionBoundRoomProviderHint, SessionBoundRoomTyping,
+};
 pub use room_sibling_bootstrap::{
     RoomSiblingBootstrapClient, RoomSiblingBootstrapClientError,
     RoomSiblingBootstrapClientServiceStage, RoomSiblingBootstrapHandler,

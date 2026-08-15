@@ -97,6 +97,8 @@ mod room_join_bootstrap_runtime;
 mod room_join_link;
 mod room_lifecycle_health_runtime;
 mod room_live_delivery_runtime;
+mod room_live_prewarm_runtime;
+mod room_live_session_runtime;
 mod room_membership_authoring;
 mod room_runtime;
 mod room_sibling_recovery;

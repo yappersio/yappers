@@ -23,6 +23,7 @@ mod room_durability;
 #[cfg(test)]
 mod room_durability_tests;
 mod room_lifecycle_directory;
+mod room_live_admission;
 mod room_live_network;
 mod room_network;
 mod room_open_join;
@@ -104,7 +105,7 @@ pub(crate) use room_lifecycle_directory::{
 };
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveIngressHandler,
-    RoomLiveNetworkAuth, RoomLiveNetworkError, RoomLiveNetworkResponder,
+    RoomLiveNetworkAuth, RoomLiveNetworkError, RoomLiveNetworkResponder, RoomLiveOperationSend,
     RoomLiveResponderSessionHandler,
 };
 #[cfg(test)]

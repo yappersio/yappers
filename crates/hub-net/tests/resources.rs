@@ -92,6 +92,14 @@ fn protocol_limits_are_nonzero_and_request_path_is_tighter() {
         ProtocolLimits::for_protocol(HubProtocol::RoomLive).max_streams,
         ProtocolLimits::for_protocol(HubProtocol::RoomLive).max_connections
     );
+    assert_eq!(
+        ProtocolLimits::for_protocol(HubProtocol::RoomLive).frame_read_timeout,
+        Duration::from_secs(15)
+    );
+    assert_eq!(
+        ProtocolLimits::for_protocol(HubProtocol::RoomLive).frame_write_timeout,
+        Duration::from_secs(5)
+    );
     assert!(
         ProtocolLimits::for_protocol(HubProtocol::FriendPacket)
             .handler_timeout

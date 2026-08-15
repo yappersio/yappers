@@ -393,7 +393,7 @@ impl ProtocolLimits {
                 PEER_GOVERNANCE_EXCHANGE_HARD_MAX,
             ),
             HubProtocol::ManifestRefresh => Self::authority_transfer(8, 2, 1, 10, 60, 15, 15),
-            HubProtocol::RoomLive => Self::new_long_lived(32, 4, 32, 5, 15, 5, 5),
+            HubProtocol::RoomLive => Self::new_long_lived(32, 4, 32, 5, 15, 15, 5),
             HubProtocol::RoomSync => Self::new(8, 2, 1, 10, 125, 15, 15),
             // Account admission (4 concurrent sessions) happens after the
             // carrier proves its account; endpoint admission is transport-side.

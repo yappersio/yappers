@@ -30,6 +30,7 @@ use crate::room_durability_repair_runtime::{
     RoomDurabilityRepairRuntimeError,
 };
 use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
+use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
 use crate::sync::{
     RoomSyncNetworkAuth, RoomSyncNetworkError, RoomTerminalGovernanceAcceptanceNetworkClientError,
     RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
@@ -145,6 +146,7 @@ pub struct AccountNetworkRuntime {
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
+    room_live_prewarm: RoomLivePrewarmRuntime,
     room_durability_repair: RoomDurabilityRepairRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     relationship_publication: RelationshipPublicationRuntime,
@@ -279,26 +281,12 @@ impl AccountNetworkRuntime {
                 let room_claims = lifecycle
                     .take_room_claims()
                     .expect("room claim receiver is taken once by account runtime");
-                let live = match RoomContentProviderLiveRuntime::spawn(
+                let live = RoomContentProviderLiveRuntime::spawn(
                     Arc::clone(&app),
-                    server.endpoint().clone(),
                     server.identity(),
-                    server.signing_device(),
+                    server.room_live_sessions(),
                     room_claims,
-                ) {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        let _ = attachment_reconciliation.shutdown().await;
-                        let _ = lifecycle.shutdown().await;
-                        let _ = server.shutdown().await;
-                        serve.shutdown().await;
-                        return Err(Self::stop_publication_after_startup_error(
-                            relationship_publication,
-                            AccountNetworkRuntimeError::RoomLive(Box::new(error)),
-                        )
-                        .await);
-                    }
-                };
+                );
                 if let Err(error) = lifecycle.wait_startup().await {
                     let _ = attachment_reconciliation.shutdown().await;
                     let _ = lifecycle.shutdown().await;
@@ -334,29 +322,13 @@ impl AccountNetworkRuntime {
                 let branding_claims = branding_lifecycle
                     .take_room_claims()
                     .expect("branding claim receiver is taken once by account runtime");
-                let branding_live = match RoomBrandingProviderLiveRuntime::spawn(
+                let branding_live = RoomBrandingProviderLiveRuntime::spawn(
                     Arc::clone(&app),
                     content.blobs().clone(),
-                    server.endpoint().clone(),
                     server.identity(),
-                    server.signing_device(),
+                    server.room_live_sessions(),
                     branding_claims,
-                ) {
-                    Ok(runtime) => runtime,
-                    Err(error) => {
-                        let _ = attachment_reconciliation.shutdown().await;
-                        let _ = lifecycle.shutdown().await;
-                        let _ = live.shutdown().await;
-                        let _ = branding_lifecycle.shutdown().await;
-                        let _ = server.shutdown().await;
-                        serve.shutdown().await;
-                        return Err(Self::stop_publication_after_startup_error(
-                            relationship_publication,
-                            AccountNetworkRuntimeError::RoomLive(Box::new(error)),
-                        )
-                        .await);
-                    }
-                };
+                );
                 // Branding availability is optional product state. A failed
                 // startup pass remains observable and retries on later ticks;
                 // it never blocks account networking or Space access.
@@ -413,6 +385,7 @@ impl AccountNetworkRuntime {
                 manifest_refresh: backgrounds.manifest_refresh,
                 account_sync: backgrounds.account_sync,
                 room_live_delivery: backgrounds.room_live_delivery,
+                room_live_prewarm: backgrounds.room_live_prewarm,
                 room_durability_repair: backgrounds.room_durability_repair,
                 joined_space_lifecycle: backgrounds.joined_space_lifecycle,
                 room_terminal_governance_retry: backgrounds.room_terminal_governance_retry,
@@ -512,13 +485,6 @@ impl AccountNetworkRuntime {
             routes.account_sync,
             config.account_sync,
         )?;
-        let room_live_delivery = RoomLiveDeliveryRuntime::spawn(
-            Arc::clone(&app),
-            endpoint.clone(),
-            identity,
-            Arc::clone(&device),
-        )
-        .map_err(|error| AccountNetworkRuntimeError::RoomLive(Box::new(error)))?;
         let mut room_durability_repair = RoomDurabilityRepairRuntime::spawn(
             Arc::clone(&app),
             identity,
@@ -561,6 +527,10 @@ impl AccountNetworkRuntime {
                 })
                 .transpose()?
         };
+        let room_live_delivery =
+            RoomLiveDeliveryRuntime::spawn(Arc::clone(&app), identity, server.room_live_sessions());
+        let room_live_prewarm =
+            RoomLivePrewarmRuntime::spawn(Arc::clone(&app), identity, server.room_live_sessions());
         Ok(AccountNetworkBackgrounds {
             authority_manifest_id,
             delivery_peers,
@@ -573,6 +543,7 @@ impl AccountNetworkRuntime {
             manifest_refresh,
             account_sync,
             room_live_delivery,
+            room_live_prewarm,
             room_durability_repair,
             joined_space_lifecycle,
             room_terminal_governance_retry,
@@ -780,6 +751,7 @@ impl AccountNetworkRuntime {
             manifest_refresh,
             account_sync,
             room_live_delivery,
+            room_live_prewarm,
             room_durability_repair,
             joined_space_lifecycle,
             relationship_publication,
@@ -796,6 +768,7 @@ impl AccountNetworkRuntime {
         let joined_space_lifecycle_error = joined_space_lifecycle.shutdown().await.err();
         failed |= room_durability_repair.shutdown().await.is_err();
         failed |= room_live_delivery.shutdown().await.is_err();
+        failed |= room_live_prewarm.shutdown().await.is_err();
         failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
@@ -885,6 +858,7 @@ struct AccountNetworkBackgrounds {
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
+    room_live_prewarm: RoomLivePrewarmRuntime,
     room_durability_repair: RoomDurabilityRepairRuntime,
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,

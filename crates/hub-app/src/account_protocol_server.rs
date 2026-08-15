@@ -47,6 +47,8 @@ pub struct AccountProtocolServer {
     authority_manifest_id: ManifestId,
     device: Arc<hub_crypto::DeviceKeyBundle>,
     incoming_audio: Mutex<Option<IncomingAudioSessions>>,
+    room_live_sessions: crate::room_live_session_runtime::RoomLiveSessionRuntime,
+    room_live_client: hub_net::RoomLiveClient,
     router: HubRouter,
     recovery: Option<AccountRecoveryContext>,
 }
@@ -116,6 +118,7 @@ impl AccountProtocolServer {
             };
         }
         let now_ms = try_with_node_shutdown!(system_now_ms());
+        let room_live_client = hub_net::RoomLiveClient::new();
         let prepared_card = match mailbox {
             // Card preparation installs its transport binding and route atomically.
             Some(mailbox) => Some(try_with_node_shutdown!(
@@ -271,10 +274,7 @@ impl AccountProtocolServer {
                     HubProtocol::PeerGovernance,
                     PeerGovernanceHandler::new(peer_governance),
                 )?
-                .accept_handler(
-                    HubProtocol::RoomLive,
-                    RoomLiveHandler::new(identity.iroh_endpoint_id(), room_live),
-                )?
+                .accept_handler(HubProtocol::RoomLive, RoomLiveHandler::new(room_live))?
                 .accept_handler(
                     HubProtocol::RoomSync,
                     RoomSyncHandler::new(identity.iroh_endpoint_id(), room_sync),
@@ -404,12 +404,32 @@ impl AccountProtocolServer {
                 return Err(error.into());
             }
         };
+        let room_live_sessions =
+            match crate::room_live_session_runtime::RoomLiveSessionRuntime::spawn(
+                Arc::clone(&app),
+                router.endpoint().clone(),
+                identity,
+                Arc::clone(&device),
+                room_live_client.clone(),
+            ) {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    room_live_client.shutdown().await;
+                    let _ = router.shutdown().await;
+                    if let Some(runtime) = content_runtime {
+                        runtime.shutdown().await;
+                    }
+                    return Err(error.into());
+                }
+            };
         Ok((
             Self {
                 identity,
                 authority_manifest_id,
                 device,
                 incoming_audio: Mutex::new(Some(incoming_audio)),
+                room_live_sessions,
+                room_live_client,
                 router,
                 recovery,
             },
@@ -441,6 +461,12 @@ impl AccountProtocolServer {
         Arc::clone(&self.device)
     }
 
+    pub(crate) fn room_live_sessions(
+        &self,
+    ) -> crate::room_live_session_runtime::RoomLiveSessionHandle {
+        self.room_live_sessions.handle()
+    }
+
     pub(crate) fn recovery_context(&self) -> Option<AccountRecoveryContext> {
         self.recovery.clone()
     }
@@ -464,10 +490,16 @@ impl AccountProtocolServer {
     }
 
     pub async fn shutdown(self) -> Result<(), AccountProtocolServerError> {
+        let sessions_failed = self.room_live_sessions.shutdown().await.is_err();
+        self.room_live_client.shutdown().await;
         self.router
             .shutdown()
             .await
-            .map_err(|_| AccountProtocolServerError::RouterShutdown)
+            .map_err(|_| AccountProtocolServerError::RouterShutdown)?;
+        if sessions_failed {
+            return Err(AccountProtocolServerError::RoomLiveSessionShutdown);
+        }
+        Ok(())
     }
 }
 
@@ -493,6 +525,8 @@ fn system_now_ms() -> Result<u64, AccountProtocolServerError> {
 pub enum AccountProtocolServerError {
     #[error("account network runtime failed to shut down")]
     RouterShutdown,
+    #[error("room-live authorized sessions failed to shut down")]
+    RoomLiveSessionShutdown,
     #[error("bound endpoint does not match local identity")]
     EndpointIdentityMismatch,
     #[error("incoming live-audio session state is unavailable")]

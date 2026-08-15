@@ -218,8 +218,9 @@ pub use segment_index::{
     reduce_room_segment_index,
 };
 pub use segment_staging::{
-    RoomSegmentStagingApply, RoomSegmentStagingDocument, RoomSegmentStagingError,
-    RoomSegmentStagingMetrics, RoomSegmentStagingSnapshot, derive_room_segment_snapshot_hash,
+    RoomSegmentLiveChangeApply, RoomSegmentLiveChangeCandidate, RoomSegmentStagingApply,
+    RoomSegmentStagingDocument, RoomSegmentStagingError, RoomSegmentStagingMetrics,
+    RoomSegmentStagingSnapshot, derive_room_segment_snapshot_hash,
 };
 pub use staging_document::{
     MAX_ROOM_CORE_CHANGE_BYTES, MAX_ROOM_CORE_CHANGES, MAX_ROOM_CORE_DOCUMENT_BYTES,
