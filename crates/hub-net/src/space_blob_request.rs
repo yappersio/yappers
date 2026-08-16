@@ -57,12 +57,11 @@ pub fn prepare_space_blob_get(
 
     let mut capped = ChunkRanges::empty();
     for boundary_pair in boundaries.chunks(2).take(SPACE_BLOB_GET_INTERVALS) {
-        capped = capped
-            | match boundary_pair {
-                [start, end] => ChunkRanges::chunks(start.0..end.0),
-                [start] => ChunkRanges::chunks(start.0..),
-                _ => unreachable!("range boundaries are grouped in pairs"),
-            };
+        capped |= match boundary_pair {
+            [start, end] => ChunkRanges::chunks(start.0..end.0),
+            [start] => ChunkRanges::chunks(start.0..),
+            _ => unreachable!("range boundaries are grouped in pairs"),
+        };
     }
     let request = GetRequest::blob_ranges(request.hash, capped);
     let intent = translate_space_blob_get(&request)?;

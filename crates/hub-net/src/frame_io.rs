@@ -205,7 +205,7 @@ async fn read_frame_with_authority_exchange_admission_inner(
     phase_deadline: Instant,
     exchange_deadline: AuthorityExchangeDeadline,
     budget: &mut AuthorityExchangeFrameBudget,
-    mut admission: Option<&mut AuthorityTransferPermit>,
+    admission: Option<&mut AuthorityTransferPermit>,
 ) -> Result<OwnedFrame, FrameIoError> {
     let header_deadline = header_deadline
         .min(phase_deadline)
@@ -239,13 +239,8 @@ async fn read_frame_with_authority_exchange_admission_inner(
             actual: header.message_type(),
         });
     }
-    let prepared = prepare_authority_frame(
-        header,
-        phase_deadline,
-        exchange_deadline,
-        budget,
-        admission.as_deref_mut(),
-    );
+    let prepared =
+        prepare_authority_frame(header, phase_deadline, exchange_deadline, budget, admission);
     let (body_len, body_deadline) = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {

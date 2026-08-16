@@ -199,17 +199,17 @@ pub fn session_fixture(
     .unwrap();
     let hello =
         |device: &DeviceKeyBundle, endpoint_id: IrohEndpointId, nonce: u8, heads: Vec<[u8; 32]>| {
-            session_hello(
+            session_hello(SessionHelloFixtureInput {
                 protocol,
-                RoomId::from_bytes([90; 32]),
+                room_id: RoomId::from_bytes([90; 32]),
                 device,
                 endpoint_id,
-                &proof,
+                proof: &proof,
                 nonce,
                 now,
                 heads,
-                None,
-            )
+                bootstrap_membership: None,
+            })
         };
     let hello_a = hello(&device_a, endpoint_a, 50, heads_a);
     let hello_b = hello(&device_b, endpoint_b, 51, heads_b);
@@ -266,17 +266,17 @@ pub fn bootstrap_session_fixture(
                  proof: &ManifestGovernanceProof,
                  nonce: u8,
                  heads: Vec<[u8; 32]>| {
-        session_hello(
-            RoomSessionProtocol::BOOTSTRAP,
-            membership.room_id,
+        session_hello(SessionHelloFixtureInput {
+            protocol: RoomSessionProtocol::BOOTSTRAP,
+            room_id: membership.room_id,
             device,
             endpoint_id,
             proof,
             nonce,
             now,
             heads,
-            Some(membership.clone()),
-        )
+            bootstrap_membership: Some(membership.clone()),
+        })
     };
     let member_hello = hello(&member_device, endpoint_member, &member_proof, 60, vec![]);
     let provider_hello = hello(
@@ -559,17 +559,30 @@ pub fn page_sibling_authority(hello: &mut RoomSiblingHello) -> Vec<ManifestAutho
     .unwrap()
 }
 
-fn session_hello(
+struct SessionHelloFixtureInput<'a> {
     protocol: RoomSessionProtocol,
     room_id: RoomId,
-    device: &DeviceKeyBundle,
+    device: &'a DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
-    proof: &ManifestGovernanceProof,
+    proof: &'a ManifestGovernanceProof,
     nonce: u8,
     now: u64,
     heads: Vec<[u8; 32]>,
     bootstrap_membership: Option<RoomBootstrapMembership>,
-) -> RoomSessionHello {
+}
+
+fn session_hello(input: SessionHelloFixtureInput<'_>) -> RoomSessionHello {
+    let SessionHelloFixtureInput {
+        protocol,
+        room_id,
+        device,
+        endpoint_id,
+        proof,
+        nonce,
+        now,
+        heads,
+        bootstrap_membership,
+    } = input;
     let entry = proof
         .manifest
         .id_body

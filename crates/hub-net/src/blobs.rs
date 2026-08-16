@@ -648,12 +648,12 @@ impl FilesystemBlobStore {
         let actual_size =
             u64::try_from(encoded.len()).map_err(|_| BlobStoreError::RoomBrandingSizeOverflow)?;
         ensure_room_branding_size(reference, actual_size)?;
-        if derive_room_branding_id(&encoded) != reference.branding_id {
+        if derive_room_branding_id(encoded) != reference.branding_id {
             return Err(BlobStoreError::RoomBrandingIdMismatch(
                 reference.branding_id,
             ));
         }
-        if derive_room_branding_blob_hash(&encoded) != reference.blob_hash {
+        if derive_room_branding_blob_hash(encoded) != reference.blob_hash {
             return Err(BlobStoreError::RoomBrandingHashMismatch(
                 reference.blob_hash,
             ));
