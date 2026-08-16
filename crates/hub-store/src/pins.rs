@@ -663,12 +663,12 @@ pub(crate) fn remove_reference_in_write(
     record.retained_until_ms = retain_floor;
     record.revision = next_revision(record.revision)?;
     record.last_used_at_ms = now_ms;
-    if !has_live_reference(&record, now_ms) {
-        if active_lease_count_in_write(write, content_id, lease_now_ms)? == 0 {
-            remove_physical_content_owner(write, &record, now_ms, lease_now_ms, true)?;
-            let retained_until_ms = record.retained_until_ms;
-            arm_eligibility_with_floor(&mut record, now_ms, retained_until_ms)?;
-        }
+    if !has_live_reference(&record, now_ms)
+        && active_lease_count_in_write(write, content_id, lease_now_ms)? == 0
+    {
+        remove_physical_content_owner(write, &record, now_ms, lease_now_ms, true)?;
+        let retained_until_ms = record.retained_until_ms;
+        arm_eligibility_with_floor(&mut record, now_ms, retained_until_ms)?;
     }
     write_pin(write, &record)?;
     Ok(ContentPinReferenceRemoval {

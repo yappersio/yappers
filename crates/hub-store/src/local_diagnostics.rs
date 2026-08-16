@@ -252,7 +252,7 @@ pub enum LocalDiagnosticRoomSyncFailure {
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        matches!((self as u16), 120..=155)
+        matches!(self as u16, 120..=155)
     }
 
     const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
