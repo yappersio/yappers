@@ -31,6 +31,16 @@ const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v
 const GOVERNANCE_CAS_FINGERPRINT_DOMAIN: &str = "hub.sender-authority-governance-cas.v1";
 const GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str = "hub.peer-governance-envelope-digest.v1";
 
+struct PeerGovernancePreparationInput<'a> {
+    local_account: AccountId,
+    peer_account: AccountId,
+    proposed_governance: &'a [RootGovernanceEnvelope],
+    expected_cas: &'a GovernanceCasSnapshot,
+    proposed_cas: &'a GovernanceCasSnapshot,
+    allow_refresh: bool,
+    advertised_responder: Option<&'a TransportBinding>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedPeerGovernanceExpected {
     Absent,
@@ -265,15 +275,15 @@ impl PeerGovernanceRepository<'_> {
             .unwrap_or(GovernanceCasSnapshot::Absent);
         let proposed_cas = commitment_snapshot(&proposed_commitment)?;
         drop(read);
-        self.prepare_delta_from_snapshots_inner(
+        self.prepare_delta_from_snapshots_inner(PeerGovernancePreparationInput {
             local_account,
             peer_account,
-            &proposed,
-            &expected_cas,
-            &proposed_cas,
-            false,
+            proposed_governance: &proposed,
+            expected_cas: &expected_cas,
+            proposed_cas: &proposed_cas,
+            allow_refresh: false,
             advertised_responder,
-        )
+        })
     }
 
     pub(crate) fn prepare_refresh(
@@ -362,27 +372,30 @@ impl PeerGovernanceRepository<'_> {
         proposed_cas: &GovernanceCasSnapshot,
         allow_refresh: bool,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        self.prepare_delta_from_snapshots_inner(
+        self.prepare_delta_from_snapshots_inner(PeerGovernancePreparationInput {
             local_account,
             peer_account,
             proposed_governance,
             expected_cas,
             proposed_cas,
             allow_refresh,
-            None,
-        )
+            advertised_responder: None,
+        })
     }
 
     fn prepare_delta_from_snapshots_inner(
         &self,
-        local_account: AccountId,
-        peer_account: AccountId,
-        proposed_governance: &[RootGovernanceEnvelope],
-        expected_cas: &GovernanceCasSnapshot,
-        proposed_cas: &GovernanceCasSnapshot,
-        allow_refresh: bool,
-        advertised_responder: Option<&TransportBinding>,
+        input: PeerGovernancePreparationInput<'_>,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        let PeerGovernancePreparationInput {
+            local_account,
+            peer_account,
+            proposed_governance,
+            expected_cas,
+            proposed_cas,
+            allow_refresh,
+            advertised_responder,
+        } = input;
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
         }

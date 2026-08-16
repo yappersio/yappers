@@ -237,14 +237,17 @@ pub(crate) fn apply_expired_lease_prune_in_write(
 }
 pub(crate) fn claim_in_write(
     write: &redb::WriteTransaction,
-    key: PhysicalBlobKey,
-    bytes: u64,
-    revision: u64,
-    token: PhysicalBlobGcClaimToken,
-    expected_tags: Vec<PhysicalBlobTag>,
-    now: u64,
+    input: super::PhysicalBlobClaimInput,
     lease_now: u64,
 ) -> Result<(PhysicalBlobGcClaim, PhysicalBlobApply), PhysicalBlobStoreError> {
+    let super::PhysicalBlobClaimInput {
+        key,
+        exact_bytes: bytes,
+        record_revision: revision,
+        token,
+        expected_tags,
+        now_ms: now,
+    } = input;
     validate_binding(key, bytes)?;
     validate_time(now)?;
     if token.as_bytes() == &[0; 16] {

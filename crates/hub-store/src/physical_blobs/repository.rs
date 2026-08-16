@@ -11,6 +11,27 @@ use super::{
 };
 use crate::{Store, StoreError};
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalBlobLeaseInput {
+    pub key: PhysicalBlobKey,
+    pub exact_bytes: u64,
+    pub token: PhysicalBlobLeaseToken,
+    pub scope: PhysicalBlobLeaseScope,
+    pub kind: PhysicalBlobLeaseKind,
+    pub now_ms: u64,
+    pub ttl_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhysicalBlobClaimInput {
+    pub key: PhysicalBlobKey,
+    pub exact_bytes: u64,
+    pub record_revision: u64,
+    pub token: PhysicalBlobGcClaimToken,
+    pub expected_tags: Vec<PhysicalBlobTag>,
+    pub now_ms: u64,
+}
+
 /// Convenience calls own a transaction; coordinators use `transaction::*_in_write`.
 pub struct PhysicalBlobRepository<'store> {
     store: &'store Store,
@@ -155,30 +176,15 @@ impl<'store> PhysicalBlobRepository<'store> {
     }
     pub fn acquire_lease(
         &self,
-        key: PhysicalBlobKey,
-        bytes: u64,
-        token: PhysicalBlobLeaseToken,
-        scope: PhysicalBlobLeaseScope,
-        kind: PhysicalBlobLeaseKind,
-        now: u64,
-        ttl: u64,
+        input: PhysicalBlobLeaseInput,
     ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
         let write = self
             .store
             .database()
             .begin_write()
             .map_err(StoreError::from)?;
-        let result = transaction::acquire_lease_in_write(
-            &write,
-            key,
-            bytes,
-            token,
-            scope,
-            kind,
-            now,
-            self.store.content_lease_now_ms(),
-            ttl,
-        )?;
+        let result =
+            transaction::acquire_lease_in_write(&write, input, self.store.content_lease_now_ms())?;
         write.commit().map_err(StoreError::from)?;
         Ok(result)
     }
@@ -225,11 +231,11 @@ impl<'store> PhysicalBlobRepository<'store> {
     pub fn claim(
         &self,
         key: PhysicalBlobKey,
-        bytes: u64,
-        revision: u64,
+        exact_bytes: u64,
+        record_revision: u64,
         token: PhysicalBlobGcClaimToken,
         expected_tags: Vec<PhysicalBlobTag>,
-        now: u64,
+        now_ms: u64,
     ) -> Result<(PhysicalBlobGcClaim, PhysicalBlobApply), PhysicalBlobStoreError> {
         let write = self
             .store
@@ -238,12 +244,14 @@ impl<'store> PhysicalBlobRepository<'store> {
             .map_err(StoreError::from)?;
         let result = transaction::claim_in_write(
             &write,
-            key,
-            bytes,
-            revision,
-            token,
-            expected_tags,
-            now,
+            PhysicalBlobClaimInput {
+                key,
+                exact_bytes,
+                record_revision,
+                token,
+                expected_tags,
+                now_ms,
+            },
             self.store.content_lease_now_ms(),
         )?;
         write.commit().map_err(StoreError::from)?;

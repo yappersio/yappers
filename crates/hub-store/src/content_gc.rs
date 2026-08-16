@@ -101,12 +101,14 @@ impl<'store> ContentGcRepository<'store> {
         let write = self.store.database().begin_write()?;
         let result = crate::physical_blobs::transaction::claim_in_write(
             &write,
-            key,
-            exact_bytes,
-            record_revision,
-            token,
-            expected_tags,
-            now_ms,
+            crate::PhysicalBlobClaimInput {
+                key,
+                exact_bytes,
+                record_revision,
+                token,
+                expected_tags,
+                now_ms,
+            },
             self.store.content_lease_now_ms(),
         )?;
         write.commit()?;

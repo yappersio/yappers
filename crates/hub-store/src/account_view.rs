@@ -91,6 +91,17 @@ pub struct PreparedCurrentSiblingRoomIntent {
 struct PreparedCurrentSiblingRoomIntentSeal;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentSiblingRoomIntentInput {
+    pub local_account: AccountId,
+    pub room_id: RoomId,
+    pub authority_reference: RoomSiblingAuthorityReference,
+    pub receiver_device_id: DeviceId,
+    pub receiver_device_generation: u32,
+    pub provider_device_id: DeviceId,
+    pub provider_device_generation: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountViewSourceChainEvidence {
     pub selector: SourceSelector,
     pub head: SourceHead,
@@ -437,29 +448,14 @@ impl<'store> AccountViewRepository<'store> {
     /// Prepares a sealed proof for a same-account sibling room session.
     pub fn prepare_current_sibling_room_intent(
         &self,
-        local_account: AccountId,
-        room_id: RoomId,
-        authority_reference: RoomSiblingAuthorityReference,
-        receiver_device_id: DeviceId,
-        receiver_device_generation: u32,
-        provider_device_id: DeviceId,
-        provider_device_generation: u32,
+        input: CurrentSiblingRoomIntentInput,
     ) -> Result<PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError> {
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        prepare_current_sibling_room_intent_in_read(
-            &read,
-            local_account,
-            room_id,
-            authority_reference,
-            receiver_device_id,
-            receiver_device_generation,
-            provider_device_id,
-            provider_device_generation,
-        )
+        prepare_current_sibling_room_intent_in_read(&read, input)
     }
 
     /// Revalidates a sealed sibling-room intent against one current read
@@ -1114,39 +1110,32 @@ fn derive_prepared_current_room_membership_digest(
     Ok(*hasher.finalize().as_bytes())
 }
 
-#[allow(clippy::too_many_arguments)]
 fn prepare_current_sibling_room_intent_in_read(
     read: &redb::ReadTransaction,
-    local_account: AccountId,
-    room_id: RoomId,
-    authority_reference: RoomSiblingAuthorityReference,
-    receiver_device_id: DeviceId,
-    receiver_device_generation: u32,
-    provider_device_id: DeviceId,
-    provider_device_generation: u32,
+    input: CurrentSiblingRoomIntentInput,
 ) -> Result<PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError> {
     validate_sibling_room_intent_shape(
-        local_account,
-        &authority_reference,
-        receiver_device_id,
-        receiver_device_generation,
-        provider_device_id,
-        provider_device_generation,
+        input.local_account,
+        &input.authority_reference,
+        input.receiver_device_id,
+        input.receiver_device_generation,
+        input.provider_device_id,
+        input.provider_device_generation,
     )?;
-    let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, local_account)?;
-    let evidence = load_evidence_in_read(read, local_account, None)
+    let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, input.local_account)?;
+    let evidence = load_evidence_in_read(read, input.local_account, None)
         .map_err(map_current_sibling_room_intent_evidence_error)?;
     if checkpoint.frontier.quarantine != evidence.quarantine_frontier
         || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
         || !checkpoint_matches_sibling_room_intent(
             &checkpoint,
-            local_account,
-            room_id,
-            &authority_reference,
-            receiver_device_id,
-            receiver_device_generation,
-            provider_device_id,
-            provider_device_generation,
+            input.local_account,
+            input.room_id,
+            &input.authority_reference,
+            input.receiver_device_id,
+            input.receiver_device_generation,
+            input.provider_device_id,
+            input.provider_device_generation,
             None,
         )
     {
@@ -1158,13 +1147,13 @@ fn prepare_current_sibling_room_intent_in_read(
         .cloned()
         .ok_or(PreparedCurrentSiblingRoomIntentError::InvalidPrepared)?;
     let mut prepared = PreparedCurrentSiblingRoomIntent {
-        local_account,
-        room_id,
-        authority_reference,
-        receiver_device_id,
-        receiver_device_generation,
-        provider_device_id,
-        provider_device_generation,
+        local_account: input.local_account,
+        room_id: input.room_id,
+        authority_reference: input.authority_reference,
+        receiver_device_id: input.receiver_device_id,
+        receiver_device_generation: input.receiver_device_generation,
+        provider_device_id: input.provider_device_id,
+        provider_device_generation: input.provider_device_generation,
         manifest_id,
         evidence,
         digest: [0; 32],
@@ -2053,6 +2042,18 @@ pub enum AccountViewCheckpointStoreError {
     PeerGovernance,
 }
 
+impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
+    fn from(error: crate::PairingCatchUpStoreError) -> Self {
+        Self::PairingCatchUp(Box::new(error))
+    }
+}
+
+impl From<crate::peer_governance::PeerGovernanceStoreError> for AccountViewCheckpointStoreError {
+    fn from(_: crate::peer_governance::PeerGovernanceStoreError) -> Self {
+        Self::PeerGovernance
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod sibling_room_intent_tests {
     use super::*;
@@ -2424,13 +2425,17 @@ pub(crate) mod sibling_room_intent_tests {
         ) -> Result<PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError>
         {
             store.account_views().prepare_current_sibling_room_intent(
-                self.account,
-                self.created_room,
-                RoomSiblingAuthorityReference::created(self.created_genesis),
-                self.receiver,
-                1,
-                self.provider_device,
-                1,
+                CurrentSiblingRoomIntentInput {
+                    local_account: self.account,
+                    room_id: self.created_room,
+                    authority_reference: RoomSiblingAuthorityReference::created(
+                        self.created_genesis,
+                    ),
+                    receiver_device_id: self.receiver,
+                    receiver_device_generation: 1,
+                    provider_device_id: self.provider_device,
+                    provider_device_generation: 1,
+                },
             )
         }
 
@@ -2587,18 +2592,18 @@ pub(crate) mod sibling_room_intent_tests {
         assert_prepared_in_write(&store, &created).unwrap();
         let joined = store
             .account_views()
-            .prepare_current_sibling_room_intent(
-                fixture.account,
-                fixture.joined_room,
-                RoomSiblingAuthorityReference::joined(
+            .prepare_current_sibling_room_intent(CurrentSiblingRoomIntentInput {
+                local_account: fixture.account,
+                room_id: fixture.joined_room,
+                authority_reference: RoomSiblingAuthorityReference::joined(
                     fixture.joined_grant,
                     fixture.original_provider,
                 ),
-                fixture.receiver,
-                1,
-                fixture.provider_device,
-                1,
-            )
+                receiver_device_id: fixture.receiver,
+                receiver_device_generation: 1,
+                provider_device_id: fixture.provider_device,
+                provider_device_generation: 1,
+            })
             .unwrap();
         store
             .account_views()
@@ -2689,13 +2694,15 @@ pub(crate) mod sibling_room_intent_tests {
         let prepare =
             |room_id, reference, receiver, receiver_generation, provider, provider_generation| {
                 store.account_views().prepare_current_sibling_room_intent(
-                    fixture.account,
-                    room_id,
-                    reference,
-                    receiver,
-                    receiver_generation,
-                    provider,
-                    provider_generation,
+                    CurrentSiblingRoomIntentInput {
+                        local_account: fixture.account,
+                        room_id,
+                        authority_reference: reference,
+                        receiver_device_id: receiver,
+                        receiver_device_generation: receiver_generation,
+                        provider_device_id: provider,
+                        provider_device_generation: provider_generation,
+                    },
                 )
             };
         assert!(matches!(
@@ -2811,17 +2818,5 @@ pub(crate) mod sibling_room_intent_tests {
             assert_prepared_in_write(&store, &prepared),
             Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
         ));
-    }
-}
-
-impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {
-    fn from(error: crate::PairingCatchUpStoreError) -> Self {
-        Self::PairingCatchUp(Box::new(error))
-    }
-}
-
-impl From<crate::peer_governance::PeerGovernanceStoreError> for AccountViewCheckpointStoreError {
-    fn from(_: crate::peer_governance::PeerGovernanceStoreError) -> Self {
-        Self::PeerGovernance
     }
 }

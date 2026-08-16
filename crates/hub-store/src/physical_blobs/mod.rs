@@ -27,7 +27,7 @@ pub use model::{
     PhysicalBlobLeaseToken, PhysicalBlobOwner, PhysicalBlobOwnerKind, PhysicalBlobRecord,
     PhysicalBlobServeClass, PhysicalBlobStoreError, PhysicalBlobTag, SpaceAttachmentPreparationId,
 };
-pub use repository::PhysicalBlobRepository;
+pub use repository::{PhysicalBlobClaimInput, PhysicalBlobLeaseInput, PhysicalBlobRepository};
 
 #[cfg(test)]
 mod tests;

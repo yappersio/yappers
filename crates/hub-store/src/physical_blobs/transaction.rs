@@ -640,15 +640,18 @@ pub(crate) fn remove_owner_with_floor_in_write(
 
 pub(crate) fn acquire_lease_in_write(
     write: &redb::WriteTransaction,
-    key: PhysicalBlobKey,
-    exact_bytes: u64,
-    token: PhysicalBlobLeaseToken,
-    scope: PhysicalBlobLeaseScope,
-    kind: PhysicalBlobLeaseKind,
-    now_ms: u64,
+    input: super::PhysicalBlobLeaseInput,
     lease_now_ms: u64,
-    ttl_ms: u64,
 ) -> Result<(PhysicalBlobLease, PhysicalBlobApply), PhysicalBlobStoreError> {
+    let super::PhysicalBlobLeaseInput {
+        key,
+        exact_bytes,
+        token,
+        scope,
+        kind,
+        now_ms,
+        ttl_ms,
+    } = input;
     validate_binding(key, exact_bytes)?;
     validate_token(token.as_bytes())?;
     validate_time(now_ms)?;

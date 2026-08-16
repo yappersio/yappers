@@ -22,8 +22,8 @@ use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
     LocalDiagnosticProtocol, LocalDiagnosticProviderDetail, MAX_CONTENT_LEASE_TTL_MS,
     MAX_PHYSICAL_BLOB_LEASE_TTL_MS, MAX_PHYSICAL_BLOB_OWNERS, PhysicalBlobKey,
-    PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken, PhysicalBlobOwnerKind,
-    PhysicalBlobServeClass,
+    PhysicalBlobLeaseInput, PhysicalBlobLeaseKind, PhysicalBlobLeaseScope, PhysicalBlobLeaseToken,
+    PhysicalBlobOwnerKind, PhysicalBlobServeClass,
 };
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ObserveMode, ProviderMessage, RequestMode,
@@ -606,15 +606,15 @@ async fn admit_branding_get(
     let key = PhysicalBlobKey::from_bytes(*hash.as_bytes());
     app.store()
         .physical_blobs()
-        .acquire_lease(
+        .acquire_lease(PhysicalBlobLeaseInput {
             key,
-            u64::from(reference.encoded_bytes),
+            exact_bytes: u64::from(reference.encoded_bytes),
             token,
-            PhysicalBlobLeaseScope::Branding(reference.branding_id),
-            PhysicalBlobLeaseKind::Serve,
-            locked_now_ms,
-            MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
-        )
+            scope: PhysicalBlobLeaseScope::Branding(reference.branding_id),
+            kind: PhysicalBlobLeaseKind::Serve,
+            now_ms: locked_now_ms,
+            ttl_ms: MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
+        })
         .map_err(|_| AbortReason::RateLimited)?;
     let blob = match blobs.acquire_room_branding_lease(&reference).await {
         Ok(blob) => blob,
