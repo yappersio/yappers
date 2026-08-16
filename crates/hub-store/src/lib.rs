@@ -93,8 +93,9 @@ pub use accepted_contact_manifest_adoption::{
 };
 pub use account_backup::AccountBackupRepository;
 pub use authority_commit::{
-    GovernanceManifestCommit, GovernanceManifestCommitError, RelationshipFreezePublication,
-    RoomFreezePublication, RoomGenesisFreezePublication,
+    AppendRevokeWithManifestAndFreezesInput, GovernanceManifestCommit,
+    GovernanceManifestCommitError, RelationshipFreezePublication, RoomFreezePublication,
+    RoomGenesisFreezePublication,
 };
 pub use content_gc::{ContentGcRepository, PhysicalBlobGcCompletion};
 pub use content_meta::{
@@ -526,7 +527,7 @@ pub use account_view::{
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource, CurrentSiblingRoomIntentInput,
     PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError,
-    UntrustedAccountViewEvidence,
+    PreparedRevokeAccountEvidence, UntrustedAccountViewEvidence,
 };
 pub use activity_publication::{
     ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,

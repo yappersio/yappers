@@ -273,6 +273,9 @@ fn map_commit_error(error: GovernanceManifestCommitError) -> StoreError {
         }
         GovernanceManifestCommitError::InvalidFreezePublication
         | GovernanceManifestCommitError::InvalidRoomFreezePublication
+        | GovernanceManifestCommitError::StaleRevokeAccountEvidence
+        | GovernanceManifestCommitError::InvalidRevokeAccountEvidence
+        | GovernanceManifestCommitError::RevokeAccountEvidence(_)
         | GovernanceManifestCommitError::Relationship(_)
         | GovernanceManifestCommitError::RoomFreeze(_)
         | GovernanceManifestCommitError::RoomGenesisFreeze(_) => {

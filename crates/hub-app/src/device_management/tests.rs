@@ -1,8 +1,12 @@
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedString},
     codec::{decode_canonical_body, encode_canonical_body},
     document::RelationshipDocumentIdBody,
-    governance::{DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, GovernanceRefs},
+    domain::{AccountOperationBody, AccountOperationPayload, OperationCausalParents, ProfileSet},
+    governance::{
+        DeviceAuthorizedPayload, DeviceRevokedWithLanesPayload, DomainOperationPayload,
+        GovernanceRefs, OperationIdBody, SignedOpUnsigned, derive_operation_id,
+    },
     ids::{FriendRequestId, IrohEndpointId},
     manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     relationship::{
@@ -12,10 +16,15 @@ use hub_core::{
     relationship_publication::{RelationshipDocumentRecord, RelationshipDocumentRecordKind},
     relationship_smt::RelationshipLaneFreezeOpening,
     room_cutoff::RoomLaneMap,
-    wire::{GovernanceActionKind, RelationshipEventKind, WireVersion},
+    wire::{
+        AccountOperationKind, DeviceOperationKind, GovernanceActionKind, RelationshipEventKind,
+        WireVersion,
+    },
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, VaultPassword, VaultRecordKind};
-use hub_store::{RelationshipDocumentDescriptor, Store, VaultKey};
+use hub_store::{
+    DocumentDescriptor, RelationshipDocumentDescriptor, SourceSelector, Store, VaultKey,
+};
 use hub_viewbase::{
     ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipDocument, RelationshipLaneInput,
     RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
@@ -23,7 +32,10 @@ use hub_viewbase::{
 };
 
 use super::*;
-use crate::{AccountInitializationOutcome, InitialVaultProtector, StateInvalidationScope};
+use crate::{
+    AccountInitializationOutcome, InitialVaultProtector, StateInvalidationScope,
+    sync::{AccountDocumentDescriptor, DocumentActor, DocumentLimits, SignedOpDocument},
+};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -151,6 +163,260 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
     assert_eq!(
         payload.room_lane_map_root,
         Some(RoomLaneMap::from_untrusted_heads(&[]).unwrap().root())
+    );
+}
+
+#[test]
+fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("stale-revoke-ceremony");
+    let AccountInitializationOutcome::Ready(initialized) = app
+        .import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .unwrap()
+    else {
+        panic!("fresh store must create account");
+    };
+    let account_id = initialized.identity().account_id();
+    let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(120)).unwrap();
+    let binding = target
+        .sign_transport_binding(TransportBindingUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: target.device_id(),
+            device_generation: target.generation(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([121; 32]),
+            addressing_generation: 1,
+            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let current = load_current_governance(app.store(), account_id).unwrap();
+    let complete = validate_complete_governance(account_id, current.operations()).unwrap();
+    let root = unlock_root(&app, account_id, &password);
+    let authorization = root
+        .root()
+        .authorize_device_payload(
+            DeviceAuthorizedPayload {
+                version: WireVersion::new(),
+                device_id: target.device_id(),
+                device_generation: target.generation(),
+                signing_public_key: target.signing_key().public_key(),
+                encryption_public_key: target.encryption_key().public_key(),
+                initial_transport_binding: binding,
+                mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
+            },
+            GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
+            1,
+        )
+        .unwrap();
+    root.lock();
+    let mut operations = current.operations().to_vec();
+    operations.push(authorization.clone());
+    let updated = validate_complete_governance(account_id, &operations).unwrap();
+    let manifest = updated.authority_snapshot().unwrap().manifest().clone();
+    let mut catalog = ManifestCatalog::new();
+    catalog.validate_and_insert(&manifest, &operations).unwrap();
+    app.store()
+        .append_governance_with_manifest(
+            &authorization,
+            current.frontier(),
+            &catalog.validated_manifest(manifest.manifest_id).unwrap(),
+        )
+        .unwrap();
+    app.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
+        .unwrap();
+    app.rebuild_account_view(account_id).unwrap();
+
+    let stale = app
+        .devices()
+        .prepare_revoke(target.device_id(), target.generation())
+        .unwrap();
+    assert_eq!(stale.frozen_seq(), 0);
+    assert_eq!(stale.frozen_head(), None);
+
+    let descriptor = AccountDocumentDescriptor::account_core(account_id).unwrap();
+    let profile = ProfileSet {
+        version: WireVersion::new(),
+        revision: 1,
+        profile_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        display_name: BoundedString::new("target-current".to_owned()).unwrap(),
+        about: None,
+        status: None,
+        small_avatar: None,
+    };
+    let payload = AccountOperationPayload {
+        version: WireVersion::new(),
+        operation_kind: AccountOperationKind::PROFILE_SET,
+        causal_parents: OperationCausalParents::new(Vec::new()).unwrap(),
+        operation_body: AccountOperationBody::new(encode_canonical_body(&profile).unwrap())
+            .unwrap(),
+    };
+    let id_body = OperationIdBody {
+        version: WireVersion::new(),
+        account_id,
+        scope_id: descriptor.body.scope_id,
+        document_id: descriptor.document_id,
+        author_device_id: target.device_id(),
+        author_device_generation: target.generation(),
+        author_manifest_id: manifest.manifest_id,
+        source_seq: 1,
+        previous_operation_id: None,
+        created_at_ms: 1,
+        carrier_kind: DeviceOperationKind::DOMAIN_OPERATION,
+        schema_version: 1,
+        payload: DomainOperationPayload::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+    };
+    let source = target
+        .sign_operation(SignedOpUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_operation_id(&id_body).unwrap(),
+            id_body,
+        })
+        .unwrap();
+    let selector = SourceSelector {
+        account_id,
+        device_id: target.device_id(),
+        device_generation: target.generation(),
+    };
+    let mut remote_document = SignedOpDocument::create(
+        descriptor.clone(),
+        DocumentActor::new(target.device_id(), target.generation()).unwrap(),
+        DocumentLimits::production(),
+    )
+    .unwrap();
+    remote_document.append(&source).unwrap();
+    let mut remote_heads = remote_document
+        .heads()
+        .into_iter()
+        .map(|head| head.0)
+        .collect::<Vec<_>>();
+    remote_heads.sort_unstable();
+    let remote_bytes = remote_document.save().unwrap();
+    let stored_descriptor = DocumentDescriptor::new(account_id, descriptor.body.clone()).unwrap();
+    let before_stale = load_current_governance(app.store(), account_id).unwrap();
+    let published = app
+        .store()
+        .documents()
+        .compare_and_replace(&stored_descriptor, None, &remote_heads, &remote_bytes)
+        .unwrap();
+    assert_eq!(published.revision, 1);
+    assert!(
+        app.store()
+            .local_sources()
+            .load_chain(selector)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        load_current_governance(app.store(), account_id)
+            .unwrap()
+            .frontier(),
+        before_stale.frontier()
+    );
+    app.rebuild_account(
+        account_id,
+        std::slice::from_ref(&descriptor.body),
+        &ExternalContactEvidenceCatalog::empty(),
+    )
+    .unwrap();
+    app.rebuild_account_view(account_id).unwrap();
+
+    let governance_before_reopen = load_current_governance(app.store(), account_id).unwrap();
+    let manifest_before_reopen = governance_before_reopen
+        .complete()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    let checkpoint_before_reopen = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(account_id)
+        .unwrap();
+    let document_before_reopen = app
+        .store()
+        .documents()
+        .get(account_id, stored_descriptor.document_id)
+        .unwrap()
+        .unwrap();
+    drop(app);
+
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert!(matches!(
+        app.devices()
+            .commit_revoke(unlock_root(&app, account_id, &password), stale),
+        Err(DeviceManagementError::StaleRevokeCeremony)
+    ));
+    let governance_after_stale = load_current_governance(app.store(), account_id).unwrap();
+    assert_eq!(
+        governance_after_stale.frontier(),
+        governance_before_reopen.frontier()
+    );
+    assert_eq!(
+        governance_after_stale.operations(),
+        governance_before_reopen.operations()
+    );
+    assert_eq!(
+        governance_after_stale
+            .complete()
+            .authority_snapshot()
+            .unwrap()
+            .manifest(),
+        &manifest_before_reopen
+    );
+    assert_eq!(
+        app.store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap(),
+        checkpoint_before_reopen
+    );
+    assert_eq!(
+        app.store()
+            .documents()
+            .get(account_id, stored_descriptor.document_id)
+            .unwrap()
+            .unwrap(),
+        document_before_reopen
+    );
+    assert_eq!(
+        app.store().local_sources().load_chain(selector).unwrap(),
+        Vec::new()
+    );
+    assert!(app.devices().list().unwrap().devices.iter().any(|device| {
+        device.device_id == target.device_id()
+            && device.device_generation == target.generation()
+            && device.status == DeviceAuthorityStatus::Active
+    }));
+
+    let fresh = app
+        .devices()
+        .prepare_revoke(target.device_id(), target.generation())
+        .unwrap();
+    assert_eq!(fresh.frozen_seq(), 1);
+    assert_eq!(fresh.frozen_head(), Some(source.unsigned.operation_id));
+    let report = app
+        .devices()
+        .commit_revoke(unlock_root(&app, account_id, &password), fresh)
+        .unwrap();
+    assert_eq!(report.frozen_seq, 1);
+    assert_eq!(report.frozen_head, Some(source.unsigned.operation_id));
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert!(
+        reopened
+            .devices()
+            .list()
+            .unwrap()
+            .devices
+            .iter()
+            .any(|device| {
+                device.device_id == target.device_id()
+                    && device.device_generation == target.generation()
+                    && device.status == DeviceAuthorityStatus::Revoked
+            })
     );
 }
 

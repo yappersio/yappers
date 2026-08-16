@@ -15,8 +15,9 @@ use hub_core::{
 };
 use hub_crypto::RootVaultSession;
 use hub_store::{
+    AppendRevokeWithManifestAndFreezesInput, PreparedRevokeAccountEvidence,
     RelationshipDocumentDescriptor, RelationshipFreezePublication, RoomFreezePublication,
-    RoomGenesisFreezePublication,
+    RoomGenesisFreezePublication, SourceSelector,
 };
 use hub_viewbase::{
     CompleteGovernance, CompleteGovernanceError, ManifestCatalog, ManifestCatalogError,
@@ -65,6 +66,7 @@ pub struct PreparedDeviceRevoke {
     room_freezes: Vec<PreparedRoomFreeze>,
     room_genesis_freezes: Vec<PreparedRoomGenesisFreeze>,
     account_documents: Vec<hub_core::governance::DocumentIdBody>,
+    account_evidence: PreparedRevokeAccountEvidence,
     governance: GovernanceSnapshot,
 }
 
@@ -343,6 +345,15 @@ impl<'app> DeviceManagementUseCases<'app> {
             .iter()
             .filter_map(|entry| entry.descriptor.account.clone())
             .collect();
+        let selector = SourceSelector {
+            account_id,
+            device_id: target_device_id,
+            device_generation: target_device_generation,
+        };
+        let account_evidence = prepared
+            .evidence
+            .into_prepared_revoke_account_evidence(&prepared.checkpoint, selector)
+            .map_err(AccountViewPublicationError::from)?;
         Ok(PreparedDeviceRevoke {
             account_id,
             target_device_id,
@@ -353,6 +364,7 @@ impl<'app> DeviceManagementUseCases<'app> {
             room_freezes,
             room_genesis_freezes,
             account_documents,
+            account_evidence,
             governance,
         })
     }
@@ -494,14 +506,24 @@ impl<'app> DeviceManagementUseCases<'app> {
                 })
             })
             .collect::<Result<Vec<_>, DeviceManagementError>>()?;
-        self.app.store().append_revoke_with_manifest_and_freezes(
-            &operation,
-            prepared.governance.frontier(),
-            &validated,
-            &freeze_publications,
-            &room_freeze_publications,
-            &room_genesis_freeze_publications,
-        )?;
+        let commit = self.app.store().append_revoke_with_manifest_and_freezes(
+            AppendRevokeWithManifestAndFreezesInput {
+                operation: &operation,
+                expected_frontier: prepared.governance.frontier(),
+                manifest: &validated,
+                account_evidence: &prepared.account_evidence,
+                relationship_publications: &freeze_publications,
+                room_publications: &room_freeze_publications,
+                room_genesis_publications: &room_genesis_freeze_publications,
+            },
+        );
+        if matches!(
+            &commit,
+            Err(hub_store::GovernanceManifestCommitError::StaleRevokeAccountEvidence)
+        ) {
+            return Err(DeviceManagementError::StaleRevokeCeremony);
+        }
+        commit?;
 
         let account_rebuild_failed = self
             .app
@@ -575,6 +597,8 @@ pub enum DeviceManagementError {
     WrongRootAccount,
     #[error("root revoke ceremony expired")]
     RootSessionExpired,
+    #[error("account evidence changed after the revoke ceremony was prepared")]
+    StaleRevokeCeremony,
     #[error("current durable governance is incomplete or inconsistent")]
     InvalidCurrentGovernance,
     #[error("current durable room state is incomplete or inconsistent")]

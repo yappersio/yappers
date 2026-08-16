@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::{decode_canonical_body, encode_canonical_body},
@@ -17,9 +19,12 @@ use hub_core::{
     room_join::RoomMembershipWitness,
     room_sibling_session::{RoomSiblingAuthorityReference, RoomSiblingAuthorityReferenceKind},
     view::TrustedSourceHeads,
-    wire::ContactState,
+    wire::{ContactState, SyncDocumentDescriptorKind},
 };
-use hub_viewbase::ValidatedAccountViewCheckpoint;
+use hub_viewbase::{
+    AccountDocumentDescriptor, DocumentLimits, ManifestCatalog, ValidatedAccountViewCheckpoint,
+    extract_saved_account_document, reduce_source_generation, validate_complete_governance,
+};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{
@@ -32,6 +37,42 @@ use crate::{
 
 mod prepared_cas;
 pub(crate) use prepared_cas::PreparedAccountEvidenceCas;
+
+/// Opaque proof that one exact account-view evidence snapshot and target
+/// source head were current when a root revoke ceremony was prepared.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PreparedRevokeAccountEvidence {
+    selector: SourceSelector,
+    expected_head: Option<SourceHead>,
+    evidence: PreparedAccountEvidenceCas,
+    digest: [u8; 32],
+    _seal: PreparedRevokeAccountEvidenceSeal,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct PreparedRevokeAccountEvidenceSeal;
+
+impl PreparedRevokeAccountEvidence {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.selector.account_id
+    }
+
+    #[must_use]
+    pub const fn device_id(&self) -> DeviceId {
+        self.selector.device_id
+    }
+
+    #[must_use]
+    pub const fn device_generation(&self) -> u32 {
+        self.selector.device_generation
+    }
+
+    #[must_use]
+    pub const fn expected_head(&self) -> Option<SourceHead> {
+        self.expected_head
+    }
+}
 
 /// Sealed proof that one Accepted contact was present in an account-view
 /// checkpoint whose complete persisted evidence was current when prepared.
@@ -193,10 +234,173 @@ impl UntrustedAccountViewEvidence {
         &self.reservations
     }
 
+    /// Consumes one store-created checkpoint candidate and its opaque validated
+    /// reduction into a sealed revoke proof. The target cutoff comes only from
+    /// the trusted checkpoint, which includes synchronized account documents
+    /// as well as local source rows.
+    pub fn into_prepared_revoke_account_evidence(
+        mut self,
+        validated: &ValidatedAccountViewCheckpoint,
+        selector: SourceSelector,
+    ) -> Result<PreparedRevokeAccountEvidence, AccountViewEvidenceStoreError> {
+        let checkpoint = validated.checkpoint();
+        if self.account_id != selector.account_id
+            || self.publication.is_some()
+            || checkpoint.account_id != self.account_id
+            || checkpoint.frontier.account_id != self.account_id
+            || checkpoint.snapshot.id_body.account_id != self.account_id
+            || validated.evidence_token() != self.evidence_token
+        {
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+        }
+        checkpoint
+            .validate_integrity()
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        validate_checkpoint_candidate_shape(checkpoint, &self)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let checkpoint_head = checkpoint
+            .snapshot
+            .id_body
+            .source_heads
+            .as_slice()
+            .iter()
+            .find(|head| {
+                head.device_id == selector.device_id
+                    && head.device_generation == selector.device_generation
+            })
+            .map(|head| SourceHead {
+                source_seq: head.source_seq,
+                operation_id: head.operation_id,
+            });
+        let expected_head = derive_revoke_target_head(&self, selector)?;
+        if checkpoint_head != expected_head {
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+        }
+        let evidence = self
+            .prepared_cas
+            .take()
+            .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let mut prepared = PreparedRevokeAccountEvidence {
+            selector,
+            expected_head,
+            evidence,
+            digest: [0; 32],
+            _seal: PreparedRevokeAccountEvidenceSeal,
+        };
+        prepared.digest = derive_prepared_revoke_account_evidence_digest(&prepared);
+        Ok(prepared)
+    }
+
     #[allow(dead_code)] // Consumed by the upcoming pairing-ready composite preparation.
     pub(crate) fn prepared_account_cas(&self) -> Option<&PreparedAccountEvidenceCas> {
         self.prepared_cas.as_ref()
     }
+}
+
+fn derive_revoke_target_head(
+    evidence: &UntrustedAccountViewEvidence,
+    selector: SourceSelector,
+) -> Result<Option<SourceHead>, AccountViewEvidenceStoreError> {
+    let governance = validate_complete_governance(selector.account_id, evidence.governance())
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    if governance.reduction().governance_heads != evidence.governance_frontier() {
+        return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+    }
+    let current = governance
+        .reduction()
+        .manifest
+        .clone()
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    let mut manifests = ManifestCatalog::new();
+    manifests
+        .seed_from_complete_governance(&current, evidence.governance(), &governance)
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    let anchor = manifests
+        .trusted_manifest_anchor(current.manifest_id)
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    if evidence
+        .manifests()
+        .iter()
+        .any(|manifest| manifest.id_body.account_id != selector.account_id)
+    {
+        return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+    }
+    manifests
+        .validate_and_insert_from_trusted_anchor_batch(
+            evidence
+                .manifests()
+                .iter()
+                .filter(|manifest| manifest.manifest_id != current.manifest_id),
+            &anchor,
+        )
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+
+    let mut operations = Vec::new();
+    let mut canonical = HashSet::new();
+    for source in evidence
+        .sources()
+        .iter()
+        .filter(|source| source.selector == selector)
+    {
+        for operation in &source.operations {
+            let bytes = encode_canonical_body(operation)
+                .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+            if canonical.insert(bytes) {
+                operations.push(operation.clone());
+            }
+        }
+    }
+    for document in evidence.documents().iter().filter(|document| {
+        document.descriptor.descriptor_kind == SyncDocumentDescriptorKind::ACCOUNT
+    }) {
+        let body = document
+            .descriptor
+            .account
+            .clone()
+            .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let descriptor = AccountDocumentDescriptor::new(selector.account_id, body)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let (extracted, heads) = extract_saved_account_document(
+            &descriptor,
+            &document.bytes,
+            DocumentLimits::production(),
+        )
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        if heads != document.heads {
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+        }
+        for operation in extracted.operations.into_iter().filter(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_device_id == selector.device_id
+                && body.author_device_generation == selector.device_generation
+        }) {
+            let bytes = encode_canonical_body(&operation)
+                .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+            if canonical.insert(bytes) {
+                operations.push(operation);
+            }
+        }
+    }
+    let reduction = reduce_source_generation(
+        selector.account_id,
+        selector.device_id,
+        selector.device_generation,
+        &governance,
+        &operations,
+        &manifests,
+    )
+    .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+    Ok(reduction
+        .accepted()
+        .iter()
+        .map(|accepted| {
+            let operation = accepted.operation();
+            SourceHead {
+                source_seq: operation.unsigned.id_body.source_seq,
+                operation_id: operation.unsigned.operation_id,
+            }
+        })
+        .max_by_key(|head| (head.source_seq, head.operation_id)))
 }
 
 pub struct AccountViewRepository<'store> {
@@ -862,6 +1066,40 @@ pub(crate) fn check_prepared_account_evidence_in_read(
     prepared: &PreparedAccountEvidenceCas,
 ) -> Result<(), AccountViewCheckpointStoreError> {
     prepared_cas::check_in_read(read, prepared)
+}
+
+pub(crate) fn check_prepared_revoke_account_evidence_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedRevokeAccountEvidence,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    if prepared.selector.account_id != prepared.evidence.account_id()
+        || prepared.digest != derive_prepared_revoke_account_evidence_digest(prepared)
+    {
+        return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+    }
+    prepared_cas::check_in_write(write, &prepared.evidence)?;
+    Ok(())
+}
+
+fn derive_prepared_revoke_account_evidence_digest(
+    prepared: &PreparedRevokeAccountEvidence,
+) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-revoke-account-evidence.v1");
+    hasher.update(prepared.selector.account_id.as_bytes());
+    hasher.update(prepared.selector.device_id.as_bytes());
+    hasher.update(&prepared.selector.device_generation.to_be_bytes());
+    match prepared.expected_head {
+        Some(head) => {
+            hasher.update(&[1]);
+            hasher.update(&head.source_seq.to_be_bytes());
+            hasher.update(head.operation_id.as_bytes());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    hasher.update(&prepared.evidence.digest());
+    *hasher.finalize().as_bytes()
 }
 
 pub(crate) fn prepare_current_accepted_contact_in_read(

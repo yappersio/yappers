@@ -13,8 +13,10 @@ use hub_viewbase::{RelationshipDocument, RelationshipRecordApply, ValidatedManif
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
-    GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, RelationshipDocumentDescriptor,
-    RelationshipStoreError, Store, StoreError,
+    AccountViewCheckpointStoreError, GovernanceStoreError, ManifestPutOutcome, ManifestStoreError,
+    PreparedRevokeAccountEvidence, RelationshipDocumentDescriptor, RelationshipStoreError, Store,
+    StoreError,
+    account_view::check_prepared_revoke_account_evidence_in_write,
     documents::{
         load_relationship_document_in_write, replace_relationship_document_in_transaction,
     },
@@ -56,6 +58,16 @@ pub struct RoomGenesisFreezePublication {
     pub opening: RoomGenesisFreezeOpening,
 }
 
+pub struct AppendRevokeWithManifestAndFreezesInput<'a> {
+    pub operation: &'a RootGovernanceEnvelope,
+    pub expected_frontier: &'a [GovernanceOpId],
+    pub manifest: &'a ValidatedManifest,
+    pub account_evidence: &'a PreparedRevokeAccountEvidence,
+    pub relationship_publications: &'a [RelationshipFreezePublication],
+    pub room_publications: &'a [RoomFreezePublication],
+    pub room_genesis_publications: &'a [RoomGenesisFreezePublication],
+}
+
 impl Store {
     pub fn append_governance_with_manifest(
         &self,
@@ -80,39 +92,46 @@ impl Store {
 
     pub fn append_revoke_with_manifest_and_freezes(
         &self,
-        operation: &RootGovernanceEnvelope,
-        expected_frontier: &[GovernanceOpId],
-        manifest: &ValidatedManifest,
-        relationship_publications: &[RelationshipFreezePublication],
-        room_publications: &[RoomFreezePublication],
-        room_genesis_publications: &[RoomGenesisFreezePublication],
+        input: AppendRevokeWithManifestAndFreezesInput<'_>,
     ) -> Result<GovernanceManifestCommit, GovernanceManifestCommitError> {
         let payload = validate_freeze_publications(
-            operation,
-            relationship_publications,
-            room_publications,
-            room_genesis_publications,
+            input.operation,
+            input.relationship_publications,
+            input.room_publications,
+            input.room_genesis_publications,
         )?;
-        let account_id = operation.unsigned.id_body.account_id;
+        let account_id = input.operation.unsigned.id_body.account_id;
+        validate_revoke_account_evidence(account_id, &payload, input.account_evidence)?;
         let read = self.database().begin_read().map_err(StoreError::from)?;
-        let prepared_manifest = prepare_trusted_in_read(&read, manifest)?;
+        let prepared_manifest = prepare_trusted_in_read(&read, input.manifest)?;
         drop(read);
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         configure_write(&mut write)?;
+        check_prepared_revoke_account_evidence_in_write(&write, input.account_evidence).map_err(
+            |error| match error {
+                AccountViewCheckpointStoreError::CandidateChanged => {
+                    GovernanceManifestCommitError::StaleRevokeAccountEvidence
+                }
+                AccountViewCheckpointStoreError::CandidateMismatch => {
+                    GovernanceManifestCommitError::InvalidRevokeAccountEvidence
+                }
+                error => GovernanceManifestCommitError::RevokeAccountEvidence(Box::new(error)),
+            },
+        )?;
         let frontier = if payload.room_lane_map_root.is_some() {
-            append_room_freeze_in_write(&write, operation, expected_frontier)?
+            append_room_freeze_in_write(&write, input.operation, input.expected_frontier)?
         } else {
-            append_in_write(&write, operation, expected_frontier)?
+            append_in_write(&write, input.operation, input.expected_frontier)?
         };
-        validate_manifest_frontier(operation, &frontier, manifest)?;
+        validate_manifest_frontier(input.operation, &frontier, input.manifest)?;
         let manifest_outcome = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
 
-        if !relationship_publications.is_empty() {
+        if !input.relationship_publications.is_empty() {
             quarantine::ensure_empty_frontier(&write, account_id)?;
             let quarantine_frontier = quarantine::validate_frontier_in_write(&write, account_id)?;
             let mut account_usage = read_account_usage(&write, account_id)?;
             let mut directory_usage = read_directory_usage(&write)?;
-            for publication in relationship_publications {
+            for publication in input.relationship_publications {
                 commit_freeze_publication(
                     &write,
                     &mut account_usage,
@@ -129,14 +148,14 @@ impl Store {
                 account_id,
                 payload.device_id,
                 payload.device_generation,
-                room_publications,
+                input.room_publications,
             )?;
             crate::room_genesis_freeze::validate_and_persist_in_write(
                 &write,
                 account_id,
                 payload.device_id,
                 payload.device_generation,
-                room_genesis_publications,
+                input.room_genesis_publications,
             )?;
         }
         crate::account_view::invalidate_in_write(&write, account_id)?;
@@ -169,6 +188,25 @@ impl Store {
             manifest: manifest_outcome,
         })
     }
+}
+
+fn validate_revoke_account_evidence(
+    account_id: AccountId,
+    payload: &DeviceRevokedWithLanesPayload,
+    evidence: &PreparedRevokeAccountEvidence,
+) -> Result<(), GovernanceManifestCommitError> {
+    let payload_head = payload.frozen_head.map(|operation_id| crate::SourceHead {
+        source_seq: payload.frozen_seq,
+        operation_id,
+    });
+    if evidence.account_id() != account_id
+        || evidence.device_id() != payload.device_id
+        || evidence.device_generation() != payload.device_generation
+        || evidence.expected_head() != payload_head
+    {
+        return Err(GovernanceManifestCommitError::InvalidRevokeAccountEvidence);
+    }
+    Ok(())
 }
 
 fn validate_freeze_publications(
@@ -404,6 +442,12 @@ pub enum GovernanceManifestCommitError {
         "room freeze publications do not exactly match current room authority and revoke lane map"
     )]
     InvalidRoomFreezePublication,
+    #[error("prepared revoke account evidence no longer matches durable state")]
+    StaleRevokeAccountEvidence,
+    #[error("prepared revoke account evidence does not match the signed cutoff")]
+    InvalidRevokeAccountEvidence,
+    #[error("prepared revoke account evidence could not be checked")]
+    RevokeAccountEvidence(#[source] Box<AccountViewCheckpointStoreError>),
     #[error(transparent)]
     Governance(#[from] GovernanceStoreError),
     #[error(transparent)]
