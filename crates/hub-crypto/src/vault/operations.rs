@@ -58,20 +58,20 @@ impl VaultRecord {
     ) -> Result<PendingPlatformVaultRecord, VaultError> {
         #[cfg(windows)]
         {
-            return Self::seal_root_windows(mnemonic, entropy)
-                .map(|record| PendingPlatformVaultRecord { record });
+            Self::seal_root_windows(mnemonic, entropy)
+                .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(target_os = "linux")]
         {
-            return Self::seal_root_linux_with(mnemonic, entropy, &SystemLinuxDekStore)
+            Self::seal_root_linux_with(mnemonic, entropy, &SystemLinuxDekStore)
                 .await
-                .map(|record| PendingPlatformVaultRecord { record });
+                .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(target_os = "macos")]
         {
-            return Self::seal_root_macos_with(mnemonic, entropy, &SystemMacOsDekStore)
+            Self::seal_root_macos_with(mnemonic, entropy, &SystemMacOsDekStore)
                 .await
-                .map(|record| PendingPlatformVaultRecord { record });
+                .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
@@ -88,13 +88,13 @@ impl VaultRecord {
     ) -> Result<PendingPlatformVaultRecord, VaultError> {
         #[cfg(windows)]
         {
-            return Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy)
-                .map(|record| PendingPlatformVaultRecord { record });
+            Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy)
+                .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(target_os = "linux")]
         {
             let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
-            return Self::seal_linux_raw_with(
+            Self::seal_linux_raw_with(
                 VaultRecordKind::Device,
                 account_id,
                 plaintext.as_ref(),
@@ -102,12 +102,12 @@ impl VaultRecord {
                 &SystemLinuxDekStore,
             )
             .await
-            .map(|record| PendingPlatformVaultRecord { record });
+            .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(target_os = "macos")]
         {
             let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
-            return Self::seal_macos_raw_with(
+            Self::seal_macos_raw_with(
                 VaultRecordKind::Device,
                 account_id,
                 plaintext.as_ref(),
@@ -115,7 +115,7 @@ impl VaultRecord {
                 &SystemMacOsDekStore,
             )
             .await
-            .map(|record| PendingPlatformVaultRecord { record });
+            .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
@@ -128,7 +128,7 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Root)?;
         #[cfg(windows)]
         {
-            return self.unlock_root_windows();
+            self.unlock_root_windows()
         }
         #[cfg(target_os = "linux")]
         {
@@ -138,8 +138,7 @@ impl VaultRecord {
         #[cfg(target_os = "macos")]
         {
             let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
-            return decode_root_session(self.account_id, &plaintext)
-                .map_err(|_| VaultError::UnlockFailed);
+            decode_root_session(self.account_id, &plaintext).map_err(|_| VaultError::UnlockFailed)
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(VaultError::ProtectorUnavailable)
@@ -149,7 +148,7 @@ impl VaultRecord {
         self.require_kind(VaultRecordKind::Device)?;
         #[cfg(windows)]
         {
-            return self.unlock_device_windows();
+            self.unlock_device_windows()
         }
         #[cfg(target_os = "linux")]
         {
@@ -159,7 +158,7 @@ impl VaultRecord {
         #[cfg(target_os = "macos")]
         {
             let plaintext = self.unlock_macos_raw_with(&SystemMacOsDekStore).await?;
-            return decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed);
+            decode_device_session(&plaintext).map_err(|_| VaultError::UnlockFailed)
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         Err(VaultError::ProtectorUnavailable)

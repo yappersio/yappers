@@ -2037,6 +2037,18 @@ fn verify_canonical<T: CanonicalBody>(
     verify_strict(public_key, &preimage, signature)
 }
 
+fn canonical_preimage<T: CanonicalBody>(
+    domain: SignatureDomain,
+    body: &T,
+) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
+    let canonical = Zeroizing::new(
+        encode_canonical_body(body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
+    );
+    let preimage = signature_preimage(domain, &canonical)
+        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
+    Ok(Zeroizing::new(preimage))
+}
+
 #[cfg(test)]
 mod room_branding_provider_tests {
     use hub_core::{
@@ -2103,16 +2115,4 @@ mod room_branding_provider_tests {
                 .is_err()
         );
     }
-}
-
-fn canonical_preimage<T: CanonicalBody>(
-    domain: SignatureDomain,
-    body: &T,
-) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
-    let canonical = Zeroizing::new(
-        encode_canonical_body(body).map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
-    );
-    let preimage = signature_preimage(domain, &canonical)
-        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
-    Ok(Zeroizing::new(preimage))
 }
