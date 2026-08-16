@@ -1,6 +1,7 @@
 //! Pure deterministic validation and trusted-view reduction.
 
 pub mod account;
+pub mod account_document;
 pub mod activity;
 pub mod contacts;
 pub mod created_room;
@@ -33,6 +34,12 @@ pub use account::{
     AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
     ValidatedAccountViewCheckpoint, build_account_view, prepare_account_view_checkpoint,
     project_account_relationship,
+};
+pub use account_document::{
+    AccountDocumentDescriptor, DocumentError, DocumentLimits, ExtractedDocument,
+    RejectedDocumentOperation, RejectedDocumentOperationReason, account_document_operation_key,
+    ensure_no_account_document_schema_rejections, extract_account_document_history,
+    extract_saved_account_document, parse_account_document_operation_key,
 };
 pub use activity::{
     ActivityProjection, ActivityRejectionReason, ActivityRetentionFloor, MAX_ACTIVITY_PER_DEVICE,

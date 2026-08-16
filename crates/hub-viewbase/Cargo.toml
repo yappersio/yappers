@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 automerge.workspace = true
 blake3.workspace = true
+data-encoding.workspace = true
 hub-core.workspace = true
 hub-crypto.workspace = true
 postcard.workspace = true
