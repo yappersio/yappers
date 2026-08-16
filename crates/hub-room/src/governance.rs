@@ -711,14 +711,7 @@ fn add_concurrent_denial_rejections(
             } else if matches!(
                 operation.action(),
                 DecodedRoomGovernanceAction::OwnershipTransferred(action)
-                    if action.target_account_id == target
-            ) && pass.accepted.contains(&operation_id)
-                && graph.concurrent(denial_id, operation_id)?
-            {
-                Some(RoomGovernanceRejectionReason::ConcurrentTargetDenial)
-            } else if matches!(
-                operation.action(),
-                DecodedRoomGovernanceAction::InviteCreated(action)
+                    | DecodedRoomGovernanceAction::InviteCreated(action)
                     if action.target_account_id == target
             ) && pass.accepted.contains(&operation_id)
                 && graph.concurrent(denial_id, operation_id)?
@@ -727,13 +720,12 @@ fn add_concurrent_denial_rejections(
             } else {
                 None
             };
-            if let Some(reason) = rejection {
-                if let std::collections::btree_map::Entry::Vacant(entry) =
+            if let Some(reason) = rejection
+                && let std::collections::btree_map::Entry::Vacant(entry) =
                     forced.entry(operation_id)
-                {
-                    entry.insert(reason);
-                    changed = true;
-                }
+            {
+                entry.insert(reason);
+                changed = true;
             }
         }
     }
