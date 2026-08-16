@@ -3557,47 +3557,6 @@ where
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn generic_owner_filter_excludes_room_invites() {
-        assert!(matches_owner_filter(
-            DeliveryOwner::Generic,
-            Some(DeliveryOwner::Generic)
-        ));
-        assert!(!matches_owner_filter(
-            DeliveryOwner::RoomInvite,
-            Some(DeliveryOwner::Generic)
-        ));
-        assert!(!matches_owner_filter(
-            DeliveryOwner::RoomJoinRequest,
-            Some(DeliveryOwner::Generic)
-        ));
-        assert!(!matches_owner_filter(
-            DeliveryOwner::RoomJoinGrant,
-            Some(DeliveryOwner::Generic)
-        ));
-    }
-
-    #[test]
-    fn grant_no_change_rejects_mailbox_copy_added_after_snapshot() {
-        let current_transaction_mailbox = Some(OutboxMailboxCopyState {
-            delivery_revision: 0,
-            mailbox_endpoint_id: IrohEndpointId::from_bytes([1; 32]),
-            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
-            submission_capability_id: CapabilityId::from_bytes([3; 32]),
-            acknowledged_at_ms: 4,
-            requested_copy_expires_at_ms: 5,
-        });
-        assert!(matches!(
-            require_refresh_mailbox_copy_retired(current_transaction_mailbox),
-            Err(OutboxStoreError::MailboxCopyRetirementRequired)
-        ));
-    }
-}
-
 fn require_accepted_contact(
     write: &redb::WriteTransaction,
     local_account: AccountId,
@@ -3643,4 +3602,45 @@ fn enforce_generic_mutation_content_type(content_type: &str) -> Result<(), Outbo
         return Err(OutboxStoreError::TypedRoomControlRequired);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generic_owner_filter_excludes_room_invites() {
+        assert!(matches_owner_filter(
+            DeliveryOwner::Generic,
+            Some(DeliveryOwner::Generic)
+        ));
+        assert!(!matches_owner_filter(
+            DeliveryOwner::RoomInvite,
+            Some(DeliveryOwner::Generic)
+        ));
+        assert!(!matches_owner_filter(
+            DeliveryOwner::RoomJoinRequest,
+            Some(DeliveryOwner::Generic)
+        ));
+        assert!(!matches_owner_filter(
+            DeliveryOwner::RoomJoinGrant,
+            Some(DeliveryOwner::Generic)
+        ));
+    }
+
+    #[test]
+    fn grant_no_change_rejects_mailbox_copy_added_after_snapshot() {
+        let current_transaction_mailbox = Some(OutboxMailboxCopyState {
+            delivery_revision: 0,
+            mailbox_endpoint_id: IrohEndpointId::from_bytes([1; 32]),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([2; 32]),
+            submission_capability_id: CapabilityId::from_bytes([3; 32]),
+            acknowledged_at_ms: 4,
+            requested_copy_expires_at_ms: 5,
+        });
+        assert!(matches!(
+            require_refresh_mailbox_copy_retired(current_transaction_mailbox),
+            Err(OutboxStoreError::MailboxCopyRetirementRequired)
+        ));
+    }
 }

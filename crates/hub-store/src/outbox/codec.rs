@@ -390,6 +390,29 @@ pub(super) fn decode_meta(bytes: &[u8]) -> Result<DeliveryMeta, OutboxStoreError
     })
 }
 
+pub(super) fn encode_revision(canonical: &[u8]) -> Result<Vec<u8>, OutboxStoreError> {
+    let len = u32::try_from(canonical.len()).map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
+    let mut bytes = Vec::with_capacity(6 + canonical.len());
+    bytes.extend_from_slice(&VALUE_VERSION.to_be_bytes());
+    bytes.extend_from_slice(&len.to_be_bytes());
+    bytes.extend_from_slice(canonical);
+    Ok(bytes)
+}
+
+pub(super) fn decode_revision(bytes: &[u8]) -> Result<PacketEnvelope, OutboxStoreError> {
+    if bytes.len() < 6 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
+        return Err(OutboxStoreError::Corrupt(
+            "outbox revision header is invalid",
+        ));
+    }
+    let declared = u32::from_be_bytes(bytes[2..6].try_into().expect("fixed slice")) as usize;
+    if declared != bytes.len() - 6 {
+        return Err(OutboxStoreError::Corrupt("outbox revision length mismatch"));
+    }
+    decode_canonical_body(&bytes[6..])
+        .map_err(|_| OutboxStoreError::Corrupt("outbox revision is not canonical"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -438,27 +461,4 @@ mod tests {
             ))
         ));
     }
-}
-
-pub(super) fn encode_revision(canonical: &[u8]) -> Result<Vec<u8>, OutboxStoreError> {
-    let len = u32::try_from(canonical.len()).map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
-    let mut bytes = Vec::with_capacity(6 + canonical.len());
-    bytes.extend_from_slice(&VALUE_VERSION.to_be_bytes());
-    bytes.extend_from_slice(&len.to_be_bytes());
-    bytes.extend_from_slice(canonical);
-    Ok(bytes)
-}
-
-pub(super) fn decode_revision(bytes: &[u8]) -> Result<PacketEnvelope, OutboxStoreError> {
-    if bytes.len() < 6 || bytes[..2] != VALUE_VERSION.to_be_bytes() {
-        return Err(OutboxStoreError::Corrupt(
-            "outbox revision header is invalid",
-        ));
-    }
-    let declared = u32::from_be_bytes(bytes[2..6].try_into().expect("fixed slice")) as usize;
-    if declared != bytes.len() - 6 {
-        return Err(OutboxStoreError::Corrupt("outbox revision length mismatch"));
-    }
-    decode_canonical_body(&bytes[6..])
-        .map_err(|_| OutboxStoreError::Corrupt("outbox revision is not canonical"))
 }

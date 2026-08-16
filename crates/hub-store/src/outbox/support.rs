@@ -277,55 +277,6 @@ pub(super) fn durable_write(
     Ok(write)
 }
 
-#[cfg(test)]
-mod tests {
-    use std::collections::VecDeque;
-
-    use hub_core::ids::{AccountId, DeliveryId, RoomId, RoomOperationId};
-    use hub_crypto::EntropyError;
-
-    use super::*;
-
-    struct ScriptedEntropy(VecDeque<u8>);
-
-    impl EntropySource for ScriptedEntropy {
-        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
-            let byte = self.0.pop_front().expect("scripted entropy exhausted");
-            destination.fill(byte);
-            Ok(())
-        }
-    }
-
-    #[test]
-    fn allocator_retries_retained_typed_owner_collision() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(Some(directory.path())).unwrap();
-        let write = store.database().begin_write().unwrap();
-        let retained_id = DeliveryId::from_bytes([41; DeliveryId::BYTE_LEN]);
-        crate::room_invite_delivery::claim_delivery_in_write(
-            &write,
-            crate::room_invite_delivery::DeliveryOwnership {
-                owner: DeliveryOwner::RoomInvite,
-                local_account_id: AccountId::from_bytes([1; AccountId::BYTE_LEN]),
-                delivery_id: retained_id,
-                room_id: RoomId::from_bytes([2; RoomId::BYTE_LEN]),
-                invite_operation_id: RoomOperationId::from_bytes([3; RoomOperationId::BYTE_LEN]),
-            },
-        )
-        .unwrap();
-        let outbox = write.open_table(schema::OUTBOX).unwrap();
-        let ownerships = write.open_table(schema::ROOM_INVITE_DELIVERIES).unwrap();
-        let mut entropy = ScriptedEntropy(VecDeque::from([41, 42]));
-
-        let allocated = allocate_delivery_id(&outbox, &ownerships, &mut entropy).unwrap();
-
-        assert_eq!(
-            allocated,
-            DeliveryId::from_bytes([42; DeliveryId::BYTE_LEN])
-        );
-    }
-}
-
 pub(super) fn prune_terminal_history(
     write: &redb::WriteTransaction,
     outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
@@ -491,4 +442,53 @@ pub(super) fn remove_revisions(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use hub_core::ids::{AccountId, DeliveryId, RoomId, RoomOperationId};
+    use hub_crypto::EntropyError;
+
+    use super::*;
+
+    struct ScriptedEntropy(VecDeque<u8>);
+
+    impl EntropySource for ScriptedEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            let byte = self.0.pop_front().expect("scripted entropy exhausted");
+            destination.fill(byte);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn allocator_retries_retained_typed_owner_collision() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let write = store.database().begin_write().unwrap();
+        let retained_id = DeliveryId::from_bytes([41; DeliveryId::BYTE_LEN]);
+        crate::room_invite_delivery::claim_delivery_in_write(
+            &write,
+            crate::room_invite_delivery::DeliveryOwnership {
+                owner: DeliveryOwner::RoomInvite,
+                local_account_id: AccountId::from_bytes([1; AccountId::BYTE_LEN]),
+                delivery_id: retained_id,
+                room_id: RoomId::from_bytes([2; RoomId::BYTE_LEN]),
+                invite_operation_id: RoomOperationId::from_bytes([3; RoomOperationId::BYTE_LEN]),
+            },
+        )
+        .unwrap();
+        let outbox = write.open_table(schema::OUTBOX).unwrap();
+        let ownerships = write.open_table(schema::ROOM_INVITE_DELIVERIES).unwrap();
+        let mut entropy = ScriptedEntropy(VecDeque::from([41, 42]));
+
+        let allocated = allocate_delivery_id(&outbox, &ownerships, &mut entropy).unwrap();
+
+        assert_eq!(
+            allocated,
+            DeliveryId::from_bytes([42; DeliveryId::BYTE_LEN])
+        );
+    }
 }
