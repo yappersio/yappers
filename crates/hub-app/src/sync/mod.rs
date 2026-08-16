@@ -134,14 +134,13 @@ pub use room_network::{
 };
 pub(crate) use room_network::{RoomSyncExecutionPhase, current_room_sync_equality_page};
 pub(crate) use room_network::{
-    RoomTerminalGovernanceAcceptanceDriverError, RoomTerminalGovernanceAcceptanceDriverResponder,
+    RoomTerminalGovernanceAcceptanceDriverResponder,
     RoomTerminalGovernanceAcceptanceNetworkClientError,
-    RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverError,
-    RoomTerminalGovernanceDriverResponder, RoomTerminalGovernanceNetworkClientError,
-    RoomTerminalGovernanceNetworkResponder, RoomTerminalGovernanceProviderOutcome,
-    run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
+    RoomTerminalGovernanceAcceptanceNetworkResponder, RoomTerminalGovernanceDriverResponder,
+    RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceNetworkResponder,
+    RoomTerminalGovernanceProviderOutcome, run_room_terminal_governance_acceptance_target,
+    run_room_terminal_governance_provider,
 };
-pub(crate) use room_open_join::{RoomOpenJoinError, accept_open_join, issue_open_join_challenge};
 #[cfg(test)]
 pub(crate) use room_open_join_network::fail_next_open_result_after_commit;
 pub(crate) use room_open_join_network::{RoomOpenJoinNetwork, RoomOpenJoinNetworkError};

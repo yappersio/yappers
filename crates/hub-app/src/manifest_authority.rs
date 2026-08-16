@@ -435,6 +435,82 @@ impl CurrentManifestAuthority {
         self.for_subject(device, ManifestAuthoritySubject::RoomSession(subject_id))
     }
 
+    pub(crate) fn for_historical_room_session(
+        &self,
+        device: &DeviceKeyBundle,
+        historical_manifest: &DeviceManifest,
+        subject_id: RoomSessionAuthoritySubjectId,
+    ) -> Result<ManifestAuthorityExchange, ManifestAuthorityError> {
+        let historical =
+            self.validate_historical_room_session_device(device, historical_manifest)?;
+
+        let operations = historical.operations().cloned().collect::<Vec<_>>();
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            historical.manifest(),
+            &operations,
+        )?;
+        let inline_manifest_proof = inline_manifest_proof_for(historical.manifest(), &operations)?;
+        let binding = device.sign_manifest_authority_binding(ManifestAuthorityBindingUnsigned {
+            version: WireVersion::new(),
+            subject: ManifestAuthoritySubject::RoomSession(subject_id),
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            commitment,
+        })?;
+        let carrier = ManifestAuthorityCarrier {
+            version: WireVersion::new(),
+            binding,
+            inline_manifest_proof,
+        };
+        let pages = if carrier.requires_pages() {
+            paginate_manifest_authority_pages(&carrier, &operations).map_err(
+                |error| match error {
+                    ManifestAuthorityShapeError::InvalidPage
+                    | ManifestAuthorityShapeError::InvalidPagination => {
+                        ManifestAuthorityError::Pagination
+                    }
+                    error => ManifestAuthorityError::Shape(error),
+                },
+            )?
+        } else {
+            Vec::new()
+        };
+        Ok(ManifestAuthorityExchange { carrier, pages })
+    }
+
+    pub(crate) fn validate_historical_room_session_device(
+        &self,
+        device: &DeviceKeyBundle,
+        historical_manifest: &DeviceManifest,
+    ) -> Result<TrustedHistoricalManifest, ManifestAuthorityError> {
+        let current_entry = active_entry(&self.manifest, device.device_id(), device.generation())
+            .ok_or(ManifestAuthorityError::DeviceInactive)?;
+        if current_entry.signing_public_key != device.signing_key().public_key()
+            || current_entry.encryption_public_key != device.encryption_key().public_key()
+        {
+            return Err(ManifestAuthorityError::DeviceKeyMismatch);
+        }
+
+        let anchor = self
+            .catalog
+            .trusted_manifest_anchor(self.manifest.manifest_id)?;
+        let historical = self
+            .catalog
+            .validate_historical_manifest(historical_manifest, &anchor)?;
+        let historical_entry = active_entry(
+            historical.manifest(),
+            device.device_id(),
+            device.generation(),
+        )
+        .ok_or(ManifestAuthorityError::HistoricalDeviceInactive)?;
+        if historical_entry.signing_public_key != current_entry.signing_public_key
+            || historical_entry.encryption_public_key != current_entry.encryption_public_key
+        {
+            return Err(ManifestAuthorityError::HistoricalDeviceKeyMismatch);
+        }
+        Ok(historical)
+    }
+
     pub(crate) fn for_room_join_session(
         &self,
         device: &DeviceKeyBundle,
@@ -829,6 +905,10 @@ pub enum ManifestAuthorityError {
     DeviceInactive,
     #[error("local manifest authority signer keys mismatch")]
     DeviceKeyMismatch,
+    #[error("historical manifest authority signer device is inactive")]
+    HistoricalDeviceInactive,
+    #[error("historical manifest authority signer keys differ from current authority")]
+    HistoricalDeviceKeyMismatch,
     #[error("manifest authority pagination failed")]
     Pagination,
     #[error(transparent)]
@@ -1036,6 +1116,88 @@ mod tests {
         assert!(matches!(
             authority.for_room_sibling_session(&inactive, sibling_subject),
             Err(ManifestAuthorityError::DeviceInactive)
+        ));
+    }
+
+    #[test]
+    fn historical_room_session_authority_uses_exact_ancestor_after_benign_advance() {
+        let directory = tempfile::tempdir().unwrap();
+        let password = VaultPassword::new("historical-room-session-authority");
+        let app = initialized_app(directory.path(), &password);
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let local = app.unlock_local_device_password(&password, 1).unwrap();
+        let initial = app
+            .current_manifest_authority(identity.account_id())
+            .unwrap();
+        let historical_manifest = initial.manifest().clone();
+        let expected_commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &historical_manifest,
+            initial.operations(),
+        )
+        .unwrap();
+        let expected_inline =
+            inline_manifest_proof_for(&historical_manifest, initial.operations()).unwrap();
+
+        let root = unlock_root(&app, identity.account_id(), &password);
+        let added = DeviceKeyBundle::generate(1, &mut CounterEntropy(701)).unwrap();
+        append_and_persist_authorization(&app, root.root(), &initial, &added, 91);
+        let current = app
+            .current_manifest_authority(identity.account_id())
+            .unwrap();
+        assert_ne!(
+            current.manifest().manifest_id,
+            historical_manifest.manifest_id
+        );
+
+        let subject = RoomSessionAuthoritySubjectId::from_bytes([8; 32]);
+        let exchange = current
+            .for_historical_room_session(local.signing_device(), &historical_manifest, subject)
+            .unwrap();
+        assert_eq!(
+            exchange.carrier.binding.unsigned.subject,
+            ManifestAuthoritySubject::RoomSession(subject)
+        );
+        assert_eq!(
+            exchange.carrier.binding.unsigned.commitment,
+            expected_commitment
+        );
+        assert_ne!(
+            exchange.carrier.binding.unsigned.commitment,
+            *current.commitment()
+        );
+        assert_eq!(exchange.carrier.inline_manifest_proof, expected_inline);
+        assert!(exchange.pages.is_empty());
+        verify_manifest_authority_binding_signature(
+            local.signing_device().signing_key().public_key(),
+            &exchange.carrier.binding,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn historical_room_session_authority_rejects_device_absent_from_ancestor() {
+        let directory = tempfile::tempdir().unwrap();
+        let password = VaultPassword::new("historical-room-session-device-absence");
+        let app = initialized_app(directory.path(), &password);
+        let identity = app.store().local_identity().unwrap().unwrap();
+        let initial = app
+            .current_manifest_authority(identity.account_id())
+            .unwrap();
+        let historical_manifest = initial.manifest().clone();
+        let root = unlock_root(&app, identity.account_id(), &password);
+        let added = DeviceKeyBundle::generate(1, &mut CounterEntropy(702)).unwrap();
+        append_and_persist_authorization(&app, root.root(), &initial, &added, 92);
+        let current = app
+            .current_manifest_authority(identity.account_id())
+            .unwrap();
+
+        assert!(matches!(
+            current.for_historical_room_session(
+                &added,
+                &historical_manifest,
+                RoomSessionAuthoritySubjectId::from_bytes([9; 32]),
+            ),
+            Err(ManifestAuthorityError::HistoricalDeviceInactive)
         ));
     }
 

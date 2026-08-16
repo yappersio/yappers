@@ -444,8 +444,11 @@ pub use room_terminal_governance::{
     OutgoingRoomTerminalGovernanceObligation, PendingRoomTerminalGovernanceRetryCursor,
     PendingRoomTerminalGovernanceRetryPage, PendingRoomTerminalGovernanceRetryWork,
     PreparedIncomingRoomTerminalGovernanceAcceptance, PreparedRoomTerminalGovernanceObligations,
-    RoomTerminalGovernanceAcceptanceOutbox, RoomTerminalGovernanceObligationState,
-    RoomTerminalGovernanceOutgoingRetryToken, RoomTerminalGovernanceRepository,
+    RoomTerminalGovernanceAcceptanceAuthorization,
+    RoomTerminalGovernanceAcceptanceAuthorizationQuery, RoomTerminalGovernanceAcceptanceOutbox,
+    RoomTerminalGovernanceFrozenCoreDescriptor, RoomTerminalGovernanceObligationState,
+    RoomTerminalGovernanceObligationsInput, RoomTerminalGovernanceOutgoingRetryToken,
+    RoomTerminalGovernancePeerCapability, RoomTerminalGovernanceRepository,
     RoomTerminalGovernanceStoreError,
 };
 pub use room_transport_binding::{

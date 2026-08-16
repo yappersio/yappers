@@ -3,21 +3,17 @@ use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use hub_core::{
     device_sync::SyncBudget,
     ids::{AccountId, DeviceId, ManifestId},
-    manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
     room_lifecycle::RoomScaleLimitProfile,
     wire::ContactState,
 };
-use hub_crypto::verify_transport_binding;
 use hub_net::{
     EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohEndpointId,
     endpoint_addr_from_hints,
 };
 use hub_store::{
     DueRoomTerminalGovernanceAcceptanceWork, LocalIdentity,
-    OutgoingRoomTerminalGovernanceObligation, PeerCurrentCardToken, PeerGovernanceFrontierGuard,
-    TransportBindingSelector,
+    OutgoingRoomTerminalGovernanceObligation, TransportBindingSelector,
 };
-use hub_viewbase::{DeviceSelector, validate_complete_governance};
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
@@ -1112,16 +1108,10 @@ pub(crate) async fn deliver_room_terminal_governance_once(
         )
     })?;
     let session = auth
-        .establish_terminal_provider(
-            endpoint,
-            route.destination,
-            route.obligation,
-            route.target_guard,
-            route.peer_route_token,
-        )
+        .establish_terminal_provider(endpoint, route.destination, route.obligation)
         .await
         .map_err(terminal_establish_failure)?;
-    run_room_terminal_governance_provider(session, budget)
+    Box::pin(run_room_terminal_governance_provider(session, budget))
         .await
         .map_err(|error| {
             RoomTerminalGovernanceRetryFailure::new(
@@ -1156,15 +1146,10 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
         )
     })?;
     let session = auth
-        .establish_terminal_acceptance_target(
-            endpoint,
-            route.destination,
-            route.work,
-            route.peer_route_token,
-        )
+        .establish_terminal_acceptance_target(endpoint, route.destination, route.work)
         .await
         .map_err(terminal_acceptance_establish_failure)?;
-    run_room_terminal_governance_acceptance_target(session)
+    Box::pin(run_room_terminal_governance_acceptance_target(session))
         .await
         .map_err(|error| {
             RoomTerminalGovernanceRetryFailure::new(
@@ -1178,7 +1163,6 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
 struct RoomTerminalGovernanceAcceptanceRoute {
     work: DueRoomTerminalGovernanceAcceptanceWork,
     destination: IrohEndpointAddr,
-    peer_route_token: PeerCurrentCardToken,
 }
 
 fn build_room_terminal_governance_acceptance_route(
@@ -1195,7 +1179,6 @@ fn build_room_terminal_governance_acceptance_route(
         || receipt.accepter_account_id != local_account_id
         || acceptance.local_device_id != identity.device_id()
         || acceptance.local_device_generation != identity.device_generation()
-        || receipt.accepter_manifest_id != identity.manifest_id()
         || receipt.notice.target_account_id != local_account_id
         || receipt.notice.provider_account_id == local_account_id
         || receipt.notice.validate_shape().is_err()
@@ -1234,67 +1217,28 @@ fn build_room_terminal_governance_acceptance_route(
     }
 
     let provider_account_id = receipt.notice.provider_account_id;
-    let (snapshot, _) = app
-        .store()
-        .peer_governance()
-        .snapshot_with_guard(local_account_id, provider_account_id)?;
-    let snapshot =
-        snapshot.ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::ProviderAuthorityMissing)?;
-    if snapshot.frontier.refresh_required || snapshot.frontier != incoming.provider_frontier {
-        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority);
-    }
-    let governance = validate_complete_governance(provider_account_id, &snapshot.operations)?;
-    let authority = governance
-        .authority_snapshot()
-        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority)?;
-    let manifest = authority.manifest();
-    if manifest.id_body.account_id != provider_account_id
-        || manifest.manifest_id != incoming.provider_manifest_id
-    {
-        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority);
-    }
-    let provider = manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| {
-            entry.device_id == incoming.provider_device_id
-                && entry.device_generation == incoming.provider_device_generation
-        })
-        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::StaleProviderAuthority)?;
-    let (binding, peer_route_token) = selected_terminal_peer_binding(
-        app,
-        local_account_id,
-        provider_account_id,
-        manifest,
-        provider,
-    )
-    .map_err(|()| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
-    if binding.unsigned.account_id != provider_account_id
-        || binding.unsigned.device_id != incoming.provider_device_id
-        || binding.unsigned.device_generation != incoming.provider_device_generation
-    {
-        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding);
-    }
+    incoming
+        .provider_capability
+        .validate_for(
+            provider_account_id,
+            incoming.provider_device_id,
+            incoming.provider_device_generation,
+            incoming.provider_manifest_id,
+        )
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
+    let binding = &incoming.provider_capability.transport_binding;
     let destination = binding_destination(&binding)
         .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint)?;
     if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint);
     }
-    Ok(RoomTerminalGovernanceAcceptanceRoute {
-        work,
-        destination,
-        peer_route_token,
-    })
+    Ok(RoomTerminalGovernanceAcceptanceRoute { work, destination })
 }
 
 #[derive(Clone, Debug)]
 struct RoomTerminalGovernanceRoute {
     obligation: OutgoingRoomTerminalGovernanceObligation,
-    target_guard: PeerGovernanceFrontierGuard,
     destination: IrohEndpointAddr,
-    peer_route_token: PeerCurrentCardToken,
 }
 
 fn build_room_terminal_governance_route(
@@ -1324,45 +1268,16 @@ fn build_room_terminal_governance_route(
         return Err(RoomTerminalGovernanceDeliveryError::StaleObligation);
     }
 
-    let target_account_id = obligation.notice.target_account_id;
-    let (snapshot, target_guard) = app
-        .store()
-        .peer_governance()
-        .snapshot_with_guard(local_account_id, target_account_id)?;
-    let snapshot = snapshot.ok_or(RoomTerminalGovernanceDeliveryError::TargetAuthorityMissing)?;
-    if snapshot.frontier.refresh_required || snapshot.frontier != obligation.target_frontier {
-        return Err(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority);
-    }
-    let governance = validate_complete_governance(target_account_id, &snapshot.operations)?;
-    let authority = governance
-        .authority_snapshot()
-        .map_err(|_| RoomTerminalGovernanceDeliveryError::StaleTargetAuthority)?;
-    let manifest = authority.manifest();
-    if manifest.id_body.account_id != target_account_id
-        || manifest.manifest_id != obligation.target_manifest_id
-        || manifest.id_body.generation != obligation.target_manifest_generation
-    {
-        return Err(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority);
-    }
-    let target = manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|target| {
-            target.device_id == obligation.target_device_id
-                && target.device_generation == obligation.target_device_generation
-        })
-        .ok_or(RoomTerminalGovernanceDeliveryError::StaleTargetAuthority)?;
-    let (binding, peer_route_token) =
-        selected_terminal_peer_binding(app, local_account_id, target_account_id, manifest, target)
-            .map_err(|()| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
-    if binding.unsigned.account_id != target_account_id
-        || binding.unsigned.device_id != obligation.target_device_id
-        || binding.unsigned.device_generation != obligation.target_device_generation
-    {
-        return Err(RoomTerminalGovernanceDeliveryError::InvalidTargetBinding);
-    }
+    obligation
+        .target_capability
+        .validate_for(
+            obligation.notice.target_account_id,
+            obligation.target_device_id,
+            obligation.target_device_generation,
+            obligation.target_manifest_id,
+        )
+        .map_err(|_| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
+    let binding = &obligation.target_capability.transport_binding;
     let destination = binding_destination(&binding)
         .ok_or(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint)?;
     if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
@@ -1370,71 +1285,8 @@ fn build_room_terminal_governance_route(
     }
     Ok(RoomTerminalGovernanceRoute {
         obligation,
-        target_guard,
         destination,
-        peer_route_token,
     })
-}
-
-fn selected_terminal_peer_binding(
-    app: &HubApp,
-    local_account_id: AccountId,
-    peer_account_id: AccountId,
-    manifest: &DeviceManifest,
-    entry: &ActiveDeviceEntry,
-) -> Result<(TransportBinding, PeerCurrentCardToken), ()> {
-    if local_account_id == peer_account_id || manifest.id_body.account_id != peer_account_id {
-        return Err(());
-    }
-    let snapshot = app
-        .store()
-        .hub_cards()
-        .current(peer_account_id)
-        .map_err(|_| ())?
-        .ok_or(())?;
-    if snapshot.account_id() != peer_account_id
-        || snapshot.manifest_id() != manifest.manifest_id
-        || snapshot.manifest_generation() != manifest.id_body.generation
-        || snapshot.manifest() != manifest
-    {
-        return Err(());
-    }
-    let selector = DeviceSelector {
-        device_id: entry.device_id,
-        device_generation: entry.device_generation,
-    };
-    let mut candidates = snapshot.transport_bindings().iter().filter(|binding| {
-        binding.unsigned.device_id == selector.device_id
-            && binding.unsigned.device_generation == selector.device_generation
-    });
-    let candidate = candidates.next().ok_or(())?;
-    if candidates.next().is_some()
-        || candidate.unsigned.account_id != peer_account_id
-        || candidate.unsigned.addressing_generation
-            < entry.transport_binding.unsigned.addressing_generation
-    {
-        return Err(());
-    }
-    verify_transport_binding(entry.signing_public_key, candidate).map_err(|_| ())?;
-    let (selected, token) = app
-        .store()
-        .peer_transports()
-        .selected_current_card_with_token(
-            local_account_id,
-            peer_account_id,
-            selector,
-            candidate.unsigned.iroh_endpoint_id,
-        )
-        .map_err(|_| ())?;
-    if token.manifest_id() != manifest.manifest_id
-        || token.manifest_generation() != manifest.id_body.generation
-        || token.selector() != selector
-        || token.selected_binding() != candidate
-        || selected != *candidate
-    {
-        return Err(());
-    }
-    Ok((selected, token))
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1443,20 +1295,12 @@ pub(crate) enum RoomTerminalGovernanceDeliveryError {
     InvalidRoute,
     #[error("terminal-governance obligation changed before delivery")]
     StaleObligation,
-    #[error("terminal-governance target authority is unavailable")]
-    TargetAuthorityMissing,
-    #[error("terminal-governance target authority changed before delivery")]
-    StaleTargetAuthority,
     #[error("terminal-governance target transport binding is invalid")]
     InvalidTargetBinding,
     #[error("terminal-governance target endpoint is invalid")]
     InvalidTargetEndpoint,
     #[error(transparent)]
     TerminalStore(#[from] hub_store::RoomTerminalGovernanceStoreError),
-    #[error(transparent)]
-    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
-    #[error(transparent)]
-    Governance(#[from] hub_viewbase::CompleteGovernanceError),
 }
 
 impl RoomTerminalGovernanceDeliveryError {
@@ -1464,13 +1308,9 @@ impl RoomTerminalGovernanceDeliveryError {
         match self {
             Self::InvalidRoute => 1,
             Self::StaleObligation => 2,
-            Self::TargetAuthorityMissing => 3,
-            Self::StaleTargetAuthority => 4,
-            Self::InvalidTargetBinding => 5,
-            Self::InvalidTargetEndpoint => 6,
-            Self::TerminalStore(_) => 7,
-            Self::PeerGovernance(_) => 8,
-            Self::Governance(_) => 9,
+            Self::InvalidTargetBinding => 3,
+            Self::InvalidTargetEndpoint => 4,
+            Self::TerminalStore(_) => 5,
         }
     }
 }
@@ -1481,20 +1321,12 @@ pub(crate) enum RoomTerminalGovernanceAcceptanceDeliveryError {
     InvalidRoute,
     #[error("terminal-governance acceptance work changed before delivery")]
     StaleWork,
-    #[error("terminal-governance provider authority is unavailable")]
-    ProviderAuthorityMissing,
-    #[error("terminal-governance provider authority changed before delivery")]
-    StaleProviderAuthority,
     #[error("terminal-governance provider transport binding is invalid")]
     InvalidProviderBinding,
     #[error("terminal-governance provider endpoint is invalid")]
     InvalidProviderEndpoint,
     #[error(transparent)]
     TerminalStore(#[from] hub_store::RoomTerminalGovernanceStoreError),
-    #[error(transparent)]
-    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
-    #[error(transparent)]
-    Governance(#[from] hub_viewbase::CompleteGovernanceError),
 }
 
 impl RoomTerminalGovernanceAcceptanceDeliveryError {
@@ -1502,13 +1334,9 @@ impl RoomTerminalGovernanceAcceptanceDeliveryError {
         match self {
             Self::InvalidRoute => 1,
             Self::StaleWork => 2,
-            Self::ProviderAuthorityMissing => 3,
-            Self::StaleProviderAuthority => 4,
-            Self::InvalidProviderBinding => 5,
-            Self::InvalidProviderEndpoint => 6,
-            Self::TerminalStore(_) => 7,
-            Self::PeerGovernance(_) => 8,
-            Self::Governance(_) => 9,
+            Self::InvalidProviderBinding => 3,
+            Self::InvalidProviderEndpoint => 4,
+            Self::TerminalStore(_) => 5,
         }
     }
 }
@@ -1741,7 +1569,8 @@ mod tests {
     async fn terminal_route_fixture()
     -> (RoomNetworkFixture, OutgoingRoomTerminalGovernanceObligation) {
         let fixture = RoomNetworkFixture::new().await;
-        fixture.install_reciprocal_peer_routes();
+        fixture.install_reciprocal_room_authority();
+        fixture.install_provider_route_a_from_b();
         let current = fixture
             .app_a
             .current_room_authority(fixture.room_id)
@@ -1983,7 +1812,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_route_uses_exact_peer_governance_baseline_device() {
+    async fn terminal_route_uses_exact_persisted_room_capability() {
         let (fixture, obligation) = terminal_route_fixture().await;
         let route = build_room_terminal_governance_route(
             &fixture.app_a,
@@ -1993,14 +1822,6 @@ mod tests {
         .expect("build exact terminal route");
 
         assert_eq!(route.obligation, obligation);
-        assert_eq!(
-            route.target_guard.local_account(),
-            fixture.identity_a.account_id()
-        );
-        assert_eq!(
-            route.target_guard.peer_account(),
-            fixture.identity_b.account_id()
-        );
         assert_eq!(
             route.destination.id.as_bytes(),
             fixture.identity_b.iroh_endpoint_id().as_bytes()

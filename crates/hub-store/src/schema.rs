@@ -208,6 +208,8 @@ pub(crate) const ROOM_TERMINAL_GOVERNANCE_NOTICES: TableDefinition<&[u8], &[u8]>
     TableDefinition::new("room_terminal_governance_notices");
 pub(crate) const ROOM_TERMINAL_GOVERNANCE_OBLIGATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_terminal_governance_obligations");
+pub(crate) const ROOM_TERMINAL_GOVERNANCE_FROZEN_CORE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_terminal_governance_frozen_core");
 pub(crate) const ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_OUTBOX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_terminal_governance_acceptance_outbox");
 pub(crate) const ROOM_INVITE_DELIVERIES: TableDefinition<&[u8], &[u8]> =
@@ -322,7 +324,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     ROOM_TRANSPORT_BINDINGS,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 149] = [
+pub(crate) const TABLE_NAMES: [&str; 150] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -434,6 +436,7 @@ pub(crate) const TABLE_NAMES: [&str; 149] = [
     "room_approval_bootstrap_intents",
     "room_terminal_governance_notices",
     "room_terminal_governance_obligations",
+    "room_terminal_governance_frozen_core",
     "room_terminal_governance_acceptance_outbox",
     "room_invite_deliveries",
     "room_account_authority_state",
