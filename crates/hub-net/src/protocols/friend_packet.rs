@@ -17,7 +17,7 @@ use crate::{
     AuthorityExchangeFrameBudget, AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError,
     HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
     HubProtocolHandler, HubStreamError, HubTransportDiagnosticEvent, HubTransportDiagnosticEvents,
-    IrohEndpoint, IrohEndpointAddr, ProtocolResourceError,
+    IrohEndpoint, IrohEndpointAddr, ProtocolLimits, ProtocolResourceError,
     read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
     write_frame_until,
 };
@@ -84,19 +84,17 @@ impl FriendPacketClient {
         authority_pages: &[ManifestAuthorityPage],
     ) -> Result<FriendReceipt, FriendPacketClientError> {
         let request_wire_bytes = encoded_packet_request_bytes(body, authority_pages)?;
+        let (connection, stream) = timeout(self.dialer.limits().post_alpn_accept_timeout, async {
+            let connection = self.dialer.connect(endpoint, destination).await?;
+            let stream = connection.open_bi().await?;
+            Ok::<_, FriendPacketClientError>((connection, stream))
+        })
+        .await
+        .map_err(|_| FriendPacketClientError::Timeout)??;
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)?;
-        let connect_deadline = deadline.cumulative_deadline(0, MAX_FRIEND_PACKET_EXCHANGE_BYTES)?;
-        let connection = timeout_at(connect_deadline, self.dialer.connect(endpoint, destination))
-            .await
-            .map_err(|_| FriendPacketClientError::Timeout)??;
-        let result = exchange_friend_packet(
-            &connection,
-            body,
-            authority_pages,
-            request_wire_bytes,
-            deadline,
-        )
-        .await;
+        let result =
+            exchange_friend_packet(stream, body, authority_pages, request_wire_bytes, deadline)
+                .await;
         connection.close(0u8.into(), b"friend packet complete");
         result
     }
@@ -109,7 +107,7 @@ impl Default for FriendPacketClient {
 }
 
 async fn exchange_friend_packet(
-    connection: &HubConnection,
+    mut stream: crate::HubBiStream,
     body: &FriendPacketBody,
     authority_pages: &[ManifestAuthorityPage],
     request_wire_bytes: u64,
@@ -117,9 +115,6 @@ async fn exchange_friend_packet(
 ) -> Result<FriendReceipt, FriendPacketClientError> {
     let request_deadline =
         deadline.cumulative_deadline(request_wire_bytes, MAX_FRIEND_PACKET_EXCHANGE_BYTES)?;
-    let mut stream = timeout_at(request_deadline, connection.open_bi())
-        .await
-        .map_err(|_| FriendPacketClientError::Timeout)??;
     write_wire_value_until(&mut stream, body, deadline, request_deadline).await?;
     write_authority_pages_until(
         &mut stream,
@@ -242,13 +237,13 @@ impl<S> FriendPacketHandler<S> {
 
 impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
-            .map_err(AcceptError::from_err)?;
-        let first_request_deadline = deadline
-            .cumulative_deadline(0, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
-            .map_err(AcceptError::from_err)?;
         let peer = AuthenticatedTransportPeer::from_connection(&connection);
-        let mut stream = match timeout_at(first_request_deadline, connection.accept_bi()).await {
+        let mut stream = match timeout(
+            ProtocolLimits::for_protocol(HubProtocol::FriendPacket).post_alpn_accept_timeout,
+            connection.accept_bi(),
+        )
+        .await
+        {
             Ok(Ok(stream)) => stream,
             Ok(Err(error)) => {
                 self.emit(HubTransportDiagnosticEvent::transport_error(
@@ -266,6 +261,11 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
                 return Err(AcceptError::from_err(error));
             }
         };
+        let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
+            .map_err(AcceptError::from_err)?;
+        let first_request_deadline = deadline
+            .cumulative_deadline(0, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
+            .map_err(AcceptError::from_err)?;
         let packet_body_deadline = deadline
             .cumulative_deadline(MAX_PACKET_FRAME_BYTES, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;

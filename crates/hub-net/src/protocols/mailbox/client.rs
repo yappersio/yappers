@@ -22,9 +22,9 @@ use super::{
     write_authority_pages,
 };
 use crate::{
-    FrameIoError, HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
-    HubStreamError, IrohEndpoint, IrohEndpointAddr, MailboxFetchResponseFrameBudget,
-    ProtocolLimits, read_frame_with_byte_budget, read_wire_body, write_wire_body,
+    FrameIoError, HubConnectError, HubConnectionEvents, HubDialer, HubProtocol, HubStreamError,
+    IrohEndpoint, IrohEndpointAddr, MailboxFetchResponseFrameBudget, ProtocolLimits,
+    read_frame_with_byte_budget, read_wire_body, write_wire_body,
 };
 
 #[derive(Clone, Debug)]
@@ -250,15 +250,17 @@ impl MailboxClient {
         request: MailboxProtocolRequest,
     ) -> Result<MailboxProtocolResponse, MailboxClientError> {
         validate_client_request(&request)?;
-        let connection = self.dialer.connect(endpoint, destination).await?;
+        let limits = self.dialer.limits();
+        let (connection, stream) = tokio::time::timeout(limits.post_alpn_accept_timeout, async {
+            let connection = self.dialer.connect(endpoint, destination).await?;
+            let stream = connection.open_bi().await?;
+            Ok::<_, MailboxClientError>((connection, stream))
+        })
+        .await
+        .map_err(|_| MailboxClientError::Timeout)??;
         let result = match tokio::time::timeout(
-            self.dialer.limits().connection_timeout,
-            exchange(
-                &connection,
-                &request,
-                self.dialer.limits(),
-                self.fetch_response_byte_limit,
-            ),
+            limits.connection_timeout,
+            exchange(stream, &request, limits, self.fetch_response_byte_limit),
         )
         .await
         {
@@ -309,12 +311,11 @@ impl fmt::Debug for UnverifiedMailboxFetchResult {
 }
 
 async fn exchange(
-    connection: &HubConnection,
+    mut stream: crate::HubBiStream,
     request: &MailboxProtocolRequest,
     limits: ProtocolLimits,
     fetch_response_byte_limit: usize,
 ) -> Result<MailboxProtocolResponse, MailboxClientError> {
-    let mut stream = connection.open_bi().await?;
     write_request(&mut stream, request, limits).await?;
     stream.finish_request()?;
     let expectation = ResponseExpectation::from_request(request)
