@@ -10,6 +10,7 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, decode_canonical_body,
         encode_canonical_body, private,
     },
+    frame::FRAME_HEADER_LEN,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card_governance_bootstrap::{
         MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
@@ -99,6 +100,14 @@ pub struct ManifestAuthorityPage {
     pub envelopes: ManifestAuthorityPageEnvelopes,
     pub next_cursor: Option<GovernanceOpId>,
     pub complete: bool,
+}
+
+#[derive(Serialize)]
+struct ManifestAuthorityPageWirePrefix<'a> {
+    version: WireVersion,
+    binding_id: ManifestAuthorityBindingId,
+    commitment: &'a ManifestAuthorityCommitment,
+    page_index: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -400,6 +409,155 @@ impl ManifestAuthorityCarrier {
         carrier.validate_shape()?;
         Ok(carrier)
     }
+}
+
+/// Upper bound for all framed proofless authority pages committed by `authority`.
+pub fn proofless_manifest_authority_page_wire_allowance(
+    authority: &ManifestAuthorityCarrier,
+) -> Result<u64, ManifestAuthorityShapeError> {
+    authority.validate_shape()?;
+    if !authority.requires_pages() {
+        return Ok(0);
+    }
+
+    let commitment = &authority.binding.unsigned.commitment;
+    let operation_count = usize::try_from(commitment.operation_count)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let closure_byte_count = usize::try_from(commitment.aggregate_closure_byte_count)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let page_count =
+        proofless_manifest_authority_page_count_bound(commitment, authority.binding.binding_id)?;
+    let terminal_page_index = page_count
+        .checked_sub(1)
+        .ok_or(ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let terminal_page_index = u32::try_from(terminal_page_index)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let page_prefix = ManifestAuthorityPageWirePrefix {
+        version: WireVersion::new(),
+        binding_id: authority.binding.binding_id,
+        commitment,
+        page_index: terminal_page_index,
+    };
+    let prefix_bytes = postcard_metadata_size(&page_prefix)?;
+    let page_envelope_count = operation_count.min(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES);
+    let envelope_count_bytes = postcard_metadata_size(&vec![(); page_envelope_count])?;
+    let nonterminal_metadata_bytes = checked_manifest_authority_wire_add(
+        checked_manifest_authority_wire_add(prefix_bytes, envelope_count_bytes)?,
+        postcard_metadata_size(&Some(GovernanceOpId::from_bytes([0_u8; 32])))?,
+    )?;
+    let nonterminal_metadata_bytes = checked_manifest_authority_wire_add(
+        nonterminal_metadata_bytes,
+        postcard_metadata_size(&false)?,
+    )?;
+    let terminal_metadata_bytes = checked_manifest_authority_wire_add(
+        checked_manifest_authority_wire_add(prefix_bytes, envelope_count_bytes)?,
+        postcard_metadata_size(&Option::<GovernanceOpId>::None)?,
+    )?;
+    let terminal_metadata_bytes = checked_manifest_authority_wire_add(
+        terminal_metadata_bytes,
+        postcard_metadata_size(&true)?,
+    )?;
+    let page_count = u64::try_from(page_count)
+        .map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)?;
+    let nonterminal_page_count = page_count
+        .checked_sub(1)
+        .ok_or(ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let closure_bytes = u64::try_from(closure_byte_count)
+        .map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)?;
+    let page_headers = page_count
+        .checked_mul(
+            u64::try_from(FRAME_HEADER_LEN)
+                .map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)?,
+        )
+        .ok_or(ManifestAuthorityShapeError::WireAllowanceOverflow)?;
+    let nonterminal_bytes = nonterminal_page_count
+        .checked_mul(nonterminal_metadata_bytes)
+        .ok_or(ManifestAuthorityShapeError::WireAllowanceOverflow)?;
+
+    checked_manifest_authority_wire_add(
+        checked_manifest_authority_wire_add(
+            checked_manifest_authority_wire_add(closure_bytes, nonterminal_bytes)?,
+            terminal_metadata_bytes,
+        )?,
+        page_headers,
+    )
+}
+
+fn proofless_manifest_authority_page_count_bound(
+    commitment: &ManifestAuthorityCommitment,
+    binding_id: ManifestAuthorityBindingId,
+) -> Result<usize, ManifestAuthorityShapeError> {
+    let operation_count = usize::try_from(commitment.operation_count)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let closure_byte_count = u64::from(commitment.aggregate_closure_byte_count);
+    let count_limited_page_count =
+        operation_count.div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES);
+    let byte_limited_page_count = closure_byte_count
+        .checked_mul(2)
+        .ok_or(ManifestAuthorityShapeError::WireAllowanceOverflow)?
+        .div_ceil(effective_page_body_capacity(
+            maximum_nonterminal_page_body_metadata(commitment, binding_id)?,
+        )?)
+        .checked_sub(1)
+        .ok_or(ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let combined_page_count = count_limited_page_count
+        .checked_add(
+            usize::try_from(byte_limited_page_count)
+                .map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)?,
+        )
+        .ok_or(ManifestAuthorityShapeError::WireAllowanceOverflow)?;
+    Ok(operation_count
+        .min(MAX_MANIFEST_AUTHORITY_PAGES)
+        .min(combined_page_count))
+}
+
+fn maximum_nonterminal_page_body_metadata(
+    commitment: &ManifestAuthorityCommitment,
+    binding_id: ManifestAuthorityBindingId,
+) -> Result<u64, ManifestAuthorityShapeError> {
+    let maximum_page_index = MAX_MANIFEST_AUTHORITY_PAGES
+        .checked_sub(1)
+        .ok_or(ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    let page_prefix = ManifestAuthorityPageWirePrefix {
+        version: WireVersion::new(),
+        binding_id,
+        commitment,
+        page_index: u32::try_from(maximum_page_index)
+            .map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)?,
+    };
+    let prefix_bytes = postcard_metadata_size(&page_prefix)?;
+    let envelope_count_bytes =
+        postcard_metadata_size(&vec![(); MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES])?;
+    let metadata_bytes = checked_manifest_authority_wire_add(prefix_bytes, envelope_count_bytes)?;
+    let metadata_bytes = checked_manifest_authority_wire_add(
+        metadata_bytes,
+        postcard_metadata_size(&Some(GovernanceOpId::from_bytes([0_u8; 32])))?,
+    )?;
+    checked_manifest_authority_wire_add(metadata_bytes, postcard_metadata_size(&false)?)
+}
+
+fn effective_page_body_capacity(
+    maximum_nonterminal_metadata: u64,
+) -> Result<u64, ManifestAuthorityShapeError> {
+    u64::try_from(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES)
+        .map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)?
+        .checked_sub(maximum_nonterminal_metadata)
+        .filter(|capacity| *capacity > 0)
+        .ok_or(ManifestAuthorityShapeError::InvalidWireAllowance)
+}
+
+fn postcard_metadata_size<T: Serialize>(value: &T) -> Result<u64, ManifestAuthorityShapeError> {
+    let bytes = postcard::experimental::serialized_size(value)
+        .map_err(|_| ManifestAuthorityShapeError::InvalidWireAllowance)?;
+    u64::try_from(bytes).map_err(|_| ManifestAuthorityShapeError::WireAllowanceOverflow)
+}
+
+fn checked_manifest_authority_wire_add(
+    left: u64,
+    right: u64,
+) -> Result<u64, ManifestAuthorityShapeError> {
+    left.checked_add(right)
+        .ok_or(ManifestAuthorityShapeError::WireAllowanceOverflow)
 }
 
 impl ManifestAuthorityPage {
@@ -972,6 +1130,10 @@ pub enum ManifestAuthorityShapeError {
     InvalidEvidenceSet,
     #[error("manifest authority manifest selectors mismatch")]
     ManifestMismatch,
+    #[error("manifest authority wire allowance inputs are invalid")]
+    InvalidWireAllowance,
+    #[error("manifest authority wire allowance arithmetic overflowed")]
+    WireAllowanceOverflow,
 }
 
 #[cfg(test)]
@@ -997,7 +1159,8 @@ mod tests {
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
             ManifestAuthorityShapeError, ManifestAuthoritySubject,
             assemble_manifest_authority_pages, derive_manifest_authority_binding_id,
-            paginate_manifest_authority_pages, validate_generated_manifest_authority_pages,
+            paginate_manifest_authority_pages, proofless_manifest_authority_page_wire_allowance,
+            validate_generated_manifest_authority_pages,
         },
         wire::{
             Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, WireVersion, X25519PublicKey,
@@ -1171,17 +1334,75 @@ mod tests {
 
         let pages = paginate_manifest_authority_pages(&carrier, &chain).unwrap();
         assert_eq!(pages.len(), 2);
+        let page_bound = super::proofless_manifest_authority_page_count_bound(
+            &carrier.binding.unsigned.commitment,
+            carrier.binding.binding_id,
+        )
+        .unwrap();
+        assert!(page_bound >= pages.len());
+        assert!(
+            page_bound
+                < usize::try_from(carrier.binding.unsigned.commitment.operation_count).unwrap()
+        );
         assert_eq!(
             pages[0].envelopes.len(),
             MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES
         );
         assert_eq!(pages[1].envelopes.len(), 1);
         assert!(pages.iter().all(|page| encode_canonical_body(page).is_ok()));
+        let actual_framed_page_bytes = pages.iter().fold(0_u64, |total, page| {
+            let body_bytes = u64::try_from(encode_canonical_body(page).unwrap().len()).unwrap();
+            total
+                .checked_add(body_bytes)
+                .and_then(|total| {
+                    total.checked_add(u64::try_from(crate::frame::FRAME_HEADER_LEN).unwrap())
+                })
+                .expect("test framed page byte sum fits u64")
+        });
+        assert!(
+            actual_framed_page_bytes
+                <= proofless_manifest_authority_page_wire_allowance(&carrier).unwrap()
+        );
         assert_eq!(
             assemble_manifest_authority_pages(&carrier, &pages)
                 .unwrap()
                 .envelopes,
             chain
+        );
+    }
+
+    #[test]
+    fn proofless_page_bound_reserves_nonterminal_metadata() {
+        let (_manifest, _operation, unsigned) = fixture();
+        let binding = binding(unsigned);
+        let metadata = super::maximum_nonterminal_page_body_metadata(
+            &binding.unsigned.commitment,
+            binding.binding_id,
+        )
+        .unwrap();
+        let effective_capacity = super::effective_page_body_capacity(metadata).unwrap();
+        assert!(
+            effective_capacity
+                < u64::try_from(
+                    crate::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
+                )
+                .unwrap()
+        );
+        let operation_count = 3_usize;
+        let closure_byte_count = effective_capacity.checked_add(1).unwrap();
+        let count_limited_page_count =
+            operation_count.div_ceil(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES);
+        let byte_limited_page_count = closure_byte_count
+            .checked_mul(2)
+            .unwrap()
+            .div_ceil(effective_capacity)
+            .checked_sub(1)
+            .unwrap();
+        assert_eq!(
+            count_limited_page_count
+                .checked_add(usize::try_from(byte_limited_page_count).unwrap())
+                .unwrap(),
+            3
         );
     }
 

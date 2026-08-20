@@ -4,9 +4,11 @@ use hub_core::{
     codec::{WireBody, encode_canonical_body},
     frame::FRAME_HEADER_LEN,
     friend::{FriendPacketBody, ReceiptBody},
-    hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     limits::{PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES},
-    manifest_authority::{ManifestAuthorityCarrier, ManifestAuthorityPage},
+    manifest_authority::{
+        ManifestAuthorityCarrier, ManifestAuthorityPage,
+        proofless_manifest_authority_page_wire_allowance,
+    },
     message::MessageType,
 };
 use iroh::protocol::AcceptError;
@@ -266,9 +268,6 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
         let first_request_deadline = deadline
             .cumulative_deadline(0, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
-        let packet_body_deadline = deadline
-            .cumulative_deadline(MAX_PACKET_FRAME_BYTES, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
-            .map_err(AcceptError::from_err)?;
         let mut request_budget = AuthorityExchangeFrameBudget::new(
             usize::try_from(MAX_FRIEND_PACKET_REQUEST_BYTES).map_err(AcceptError::from_err)?,
         );
@@ -276,7 +275,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             stream.recv_mut(),
             &[MessageType::Packet],
             first_request_deadline,
-            packet_body_deadline,
+            deadline.hard_deadline(),
             deadline,
             &mut request_budget,
         )
@@ -443,21 +442,8 @@ fn committed_authority_wire_allowance(
     if !authority.requires_pages() {
         return Ok(0);
     }
-    let closure_bytes = u64::from(
-        authority
-            .binding
-            .unsigned
-            .commitment
-            .aggregate_closure_byte_count,
-    );
-    let allowance = closure_bytes
-        .checked_mul(2)
-        .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-    let one_page_allowance = closure_bytes
-        .checked_add(MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES as u64)
-        .and_then(|bytes| bytes.checked_add(FRAME_HEADER_LEN as u64))
-        .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-    let allowance = allowance.max(one_page_allowance);
+    let allowance = proofless_manifest_authority_page_wire_allowance(authority)
+        .map_err(|_| invalid_authority_pages())?;
     if allowance > AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT {
         return Err(ProtocolResourceError::AuthorityExchangeByteLimit.into());
     }
