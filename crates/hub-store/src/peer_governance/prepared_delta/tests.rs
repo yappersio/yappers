@@ -1,4 +1,4 @@
-use hub_core::{
+﻿use hub_core::{
     account_view::{
         AccountDocumentFrontiers, AccountEvidenceFrontier, AccountGovernanceHeads,
         AccountPeerGovernanceFrontiers, AccountViewCheckpoint, AccountViewIdBody,
@@ -9,15 +9,12 @@ use hub_core::{
     document::RelationshipDocumentIdBody,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{
-        ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody, RelayUrls,
-        TransportBindingUnsigned, derive_manifest_id,
-    },
+    manifest::{ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id},
     relationship_store::RelationshipQuarantineFrontier,
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
-use hub_viewbase::{GovernanceCasSnapshot, validate_complete_governance};
+use hub_viewbase::validate_complete_governance;
 use redb::ReadableDatabase;
 
 use super::*;
@@ -148,21 +145,9 @@ fn authorize(
     parents: Vec<hub_core::ids::GovernanceOpId>,
     logical_height: u64,
 ) -> RootGovernanceEnvelope {
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     root.authorize_device(
         device,
-        binding,
+        IrohEndpointId::from_bytes([endpoint; 32]),
         mailbox,
         GovernanceRefs::new(parents).unwrap(),
         logical_height,

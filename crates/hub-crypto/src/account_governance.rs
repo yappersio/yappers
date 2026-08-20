@@ -91,11 +91,10 @@ pub fn verify_account_governance_pages_for_bootstrap(
     let assembled = assemble_account_governance_pages(request, pages)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     let first = pages.first().ok_or(CryptoError::InvalidProtocolBody)?;
-    let source = &bundle.source_transport_binding.unsigned;
     if first.unsigned.responder_manifest_id != bundle.manifest.manifest_id
-        || first.unsigned.responder_device_id != source.device_id
-        || first.unsigned.responder_device_generation != source.device_generation
-        || first.unsigned.responder_endpoint_id != source.iroh_endpoint_id
+        || first.unsigned.responder_device_id != bundle.source_device_id
+        || first.unsigned.responder_device_generation != bundle.source_device_generation
+        || first.unsigned.responder_endpoint_id != bundle.source_endpoint_id
     {
         return Err(CryptoError::SelectorMismatch);
     }
@@ -129,7 +128,7 @@ fn active_device(
         .find(|entry| {
             entry.device_id == device_id
                 && entry.device_generation == generation
-                && entry.transport_binding.unsigned.iroh_endpoint_id == endpoint_id
+                && entry.iroh_endpoint_id == endpoint_id
         })
         .ok_or(CryptoError::SelectorMismatch)
 }

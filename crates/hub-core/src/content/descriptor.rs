@@ -11,7 +11,7 @@ use crate::{
         CONTENT_METADATA_CIPHERTEXT_BYTES, CONTENT_METADATA_PLAINTEXT_BYTES,
         CONTENT_PROVIDER_HINTS,
     },
-    manifest::TransportBinding,
+    manifest::DeviceRouteEnvelope,
     wire::{
         ContentKeyCiphertext, ContentMetadataNonce, ContentType, HpkeEncapsulation, KeyWrapSuite,
         WireVersion,
@@ -23,7 +23,7 @@ use super::{
     CONTENT_CONTAINER_VERSION, CONTENT_MAX_CIPHERTEXT_BYTES, CONTENT_MAX_PLAINTEXT_BYTES,
 };
 
-pub type ContentProviderHints = BoundedVec<TransportBinding, CONTENT_PROVIDER_HINTS>;
+pub type ContentProviderHints = BoundedVec<DeviceRouteEnvelope, CONTENT_PROVIDER_HINTS>;
 pub type ContentKeySlots = BoundedVec<ContentKeySlot, CONTENT_KEY_SLOTS>;
 pub type EncryptedMetadataBytes = BoundedBytes<CONTENT_METADATA_CIPHERTEXT_BYTES>;
 pub type ContentFileName = BoundedString<CONTENT_FILE_NAME_BYTES>;
@@ -190,20 +190,27 @@ impl ContentDescriptor {
             return Err(ContentShapeError::EmptyProviderHints);
         }
         for hint in self.provider_hints.as_slice() {
-            hint.unsigned
-                .validate_hint_order()
+            hint.validate_shape()
                 .map_err(|_| ContentShapeError::InvalidProviderHint)?;
         }
         if !self
             .provider_hints
             .as_slice()
             .windows(2)
-            .all(|pair| pair[0].unsigned.iroh_endpoint_id < pair[1].unsigned.iroh_endpoint_id)
+            .all(|pair| route_selector(&pair[0]) < route_selector(&pair[1]))
         {
             return Err(ContentShapeError::ProviderHintsNotSortedUnique);
         }
         Ok(())
     }
+}
+
+fn route_selector(route: &DeviceRouteEnvelope) -> (AccountId, DeviceId, u32) {
+    (
+        route.unsigned.account_id,
+        route.unsigned.device_id,
+        route.unsigned.device_generation,
+    )
 }
 
 impl ContentKeySlot {

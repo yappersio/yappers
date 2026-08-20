@@ -221,8 +221,7 @@ fn source_signing_key(
         .find(|entry| {
             entry.device_id == request.unsigned.source.device_id
                 && entry.device_generation == request.unsigned.source.device_generation
-                && entry.transport_binding.unsigned.iroh_endpoint_id
-                    == request.unsigned.source_endpoint_id
+                && entry.iroh_endpoint_id == request.unsigned.source_endpoint_id
         })
         .map(|entry| entry.signing_public_key)
         .ok_or(PairingRecoveryProtocolError::Unavailable)

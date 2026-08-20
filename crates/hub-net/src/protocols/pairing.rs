@@ -975,8 +975,7 @@ async fn exchange_bootstrap<P: PairingGovernanceProvider>(
         .find(|entry| {
             entry.device_id == transcript.offer.initiator_device_id
                 && entry.device_generation == transcript.offer.proposed_device_generation
-                && entry.transport_binding.unsigned.iroh_endpoint_id
-                    == transcript.offer.initiator_endpoint_id
+                && entry.iroh_endpoint_id == transcript.offer.initiator_endpoint_id
         })
         .ok_or(PairingClientError::BootstrapBundleMismatch)?;
     verify_account_governance_request_signature(target.signing_public_key, &request)?;

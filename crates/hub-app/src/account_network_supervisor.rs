@@ -40,7 +40,7 @@ pub enum AccountNetworkFailureClass {
     RebuildAuthority,
     ManifestAuthority,
     HubCard,
-    TransportBinding,
+    DeviceRouteEnvelope,
     EndpointHints,
     DeliveryRetry,
     RoomJoinBootstrap,
@@ -97,7 +97,7 @@ impl AccountNetworkFailureClass {
             Self::RebuildAuthority => "rebuild_authority",
             Self::ManifestAuthority => "manifest_authority",
             Self::HubCard => "hub_card",
-            Self::TransportBinding => "transport_binding",
+            Self::DeviceRouteEnvelope => "device_route",
             Self::EndpointHints => "endpoint_hints",
             Self::DeliveryRetry => "delivery_retry",
             Self::RoomJoinBootstrap => "room_join_bootstrap",
@@ -588,8 +588,8 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
             AccountNetworkFailureClass::ManifestAuthority
         }
         AccountNetworkRuntimeError::HubCard(_) => AccountNetworkFailureClass::HubCard,
-        AccountNetworkRuntimeError::TransportBinding(_) => {
-            AccountNetworkFailureClass::TransportBinding
+        AccountNetworkRuntimeError::DeviceRouteEnvelope(_) => {
+            AccountNetworkFailureClass::DeviceRouteEnvelope
         }
         AccountNetworkRuntimeError::EndpointHints(_) => AccountNetworkFailureClass::EndpointHints,
         AccountNetworkRuntimeError::DeliveryRetry(_) => AccountNetworkFailureClass::DeliveryRetry,

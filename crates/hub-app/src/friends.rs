@@ -5,7 +5,7 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     hub_card::HubCard,
     ids::AccountId,
-    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
+    manifest::{DeviceManifest, ManifestGovernanceProof},
 };
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
 use hub_net::endpoint_addr_from_hints;
@@ -46,11 +46,6 @@ impl ImportedHubCard {
     #[must_use]
     pub fn account_id(&self) -> AccountId {
         self.card().unsigned.account_id
-    }
-
-    #[must_use]
-    pub fn transport_binding(&self) -> &TransportBinding {
-        &self.card().unsigned.transport_binding
     }
 
     #[must_use]
@@ -111,38 +106,10 @@ impl HubApp {
         {
             return Err(ImportHubCardError::LocalAuthorityMismatch);
         }
-        let put_outcome = self
-            .store
-            .hub_cards()
-            .put_current_local_route(&validated, &verified, now_ms)?;
-
-        Ok(ImportedHubCard::new(verified, put_outcome))
-    }
-
-    pub(crate) fn install_local_hub_card_with_transport(
-        &self,
-        card: &HubCard,
-        now_ms: u64,
-    ) -> Result<ImportedHubCard, ImportHubCardError> {
-        let (validated, verified) = if card.unsigned.inline_manifest_proof.is_some() {
-            let (validated, verified, _) = validate_import(card)?;
-            (validated, verified)
-        } else {
-            validate_local_bootstrap_import(self, card)?
-        };
-        if self
-            .store
-            .governance()
-            .frontier(card.unsigned.account_id)?
-            .as_slice()
-            != validated.manifest().id_body.governance_heads.as_slice()
-        {
-            return Err(ImportHubCardError::LocalAuthorityMismatch);
-        }
         let report = self
             .store
             .hub_cards()
-            .put_current_local_route_with_transport(&validated, &verified, now_ms)?;
+            .put_current_local_route_with_route(&validated, &verified, now_ms)?;
         let LocalRouteInstallOutcome::Installed(put_outcome) = report.route else {
             return Err(ImportHubCardError::LocalRouteConflict);
         };

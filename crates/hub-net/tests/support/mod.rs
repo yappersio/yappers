@@ -15,8 +15,7 @@ use hub_core::{
     ids::{IrohEndpointId, MailboxInboxId, RoomAuthorityTransferId, RoomId, RoomOperationId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
-        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, TransportBinding,
-        TransportBindingUnsigned, derive_manifest_id,
+        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
@@ -121,18 +120,14 @@ pub fn room_authority_transfer_plan(
         .unwrap();
     let device = DeviceKeyBundle::generate(1, &mut MarkerEntropy(marker)).unwrap();
     let mailbox = MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]);
-    let transport_binding = binding(
-        &root,
-        &device,
-        IrohEndpointId::from_bytes([marker.wrapping_add(2); 32]),
-    );
+    let endpoint_id = IrohEndpointId::from_bytes([marker.wrapping_add(2); 32]);
     let mut previous = None;
     let mut operations = Vec::with_capacity(operation_count);
     for logical_height in 0..operation_count {
         let operation = root
             .authorize_device(
                 &device,
-                transport_binding.clone(),
+                endpoint_id,
                 mailbox,
                 GovernanceRefs::new(previous.into_iter().collect()).unwrap(),
                 logical_height as u64,
@@ -146,7 +141,7 @@ pub fn room_authority_transfer_plan(
         account_id: root.account_id(),
         generation: 1,
         governance_heads: GovernanceRefs::new(vec![previous.unwrap()]).unwrap(),
-        active_devices: ActiveDevices::new(vec![entry(&device, transport_binding)]).unwrap(),
+        active_devices: ActiveDevices::new(vec![entry(&device, endpoint_id)]).unwrap(),
         mailbox_inbox_id: mailbox,
     };
     let manifest = DeviceManifest {
@@ -458,6 +453,7 @@ fn sibling_hello(
         .iter()
         .find(|entry| entry.device_id == device.device_id())
         .unwrap();
+    assert_eq!(entry.iroh_endpoint_id, endpoint_id);
     let subject = RoomSiblingAuthoritySubject {
         version: WireVersion::new(),
         protocol_discriminator: ROOM_SIBLING_PROTOCOL_DISCRIMINATOR,
@@ -471,7 +467,6 @@ fn sibling_hello(
         manifest_id: proof.manifest.manifest_id,
         device_signing_public_key: entry.signing_public_key,
         endpoint_id,
-        transport_binding: entry.transport_binding.clone(),
         expected_peer_device_id: expected_peer.device_id(),
         expected_peer_device_generation: expected_peer.generation(),
         expected_peer_endpoint_id,
@@ -509,7 +504,7 @@ fn sibling_hello(
         manifest_id: subject.manifest_id,
         device_signing_public_key: subject.device_signing_public_key,
         endpoint_id: subject.endpoint_id,
-        transport_binding: subject.transport_binding,
+        route: None,
         expected_peer_device_id: subject.expected_peer_device_id,
         expected_peer_device_generation: subject.expected_peer_device_generation,
         expected_peer_endpoint_id: subject.expected_peer_endpoint_id,
@@ -591,6 +586,7 @@ fn session_hello(input: SessionHelloFixtureInput<'_>) -> RoomSessionHello {
         .iter()
         .find(|entry| entry.device_id == device.device_id())
         .unwrap();
+    assert_eq!(entry.iroh_endpoint_id, endpoint_id);
     let subject = RoomSessionAuthoritySubject {
         version: WireVersion::new(),
         protocol,
@@ -602,7 +598,6 @@ fn session_hello(input: SessionHelloFixtureInput<'_>) -> RoomSessionHello {
         endpoint_id,
         manifest_id: proof.manifest.manifest_id,
         device_signing_public_key: entry.signing_public_key,
-        baseline_transport_binding: entry.transport_binding.clone(),
         nonce: RoomSessionNonce::from_bytes([nonce; 32]),
         issued_at_ms: now,
         expires_at_ms: now + 30_000,
@@ -638,7 +633,7 @@ fn session_hello(input: SessionHelloFixtureInput<'_>) -> RoomSessionHello {
         endpoint_id: subject.endpoint_id,
         manifest_id: subject.manifest_id,
         device_signing_public_key: subject.device_signing_public_key,
-        baseline_transport_binding: subject.baseline_transport_binding,
+        route: None,
         nonce: subject.nonce,
         issued_at_ms: subject.issued_at_ms,
         expires_at_ms: subject.expires_at_ms,
@@ -750,12 +745,10 @@ fn manifest_proof(
     endpoint_b: IrohEndpointId,
 ) -> ManifestGovernanceProof {
     let mailbox = MailboxInboxId::from_bytes([30; 32]);
-    let binding_a = binding(root, device_a, endpoint_a);
-    let binding_b = binding(root, device_b, endpoint_b);
     let authorize_a = root
         .authorize_device(
             device_a,
-            binding_a.clone(),
+            endpoint_a,
             mailbox,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -764,13 +757,13 @@ fn manifest_proof(
     let authorize_b = root
         .authorize_device(
             device_b,
-            binding_b.clone(),
+            endpoint_b,
             mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
         )
         .unwrap();
-    let mut devices = vec![entry(device_a, binding_a), entry(device_b, binding_b)];
+    let mut devices = vec![entry(device_a, endpoint_a), entry(device_b, endpoint_b)];
     devices.sort_by_key(|device| device.device_id);
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
@@ -800,11 +793,10 @@ fn single_device_manifest_proof(
     endpoint_id: IrohEndpointId,
 ) -> ManifestGovernanceProof {
     let mailbox = MailboxInboxId::from_bytes([31; 32]);
-    let transport_binding = binding(root, device, endpoint_id);
     let authorization = root
         .authorize_device(
             device,
-            transport_binding.clone(),
+            endpoint_id,
             mailbox,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -816,7 +808,7 @@ fn single_device_manifest_proof(
         generation: 1,
         governance_heads: GovernanceRefs::new(vec![authorization.unsigned.governance_op_id])
             .unwrap(),
-        active_devices: ActiveDevices::new(vec![entry(device, transport_binding)]).unwrap(),
+        active_devices: ActiveDevices::new(vec![entry(device, endpoint_id)]).unwrap(),
         mailbox_inbox_id: mailbox,
     };
     ManifestGovernanceProof {
@@ -831,31 +823,12 @@ fn single_device_manifest_proof(
     }
 }
 
-fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint_id: IrohEndpointId,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation: 1,
-            direct_addresses: hub_core::manifest::DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: hub_core::manifest::RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
-}
-
-fn entry(device: &DeviceKeyBundle, transport_binding: TransportBinding) -> ActiveDeviceEntry {
+fn entry(device: &DeviceKeyBundle, endpoint_id: IrohEndpointId) -> ActiveDeviceEntry {
     ActiveDeviceEntry {
         device_id: device.device_id(),
         device_generation: device.generation(),
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
-        transport_binding,
+        iroh_endpoint_id: endpoint_id,
     }
 }

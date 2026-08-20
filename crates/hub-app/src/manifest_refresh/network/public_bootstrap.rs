@@ -60,13 +60,12 @@ impl ManifestRefreshIngress {
         )?;
         if responder.signing_public_key != self.local_device.signing_key().public_key()
             || responder.encryption_public_key != self.local_device.encryption_key().public_key()
-            || responder.transport_binding.unsigned.iroh_endpoint_id
-                != unsigned.responder_endpoint_id
+            || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
         {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let candidate_card = self.route_card(&manifest, &responder.transport_binding)?;
+        let candidate_card = self.route_card(&manifest, responder, None)?;
         request.validate_for_card(&candidate_card)?;
         let operations = ancestor_closure(
             &loaded.operations,

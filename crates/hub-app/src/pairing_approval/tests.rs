@@ -1,14 +1,17 @@
 use std::sync::Arc;
 
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DocumentIdBody, GovernanceRefs, OperationIdBody, ScopeIdBody, SignedOpUnsigned,
         derive_operation_id, derive_scope_id,
     },
     limits::PAIRING_SESSION_CONTROL_TTL_MS,
-    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
+    },
     wire::{DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{
@@ -20,7 +23,7 @@ use hub_net::{
     DeviceCatalogHandler, EndpointConfig, EndpointMode, HubProtocol, HubRouterBuilder,
     PairingClient, PairingClientError, PairingHandler,
 };
-use hub_store::PairingBootstrapStage;
+use hub_store::{DeviceRouteSelector, PairingBootstrapStage};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 use iroh::{EndpointAddr, SecretKey};
 
@@ -439,7 +442,8 @@ fn expired_root_stage_needs_fresh_unlock_for_clean_retry() {
     let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
     install_initial_governance(&approver_app, &fixture);
     let proposal =
-        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, None)
+            .unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     let clock = FixedClock::new(PairingNow::new(0, 0));
     let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
@@ -492,7 +496,8 @@ fn root_stage_starts_after_stable_preparation() {
     let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
     install_initial_governance(&approver_app, &fixture);
     let proposal =
-        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, None)
+            .unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     let clock = FixedClock::new(PairingNow::new(0, 0));
     let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
@@ -509,6 +514,153 @@ fn root_stage_starts_after_stable_preparation() {
         .unwrap();
 }
 
+#[test]
+fn stable_authorization_admits_valid_initial_route_after_commit() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let route = initial_route(&fixture, 10_000);
+    let proposal = create_pairing_authorization_proposal(
+        &fixture.initiator,
+        &fixture.transcript,
+        Some(route.clone()),
+    )
+    .unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(2, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(clock),
+    };
+
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+
+    assert_eq!(
+        governance_operations(&approver_app, fixture.root.account_id()).len(),
+        2
+    );
+    let selector = DeviceRouteSelector {
+        account_id: fixture.root.account_id(),
+        device_id: fixture.initiator.device_id(),
+        device_generation: fixture.initiator.generation(),
+    };
+    let state = approver_app
+        .store()
+        .device_routes()
+        .state(selector)
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.selected_envelope(), Some(&route));
+}
+
+#[test]
+fn expired_initial_route_does_not_block_stable_authorization() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let route = initial_route(&fixture, 10_000);
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, Some(route))
+            .unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(2, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(clock.clone()),
+    };
+
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    clock.set(PairingNow::new(10_000, 0));
+    approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+
+    assert_eq!(
+        governance_operations(&approver_app, fixture.root.account_id()).len(),
+        2
+    );
+    let selector = DeviceRouteSelector {
+        account_id: fixture.root.account_id(),
+        device_id: fixture.initiator.device_id(),
+        device_generation: fixture.initiator.generation(),
+    };
+    let state = approver_app
+        .store()
+        .device_routes()
+        .state(selector)
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.maximum_generation(), 1);
+    assert!(state.expired());
+    assert!(state.selected_envelope().is_none());
+    assert!(state.selected_digest().is_some());
+}
+
+#[test]
+fn forged_initial_route_does_not_block_stable_authorization() {
+    let fixture = Fixture::new();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
+    install_initial_governance(&approver_app, &fixture);
+    let mut route = initial_route(&fixture, 10_000);
+    route.device_signature = hub_core::wire::Ed25519Signature::from_bytes([99; 64]);
+    let proposal =
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, Some(route))
+            .unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let clock = FixedClock::new(PairingNow::new(2, 0));
+    let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
+    let received = ReceivedPairingAuthorization {
+        transcript: fixture.transcript.clone(),
+        proposal: verified,
+        clock: Arc::new(clock),
+    };
+
+    let prepared = approval.prepare_root_authorization(received).unwrap();
+    let authorized = approval
+        .authorize_with_root(unlock_root_session(), prepared)
+        .unwrap();
+
+    assert_eq!(
+        governance_operations(&approver_app, fixture.root.account_id()).len(),
+        2
+    );
+    assert!(
+        authorized
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == fixture.initiator.device_id()
+                    && entry.device_generation == fixture.initiator.generation()
+            })
+    );
+    let selector = DeviceRouteSelector {
+        account_id: fixture.root.account_id(),
+        device_id: fixture.initiator.device_id(),
+        device_generation: fixture.initiator.generation(),
+    };
+    assert!(
+        approver_app
+            .store()
+            .device_routes()
+            .state(selector)
+            .unwrap()
+            .is_none()
+    );
+}
+
 #[tokio::test]
 async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
     let fixture = Fixture::new();
@@ -516,7 +668,8 @@ async fn bootstrap_stage_starts_after_exact_bundle_freezes() {
     let approver_app = HubApp::open(Some(approver_directory.path())).unwrap();
     install_initial_governance(&approver_app, &fixture);
     let proposal =
-        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, None)
+            .unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     let clock = FixedClock::new(PairingNow::new(0, 0));
     let approval = PairingApprovalUseCases::with_clock(&approver_app, clock.clone());
@@ -574,19 +727,24 @@ fn install_initial_governance(app: &HubApp, fixture: &Fixture) {
     let operation = &proof.governance_operations.as_slice()[0];
     let frontier = app.store().governance().append(operation, &[]).unwrap();
     assert_eq!(frontier, vec![operation.unsigned.governance_op_id]);
-    let authority = validate_complete_governance(
-        fixture.root.account_id(),
-        proof.governance_operations.as_slice(),
-    )
-    .unwrap()
-    .authority_snapshot()
-    .unwrap();
-    for entry in authority.manifest().id_body.active_devices.as_slice() {
-        app.store()
-            .transport_bindings()
-            .reconcile_baseline(&authority, entry.device_id, entry.device_generation)
-            .unwrap();
-    }
+}
+
+fn initial_route(fixture: &Fixture, expires_at_ms: u64) -> hub_core::manifest::DeviceRouteEnvelope {
+    fixture
+        .initiator
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.root.account_id(),
+            device_id: fixture.initiator.device_id(),
+            device_generation: fixture.initiator.generation(),
+            route_generation: 1,
+            issued_at_ms: 1,
+            expires_at_ms,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
 }
 
 fn add_account_document(

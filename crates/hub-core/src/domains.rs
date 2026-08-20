@@ -23,7 +23,7 @@ pub enum TranscriptError {
 pub enum SignatureDomain {
     RootGovernance,
     DeviceOperation,
-    TransportBinding,
+    DeviceRoute,
     DeviceManifest,
     HubCard,
     ProfileCard,
@@ -72,7 +72,6 @@ pub enum SignatureDomain {
     StreamSessionProof,
     AudioSessionProof,
     ManifestAuthorityBinding,
-    SenderAuthorityBinding,
     SpaceAttachmentKeyGrant,
 }
 
@@ -82,7 +81,7 @@ impl SignatureDomain {
         match self {
             Self::RootGovernance => b"hub.root-governance.v1",
             Self::DeviceOperation => b"hub.device-operation.v1",
-            Self::TransportBinding => b"hub.transport-binding.v1",
+            Self::DeviceRoute => b"hub.device-route.v1",
             Self::DeviceManifest => b"hub.device-manifest.v1",
             Self::HubCard => b"hub.hub-card.v1",
             Self::ProfileCard => b"hub.profile-card.v1",
@@ -159,7 +158,6 @@ impl SignatureDomain {
             Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
-            Self::SenderAuthorityBinding => b"hub.sender-authority-binding.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
         }
     }
@@ -170,7 +168,7 @@ impl SignatureDomain {
         match self {
             Self::RootGovernance => MessageType::RootGovernance,
             Self::DeviceOperation => MessageType::DeviceOperation,
-            Self::TransportBinding => MessageType::TransportBinding,
+            Self::DeviceRoute => MessageType::DeviceRoute,
             Self::DeviceManifest => MessageType::DeviceManifest,
             Self::HubCard => MessageType::HubCard,
             Self::ProfileCard => MessageType::DeviceOperation,
@@ -216,9 +214,7 @@ impl SignatureDomain {
             Self::RoomBrandingProviderClaim => MessageType::RoomLive,
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof => MessageType::LiveAudio,
-            Self::ManifestAuthorityBinding | Self::SenderAuthorityBinding => {
-                MessageType::ManifestAuthority
-            }
+            Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
         }
     }

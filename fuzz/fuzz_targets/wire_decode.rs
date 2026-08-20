@@ -17,8 +17,7 @@ use hub_core::{
     hub_card::{HubCardUnsigned, HubCard},
     manifest::{
         DeviceManifestCheckpointUnsigned, DeviceManifestCheckpoint, DeviceManifest,
-        ManifestGovernanceProof, ManifestIdBody, TransportBindingUnsigned,
-        TransportBinding,
+        DeviceRouteEnvelope, DeviceRouteUnsigned, ManifestGovernanceProof, ManifestIdBody,
     },
     packet::{
         KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable,
@@ -56,8 +55,8 @@ fn exercise(data: &[u8]) {
     decode_body::<SignedOp>(data);
     decode_body::<HubCardUnsigned>(data);
     decode_body::<HubCard>(data);
-    decode_body::<TransportBindingUnsigned>(data);
-    decode_body::<TransportBinding>(data);
+    decode_body::<DeviceRouteUnsigned>(data);
+    decode_body::<DeviceRouteEnvelope>(data);
     decode_body::<ManifestIdBody>(data);
     decode_body::<DeviceManifest>(data);
     decode_body::<DeviceManifestCheckpointUnsigned>(data);
@@ -78,7 +77,7 @@ fn exercise(data: &[u8]) {
     decode_wire::<RootGovernanceEnvelope>(data);
     decode_wire::<SignedOp>(data);
     decode_wire::<HubCard>(data);
-    decode_wire::<TransportBinding>(data);
+    decode_wire::<DeviceRouteEnvelope>(data);
     decode_wire::<DeviceManifest>(data);
     decode_wire::<PacketEnvelope>(data);
     decode_wire::<Receipt>(data);

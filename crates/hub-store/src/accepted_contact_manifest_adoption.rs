@@ -1,4 +1,4 @@
-//! Atomic accepted-contact manifest refresh adoption.
+﻿//! Atomic accepted-contact manifest refresh adoption.
 
 use hub_core::{
     governance::RootGovernanceEnvelope,
@@ -122,12 +122,7 @@ fn prepare_accepted_contact_adoption(
 ) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
     let prepared_governance = store
         .peer_governance()
-        .prepare_merge_with_responder(
-            local_account,
-            peer_account,
-            governance,
-            &verified_card.card().unsigned.transport_binding,
-        )
+        .prepare_merge(local_account, peer_account, governance)
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
     let read = store.database().begin_read().map_err(StoreError::from)?;
     let current_contact =
@@ -335,9 +330,10 @@ mod tests {
             RelationshipEventId,
         },
         manifest::{
-            ActiveDevices, DeviceManifest, DirectAddresses, GovernanceProofOperations,
+            ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteHintMode,
+            DeviceRouteUnsigned, DirectAddresses, GovernanceProofOperations,
             ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls,
-            TransportBindingUnsigned, derive_manifest_id,
+            derive_manifest_id,
         },
         relationship::{
             RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -363,9 +359,8 @@ mod tests {
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, verify_hub_card,
     };
     use hub_viewbase::{
-        DeviceSelector, ManifestCatalog, RelationshipDocument, RelationshipLaneInput,
-        RelationshipLaneQuarantine, RelationshipLaneSelector, reduce_relationship_lane,
-        validate_complete_governance,
+        ManifestCatalog, RelationshipDocument, RelationshipLaneInput, RelationshipLaneQuarantine,
+        RelationshipLaneSelector, reduce_relationship_lane, validate_complete_governance,
     };
 
     const PEER_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -381,6 +376,27 @@ mod tests {
             self.index += 1;
             Ok(())
         }
+    }
+
+    fn device_route(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        route_generation: u64,
+    ) -> hub_core::manifest::DeviceRouteEnvelope {
+        device
+            .sign_device_route(DeviceRouteUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+                route_generation,
+                issued_at_ms: 1,
+                expires_at_ms: 600_000,
+                hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap()
     }
 
     struct PeerFixture {
@@ -417,34 +433,14 @@ mod tests {
             )
             .unwrap();
             let mailbox = MailboxInboxId::from_bytes([20; 32]);
-            let old_binding = old_device
-                .sign_transport_binding(TransportBindingUnsigned {
-                    version: WireVersion::new(),
-                    account_id: root.account_id(),
-                    device_id: old_device.device_id(),
-                    device_generation: old_device.generation(),
-                    iroh_endpoint_id: IrohEndpointId::from_bytes([21; 32]),
-                    addressing_generation: 1,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                })
-                .unwrap();
-            let current_binding = current_device
-                .sign_transport_binding(TransportBindingUnsigned {
-                    version: WireVersion::new(),
-                    account_id: root.account_id(),
-                    device_id: current_device.device_id(),
-                    device_generation: current_device.generation(),
-                    iroh_endpoint_id: IrohEndpointId::from_bytes([24; 32]),
-                    addressing_generation: 1,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                })
-                .unwrap();
+            let old_endpoint = IrohEndpointId::from_bytes([21; 32]);
+            let current_endpoint = IrohEndpointId::from_bytes([24; 32]);
+            let old_route = device_route(root.account_id(), &old_device, 1);
+            let current_route = device_route(root.account_id(), &current_device, 1);
             let authorize_old = root
                 .authorize_device(
                     &old_device,
-                    old_binding.clone(),
+                    old_endpoint,
                     mailbox,
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
@@ -454,7 +450,7 @@ mod tests {
             let authorize_current = root
                 .authorize_device(
                     &current_device,
-                    current_binding.clone(),
+                    current_endpoint,
                     mailbox,
                     GovernanceRefs::new(vec![authorize_old.unsigned.governance_op_id]).unwrap(),
                     1,
@@ -498,7 +494,8 @@ mod tests {
                     signer_device_id: old_device.device_id(),
                     signer_device_generation: old_device.generation(),
                     signer_public_key: old_device.signing_key().public_key(),
-                    transport_binding: old_binding,
+                    iroh_endpoint_id: old_endpoint,
+                    route: Some(old_route),
                     manifest_id: old_manifest.manifest_id,
                     manifest_generation: old_manifest.id_body.generation,
                     inline_manifest_proof: Some(
@@ -520,7 +517,8 @@ mod tests {
                     signer_device_id: current_device.device_id(),
                     signer_device_generation: current_device.generation(),
                     signer_public_key: current_device.signing_key().public_key(),
-                    transport_binding: current_binding.clone(),
+                    iroh_endpoint_id: current_endpoint,
+                    route: Some(current_route.clone()),
                     manifest_id: manifest.manifest_id,
                     manifest_generation: manifest.id_body.generation,
                     inline_manifest_proof: None,
@@ -548,7 +546,8 @@ mod tests {
                     signer_device_id: current_device.device_id(),
                     signer_device_generation: current_device.generation(),
                     signer_public_key: current_device.signing_key().public_key(),
-                    transport_binding: current_binding,
+                    iroh_endpoint_id: current_endpoint,
+                    route: Some(current_route),
                     manifest_id: manifest.manifest_id,
                     manifest_generation: manifest.id_body.generation,
                     inline_manifest_proof: Some(
@@ -680,22 +679,13 @@ mod tests {
                 .operations,
             peer.governance
         );
-        let advertised = &peer.card.card().unsigned.transport_binding;
-        let selector = DeviceSelector {
-            device_id: advertised.unsigned.device_id,
-            device_generation: advertised.unsigned.device_generation,
-        };
-        let (selected, token) = reopened
-            .peer_transports()
-            .selected_current_card_with_token(
-                local,
-                peer.account,
-                selector,
-                advertised.unsigned.iroh_endpoint_id,
-            )
-            .expect("accepted contact adoption persists the verified current-card route");
-        assert_eq!(&selected, advertised);
-        assert_eq!(token.selected_binding(), advertised);
+        let advertised = &current.cards()[0].unsigned;
+        assert_eq!(advertised.signer_device_id, peer.current_device.device_id());
+        assert_eq!(
+            advertised.iroh_endpoint_id,
+            IrohEndpointId::from_bytes([24; 32])
+        );
+        assert_eq!(advertised.route, peer.card.card().unsigned.route);
     }
 
     #[test]

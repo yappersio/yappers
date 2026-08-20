@@ -1,6 +1,6 @@
 use hub_core::{
-    ids::{AccountId, IrohEndpointId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    ids::AccountId,
+    manifest::{DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, RelayUrls},
     wire::WireVersion,
 };
 
@@ -119,21 +119,26 @@ fn password_root_and_device_records_round_trip_with_explicit_lock_sessions() {
         &*device_session.iroh_endpoint_secret().to_bytes(),
         &[42; 32]
     );
-    let binding = device_session
+    let route = device_session
         .device()
-        .sign_transport_binding(TransportBindingUnsigned {
+        .sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device_session.device().device_id(),
             device_generation: device_session.device().generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            route_generation: 1,
+            issued_at_ms: 1_000,
+            expires_at_ms: 2_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
             relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
-    crate::verify_transport_binding(device_session.device().signing_key().public_key(), &binding)
-        .unwrap();
+    crate::verify_device_route_signature(
+        device_session.device().signing_key().public_key(),
+        &route,
+    )
+    .unwrap();
     assert_eq!(
         device_record
             .unlock_root_password(&password, &mut throttle, 3_000)

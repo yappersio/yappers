@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::Path,
@@ -73,7 +73,7 @@ impl LocalIdentity {
             device_generation: device.device_generation,
             governance_op_id: authorization.unsigned.governance_op_id,
             manifest_id: manifest.manifest_id,
-            iroh_endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
+            iroh_endpoint_id: device.iroh_endpoint_id,
         })
     }
 
@@ -116,7 +116,7 @@ impl LocalIdentity {
                 .unsigned
                 .governance_op_id,
             manifest_id: manifest.manifest_id,
-            iroh_endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
+            iroh_endpoint_id: device.iroh_endpoint_id,
         })
     }
 

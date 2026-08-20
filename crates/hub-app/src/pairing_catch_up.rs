@@ -472,7 +472,7 @@ fn validate_source(
         || requester.is_none_or(|entry| {
             entry.signing_public_key != local_device.signing_key().public_key()
                 || entry.encryption_public_key != local_device.encryption_key().public_key()
-                || entry.transport_binding.unsigned.iroh_endpoint_id != initiator_endpoint_id
+                || entry.iroh_endpoint_id != initiator_endpoint_id
         })
     {
         return Err(PairingCatchUpError::RequesterAuthorityMismatch);

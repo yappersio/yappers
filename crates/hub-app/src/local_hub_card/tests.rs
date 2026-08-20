@@ -1,7 +1,6 @@
 use hub_core::{
     governance::{DeviceAuthorizedPayload, GovernanceRefs},
     ids::{IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     pairing_bootstrap::PairingBootstrapAccountRoute,
     wire::{FriendSubmissionSecret, WireVersion},
 };
@@ -115,18 +114,6 @@ async fn preferred_route_rejects_historical_card_after_manifest_advance() {
         .unwrap();
 
     let sibling = DeviceKeyBundle::generate(1, &mut PatternEntropy(121)).unwrap();
-    let binding = sibling
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: sibling.device_id(),
-            device_generation: sibling.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([74; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let loaded = load_governance(app.store(), account_id).unwrap();
     let current = validate_complete_governance(account_id, &loaded.operations).unwrap();
     let root = app
@@ -147,7 +134,7 @@ async fn preferred_route_rejects_historical_card_after_manifest_advance() {
                 device_generation: sibling.generation(),
                 signing_public_key: sibling.signing_key().public_key(),
                 encryption_public_key: sibling.encryption_key().public_key(),
-                initial_transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([74; 32]),
                 mailbox_inbox_id: current.reduction().mailbox_inbox_id.unwrap(),
             },
             GovernanceRefs::new(loaded.frontier.clone()).unwrap(),
@@ -235,7 +222,7 @@ async fn preferred_route_uses_exact_ready_pairing_route_when_local_card_is_stale
 }
 
 #[tokio::test]
-async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
+async fn refreshed_device_route_is_not_persisted_before_atomic_hub_card_install() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let password = VaultPassword::new("local-hub-card-atomic-test");
@@ -261,16 +248,19 @@ async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
     let first = first_node
         .prepare_local_hub_card_with_entropy(&app, &route, 10, &mut PatternEntropy(121))
         .unwrap();
-    let selector = hub_store::TransportBindingSelector {
+    let selector = hub_store::DeviceRouteSelector {
         account_id: first_node.identity().account_id(),
         device_id: first_node.identity().device_id(),
         device_generation: first_node.identity().device_generation(),
     };
     let selected_before = app
         .store()
-        .transport_bindings()
-        .get(selector)
+        .device_routes()
+        .state(selector)
         .unwrap()
+        .unwrap()
+        .selected_envelope()
+        .cloned()
         .unwrap();
     let second_node = app
         .unlock_local_device_password(&password, 1)
@@ -279,36 +269,37 @@ async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
         .await
         .unwrap();
     let candidate = app
-        .prepare_local_transport_binding(
+        .prepare_local_device_route(
             second_node.identity(),
             second_node.endpoint(),
             second_node.signing_device(),
+            11,
         )
         .unwrap();
-    assert!(
-        candidate.unsigned.addressing_generation > selected_before.unsigned.addressing_generation
-    );
+    assert!(candidate.unsigned.route_generation > selected_before.unsigned.route_generation);
     assert_eq!(
         app.store()
-            .transport_bindings()
-            .get(selector)
+            .device_routes()
+            .state(selector)
             .unwrap()
-            .unwrap(),
-        selected_before
+            .unwrap()
+            .selected_envelope(),
+        Some(&selected_before)
     );
     app.project_ready_account(selector.account_id, 11).unwrap();
 
     let refreshed = second_node
         .prepare_local_hub_card_with_entropy(&app, &route, 11, &mut PatternEntropy(131))
         .unwrap();
-    assert_eq!(refreshed.card().unsigned.transport_binding, candidate);
+    assert_eq!(refreshed.card().unsigned.route.as_ref(), Some(&candidate));
     assert_eq!(
         app.store()
-            .transport_bindings()
-            .get(selector)
+            .device_routes()
+            .state(selector)
             .unwrap()
-            .unwrap(),
-        candidate
+            .unwrap()
+            .selected_envelope(),
+        Some(&candidate)
     );
     assert_eq!(
         app.store()
@@ -327,17 +318,18 @@ async fn refreshed_binding_is_not_persisted_before_atomic_route_install() {
         .await
         .unwrap();
     let restarted = third_node
-        .refresh_local_hub_card_transport(&app, 12)
+        .refresh_local_hub_card_route(&app, 12)
         .unwrap()
         .unwrap();
     app.project_ready_account(selector.account_id, 12).unwrap();
     assert_eq!(
         app.store()
-            .transport_bindings()
-            .get(selector)
+            .device_routes()
+            .state(selector)
             .unwrap()
-            .unwrap(),
-        restarted.card().unsigned.transport_binding
+            .unwrap()
+            .selected_envelope(),
+        restarted.card().unsigned.route.as_ref()
     );
 
     mailbox.close().await;

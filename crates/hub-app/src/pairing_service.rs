@@ -37,7 +37,6 @@ const MAX_AUTHENTICATED_HANDOFFS: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const AUTHORIZATION_STAGE_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const VALIDATION_STAGE_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
 const BOOTSTRAP_INSTALL_EVENT_CAPACITY: usize = MAX_ACTIVE_PAIRING_SESSIONS;
-const INITIAL_ADDRESSING_GENERATION: u32 = 1;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct PairingBootstrapInstalled {
@@ -359,7 +358,7 @@ impl<E, C> PairingConfirmationService<E, C> {
         let proposal = create_pairing_authorization_proposal(
             &self.initiator,
             authenticated.transcript(),
-            INITIAL_ADDRESSING_GENERATION,
+            None,
         )
         .map_err(PairingConfirmationServiceError::Crypto)?;
         let staged = self
@@ -396,7 +395,7 @@ impl<E, C> PairingConfirmationService<E, C> {
                 .public()
                 .as_bytes(),
         );
-        if expected_endpoint_id != proposal.initial_transport_binding.unsigned.iroh_endpoint_id {
+        if expected_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id {
             return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
 

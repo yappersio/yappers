@@ -1,6 +1,6 @@
 //! Runtime preparation shared by desktop and CLI device pairing flows.
 
-use crate::{HubApp, LocalDeviceNode, LocalTransportBindingError};
+use crate::{HubApp, LocalDeviceNode, LocalDeviceRouteEnvelopeError};
 use hub_core::{
     bounded::LimitError,
     manifest_authority::ManifestAuthorityPage,
@@ -84,8 +84,7 @@ impl HubApp {
         if qr.offer.mode != PairingMode::QR || now_ms >= qr.offer.expires_at_ms {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
-        let approver_transport_binding =
-            self.refresh_local_transport_binding(identity, endpoint, device)?;
+        let approver_route = self.refresh_local_device_route(identity, endpoint, device, now_ms)?;
         let authority = self.current_manifest_authority(identity.account_id())?;
         let approver = authority
             .manifest()
@@ -100,7 +99,7 @@ impl HubApp {
             .ok_or(PairingRuntimeError::ApproverNotActive)?;
         if approver.signing_public_key != device.signing_key().public_key()
             || approver.encryption_public_key != device.encryption_key().public_key()
-            || approver.transport_binding.unsigned.iroh_endpoint_id != identity.iroh_endpoint_id()
+            || approver.iroh_endpoint_id != identity.iroh_endpoint_id()
             || endpoint.id().as_bytes() != identity.iroh_endpoint_id().as_bytes()
         {
             return Err(PairingRuntimeError::ApproverIdentityMismatch);
@@ -119,7 +118,7 @@ impl HubApp {
             approver_device_generation: identity.device_generation(),
             approver_manifest_id: authority.manifest().manifest_id,
             approver_encryption_public_key: approver.encryption_public_key,
-            approver_transport_binding,
+            approver_route: Some(approver_route),
             approver_nonce: PairingNonce::from_bytes(nonce),
             manifest_authority: exchange.carrier,
         };
@@ -163,5 +162,5 @@ pub enum PairingRuntimeError {
     #[error(transparent)]
     Authority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
-    LocalBinding(#[from] LocalTransportBindingError),
+    LocalBinding(#[from] LocalDeviceRouteEnvelopeError),
 }

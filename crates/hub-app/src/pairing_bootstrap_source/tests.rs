@@ -27,7 +27,7 @@ use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governa
 use super::{PairingBootstrapSource, PairingBootstrapSourceError};
 use crate::pairing_authorization::{
     authorize_prepared_pairing_device, prepare_pairing_authorization,
-    tests::{Fixture, PatternEntropy, binding, unlock_root_session},
+    tests::{Fixture, PatternEntropy, unlock_root_session},
 };
 
 fn authorized_source_fixture() -> (
@@ -122,7 +122,8 @@ fn current_card(
             signer_device_id: signer.device_id(),
             signer_device_generation: signer.generation(),
             signer_public_key: signer.signing_key().public_key(),
-            transport_binding: entry.transport_binding.clone(),
+            iroh_endpoint_id: entry.iroh_endpoint_id,
+            route: None,
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: Some(
@@ -155,8 +156,6 @@ fn source_endpoint(
             entry.device_id == source.device_id() && entry.device_generation == source.generation()
         })
         .unwrap()
-        .transport_binding
-        .unsigned
         .iroh_endpoint_id
 }
 
@@ -364,7 +363,7 @@ async fn stale_frontier_foreign_approver_and_tampered_request_fail_closed() {
         .root()
         .authorize_device(
             &concurrent,
-            binding(fixture.root(), &concurrent, endpoint),
+            endpoint,
             fixture.mailbox_inbox_id(),
             GovernanceRefs::new(
                 authorization
@@ -410,14 +409,7 @@ async fn recovery_uses_alternate_active_source_for_bundle_and_governance_pages()
         source.bundle().authorization_operation,
         *authorization.operation()
     );
-    assert_eq!(
-        source
-            .bundle()
-            .source_transport_binding
-            .unsigned
-            .iroh_endpoint_id,
-        endpoint_id
-    );
+    assert_eq!(source.bundle().source_endpoint_id, endpoint_id);
     let signed_request = request(&source, &fixture, endpoint_id);
     let pages = source.governance_pages(&signed_request).await.unwrap();
     for page in pages {
@@ -465,11 +457,6 @@ fn recovery_rejects_non_selected_conflicting_target_authorization() {
     let endpoint_id = source_endpoint(&authorization, &source_device);
     let recovery = recovery_request(&fixture, &source_device, endpoint_id);
     let conflicting_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(130)).unwrap();
-    let conflicting_binding = binding(
-        fixture.root(),
-        fixture.new_device(),
-        IrohEndpointId::from_bytes([131; 32]),
-    );
     let conflict = fixture
         .root()
         .authorize_device_payload(
@@ -479,7 +466,7 @@ fn recovery_rejects_non_selected_conflicting_target_authorization() {
                 device_generation: fixture.new_device().generation(),
                 signing_public_key: fixture.new_device().signing_key().public_key(),
                 encryption_public_key: conflicting_device.encryption_key().public_key(),
-                initial_transport_binding: conflicting_binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([131; 32]),
                 mailbox_inbox_id: fixture.mailbox_inbox_id(),
             },
             GovernanceRefs::new(vec![fixture.current_head()]).unwrap(),

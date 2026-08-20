@@ -977,7 +977,7 @@ pub enum ManifestAuthorityShapeError {
 #[cfg(test)]
 mod tests {
     use crate::{
-        bounded::{BoundedBytes, BoundedString, BoundedVec},
+        bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
         governance::{
             DeviceAuthorizedPayload, GovernanceOpIdBody, RootGovernanceEnvelope,
@@ -988,13 +988,12 @@ mod tests {
             ManifestAuthorityBindingId, PacketId,
         },
         manifest::{
-            ActiveDeviceEntry, DeviceManifest, DirectAddresses, GovernanceProofOperations,
-            ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls,
-            TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+            ActiveDeviceEntry, DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof,
+            ManifestIdBody, ManifestProofBytes, derive_manifest_id,
         },
         manifest_authority::{
-            MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityBinding,
-            ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
+            MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES, MAX_MANIFEST_AUTHORITY_PAGES,
+            ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
             ManifestAuthorityCommitment, ManifestAuthorityPage, ManifestAuthorityPageEnvelopes,
             ManifestAuthorityShapeError, ManifestAuthoritySubject,
             assemble_manifest_authority_pages, derive_manifest_authority_binding_id,
@@ -1016,27 +1015,13 @@ mod tests {
         let signing_public_key = Ed25519PublicKey::from_bytes([3; 32]);
         let encryption_public_key = X25519PublicKey::from_bytes([4; 32]);
         let mailbox_inbox_id = MailboxInboxId::from_bytes([5; 32]);
-        let transport_binding = TransportBinding {
-            version,
-            unsigned: TransportBindingUnsigned {
-                version,
-                account_id,
-                device_id,
-                device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
-                addressing_generation: 1,
-                direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-                relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-            },
-            device_signature: Ed25519Signature::from_bytes([7; 64]),
-        };
         let payload = DeviceAuthorizedPayload {
             version,
             device_id,
             device_generation: 1,
             signing_public_key,
             encryption_public_key,
-            initial_transport_binding: transport_binding.clone(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             mailbox_inbox_id,
         };
         let id_body = GovernanceOpIdBody {
@@ -1067,7 +1052,7 @@ mod tests {
                 device_generation: 1,
                 signing_public_key,
                 encryption_public_key,
-                transport_binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             }])
             .unwrap(),
             mailbox_inbox_id,
@@ -1152,15 +1137,22 @@ mod tests {
     }
 
     #[test]
-    fn byte_aware_production_pagination_round_trips_513_operations() {
+    fn production_pagination_round_trips_page_envelope_cap_plus_one() {
+        const OPERATION_COUNT: usize = MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES + 1;
+
         let (mut manifest, operation, mut unsigned) = fixture();
         let account_id = manifest.id_body.account_id;
         let device_id = unsigned.signer_device_id;
         let mut chain = vec![operation];
         let mut parent = chain[0].unsigned.governance_op_id;
 
-        for height in 1..513 {
-            let operation = padded_authorize_operation(account_id, device_id, parent, height);
+        for height in 1..OPERATION_COUNT {
+            let operation = authorize_operation(
+                account_id,
+                device_id,
+                parent,
+                u64::try_from(height).unwrap(),
+            );
             parent = operation.unsigned.governance_op_id;
             chain.push(operation);
         }
@@ -1178,7 +1170,12 @@ mod tests {
         };
 
         let pages = paginate_manifest_authority_pages(&carrier, &chain).unwrap();
-        assert!(pages.len() >= 3);
+        assert_eq!(pages.len(), 2);
+        assert_eq!(
+            pages[0].envelopes.len(),
+            MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES
+        );
+        assert_eq!(pages[1].envelopes.len(), 1);
         assert!(pages.iter().all(|page| encode_canonical_body(page).is_ok()));
         assert_eq!(
             assemble_manifest_authority_pages(&carrier, &pages)
@@ -1228,7 +1225,7 @@ mod tests {
         let (mut manifest, operation, mut unsigned) = fixture();
         let account_id = manifest.id_body.account_id;
         let device_id = unsigned.signer_device_id;
-        let child = padded_authorize_operation(
+        let child = authorize_operation(
             account_id,
             device_id,
             operation.unsigned.governance_op_id,
@@ -1297,46 +1294,20 @@ mod tests {
         );
     }
 
-    fn padded_authorize_operation(
+    fn authorize_operation(
         account_id: AccountId,
         device_id: DeviceId,
         parent: GovernanceOpId,
         logical_height: u64,
     ) -> RootGovernanceEnvelope {
         let version = WireVersion::new();
-        let direct_addresses = (0..8)
-            .map(|index| BoundedString::new(format!("{index:02}-{}", "a".repeat(250))).unwrap())
-            .collect();
-        let relay_urls = (0..4)
-            .map(|index| {
-                BoundedString::new(format!(
-                    "https://{index:02}.example.invalid/{}",
-                    "b".repeat(480)
-                ))
-                .unwrap()
-            })
-            .collect();
-        let transport_binding = TransportBinding {
-            version,
-            unsigned: TransportBindingUnsigned {
-                version,
-                account_id,
-                device_id,
-                device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(direct_addresses).unwrap(),
-                relay_urls: RelayUrls::new(relay_urls).unwrap(),
-            },
-            device_signature: Ed25519Signature::from_bytes([7; 64]),
-        };
         let payload = DeviceAuthorizedPayload {
             version,
             device_id,
             device_generation: 1,
             signing_public_key: Ed25519PublicKey::from_bytes([3; 32]),
             encryption_public_key: X25519PublicKey::from_bytes([4; 32]),
-            initial_transport_binding: transport_binding,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([6; 32]),
             mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
         };
         let id_body = GovernanceOpIdBody {

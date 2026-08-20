@@ -2,7 +2,7 @@ use super::*;
 use hub_app::{ManifestRefreshConnection, SameAccountManifestRefreshError};
 use hub_core::{
     governance::RootGovernanceEnvelope,
-    manifest::TransportBinding,
+    manifest::DeviceRouteEnvelope,
     manifest_refresh::{
         ManifestRefreshPage, ManifestRefreshPageEnvelopes, ManifestRefreshPageUnsigned,
         ManifestRefreshRequest, ManifestRefreshRequestUnsigned, derive_manifest_refresh_closure_id,
@@ -46,7 +46,7 @@ impl Fixture {
         governance: Vec<RootGovernanceEnvelope>,
         initiator_endpoint_id: IrohEndpointId,
         responder_endpoint_id: IrohEndpointId,
-        route_binding: Option<TransportBinding>,
+        route_binding: Option<DeviceRouteEnvelope>,
     ) -> (
         hub_core::manifest::DeviceManifest,
         ManifestRefreshRequest,
@@ -88,7 +88,7 @@ impl Fixture {
         requester_manifest_id: ManifestId,
         initiator_endpoint_id: IrohEndpointId,
         responder_endpoint_id: IrohEndpointId,
-        route_binding: Option<TransportBinding>,
+        route_binding: Option<DeviceRouteEnvelope>,
         request_nonce: [u8; 32],
     ) -> (
         hub_core::manifest::DeviceManifest,
@@ -98,7 +98,7 @@ impl Fixture {
         let (target, mut refresh) = self.refresh(governance);
         if let Some(binding) = route_binding {
             let mut route = refresh.route_card.unsigned.clone();
-            route.transport_binding = binding;
+            route.route = Some(binding);
             refresh.route_card = self.first.sign_hub_card(route).unwrap();
             refresh.closure.route_hash =
                 derive_manifest_refresh_route_hash(&refresh.route_card).unwrap();
@@ -144,128 +144,6 @@ impl Fixture {
             .unwrap();
         (target, request, vec![page])
     }
-}
-
-#[tokio::test]
-async fn same_account_refresh_adopts_dynamic_requester_and_responder_bindings() {
-    let first_secret = IrohSecretKey::from_bytes(&[113; 32]);
-    let second_secret = IrohSecretKey::from_bytes(&[114; 32]);
-    let first_endpoint = endpoint_id(&first_secret);
-    let second_endpoint = endpoint_id(&second_secret);
-    let server = EndpointConfig::new(first_secret, EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let router = HubRouterBuilder::new(server)
-        .accept_handler(HubProtocol::FriendRequest, AcceptAndClose)
-        .unwrap()
-        .spawn()
-        .unwrap();
-    let client = EndpointConfig::new(second_secret, EndpointMode::LocalOnly)
-        .bind()
-        .await
-        .unwrap();
-    let connection = HubDialer::new(HubProtocol::FriendRequest)
-        .connect(&client, router.endpoint().addr())
-        .await
-        .unwrap();
-    let transport = ManifestRefreshConnection::new(
-        second_endpoint,
-        AuthenticatedTransportPeer::from_connection(&connection),
-    );
-
-    let baseline_requester_secret = IrohEndpointSecret::from_bytes([116; 32]);
-    let fixture = Fixture::new_at(
-        IrohEndpointId::from_bytes([115; 32]),
-        baseline_requester_secret.endpoint_id(),
-        baseline_requester_secret,
-    );
-    let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
-    let evidence = fixture.empty_evidence();
-    fixture.install_and_record(&app, &evidence);
-    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
-
-    let authority = validate_complete_governance(fixture.account_id(), &fixture.governance)
-        .unwrap()
-        .authority_snapshot()
-        .unwrap();
-    let requester_binding = fixture
-        .second
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.account_id(),
-            device_id: fixture.second.device_id(),
-            device_generation: fixture.second.generation(),
-            iroh_endpoint_id: second_endpoint,
-            addressing_generation: 2,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
-    assert_eq!(
-        app.store()
-            .transport_bindings()
-            .install_update(&authority, &requester_binding)
-            .unwrap(),
-        TransportBindingInstallOutcome::Updated
-    );
-    app.rebuild_current_account_authority(fixture.account_id())
-        .unwrap();
-    let responder_binding = fixture
-        .first
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.account_id(),
-            device_id: fixture.first.device_id(),
-            device_generation: fixture.first.generation(),
-            iroh_endpoint_id: first_endpoint,
-            addressing_generation: 2,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
-    let third = DeviceKeyBundle::generate(1, &mut PatternEntropy(63)).unwrap();
-    let authorization = fixture
-        .root
-        .authorize_device(
-            &third,
-            binding(&fixture.root, &third, THIRD_ENDPOINT),
-            fixture.bundle.manifest.id_body.mailbox_inbox_id,
-            fixture.bundle.manifest.id_body.governance_heads.clone(),
-            2,
-        )
-        .unwrap();
-    let mut governance = fixture.governance.clone();
-    governance.push(authorization);
-    let (target, request, pages) = fixture.signed_refresh_at(
-        governance,
-        second_endpoint,
-        first_endpoint,
-        Some(responder_binding),
-    );
-
-    let report = app
-        .adopt_same_account_manifest_refresh(transport, &request, &pages, 1)
-        .unwrap();
-    assert_eq!(report.durable.manifest_id, target.manifest_id);
-    assert_eq!(report.live.manifest_id, target.manifest_id);
-    let selected_responder = app
-        .store()
-        .transport_bindings()
-        .get(TransportBindingSelector {
-            account_id: fixture.account_id(),
-            device_id: fixture.first.device_id(),
-            device_generation: fixture.first.generation(),
-        })
-        .unwrap()
-        .expect("refresh adopts responder's selected transport binding");
-    assert_eq!(selected_responder.unsigned.iroh_endpoint_id, first_endpoint);
-    assert_eq!(selected_responder.unsigned.addressing_generation, 2);
-
-    connection.close(0u8.into(), b"test complete");
-    client.close().await;
-    router.shutdown().await.unwrap();
 }
 
 #[tokio::test]
@@ -337,7 +215,7 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         .root
         .authorize_device(
             &third,
-            binding(&fixture.root, &third, THIRD_ENDPOINT),
+            THIRD_ENDPOINT,
             fixture.bundle.manifest.id_body.mailbox_inbox_id,
             fixture.bundle.manifest.id_body.governance_heads.clone(),
             2,
@@ -481,65 +359,6 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
             .get(fixture.account_id(), revoked_target.manifest_id)
             .unwrap()
             .is_none()
-    );
-
-    let conflict_directory = tempfile::tempdir().unwrap();
-    let conflict_app = HubApp::open(Some(conflict_directory.path())).unwrap();
-    fixture.install_and_record(&conflict_app, &evidence);
-    conflict_app
-        .complete_pairing_catch_up(fixture.account_id())
-        .unwrap();
-    conflict_app
-        .rebuild_current_account_authority(fixture.account_id())
-        .unwrap();
-    let old_authority = validate_complete_governance(fixture.account_id(), &fixture.governance)
-        .unwrap()
-        .authority_snapshot()
-        .unwrap();
-    let conflicting = fixture
-        .first
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.account_id(),
-            device_id: fixture.first.device_id(),
-            device_generation: fixture.first.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([95; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
-    assert!(matches!(
-        conflict_app
-            .store()
-            .transport_bindings()
-            .install_update(&old_authority, &conflicting),
-        Err(
-            hub_store::TransportBindingStoreError::AddressingGenerationConflicted { generation: 1 }
-        )
-    ));
-    let mut conflict_changes = conflict_app.subscribe_account_state_changes();
-    let post_commit = conflict_app
-        .adopt_same_account_manifest_refresh(transport, &request, &pages, 1)
-        .unwrap_err();
-    assert_eq!(
-        conflict_changes.try_recv().unwrap().account_id(),
-        fixture.account_id()
-    );
-    match post_commit {
-        SameAccountManifestRefreshError::PostCommit { adoption, .. } => {
-            assert_eq!(adoption.manifest_id, target.manifest_id);
-            assert!(!adoption.transport.conflicts.is_empty());
-        }
-        other => panic!("expected post-commit rebuild error, got {other:?}"),
-    }
-    assert!(
-        conflict_app
-            .store()
-            .manifests()
-            .get(fixture.account_id(), target.manifest_id)
-            .unwrap()
-            .is_some()
     );
 
     connection.close(0u8.into(), b"test complete");

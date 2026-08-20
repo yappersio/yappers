@@ -300,7 +300,7 @@ impl HubCardGovernanceBootstrapRequestUnsigned {
             || candidate.manifest_generation != self.target_manifest_generation
             || candidate.signer_device_id != self.responder_device_id
             || candidate.signer_device_generation != self.responder_device_generation
-            || candidate.transport_binding.unsigned.iroh_endpoint_id != self.responder_endpoint_id
+            || candidate.iroh_endpoint_id != self.responder_endpoint_id
         {
             return Err(HubCardGovernanceBootstrapShapeError::InvalidCard);
         }

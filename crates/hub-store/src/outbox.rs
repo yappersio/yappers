@@ -372,8 +372,7 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
         receipt::ReceiptUnsigned,
         wire::{ContentType, ReceiptStatus, WireVersion},
@@ -576,7 +575,7 @@ mod tests {
         let authorize = peer_root
             .authorize_device(
                 &peer_device,
-                test_transport_binding(peer_account, &peer_device),
+                IrohEndpointId::from_bytes(*peer_device.device_id().as_bytes()),
                 MailboxInboxId::from_bytes([31; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -681,24 +680,6 @@ mod tests {
         );
     }
 
-    fn test_transport_binding(
-        account_id: AccountId,
-        device: &DeviceKeyBundle,
-    ) -> hub_core::manifest::TransportBinding {
-        device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap()
-    }
-
     fn test_manifest(
         account_id: AccountId,
         device: &DeviceKeyBundle,
@@ -714,7 +695,7 @@ mod tests {
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
-                transport_binding: test_transport_binding(account_id, device),
+                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),

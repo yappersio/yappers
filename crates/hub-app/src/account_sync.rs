@@ -6,8 +6,8 @@ use hub_core::{
     wire::DocumentKind,
 };
 use hub_crypto::EntropySource;
-use hub_net::{IrohEndpointAddr, endpoint_addr_from_hints};
-use hub_store::{PeerSyncKey, RelationshipDocumentDescriptor, TransportBindingSelector};
+use hub_net::{IrohEndpointAddr, endpoint_addr_from_device_route};
+use hub_store::{PeerSyncKey, RelationshipDocumentDescriptor};
 use hub_viewbase::ExternalContactEvidenceCatalog;
 
 use crate::{
@@ -163,36 +163,19 @@ impl AccountSyncUseCases {
         .authority_snapshot()?
         .manifest()
         .clone();
-        if !manifest
+        let peer = manifest
             .id_body
             .active_devices
             .as_slice()
             .iter()
-            .any(|peer| {
+            .find(|peer| {
                 peer.device_id == peer_device_id
                     && peer.device_generation == peer_device_generation
                     && (peer.device_id != identity.device_id()
                         || peer.device_generation != identity.device_generation())
             })
-        {
-            return Err(AccountSyncError::PeerNotActive);
-        }
-        let binding = self
-            .app
-            .store()
-            .transport_bindings()
-            .get(TransportBindingSelector {
-                account_id: identity.account_id(),
-                device_id: peer_device_id,
-                device_generation: peer_device_generation,
-            })?
-            .ok_or(AccountSyncError::PeerBindingUnavailable)?;
-        endpoint_addr_from_hints(
-            binding.unsigned.iroh_endpoint_id,
-            &binding.unsigned.direct_addresses,
-            &binding.unsigned.relay_urls,
-        )
-        .map_err(AccountSyncError::from)
+            .ok_or(AccountSyncError::PeerNotActive)?;
+        endpoint_addr_from_device_route(peer.iroh_endpoint_id, None).map_err(AccountSyncError::from)
     }
 
     pub async fn sync_peer<E: EntropySource>(
@@ -721,8 +704,6 @@ pub enum AccountSyncError {
     PeerGovernanceTargetMismatch,
     #[error("target device is not an active remote account device")]
     PeerNotActive,
-    #[error("target device transport binding is unavailable")]
-    PeerBindingUnavailable,
     #[error("account sync report overflowed")]
     ReportOverflow,
     #[error("account sync catalog is missing the canonical account-core document")]
@@ -741,8 +722,6 @@ pub enum AccountSyncError {
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
-    #[error(transparent)]
-    TransportBinding(#[from] hub_store::TransportBindingStoreError),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]

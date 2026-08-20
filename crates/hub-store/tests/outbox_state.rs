@@ -4,8 +4,7 @@ use hub_core::{
     governance::{DocumentIdBody, GovernanceRefs, ScopeIdBody, derive_scope_id},
     ids::{AccountId, CapabilityId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PacketId},
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     packet::{PacketEnvelope, derive_packet_id},
     receipt::ReceiptUnsigned,
@@ -1020,18 +1019,6 @@ fn packet_for_manifest(
 }
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) -> DeviceManifest {
-    let transport_binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -1042,7 +1029,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, generation: u32) ->
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            transport_binding,
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
         }])
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),

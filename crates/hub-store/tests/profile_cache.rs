@@ -2,7 +2,6 @@ use hub_core::{
     domain::{ProfileDisplayName, ProfileText},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     profile_card::ProfileCardUnsigned,
     wire::WireVersion,
 };
@@ -46,7 +45,7 @@ impl Fixture {
         let governance = root
             .authorize_device(
                 &device,
-                binding(root.account_id(), &device, 40),
+                IrohEndpointId::from_bytes([40; 32]),
                 MailboxInboxId::from_bytes([30; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -245,23 +244,4 @@ fn device(marker: u8) -> DeviceKeyBundle {
         },
     )
     .unwrap()
-}
-
-fn binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_marker: u8,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }

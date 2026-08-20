@@ -27,12 +27,10 @@ use hub_crypto::{
 };
 use hub_net::{
     EndpointBindError, EndpointHintError, EndpointMode, HubProtocol, HubRouter,
-    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler, endpoint_addr_from_hints,
+    HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler,
+    endpoint_addr_from_device_route,
 };
-use hub_store::{
-    LocalIdentity, PairingBootstrapStoreError, StoreError, TransportBindingSelector,
-    TransportBindingStoreError,
-};
+use hub_store::{LocalIdentity, PairingBootstrapStoreError, StoreError};
 use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -196,21 +194,9 @@ impl PendingDevicePairing {
         let mut entropy = OsEntropy;
         on_progress(DevicePairingProgress::CatchingUp);
 
-        let selector = TransportBindingSelector {
-            account_id: installed.account_id,
-            device_id: installed.transcript.challenge.approver_device_id,
-            device_generation: installed.transcript.challenge.approver_device_generation,
-        };
-        let binding = self
-            .app
-            .store()
-            .transport_bindings()
-            .get(selector)?
-            .ok_or(DevicePairingError::ApproverRouteMissing)?;
-        let destination = endpoint_addr_from_hints(
-            binding.unsigned.iroh_endpoint_id,
-            &binding.unsigned.direct_addresses,
-            &binding.unsigned.relay_urls,
+        let destination = endpoint_addr_from_device_route(
+            installed.transcript.challenge.approver_endpoint_id,
+            installed.transcript.challenge.approver_route.as_ref(),
         )?;
         let local_authority = installed.authority;
         let fetched = self
@@ -424,8 +410,6 @@ pub enum DevicePairingError {
     Timeout,
     #[error("pairing session was cancelled")]
     Cancelled,
-    #[error("paired approver route is missing")]
-    ApproverRouteMissing,
     #[error("pairing router failed to shut down")]
     RouterShutdown,
     #[error(transparent)]
@@ -456,8 +440,6 @@ pub enum DevicePairingError {
     Store(#[from] StoreError),
     #[error(transparent)]
     PairingStore(#[from] PairingBootstrapStoreError),
-    #[error(transparent)]
-    BindingStore(#[from] TransportBindingStoreError),
     #[error(transparent)]
     BootstrapEvent(#[from] broadcast::error::RecvError),
 }

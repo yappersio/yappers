@@ -7,8 +7,7 @@ use hub_core::{
     ids::{IrohEndpointId, MailboxInboxId, OperationId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned,
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, derive_manifest_id,
     },
     wire::{
         Ed25519Signature, GovernanceActionKind, SparseMerkleRoot, WireVersion, X25519PublicKey,
@@ -41,7 +40,7 @@ fn cryptographic_manifest_proof_verifies_without_reducing_governance_semantics()
 }
 
 #[test]
-fn manifest_proof_rejects_root_checkpoint_and_nested_binding_tamper() {
+fn manifest_proof_rejects_root_checkpoint_and_nested_authorization_key_tamper() {
     let fixture = Fixture::new();
 
     let mut root_tamper = fixture.proof.clone();
@@ -66,20 +65,22 @@ fn manifest_proof_rejects_root_checkpoint_and_nested_binding_tamper() {
         operation.unsigned.id_body.action_payload.as_slice(),
     )
     .unwrap();
-    payload.initial_transport_binding.device_signature =
-        tampered_signature(payload.initial_transport_binding.device_signature);
+    payload.encryption_public_key = X25519PublicKey::from_bytes([
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ]);
     let malformed_authorize = sign_authorize_payload(&fixture.root, payload);
     assert_eq!(
         verify_governance_operation_crypto(fixture.root.account_id(), &malformed_authorize)
             .unwrap_err(),
-        CryptoError::InvalidSignature
+        CryptoError::InvalidPublicKey
     );
     let mut binding_tamper = fixture.proof.clone();
     binding_tamper.governance_operations =
         GovernanceProofOperations::new(vec![malformed_authorize]).unwrap();
     assert_eq!(
         verify_manifest_governance_proof(&binding_tamper).unwrap_err(),
-        CryptoError::InvalidSignature
+        CryptoError::InvalidPublicKey
     );
 }
 
@@ -88,7 +89,10 @@ fn manifest_proof_rejects_low_order_active_encryption_key_and_missing_evidence()
     let fixture = Fixture::new();
     let mut low_order = fixture.proof.clone();
     let mut active_devices = low_order.manifest.id_body.active_devices.into_inner();
-    active_devices[0].encryption_public_key = X25519PublicKey::from_bytes([0; 32]);
+    active_devices[0].encryption_public_key = X25519PublicKey::from_bytes([
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ]);
     low_order.manifest.id_body.active_devices = ActiveDevices::new(active_devices).unwrap();
     low_order.manifest.manifest_id = derive_manifest_id(&low_order.manifest.id_body).unwrap();
     low_order.checkpoint = Some(
@@ -107,7 +111,10 @@ fn manifest_proof_rejects_low_order_active_encryption_key_and_missing_evidence()
         operation.unsigned.id_body.action_payload.as_slice(),
     )
     .unwrap();
-    payload.encryption_public_key = X25519PublicKey::from_bytes([0; 32]);
+    payload.encryption_public_key = X25519PublicKey::from_bytes([
+        1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0,
+    ]);
     let low_order_authorize = sign_authorize_payload(&fixture.root, payload);
     assert_eq!(
         verify_governance_operation_crypto(fixture.root.account_id(), &low_order_authorize)
@@ -125,22 +132,20 @@ fn manifest_proof_rejects_low_order_active_encryption_key_and_missing_evidence()
 }
 
 #[test]
-fn root_governance_constructors_reject_invalid_binding_and_freeze_points() {
+fn root_governance_constructors_reject_invalid_stable_endpoint_and_freeze_points() {
     let fixture = Fixture::new();
-    let mut binding = fixture.binding;
-    binding.device_signature = tampered_signature(binding.device_signature);
     assert_eq!(
         fixture
             .root
             .authorize_device(
                 &fixture.device,
-                binding,
+                IrohEndpointId::from_bytes([0; 32]),
                 fixture.mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap_err(),
-        CryptoError::InvalidSignature
+        CryptoError::InvalidProtocolBody
     );
 
     assert_eq!(
@@ -212,7 +217,6 @@ fn root_can_authorize_verified_public_device_material_without_device_secrets() {
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    binding: hub_core::manifest::TransportBinding,
     mailbox_inbox_id: MailboxInboxId,
     authorize_id: hub_core::ids::GovernanceOpId,
     proof: ManifestGovernanceProof,
@@ -228,36 +232,19 @@ impl Fixture {
         .unwrap();
         let mut entropy = PatternEntropy(40);
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([9; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
+        let endpoint_id = IrohEndpointId::from_bytes([9; 32]);
         let mailbox_inbox_id = MailboxInboxId::from_bytes([8; 32]);
         let authorize = root
             .authorize_device(
                 &device,
-                binding.clone(),
+                endpoint_id,
                 mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
             )
             .unwrap();
         let authorize_id = authorize.unsigned.governance_op_id;
-        let manifest = manifest(
-            &root,
-            &device,
-            binding.clone(),
-            mailbox_inbox_id,
-            authorize_id,
-        );
+        let manifest = manifest(&root, &device, endpoint_id, mailbox_inbox_id, authorize_id);
         let checkpoint = root
             .sign_manifest_checkpoint(checkpoint_unsigned(&manifest))
             .unwrap();
@@ -271,7 +258,6 @@ impl Fixture {
         Self {
             root,
             device,
-            binding,
             mailbox_inbox_id,
             authorize_id,
             proof,
@@ -282,7 +268,7 @@ impl Fixture {
 fn manifest(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
-    binding: hub_core::manifest::TransportBinding,
+    iroh_endpoint_id: IrohEndpointId,
     mailbox_inbox_id: MailboxInboxId,
     authorize_id: hub_core::ids::GovernanceOpId,
 ) -> DeviceManifest {
@@ -296,7 +282,7 @@ fn manifest(
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            transport_binding: binding,
+            iroh_endpoint_id,
         }])
         .unwrap(),
         mailbox_inbox_id,

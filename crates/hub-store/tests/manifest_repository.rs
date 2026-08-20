@@ -1,13 +1,11 @@
-use hub_core::{
-    bounded::BoundedString,
+﻿use hub_core::{
     codec::encode_canonical_body,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
-    wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
+    wire::{Ed25519PublicKey, WireVersion, X25519PublicKey},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_store::{
@@ -667,39 +665,12 @@ fn large_manifest(account_id: AccountId, generation: u32) -> DeviceManifest {
     let active_devices = (1_u8..=32)
         .map(|marker| {
             let device_id = DeviceId::from_bytes([marker; 32]);
-            let direct_addresses = (0..8)
-                .map(|index| {
-                    BoundedString::new(format!("{index:03}{}", "a".repeat(253)))
-                        .expect("direct address")
-                })
-                .collect();
-            let relay_urls = (0..4)
-                .map(|index| {
-                    BoundedString::new(format!("{index:03}{}", "b".repeat(509))).expect("relay URL")
-                })
-                .collect();
             ActiveDeviceEntry {
                 device_id,
                 device_generation: 1,
                 signing_public_key: Ed25519PublicKey::from_bytes([marker; 32]),
                 encryption_public_key: X25519PublicKey::from_bytes([marker.wrapping_add(64); 32]),
-                transport_binding: TransportBinding {
-                    version: WireVersion::new(),
-                    unsigned: TransportBindingUnsigned {
-                        version: WireVersion::new(),
-                        account_id,
-                        device_id,
-                        device_generation: 1,
-                        iroh_endpoint_id: IrohEndpointId::from_bytes(
-                            [marker.wrapping_add(128); 32],
-                        ),
-                        addressing_generation: 1,
-                        direct_addresses: DirectAddresses::new(direct_addresses)
-                            .expect("direct addresses"),
-                        relay_urls: RelayUrls::new(relay_urls).expect("relay URLs"),
-                    },
-                    device_signature: Ed25519Signature::from_bytes([marker; 64]),
-                },
+                iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(128); 32]),
             }
         })
         .collect();
@@ -741,26 +712,10 @@ fn validated_manifest(mnemonic: &str, marker: u8) -> ValidatedManifest {
         },
     )
     .expect("device");
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(150); 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(vec![
-                BoundedString::new(format!("127.0.0.1:{}", 4000 + u16::from(marker)))
-                    .expect("direct address"),
-            ])
-            .expect("direct addresses"),
-            relay_urls: RelayUrls::new(Vec::new()).expect("relay URLs"),
-        })
-        .expect("transport binding");
     let operation: RootGovernanceEnvelope = root
         .authorize_device(
             &device,
-            binding,
+            IrohEndpointId::from_bytes([marker.wrapping_add(150); 32]),
             MailboxInboxId::from_bytes([marker.wrapping_add(200); 32]),
             GovernanceRefs::new(Vec::new()).expect("parents"),
             0,

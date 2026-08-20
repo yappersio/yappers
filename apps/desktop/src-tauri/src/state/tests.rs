@@ -1929,12 +1929,14 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
     );
     assert_eq!(original.card().unsigned.rotation_epoch, 1);
     let original_submission_secret = original.card().unsigned.friend_submission_secret;
-    let original_addressing_generation = original
+    let original_route_generation = original
         .card()
         .unsigned
-        .transport_binding
+        .route
+        .as_ref()
+        .expect("original Hub Card should retain route")
         .unsigned
-        .addressing_generation;
+        .route_generation;
     node.shutdown().await;
     drop(state);
 
@@ -1966,10 +1968,12 @@ async fn cli_style_publish_then_desktop_preserves_stable_local_hub_card() {
         preserved
             .card()
             .unsigned
-            .transport_binding
+            .route
+            .as_ref()
+            .expect("preserved Hub Card should retain route")
             .unsigned
-            .addressing_generation,
-        original_addressing_generation
+            .route_generation,
+        original_route_generation
     );
     assert_eq!(preserved.card(), original.card());
     let republished = reopened.prepare_friend_invite().await.unwrap();

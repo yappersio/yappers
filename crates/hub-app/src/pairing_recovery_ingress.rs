@@ -264,7 +264,7 @@ mod tests {
         HubApp,
         pairing_authorization::{
             authorize_prepared_pairing_device, prepare_pairing_authorization,
-            tests::{Fixture, PatternEntropy, binding, unlock_root_session},
+            tests::{Fixture, PatternEntropy, unlock_root_session},
         },
     };
 
@@ -396,11 +396,7 @@ mod tests {
                     device_generation: fixture.new_device().generation(),
                     signing_public_key: fixture.new_device().signing_key().public_key(),
                     encryption_public_key: conflicting_key.encryption_key().public_key(),
-                    initial_transport_binding: binding(
-                        fixture.root(),
-                        fixture.new_device(),
-                        IrohEndpointId::from_bytes([131; 32]),
-                    ),
+                    iroh_endpoint_id: IrohEndpointId::from_bytes([131; 32]),
                     mailbox_inbox_id: fixture.mailbox_inbox_id(),
                 },
                 GovernanceRefs::new(vec![fixture.current_head()]).unwrap(),

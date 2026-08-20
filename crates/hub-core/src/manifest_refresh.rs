@@ -269,7 +269,7 @@ impl ManifestRefreshPageUnsigned {
             || route.manifest_id != self.target_manifest_id
             || route.signer_device_id != self.responder_device_id
             || route.signer_device_generation != self.responder_device_generation
-            || route.transport_binding.unsigned.iroh_endpoint_id != self.responder_endpoint_id
+            || route.iroh_endpoint_id != self.responder_endpoint_id
         {
             return Err(ManifestRefreshShapeError::InvalidRouteCard);
         }

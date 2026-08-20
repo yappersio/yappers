@@ -1,4 +1,4 @@
-//! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
+﻿//! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,7 +15,7 @@ use hub_core::{
     document::RelationshipDocumentIdBody,
     hub_card::HubCard,
     ids::{AccountId, DeviceId, DocumentId},
-    manifest::{ActiveDeviceEntry, DeviceManifest, TransportBinding},
+    manifest::{ActiveDeviceEntry, DeviceManifest},
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -27,8 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     GovernanceStoreError, ManifestStoreError, PairingBootstrapStage, PairingBootstrapStoreError,
-    PairingReadyState, PairingWriterAuthority, Store, StoreError, TransportBindingCommitToken,
-    TransportBindingStoreError,
+    PairingReadyState, PairingWriterAuthority, Store, StoreError,
     governance::{
         snapshot_in_read as governance_in_read, snapshot_in_write as governance_in_write,
     },
@@ -37,7 +36,6 @@ use crate::{
     peer_governance::{build_frontier, pair_snapshot_in_read},
     relationship::reserve_pairing_catalog_in_write,
     schema,
-    transport_binding::enforce_commit_token_for_binding,
 };
 
 mod ready_transition;
@@ -92,8 +90,6 @@ impl<'store> PairingCatchUpRepository<'store> {
     pub fn record(
         &self,
         evidence: &PairingCatchUpEvidence,
-        requester_binding: &TransportBindingCommitToken,
-        responder_binding: &TransportBindingCommitToken,
     ) -> Result<(), PairingCatchUpStoreError> {
         let account_id = evidence.request.unsigned.account_id;
         let mut write = self
@@ -108,16 +104,15 @@ impl<'store> PairingCatchUpRepository<'store> {
         if !bootstrap.stage.is_catching_up() {
             return Err(PairingCatchUpStoreError::WriterAlreadyReady);
         }
-        let current_manifest = current_manifest_in_write(&write, account_id)?;
+        let current_authority = current_authority_in_write(&write, account_id)?;
+        let current_manifest = current_authority.manifest();
         if !trusted_snapshot_in_write(&write, account_id)?
             .iter()
-            .any(|manifest| manifest == &current_manifest)
+            .any(|manifest| manifest == current_manifest)
         {
             return Err(PairingCatchUpStoreError::AuthorityMismatch);
         }
-        let prepared = validate_evidence(evidence, &bootstrap, &current_manifest)?;
-        enforce_commit_token_for_binding(&write, requester_binding, &prepared.requester_binding)?;
-        enforce_commit_token_for_binding(&write, responder_binding, &prepared.responder_binding)?;
+        let prepared = validate_evidence(evidence, &bootstrap, current_manifest)?;
         let encoded = encode_value(evidence)?;
 
         let (usage, previous_len) = {
@@ -152,8 +147,10 @@ impl<'store> PairingCatchUpRepository<'store> {
 }
 
 struct PreparedEvidence {
-    requester_binding: TransportBinding,
-    responder_binding: TransportBinding,
+    requester_device_id: DeviceId,
+    requester_device_generation: u32,
+    responder_device_id: DeviceId,
+    responder_device_generation: u32,
     catalog: CatalogIdBody,
     hub_cards: Vec<HubCard>,
 }
@@ -194,7 +191,7 @@ fn validate_evidence(
         unsigned.requester_device_id,
         unsigned.requester_device_generation,
     )?;
-    if requester.transport_binding.unsigned.iroh_endpoint_id != unsigned.initiator_endpoint_id {
+    if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id {
         return Err(PairingCatchUpStoreError::AuthorityMismatch);
     }
     verify_catalog_request_signature(requester.signing_public_key, request)?;
@@ -210,7 +207,7 @@ fn validate_evidence(
         first.responder_device_id,
         first.responder_device_generation,
     )?;
-    if responder.transport_binding.unsigned.iroh_endpoint_id != unsigned.responder_endpoint_id {
+    if responder.iroh_endpoint_id != unsigned.responder_endpoint_id {
         return Err(PairingCatchUpStoreError::AuthorityMismatch);
     }
 
@@ -374,8 +371,10 @@ fn validate_evidence(
         }
     }
     Ok(PreparedEvidence {
-        requester_binding: requester.transport_binding.clone(),
-        responder_binding: responder.transport_binding.clone(),
+        requester_device_id: requester.device_id,
+        requester_device_generation: requester.device_generation,
+        responder_device_id: responder.device_id,
+        responder_device_generation: responder.device_generation,
         catalog,
         hub_cards,
     })
@@ -569,18 +568,16 @@ fn validate_ready_checkpoint(
     {
         return Err(PairingCatchUpStoreError::CheckpointMismatch);
     }
-    let requester = &prepared.requester_binding.unsigned;
-    let responder = &prepared.responder_binding.unsigned;
     Ok(PairingReadyState {
         catalog_id: derive_catalog_id(&prepared.catalog)
             .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?,
         ready_manifest_id: manifest.manifest_id,
         writer_authority: PairingWriterAuthority::Enabled(manifest.manifest_id),
         checkpoint_id: checkpoint.snapshot.view_id,
-        writer_device_id: requester.device_id,
-        writer_device_generation: requester.device_generation,
-        responder_device_id: responder.device_id,
-        responder_device_generation: responder.device_generation,
+        writer_device_id: prepared.requester_device_id,
+        writer_device_generation: prepared.requester_device_generation,
+        responder_device_id: prepared.responder_device_id,
+        responder_device_generation: prepared.responder_device_generation,
     })
 }
 
@@ -593,13 +590,13 @@ fn current_manifest_in_read(
     Ok(complete.authority_snapshot()?.manifest().clone())
 }
 
-fn current_manifest_in_write(
+fn current_authority_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
-) -> Result<DeviceManifest, PairingCatchUpStoreError> {
+) -> Result<hub_viewbase::GovernanceAuthoritySnapshot, PairingCatchUpStoreError> {
     let governance = governance_in_write(write, account_id)?;
     let complete = validate_complete_governance(account_id, &governance.operations)?;
-    Ok(complete.authority_snapshot()?.manifest().clone())
+    complete.authority_snapshot().map_err(Into::into)
 }
 
 fn active_device(
@@ -744,13 +741,11 @@ pub(crate) fn audit_pairing_catch_up(database: &redb::Database) -> Result<(), St
                     }
                     let catalog_id = derive_catalog_id(&prepared.catalog)
                         .map_err(|_| PairingCatchUpStoreError::InvalidEvidence)?;
-                    let requester = &prepared.requester_binding.unsigned;
-                    let responder = &prepared.responder_binding.unsigned;
                     if ready.catalog_id != catalog_id
-                        || ready.writer_device_id != requester.device_id
-                        || ready.writer_device_generation != requester.device_generation
-                        || ready.responder_device_id != responder.device_id
-                        || ready.responder_device_generation != responder.device_generation
+                        || ready.writer_device_id != prepared.requester_device_id
+                        || ready.writer_device_generation != prepared.requester_device_generation
+                        || ready.responder_device_id != prepared.responder_device_id
+                        || ready.responder_device_generation != prepared.responder_device_generation
                     {
                         return Err(PairingCatchUpStoreError::CheckpointMismatch);
                     }
@@ -974,8 +969,6 @@ pub enum PairingCatchUpStoreError {
     #[error(transparent)]
     Relationship(#[from] crate::RelationshipStoreError),
     #[error(transparent)]
-    TransportBinding(#[from] TransportBindingStoreError),
-    #[error(transparent)]
     Store(#[from] StoreError),
 }
 
@@ -990,7 +983,6 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         ids::{IrohEndpointId, MailboxInboxId, PeerGovernanceEvidenceSetHash},
-        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     };
     use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
 
@@ -1015,22 +1007,10 @@ mod tests {
         .derive_root_signing_key()
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([51; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes([51; 32]),
                 MailboxInboxId::from_bytes([52; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -1070,22 +1050,10 @@ mod tests {
         .derive_root_signing_key()
         .unwrap();
         let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
-        let first_binding = first
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: first.device_id(),
-                device_generation: first.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([61; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let first_authorization = root
             .authorize_device(
                 &first,
-                first_binding,
+                IrohEndpointId::from_bytes([61; 32]),
                 MailboxInboxId::from_bytes([62; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -1120,22 +1088,10 @@ mod tests {
         };
 
         let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
-        let second_binding = second
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: second.device_id(),
-                device_generation: second.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([71; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let second_authorization = root
             .authorize_device(
                 &second,
-                second_binding,
+                IrohEndpointId::from_bytes([71; 32]),
                 MailboxInboxId::from_bytes([62; 32]),
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,

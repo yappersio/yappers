@@ -21,8 +21,8 @@ use hub_core::{
         derive_mailbox_payload_hash,
     },
     manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBinding,
+        DeviceRouteEnvelope, DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
+        ManifestProofBytes, RelayUrls,
     },
     pairing_bootstrap::PairingBootstrapAccountRoute,
     wire::{FriendSubmissionSecret, MailboxOperation, MailboxOutcome, WireVersion},
@@ -39,8 +39,8 @@ use hub_store::{
 use hub_viewbase::{CompleteGovernanceError, ManifestError, validate_complete_governance};
 
 use crate::{
-    AccountRebuildError, HubApp, ImportHubCardError, LocalDeviceNode, LocalTransportBindingError,
-    rebuild::load_governance,
+    AccountRebuildError, HubApp, ImportHubCardError, LocalDeviceNode,
+    LocalDeviceRouteEnvelopeError, rebuild::load_governance,
 };
 
 #[derive(Clone, Debug)]
@@ -199,13 +199,13 @@ fn preferred_mailbox_route(
 }
 
 impl LocalDeviceNode {
-    pub(crate) fn refresh_local_hub_card_transport(
+    pub(crate) fn refresh_local_hub_card_route(
         &self,
         app: &HubApp,
         now_ms: u64,
     ) -> Result<Option<PreparedLocalHubCard>, LocalHubCardError> {
         let Some(card) = refreshable_local_card(app, self.identity().account_id())? else {
-            self.refresh_transport_binding(app)?;
+            self.refresh_device_route(app, now_ms)?;
             return Ok(None);
         };
         let mailbox = DefaultMailboxRoute::from_hub_card(&card)?;
@@ -341,7 +341,7 @@ impl HubApp {
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
-        let transport_binding = self.prepare_local_transport_binding(identity, endpoint, device)?;
+        let route = self.prepare_local_device_route(identity, endpoint, device, now_ms)?;
         let account_id = identity.account_id();
         let current = refreshable_local_card(self, account_id)?;
         let loaded = load_governance(self.store(), account_id)?;
@@ -351,16 +351,10 @@ impl HubApp {
         }
         let manifest = governance.authority_snapshot()?.manifest().clone();
 
-        if let Some(card) = current.as_ref().filter(|card| {
-            card_matches_current(
-                card,
-                identity,
-                device,
-                mailbox,
-                &transport_binding,
-                &manifest,
-            )
-        }) {
+        if let Some(card) = current
+            .as_ref()
+            .filter(|card| card_matches_current(card, identity, device, mailbox, &route, &manifest))
+        {
             return Ok(prepared(card.clone()));
         }
 
@@ -402,7 +396,8 @@ impl HubApp {
             signer_device_id: identity.device_id(),
             signer_device_generation: identity.device_generation(),
             signer_public_key: device.signing_key().public_key(),
-            transport_binding,
+            iroh_endpoint_id: identity.iroh_endpoint_id(),
+            route: Some(route),
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof,
@@ -428,7 +423,7 @@ impl HubApp {
                 })?
             }
         };
-        self.install_local_hub_card_with_transport(&card, now_ms)?;
+        self.install_local_hub_card(&card, now_ms)?;
         Ok(prepared(card))
     }
 }
@@ -686,14 +681,15 @@ fn card_matches_current(
     identity: LocalIdentity,
     device: &DeviceKeyBundle,
     mailbox: &DefaultMailboxRoute,
-    binding: &TransportBinding,
+    route: &DeviceRouteEnvelope,
     manifest: &hub_core::manifest::DeviceManifest,
 ) -> bool {
     card.unsigned.account_id == identity.account_id()
         && card.unsigned.signer_device_id == identity.device_id()
         && card.unsigned.signer_device_generation == identity.device_generation()
         && card.unsigned.signer_public_key == device.signing_key().public_key()
-        && card.unsigned.transport_binding == *binding
+        && card.unsigned.iroh_endpoint_id == identity.iroh_endpoint_id()
+        && card.unsigned.route.as_ref() == Some(route)
         && card.unsigned.manifest_id == manifest.manifest_id
         && card.unsigned.manifest_generation == manifest.id_body.generation
         && card.unsigned.mailbox_inbox_id == manifest.id_body.mailbox_inbox_id
@@ -767,7 +763,7 @@ pub enum LocalHubCardError {
     #[error(transparent)]
     Rebuild(#[from] AccountRebuildError),
     #[error(transparent)]
-    LocalBinding(#[from] LocalTransportBindingError),
+    LocalBinding(#[from] LocalDeviceRouteEnvelopeError),
     #[error(transparent)]
     HubCardStore(#[from] HubCardStoreError),
     #[error(transparent)]

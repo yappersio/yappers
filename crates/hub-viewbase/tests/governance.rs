@@ -1,9 +1,7 @@
-use hub_core::{
-    bounded::BoundedString,
+﻿use hub_core::{
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, OperationId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
-    wire::{Ed25519Signature, SparseMerkleRoot, WireVersion},
+    wire::{Ed25519Signature, SparseMerkleRoot},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 #[path = "../src/error.rs"]
@@ -733,28 +731,14 @@ impl Fixture {
         height: u64,
         endpoint_byte: u8,
     ) -> RootGovernanceEnvelope {
-        let direct_addresses = if endpoint_byte.is_multiple_of(2) {
-            DirectAddresses::new(Vec::new()).unwrap()
-        } else {
-            DirectAddresses::new(vec![
-                BoundedString::new(format!("127.0.0.1:{}", 4000 + endpoint_byte as u16)).unwrap(),
-            ])
-            .unwrap()
-        };
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: self.account(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-                addressing_generation: u32::from(endpoint_byte) + 1,
-                direct_addresses,
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         self.root
-            .authorize_device(device, binding, mailbox, parents, height)
+            .authorize_device(
+                device,
+                IrohEndpointId::from_bytes([endpoint_byte; 32]),
+                mailbox,
+                parents,
+                height,
+            )
             .unwrap()
     }
 

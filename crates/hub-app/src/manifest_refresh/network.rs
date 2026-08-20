@@ -8,7 +8,9 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     hub_card::{HubCard, HubCardUnsigned},
     ids::{DeviceId, GovernanceOpId, IrohEndpointId},
-    manifest::{ActiveDeviceEntry, DeviceManifest, DirectAddresses, RelayUrls, TransportBinding},
+    manifest::{
+        ActiveDeviceEntry, DeviceManifest, DeviceRouteEnvelope, DirectAddresses, RelayUrls,
+    },
     manifest_refresh::{
         MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES, ManifestRefreshBody,
         ManifestRefreshClosureIdBody, ManifestRefreshEvidenceEntry,
@@ -26,7 +28,6 @@ use hub_net::{
     ManifestRefreshServiceError, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse,
 };
-use hub_store::{TransportBindingCommitToken, TransportBindingSelector};
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use super::{AcceptedContactManifestRefreshError, SameAccountManifestRefreshError};
@@ -141,13 +142,7 @@ impl ManifestRefreshIngress {
             unsigned.requester_device_id,
             unsigned.requester_device_generation,
         )?;
-        if !same_account
-            && historical_requester
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id
-                != unsigned.initiator_endpoint_id
-        {
+        if historical_requester.iroh_endpoint_id != unsigned.initiator_endpoint_id {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
         verify_manifest_refresh_request_signature(
@@ -203,47 +198,20 @@ impl ManifestRefreshIngress {
             if historical_requester.signing_public_key != current_requester.signing_public_key
                 || historical_requester.encryption_public_key
                     != current_requester.encryption_public_key
+                || historical_requester.iroh_endpoint_id != current_requester.iroh_endpoint_id
+                || current_requester.iroh_endpoint_id != unsigned.initiator_endpoint_id
             {
                 return Err(ManifestRefreshNetworkError::Unauthorized);
             }
         }
         if responder.signing_public_key != self.local_device.signing_key().public_key()
             || responder.encryption_public_key != self.local_device.encryption_key().public_key()
-            || (!same_account
-                && responder.transport_binding.unsigned.iroh_endpoint_id
-                    != unsigned.responder_endpoint_id)
+            || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
         {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let same_account_bindings = same_account
-            .then(|| {
-                let requester_selector = TransportBindingSelector {
-                    account_id: unsigned.requester_account,
-                    device_id: unsigned.requester_device_id,
-                    device_generation: unsigned.requester_device_generation,
-                };
-                let responder_selector = TransportBindingSelector {
-                    account_id: unsigned.responder_account,
-                    device_id: unsigned.responder_device_id,
-                    device_generation: unsigned.responder_device_generation,
-                };
-                Ok::<_, ManifestRefreshNetworkError>((
-                    selected_binding_with_token(&self.app, requester_selector, peer.endpoint_id())?,
-                    selected_binding_with_token(
-                        &self.app,
-                        responder_selector,
-                        unsigned.responder_endpoint_id,
-                    )?,
-                ))
-            })
-            .transpose()?;
-        let route_card = self.route_card(
-            &current_manifest,
-            same_account_bindings
-                .as_ref()
-                .map_or(&responder.transport_binding, |(_, responder)| &responder.0),
-        )?;
+        let route_card = self.route_card(&current_manifest, responder, None)?;
         let closure = closure_body(&current_manifest, &loaded.operations, &route_card)?;
         let response = paginate_response(
             request,
@@ -271,17 +239,14 @@ impl ManifestRefreshIngress {
         {
             return Err(ManifestRefreshNetworkError::ConcurrentMutation);
         }
-        if let Some(((_, requester_token), (_, responder_token))) = same_account_bindings {
-            recheck_binding_token(&self.app, &requester_token)?;
-            recheck_binding_token(&self.app, &responder_token)?;
-        }
         Ok(response)
     }
 
     fn route_card(
         &self,
         manifest: &DeviceManifest,
-        responder_binding: &TransportBinding,
+        responder: &ActiveDeviceEntry,
+        route: Option<DeviceRouteEnvelope>,
     ) -> Result<HubCard, ManifestRefreshNetworkError> {
         Ok(self.local_device.sign_hub_card(HubCardUnsigned {
             version: WireVersion::new(),
@@ -290,7 +255,8 @@ impl ManifestRefreshIngress {
             signer_device_id: self.local_device.device_id(),
             signer_device_generation: self.local_device.generation(),
             signer_public_key: self.local_device.signing_key().public_key(),
-            transport_binding: responder_binding.clone(),
+            iroh_endpoint_id: responder.iroh_endpoint_id,
+            route,
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: None,
@@ -301,36 +267,6 @@ impl ManifestRefreshIngress {
             friend_submission_secret: self.route.friend_submission_secret,
         })?)
     }
-}
-
-fn selected_binding_with_token(
-    app: &HubApp,
-    selector: TransportBindingSelector,
-    endpoint_id: IrohEndpointId,
-) -> Result<(TransportBinding, TransportBindingCommitToken), ManifestRefreshNetworkError> {
-    let bindings = app.store().transport_bindings();
-    let selected = bindings
-        .get(selector)
-        .map_err(|_| ManifestRefreshNetworkError::Unauthorized)?
-        .ok_or(ManifestRefreshNetworkError::Unauthorized)?;
-    bindings
-        .selected_with_token(
-            selector,
-            endpoint_id,
-            selected.unsigned.addressing_generation,
-        )
-        .map_err(|_| ManifestRefreshNetworkError::Unauthorized)
-}
-
-fn recheck_binding_token(
-    app: &HubApp,
-    token: &TransportBindingCommitToken,
-) -> Result<(), ManifestRefreshNetworkError> {
-    app.store()
-        .transport_bindings()
-        .recheck_token(token)
-        .map(|_| ())
-        .map_err(|_| ManifestRefreshNetworkError::ConcurrentMutation)
 }
 
 fn require_accepted_contact(

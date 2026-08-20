@@ -194,13 +194,11 @@ fn same_seed_imports_form_distinct_devices_on_one_convergent_genesis() {
     assert_eq!(active.len(), 2);
     assert!(active.iter().any(|entry| {
         entry.device_id == first_identity.device_id()
-            && entry.transport_binding.unsigned.iroh_endpoint_id
-                == first_identity.iroh_endpoint_id()
+            && entry.iroh_endpoint_id == first_identity.iroh_endpoint_id()
     }));
     assert!(active.iter().any(|entry| {
         entry.device_id == second_identity.device_id()
-            && entry.transport_binding.unsigned.iroh_endpoint_id
-                == second_identity.iroh_endpoint_id()
+            && entry.iroh_endpoint_id == second_identity.iroh_endpoint_id()
     }));
 
     let merge_directory = tempfile::tempdir().unwrap();

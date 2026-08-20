@@ -303,23 +303,7 @@ impl<'store> PeerGovernanceRepository<'store> {
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        let snapshot = pair_snapshot_in_read(&read, local_account, peer_account)?;
-        let current_manifest = snapshot
-            .as_ref()
-            .map(|snapshot| {
-                validate_complete_governance(peer_account, &snapshot.operations)
-                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
-                    .authority_snapshot()
-                    .map(|authority| authority.manifest().clone())
-                    .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)
-            })
-            .transpose()?;
-        let guard = PeerGovernanceFrontierGuard {
-            local_account,
-            peer_account,
-            expected_frontier: snapshot.as_ref().map(|snapshot| snapshot.frontier.clone()),
-            current_manifest,
-        };
+        let (snapshot, guard) = snapshot_with_guard_in_read(&read, local_account, peer_account)?;
         Ok((
             snapshot.map(|snapshot| PeerGovernanceSnapshot {
                 frontier: snapshot.frontier,
@@ -415,6 +399,40 @@ impl<'store> PeerGovernanceRepository<'store> {
             expected_frontier.clone(),
         ))
     }
+}
+
+pub(crate) fn snapshot_with_guard_in_read(
+    read: &ReadTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<
+    (
+        Option<PeerGovernanceReadSnapshot>,
+        PeerGovernanceFrontierGuard,
+    ),
+    PeerGovernanceStoreError,
+> {
+    if local_account == peer_account {
+        return Err(PeerGovernanceStoreError::InvalidGuard);
+    }
+    let snapshot = pair_snapshot_in_read(read, local_account, peer_account)?;
+    let current_manifest = snapshot
+        .as_ref()
+        .map(|snapshot| {
+            validate_complete_governance(peer_account, &snapshot.operations)
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)?
+                .authority_snapshot()
+                .map(|authority| authority.manifest().clone())
+                .map_err(|_| PeerGovernanceStoreError::InvalidEvidence)
+        })
+        .transpose()?;
+    let guard = PeerGovernanceFrontierGuard {
+        local_account,
+        peer_account,
+        expected_frontier: snapshot.as_ref().map(|snapshot| snapshot.frontier.clone()),
+        current_manifest,
+    };
+    Ok((snapshot, guard))
 }
 
 pub(crate) fn frontier_in_write(

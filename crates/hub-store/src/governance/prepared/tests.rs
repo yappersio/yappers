@@ -1,8 +1,6 @@
-use hub_core::{
+﻿use hub_core::{
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
-    wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
 use hub_viewbase::GovernanceAuthoritySnapshot;
@@ -114,21 +112,9 @@ fn authorize(
     parents: Vec<GovernanceOpId>,
     logical_height: u64,
 ) -> RootGovernanceEnvelope {
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     root.authorize_device(
         device,
-        binding,
+        IrohEndpointId::from_bytes([endpoint; 32]),
         mailbox,
         GovernanceRefs::new(parents).unwrap(),
         logical_height,

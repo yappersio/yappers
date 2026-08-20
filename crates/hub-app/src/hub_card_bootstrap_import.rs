@@ -15,7 +15,7 @@ use hub_core::{
 use hub_crypto::{
     EntropySource, OsEntropy, verify_hub_card, verify_hub_card_governance_bootstrap_evidence,
 };
-use hub_net::{IrohEndpoint, ManifestRefreshClient, endpoint_addr_from_hints};
+use hub_net::{IrohEndpoint, ManifestRefreshClient, endpoint_addr_from_device_route};
 use hub_viewbase::{
     ManifestCatalog, ValidatedManifest, validate_complete_governance,
     validate_hub_card_governance_bootstrap,
@@ -44,11 +44,9 @@ impl HubApp {
         if local_identity.account_id() == card.unsigned.account_id {
             return Err(HubCardBootstrapImportError::SelfAccount);
         }
-        let transport = &card.unsigned.transport_binding.unsigned;
-        let destination = endpoint_addr_from_hints(
-            transport.iroh_endpoint_id,
-            &transport.direct_addresses,
-            &transport.relay_urls,
+        let destination = endpoint_addr_from_device_route(
+            card.unsigned.iroh_endpoint_id,
+            card.unsigned.route.as_ref(),
         )?;
         let mut request_nonce = [0_u8; 32];
         OsEntropy.fill(&mut request_nonce)?;
@@ -62,7 +60,7 @@ impl HubApp {
             responder_device_id: card.unsigned.signer_device_id,
             responder_device_generation: card.unsigned.signer_device_generation,
             initiator_endpoint_id: local_identity.iroh_endpoint_id(),
-            responder_endpoint_id: transport.iroh_endpoint_id,
+            responder_endpoint_id: card.unsigned.iroh_endpoint_id,
             purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
             request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes(request_nonce),
             limit: MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_ENVELOPES as u16,
@@ -222,9 +220,7 @@ mod tests {
         governance::{GovernanceRefs, RootGovernanceEnvelope},
         hub_card::{HubCard, HubCardUnsigned},
         ids::{AccountId, IrohEndpointId, MailboxInboxId},
-        manifest::{
-            DeviceManifest, DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned,
-        },
+        manifest::{DeviceManifest, DirectAddresses, RelayUrls},
         wire::{FriendSubmissionSecret, WireVersion},
     };
     use hub_crypto::{
@@ -266,7 +262,7 @@ mod tests {
             let authorize = root
                 .authorize_device(
                     &device,
-                    binding(root.account_id(), &device, 41),
+                    IrohEndpointId::from_bytes([41; 32]),
                     MailboxInboxId::from_bytes([30; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
@@ -313,7 +309,8 @@ mod tests {
                     signer_device_id: self.device.device_id(),
                     signer_device_generation: self.device.generation(),
                     signer_public_key: self.device.signing_key().public_key(),
-                    transport_binding: entry.transport_binding,
+                    iroh_endpoint_id: entry.iroh_endpoint_id,
+                    route: None,
                     manifest_id: self.manifest.manifest_id,
                     manifest_generation: self.manifest.id_body.generation,
                     inline_manifest_proof,
@@ -325,21 +322,6 @@ mod tests {
                 })
                 .unwrap()
         }
-    }
-
-    fn binding(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> TransportBinding {
-        device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap()
     }
 
     #[test]
@@ -410,7 +392,7 @@ mod tests {
             let authorize = root
                 .authorize_device(
                     &device,
-                    binding(root.account_id(), &device, 81),
+                    IrohEndpointId::from_bytes([81; 32]),
                     MailboxInboxId::from_bytes([31; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,

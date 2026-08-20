@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+﻿use std::collections::BTreeSet;
 
 use hub_core::{
     governance::{GovernanceRefs, RootGovernanceEnvelope},
@@ -12,10 +12,8 @@ use hub_core::{
         derive_hub_card_governance_bootstrap_evidence_set_hash,
         derive_hub_card_governance_bootstrap_request_id, derive_hub_card_hash,
     },
-    ids::{AccountId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{
-        DeviceManifest, DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned,
-    },
+    ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId},
+    manifest::{DeviceManifest, DirectAddresses, RelayUrls},
     wire::{
         Ed25519Signature, FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
         HubCardGovernanceBootstrapRequestNonce, WireVersion,
@@ -63,18 +61,12 @@ impl Fixture {
         let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
         let mailbox_inbox_id = MailboxInboxId::from_bytes([10; 32]);
         let first = root
-            .authorize_device(
-                &responder,
-                binding(root.account_id(), &responder, 9, 1),
-                mailbox_inbox_id,
-                refs([]),
-                0,
-            )
+            .authorize_device(&responder, endpoint(9), mailbox_inbox_id, refs([]), 0)
             .unwrap();
         let second = root
             .authorize_device(
                 &other,
-                binding(root.account_id(), &other, 19, 1),
+                endpoint(19),
                 mailbox_inbox_id,
                 refs([first.unsigned.governance_op_id]),
                 1,
@@ -98,7 +90,7 @@ impl Fixture {
     fn card(&self) -> HubCard {
         self.card_for(
             &self.responder,
-            binding(self.root.account_id(), &self.responder, 9, 1),
+            endpoint(9),
             self.manifest.manifest_id,
             self.manifest.id_body.generation,
             self.mailbox_inbox_id,
@@ -108,7 +100,7 @@ impl Fixture {
     fn card_for(
         &self,
         signer: &DeviceKeyBundle,
-        transport_binding: TransportBinding,
+        iroh_endpoint_id: IrohEndpointId,
         manifest_id: ManifestId,
         manifest_generation: u32,
         mailbox_inbox_id: MailboxInboxId,
@@ -121,7 +113,8 @@ impl Fixture {
                 signer_device_id: signer.device_id(),
                 signer_device_generation: signer.generation(),
                 signer_public_key: signer.signing_key().public_key(),
-                transport_binding,
+                iroh_endpoint_id,
+                route: None,
                 manifest_id,
                 manifest_generation,
                 inline_manifest_proof: None,
@@ -219,21 +212,21 @@ fn candidate_manifest_and_responder_selector_mismatches_fail_closed() {
     for card in [
         fixture.card_for(
             &fixture.responder,
-            binding(fixture.root.account_id(), &fixture.responder, 9, 1),
+            endpoint(9),
             ManifestId::from_bytes([81; 32]),
             fixture.manifest.id_body.generation,
             fixture.mailbox_inbox_id,
         ),
         fixture.card_for(
             &fixture.responder,
-            binding(fixture.root.account_id(), &fixture.responder, 9, 1),
+            endpoint(9),
             fixture.manifest.manifest_id,
             fixture.manifest.id_body.generation + 1,
             fixture.mailbox_inbox_id,
         ),
         fixture.card_for(
             &fixture.responder,
-            binding(fixture.root.account_id(), &fixture.responder, 9, 1),
+            endpoint(9),
             fixture.manifest.manifest_id,
             fixture.manifest.id_body.generation,
             MailboxInboxId::from_bytes([82; 32]),
@@ -257,7 +250,7 @@ fn candidate_manifest_and_responder_selector_mismatches_fail_closed() {
     let outsider = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
     let wrong_device = fixture.card_for(
         &outsider,
-        binding(fixture.root.account_id(), &outsider, 59, 1),
+        endpoint(59),
         fixture.manifest.manifest_id,
         fixture.manifest.id_body.generation,
         fixture.mailbox_inbox_id,
@@ -270,7 +263,7 @@ fn candidate_manifest_and_responder_selector_mismatches_fail_closed() {
 
     let endpoint_conflict = fixture.card_for(
         &fixture.responder,
-        binding(fixture.root.account_id(), &fixture.responder, 99, 1),
+        endpoint(99),
         fixture.manifest.manifest_id,
         fixture.manifest.id_body.generation,
         fixture.mailbox_inbox_id,
@@ -295,7 +288,7 @@ fn semantic_rejected_conflicting_and_incomplete_closures_fail_closed() {
         .root
         .authorize_device(
             &fixture.other,
-            binding(fixture.root.account_id(), &fixture.other, 29, 1),
+            endpoint(29),
             fixture.mailbox_inbox_id,
             refs([first.unsigned.governance_op_id]),
             2,
@@ -312,7 +305,7 @@ fn semantic_rejected_conflicting_and_incomplete_closures_fail_closed() {
         .root
         .authorize_device(
             &fixture.responder,
-            binding(fixture.root.account_id(), &fixture.responder, 39, 1),
+            endpoint(39),
             fixture.mailbox_inbox_id,
             refs([]),
             0,
@@ -335,7 +328,7 @@ fn semantic_rejected_conflicting_and_incomplete_closures_fail_closed() {
         .root
         .authorize_device(
             &fixture.responder,
-            binding(fixture.root.account_id(), &fixture.responder, 49, 1),
+            endpoint(49),
             fixture.mailbox_inbox_id,
             refs([missing_parent]),
             1,
@@ -481,7 +474,7 @@ fn request_for(card: &HubCard, page_size: usize) -> HubCardGovernanceBootstrapRe
         responder_device_id: card.unsigned.signer_device_id,
         responder_device_generation: card.unsigned.signer_device_generation,
         initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
-        responder_endpoint_id: card.unsigned.transport_binding.unsigned.iroh_endpoint_id,
+        responder_endpoint_id: card.unsigned.iroh_endpoint_id,
         purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
         request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([14; 32]),
         limit: u16::try_from(page_size).unwrap(),
@@ -506,24 +499,8 @@ fn structural_heads(operations: &[RootGovernanceEnvelope]) -> GovernanceRefs {
     GovernanceRefs::new(heads.into_iter().collect()).unwrap()
 }
 
-fn binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_byte: u8,
-    addressing_generation: u32,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
+fn endpoint(byte: u8) -> IrohEndpointId {
+    IrohEndpointId::from_bytes([byte; 32])
 }
 
 fn refs<const N: usize>(ids: [GovernanceOpId; N]) -> GovernanceRefs {

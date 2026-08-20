@@ -60,6 +60,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated digest of one complete signed device-route envelope.
+    DeviceRouteEnvelopeDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated hash of a device manifest body.
     ManifestId,
     32
@@ -422,16 +427,6 @@ fixed_id!(
 fixed_id!(
     /// Domain-separated digest of one complete signed receipt authority subject.
     ReceiptAuthoritySubjectId,
-    32
-);
-fixed_id!(
-    /// Domain-separated identity of one signed sender-authority role binding.
-    SenderAuthorityBindingId,
-    32
-);
-fixed_id!(
-    /// Domain-separated digest of exact selected transport evidence.
-    SelectedTransportEvidenceDigest,
     32
 );
 fixed_id!(

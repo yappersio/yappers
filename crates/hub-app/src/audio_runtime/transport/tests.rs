@@ -129,12 +129,10 @@ fn parameters() -> AudioSessionParameters {
         offerer: AudioSessionParticipantBinding {
             participant: offerer,
             endpoint_id: IrohEndpointId::from_bytes([11; 32]),
-            addressing_generation: 12,
         },
         answerer: AudioSessionParticipantBinding {
             participant: answerer,
             endpoint_id: IrohEndpointId::from_bytes([13; 32]),
-            addressing_generation: 14,
         },
         selected_bitrate_bps: 24_000,
         transport_epoch: 2,

@@ -8,7 +8,8 @@ use crate::{
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
     limits::HUB_CARD_NETWORK_BODY_BYTES,
     manifest::{
-        DirectAddresses, ManifestGovernanceProof, ManifestProofBytes, RelayUrls, TransportBinding,
+        DeviceRouteEnvelope, DirectAddresses, ManifestGovernanceProof, ManifestProofBytes,
+        RelayUrls,
     },
     message::MessageType,
     wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
@@ -22,7 +23,8 @@ pub struct HubCardUnsigned {
     pub signer_device_id: DeviceId,
     pub signer_device_generation: u32,
     pub signer_public_key: Ed25519PublicKey,
-    pub transport_binding: TransportBinding,
+    pub iroh_endpoint_id: IrohEndpointId,
+    pub route: Option<DeviceRouteEnvelope>,
     pub manifest_id: ManifestId,
     pub manifest_generation: u32,
     pub inline_manifest_proof: Option<ManifestProofBytes>,
@@ -42,21 +44,21 @@ pub struct HubCard {
 
 impl HubCardUnsigned {
     pub fn validate_shape(&self) -> Result<(), HubCardShapeError> {
-        self.transport_binding
-            .unsigned
-            .validate_hint_order()
-            .map_err(|_| HubCardShapeError::InvalidTransportBinding)?;
         validate_strict_order(&self.mailbox_service_direct_addresses)
             .map_err(|()| HubCardShapeError::MailboxDirectAddressesNotSortedUnique)?;
         validate_strict_order(&self.mailbox_service_relay_urls)
             .map_err(|()| HubCardShapeError::MailboxRelayUrlsNotSortedUnique)?;
 
-        let binding = &self.transport_binding.unsigned;
-        if binding.account_id != self.account_id
-            || binding.device_id != self.signer_device_id
-            || binding.device_generation != self.signer_device_generation
-        {
-            return Err(HubCardShapeError::TransportBindingSelectorMismatch);
+        if let Some(route) = &self.route {
+            route
+                .validate_shape()
+                .map_err(|_| HubCardShapeError::InvalidDeviceRoute)?;
+            if route.unsigned.account_id != self.account_id
+                || route.unsigned.device_id != self.signer_device_id
+                || route.unsigned.device_generation != self.signer_device_generation
+            {
+                return Err(HubCardShapeError::DeviceRouteSelectorMismatch);
+            }
         }
 
         if let Some(proof_bytes) = &self.inline_manifest_proof {
@@ -80,31 +82,9 @@ impl HubCardUnsigned {
                 .ok_or(HubCardShapeError::SignerNotActive)?;
             if signer.device_generation != self.signer_device_generation
                 || signer.signing_public_key != self.signer_public_key
+                || signer.iroh_endpoint_id != self.iroh_endpoint_id
             {
                 return Err(HubCardShapeError::SignerManifestMismatch);
-            }
-            let baseline_generation = signer.transport_binding.unsigned.addressing_generation;
-            let advertised_generation = self.transport_binding.unsigned.addressing_generation;
-            if advertised_generation < baseline_generation {
-                return Err(HubCardShapeError::TransportBindingRollback);
-            }
-            if advertised_generation == baseline_generation
-                && signer.transport_binding != self.transport_binding
-            {
-                return Err(HubCardShapeError::TransportBindingConflict);
-            }
-            if manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .any(|entry| {
-                    entry.device_id != self.signer_device_id
-                        && entry.transport_binding.unsigned.iroh_endpoint_id
-                            == self.transport_binding.unsigned.iroh_endpoint_id
-                })
-            {
-                return Err(HubCardShapeError::TransportEndpointAlias);
             }
         }
 
@@ -135,10 +115,10 @@ where
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HubCardShapeError {
-    #[error("transport binding hints or generations are invalid")]
-    InvalidTransportBinding,
-    #[error("transport binding account/device selector does not match HubCard signer")]
-    TransportBindingSelectorMismatch,
+    #[error("device route shape is invalid")]
+    InvalidDeviceRoute,
+    #[error("device route account/device selector does not match HubCard signer")]
+    DeviceRouteSelectorMismatch,
     #[error("mailbox direct addresses must be strictly sorted and unique")]
     MailboxDirectAddressesNotSortedUnique,
     #[error("mailbox relay URLs must be strictly sorted and unique")]
@@ -151,12 +131,6 @@ pub enum HubCardShapeError {
     SignerNotActive,
     #[error("HubCard signer key or generation does not match inline manifest proof")]
     SignerManifestMismatch,
-    #[error("HubCard transport binding is older than the manifest baseline")]
-    TransportBindingRollback,
-    #[error("HubCard transport binding conflicts with the manifest at the same generation")]
-    TransportBindingConflict,
-    #[error("HubCard transport binding aliases another active device endpoint")]
-    TransportEndpointAlias,
 }
 
 impl private::Sealed for HubCardUnsigned {}

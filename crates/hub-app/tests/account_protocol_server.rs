@@ -14,8 +14,8 @@ use hub_core::{
     codec::decode_canonical_body,
     friend::FriendDisplayName,
     ids::{ContentId, IrohEndpointId},
-    manifest::{DirectAddresses, ManifestGovernanceProof, RelayUrls, TransportBindingUnsigned},
-    wire::{ContactState, WireVersion},
+    manifest::ManifestGovernanceProof,
+    wire::ContactState,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
@@ -91,24 +91,12 @@ async fn account_network_supervisor_restarts_all_alpns_after_authority_change() 
     let mut entropy = OsEntropy;
     let added_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let added_endpoint = SecretKey::from_bytes(&[74; 32]).public();
-    let binding = added_device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: supervisor.identity().unwrap().account_id(),
-            device_id: added_device.device_id(),
-            device_generation: added_device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*added_endpoint.as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let root = app.unlock_local_root_windows().unwrap();
     let authorization = root
         .root()
         .authorize_device(
             &added_device,
-            binding,
+            IrohEndpointId::from_bytes(*added_endpoint.as_bytes()),
             proof.manifest.id_body.mailbox_inbox_id,
             proof.manifest.id_body.governance_heads.clone(),
             1,

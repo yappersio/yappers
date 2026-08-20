@@ -1038,7 +1038,7 @@ mod resolver_governance_tests {
             MailboxResolverGovernancePageEnvelopes, MailboxResolverUpdateIntent,
             derive_mailbox_payload_hash,
         },
-        manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+        manifest::{DirectAddresses, RelayUrls},
         wire::{
             Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, GovernanceActionKind,
             MailboxOperation, WireVersion,
@@ -1090,20 +1090,6 @@ mod resolver_governance_tests {
     }
 
     fn proofless_card() -> HubCard {
-        let transport_binding = TransportBinding {
-            version: WireVersion::new(),
-            unsigned: TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: ACCOUNT,
-                device_id: DEVICE,
-                device_generation: 1,
-                iroh_endpoint_id: ENDPOINT,
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            },
-            device_signature: Ed25519Signature::from_bytes([40; 64]),
-        };
         HubCard {
             version: WireVersion::new(),
             unsigned: HubCardUnsigned {
@@ -1113,7 +1099,8 @@ mod resolver_governance_tests {
                 signer_device_id: DEVICE,
                 signer_device_generation: 1,
                 signer_public_key: Ed25519PublicKey::from_bytes([41; 32]),
-                transport_binding,
+                iroh_endpoint_id: ENDPOINT,
+                route: None,
                 manifest_id: MANIFEST,
                 manifest_generation: 2,
                 inline_manifest_proof: None,

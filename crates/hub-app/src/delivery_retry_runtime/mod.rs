@@ -9,7 +9,9 @@ use tokio::{
 
 use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
-    delivery_retry::{DeliveryManifestRefreshContext, DeliveryRetryBatch},
+    delivery_retry::{
+        DeliveryManifestRefreshContext, DeliveryRetryBatch, current_peer_destination,
+    },
 };
 
 mod room_invites;
@@ -72,7 +74,7 @@ impl DeliveryRetryRoute {
         local_device: Arc<hub_crypto::DeviceKeyBundle>,
         local_account: AccountId,
         peer_account: AccountId,
-        destination: IrohEndpointAddr,
+        now_ms: u64,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
         if local_account == peer_account {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
@@ -93,16 +95,7 @@ impl DeliveryRetryRoute {
         if !device_is_current {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
-        let peer = app
-            .store()
-            .hub_cards()
-            .current(peer_account)?
-            .ok_or(DeliveryRetryRuntimeError::PeerRouteUnavailable)?;
-        if !peer.transport_bindings().iter().any(|binding| {
-            binding.unsigned.iroh_endpoint_id.as_bytes() == destination.id.as_bytes()
-        }) {
-            return Err(DeliveryRetryRuntimeError::InvalidRoute);
-        }
+        let destination = current_peer_destination(app, local_account, peer_account, now_ms, None)?;
         Ok(Self {
             local_device,
             local_account,

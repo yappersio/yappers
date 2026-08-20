@@ -1,4 +1,4 @@
-//! Durable monotonic route evidence for imported HubCards.
+﻿//! Durable monotonic route evidence for imported HubCards.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,14 +11,23 @@ use hub_core::{
         ACTIVE_DEVICES, DEFAULT_MAILBOX_COPY_TTL_MS, DEVICE_MANIFEST_BODY_BYTES,
         HUB_CARD_NETWORK_BODY_BYTES,
     },
-    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
+    manifest::{DeviceManifest, DeviceRouteEnvelope, ManifestGovernanceProof},
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
 };
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
-use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
+use hub_viewbase::{
+    GovernanceAuthoritySnapshot, ManifestCatalog, ValidatedManifest, validate_complete_governance,
+};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
-use crate::{Store, StoreError, schema};
+use crate::{
+    Store, StoreError,
+    device_route::prepared::{
+        PreparedRouteAdmission, apply_checked_route_admission_in_write,
+        check_route_admission_in_write, prepare_route_admission_in_read,
+    },
+    schema,
+};
 
 pub(crate) mod local_route;
 mod state;
@@ -77,7 +86,7 @@ pub enum LocalRouteInstallOutcome {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LocalTransportRouteInstallReport {
-    pub transport: crate::TransportBindingInstallOutcome,
+    pub device_route: Option<crate::DeviceRouteInstallOutcome>,
     pub route: LocalRouteInstallOutcome,
 }
 
@@ -90,7 +99,8 @@ enum PreparedLocalRouteInstall {
 #[derive(Clone, Debug)]
 struct PreparedLocalTransportRouteInstall {
     account_id: AccountId,
-    transport: crate::transport_binding::PreparedSelectedBindingMutation,
+    authority: GovernanceAuthoritySnapshot,
+    device_route: Option<PreparedRouteAdmission>,
     route: PreparedLocalRouteInstall,
     digest: [u8; 32],
 }
@@ -103,7 +113,7 @@ pub struct HubCardSnapshot {
     manifest: DeviceManifest,
     rotation_epoch: u32,
     cards: Vec<HubCard>,
-    transport_bindings: Vec<TransportBinding>,
+    device_routes: Vec<DeviceRouteEnvelope>,
 }
 
 impl HubCardSnapshot {
@@ -138,8 +148,8 @@ impl HubCardSnapshot {
     }
 
     #[must_use]
-    pub fn transport_bindings(&self) -> &[TransportBinding] {
-        &self.transport_bindings
+    pub fn device_routes(&self) -> &[DeviceRouteEnvelope] {
+        &self.device_routes
     }
 }
 
@@ -168,7 +178,7 @@ impl std::fmt::Debug for HubCardSnapshot {
             .field("manifest_generation", &self.manifest_generation)
             .field("rotation_epoch", &self.rotation_epoch)
             .field("card_count", &self.cards.len())
-            .field("transport_binding_count", &self.transport_bindings.len())
+            .field("device_route_count", &self.device_routes.len())
             .finish()
     }
 }
@@ -268,7 +278,7 @@ impl<'store> HubCardRepository<'store> {
         Ok(outcome)
     }
 
-    pub fn put_current_local_route_with_transport(
+    pub fn put_current_local_route_with_route(
         &self,
         validated_manifest: &ValidatedManifest,
         verified_card: &CryptographicallyVerifiedHubCard,
@@ -302,12 +312,7 @@ impl<'store> HubCardRepository<'store> {
         let prepared_governance = self
             .store
             .peer_governance()
-            .prepare_merge_with_responder(
-                local_account,
-                peer_account,
-                governance,
-                &verified_card.card().unsigned.transport_binding,
-            )
+            .prepare_merge(local_account, peer_account, governance)
             .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
         let read = self
             .store
@@ -583,12 +588,13 @@ fn prepare_local_transport_route_install(
     if authority.manifest() != manifest {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    let transport = crate::transport_binding::prepare_selected_binding_mutation_in_read(
-        &read,
-        &authority,
-        &card.unsigned.transport_binding,
-    )
-    .map_err(HubCardStoreError::TransportBinding)?;
+    let device_route = card
+        .unsigned
+        .route
+        .as_ref()
+        .map(|route| prepare_route_admission_in_read(&read, &authority, route, now_ms))
+        .transpose()
+        .map_err(HubCardStoreError::DeviceRoute)?;
     let route = match local_route::prepare_selected_refresh_route_in_read(
         &read,
         validated_manifest,
@@ -611,7 +617,8 @@ fn prepare_local_transport_route_install(
     };
     let mut prepared = PreparedLocalTransportRouteInstall {
         account_id: card.unsigned.account_id,
-        transport,
+        authority,
+        device_route,
         route,
         digest: [0; 32],
     };
@@ -635,33 +642,27 @@ fn apply_local_transport_route_install(
         .map_err(StoreError::from)?;
     write.set_two_phase_commit(true);
     write.set_quick_repair(true);
-    let checked_transport = crate::transport_binding::check_selected_binding_mutation_in_write(
-        &write,
-        &prepared.transport,
-    )
-    .map_err(HubCardStoreError::TransportBinding)?;
+    let checked_device_route = prepared
+        .device_route
+        .as_ref()
+        .map(|route| check_route_admission_in_write(&write, &prepared.authority, route))
+        .transpose()
+        .map_err(HubCardStoreError::DeviceRoute)?;
     let checked_route = match &prepared.route {
-        PreparedLocalRouteInstall::Install(route) => {
-            CheckedLocalRouteInstall::Install(local_route::check_prepared_selected_route_in_write(
-                &write,
-                route,
-                prepared.transport.binding(),
-            )?)
-        }
+        PreparedLocalRouteInstall::Install(route) => CheckedLocalRouteInstall::Install(
+            local_route::check_prepared_selected_route_in_write(&write, route)?,
+        ),
         PreparedLocalRouteInstall::RemoveConflict(route) => {
             CheckedLocalRouteInstall::RemoveConflict(
-                local_route::check_prepared_conflicted_removal_in_write(
-                    &write,
-                    route,
-                    prepared.transport.binding(),
-                )?,
+                local_route::check_prepared_conflicted_removal_in_write(&write, route)?,
             )
         }
     };
-    let transport = crate::transport_binding::apply_checked_selected_binding_mutation_in_write(
-        checked_transport,
-    )
-    .map_err(HubCardStoreError::TransportBinding)?;
+    let device_route = checked_device_route
+        .map(apply_checked_route_admission_in_write)
+        .transpose()
+        .map_err(HubCardStoreError::DeviceRoute)?
+        .map(|report| report.outcome());
     let route = match checked_route {
         CheckedLocalRouteInstall::Install(route) => LocalRouteInstallOutcome::Installed(
             local_route::apply_checked_refresh_route_in_write(route)?,
@@ -675,7 +676,10 @@ fn apply_local_transport_route_install(
         return Err(HubCardStoreError::InjectedWriteFault);
     }
     write.commit().map_err(StoreError::from)?;
-    Ok(LocalTransportRouteInstallReport { transport, route })
+    Ok(LocalTransportRouteInstallReport {
+        device_route,
+        route,
+    })
 }
 
 enum CheckedLocalRouteInstall<'prepared, 'write> {
@@ -694,7 +698,11 @@ fn is_nonfatal_local_route_conflict(error: &HubCardStoreError) -> bool {
 fn local_transport_route_install_digest(prepared: &PreparedLocalTransportRouteInstall) -> [u8; 32] {
     let mut hasher = blake3::Hasher::new_derive_key("hub.local-transport-route-install.v1");
     hasher.update(prepared.account_id.as_bytes());
-    hasher.update(&prepared.transport.digest());
+    hasher.update(prepared.authority.manifest().manifest_id.as_bytes());
+    match &prepared.device_route {
+        Some(route) => hasher.update(route.digest()),
+        None => hasher.update(&[0; 32]),
+    };
     match &prepared.route {
         PreparedLocalRouteInstall::Install(route) => {
             hasher.update(&[1]);
@@ -1826,7 +1834,7 @@ fn current_descriptor_payload(
         Err(
             HubCardStoreError::ManifestLineageConflicted
             | HubCardStoreError::RotationEpochConflicted { .. }
-            | HubCardStoreError::AddressingGenerationConflicted { .. }
+            | HubCardStoreError::RouteGenerationConflicted { .. }
             | HubCardStoreError::EndpointIdConflicted
             | HubCardStoreError::DivergentHighWater,
         ) => {
@@ -1898,7 +1906,7 @@ fn selected_descriptor_payload(snapshot: &HubCardSnapshot) -> Result<Vec<u8>, Hu
         payload.extend_from_slice(&key);
     }
 
-    let mut bindings = snapshot.transport_bindings().to_vec();
+    let mut bindings = snapshot.device_routes().to_vec();
     bindings.sort_by_key(|binding| {
         (
             binding.unsigned.device_id,
@@ -2425,10 +2433,10 @@ pub enum HubCardStoreError {
     RotationEpochRollback { installed: u32, proposed: u32 },
     #[error("HubCard rotation epoch {epoch} has conflicting account routes")]
     RotationEpochConflicted { epoch: u32 },
-    #[error("addressing generation rollback: installed {installed}, proposed {proposed}")]
-    AddressingGenerationRollback { installed: u32, proposed: u32 },
-    #[error("addressing generation {generation} has conflicting signed bindings")]
-    AddressingGenerationConflicted { generation: u32 },
+    #[error("route generation rollback: installed {installed}, proposed {proposed}")]
+    RouteGenerationRollback { installed: u64, proposed: u64 },
+    #[error("route generation {generation} has conflicting signed envelopes")]
+    RouteGenerationConflicted { generation: u64 },
     #[error("active HubCard routes reuse an Iroh EndpointId across device identities")]
     EndpointIdConflicted,
     #[error("manifest and rotation high-water marks have no joint HubCard")]
@@ -2462,7 +2470,7 @@ pub enum HubCardStoreError {
     #[error(transparent)]
     Governance(#[from] crate::GovernanceStoreError),
     #[error(transparent)]
-    TransportBinding(#[from] crate::TransportBindingStoreError),
+    DeviceRoute(#[from] crate::DeviceRouteStoreError),
     #[error("injected local transport-route write fault")]
     InjectedWriteFault,
     #[error("HubCard storage is corrupt: {0}")]
@@ -2477,8 +2485,8 @@ mod tests {
         hub_card::HubCardUnsigned,
         ids::{IrohEndpointId, MailboxInboxId},
         manifest::{
-            DirectAddresses, GovernanceProofOperations, ManifestProofBytes, RelayUrls,
-            TransportBindingUnsigned,
+            DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
+            GovernanceProofOperations, ManifestProofBytes, RelayUrls,
         },
         wire::{FriendSubmissionSecret, WireVersion},
     };
@@ -2501,7 +2509,6 @@ mod tests {
         account_id: AccountId,
         root: RootSigningKey,
         device_a: DeviceKeyBundle,
-        device_b: DeviceKeyBundle,
         governance: Vec<RootGovernanceEnvelope>,
         manifest: ValidatedManifest,
     }
@@ -2514,12 +2521,10 @@ mod tests {
                 .expect("root");
             let device_a = DeviceKeyBundle::generate(1, &mut PatternEntropy(81)).expect("device a");
             let device_b = DeviceKeyBundle::generate(1, &mut PatternEntropy(82)).expect("device b");
-            let binding_a = Self::binding(&root.account_id(), &device_a, 83, 1);
-            let binding_b = Self::binding(&root.account_id(), &device_b, 84, 1);
             let authorize_a = root
                 .authorize_device(
                     &device_a,
-                    binding_a,
+                    IrohEndpointId::from_bytes([83; 32]),
                     MailboxInboxId::from_bytes([85; 32]),
                     GovernanceRefs::new(Vec::new()).expect("parents"),
                     0,
@@ -2528,7 +2533,7 @@ mod tests {
             let authorize_b = root
                 .authorize_device(
                     &device_b,
-                    binding_b,
+                    IrohEndpointId::from_bytes([84; 32]),
                     MailboxInboxId::from_bytes([85; 32]),
                     GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                         .expect("parents"),
@@ -2554,7 +2559,6 @@ mod tests {
                 account_id: root.account_id(),
                 root,
                 device_a,
-                device_b,
                 governance,
                 manifest,
             }
@@ -2563,18 +2567,20 @@ mod tests {
         fn binding(
             account_id: &AccountId,
             device: &DeviceKeyBundle,
-            endpoint: u8,
-            addressing_generation: u32,
-        ) -> TransportBinding {
+            route_generation: u64,
+        ) -> DeviceRouteEnvelope {
             device
-                .sign_transport_binding(TransportBindingUnsigned {
+                .sign_device_route(DeviceRouteUnsigned {
                     version: WireVersion::new(),
                     account_id: *account_id,
                     device_id: device.device_id(),
                     device_generation: device.generation(),
-                    iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
-                    addressing_generation,
-                    direct_addresses: DirectAddresses::new(Vec::new()).expect("addresses"),
+                    route_generation,
+                    issued_at_ms: 1,
+                    expires_at_ms: 600_001,
+                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    direct_addresses: DeviceRouteDirectAddresses::new(Vec::new())
+                        .expect("addresses"),
                     relay_urls: RelayUrls::new(Vec::new()).expect("relays"),
                 })
                 .expect("binding")
@@ -2582,7 +2588,7 @@ mod tests {
 
         fn card(
             &self,
-            binding: TransportBinding,
+            binding: DeviceRouteEnvelope,
             rotation_epoch: u32,
             mailbox_endpoint: u8,
         ) -> CryptographicallyVerifiedHubCard {
@@ -2595,7 +2601,8 @@ mod tests {
                     signer_device_id: self.device_a.device_id(),
                     signer_device_generation: self.device_a.generation(),
                     signer_public_key: self.device_a.signing_key().public_key(),
-                    transport_binding: binding,
+                    iroh_endpoint_id: IrohEndpointId::from_bytes([83; 32]),
+                    route: Some(binding),
                     manifest_id: self.manifest.manifest_id(),
                     manifest_generation: self.manifest.manifest().id_body.generation,
                     inline_manifest_proof: None,
@@ -2608,13 +2615,6 @@ mod tests {
                 })
                 .expect("card");
             verify_hub_card(&card, self.manifest.manifest()).expect("verified card")
-        }
-
-        fn authority(&self) -> hub_viewbase::GovernanceAuthoritySnapshot {
-            validate_complete_governance(self.account_id, &self.governance)
-                .expect("governance")
-                .authority_snapshot()
-                .expect("authority")
         }
 
         fn revoke_device_a(&self) -> RootGovernanceEnvelope {
@@ -2649,42 +2649,27 @@ mod tests {
                 .manifests()
                 .put_trusted(&self.manifest)
                 .expect("manifest install");
-            let authority = self.authority();
-            for active in self.manifest.manifest().id_body.active_devices.as_slice() {
-                store
-                    .transport_bindings()
-                    .reconcile_baseline(&authority, active.device_id, active.device_generation)
-                    .expect("baseline");
-            }
-            let baseline = self
-                .manifest
-                .manifest()
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .find(|active| active.device_id == self.device_a.device_id())
-                .expect("device a")
-                .transport_binding
-                .clone();
-            let old = self.card(baseline, 1, 87);
+            let old = self.card(Self::binding(&self.account_id, &self.device_a, 1), 1, 87);
             store
                 .hub_cards()
-                .put_current_local_route(&self.manifest, &old, 1)
+                .put_current_local_route_with_route(&self.manifest, &old, 1)
                 .expect("old route");
             old
         }
 
-        fn selected(&self, store: &Store) -> TransportBinding {
+        fn selected(&self, store: &Store) -> DeviceRouteEnvelope {
             store
-                .transport_bindings()
-                .get(crate::TransportBindingSelector {
+                .device_routes()
+                .state(crate::DeviceRouteSelector {
                     account_id: self.account_id,
                     device_id: self.device_a.device_id(),
                     device_generation: self.device_a.generation(),
                 })
                 .expect("binding read")
                 .expect("selected binding")
+                .selected_envelope()
+                .cloned()
+                .expect("selected envelope")
         }
 
         fn raw_route(&self, store: &Store) -> Vec<u8> {
@@ -2707,22 +2692,10 @@ mod tests {
             .expect("root");
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker.wrapping_add(10)))
             .expect("device");
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).expect("addresses"),
-                relay_urls: RelayUrls::new(Vec::new()).expect("relays"),
-            })
-            .expect("binding");
         let authorization = root
             .authorize_device(
                 &device,
-                binding.clone(),
+                IrohEndpointId::from_bytes([marker; 32]),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).expect("parents"),
                 1,
@@ -2750,7 +2723,8 @@ mod tests {
                 signer_device_id: device.device_id(),
                 signer_device_generation: device.generation(),
                 signer_public_key: device.signing_key().public_key(),
-                transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
+                route: None,
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: Some(
@@ -3039,16 +3013,16 @@ mod tests {
         let store = Store::open(Some(temp.path())).expect("store");
         fixture.install(&store);
         let rotated_binding =
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2);
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2);
         let rotated = fixture.card(rotated_binding.clone(), 2, 89);
 
         let report = store
             .hub_cards()
-            .put_current_local_route_with_transport(&fixture.manifest, &rotated, 2)
+            .put_current_local_route_with_route(&fixture.manifest, &rotated, 2)
             .expect("atomic rotation");
         assert_eq!(
-            report.transport,
-            crate::TransportBindingInstallOutcome::Updated
+            report.device_route,
+            Some(crate::DeviceRouteInstallOutcome::Updated)
         );
         assert_eq!(
             report.route,
@@ -3072,16 +3046,16 @@ mod tests {
         let store = Store::open(Some(temp.path())).expect("store");
         fixture.install(&store);
         let proposed_binding =
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2);
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2);
         let conflicted = fixture.card(proposed_binding.clone(), 1, 89);
 
         let report = store
             .hub_cards()
-            .put_current_local_route_with_transport(&fixture.manifest, &conflicted, 2)
+            .put_current_local_route_with_route(&fixture.manifest, &conflicted, 2)
             .expect("verified conflict");
         assert_eq!(
-            report.transport,
-            crate::TransportBindingInstallOutcome::Updated
+            report.device_route,
+            Some(crate::DeviceRouteInstallOutcome::Updated)
         );
         assert_eq!(report.route, LocalRouteInstallOutcome::RemovedConflict);
         assert_eq!(fixture.selected(&store), proposed_binding);
@@ -3103,7 +3077,7 @@ mod tests {
         let old_binding = fixture.selected(&store);
         let old_route = fixture.raw_route(&store);
         let conflicted = fixture.card(
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2),
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2),
             1,
             89,
         );
@@ -3130,79 +3104,6 @@ mod tests {
     }
 
     #[test]
-    fn atomic_local_transport_route_stale_token_race_has_no_effects() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let fixture = LocalInstallFixture::new();
-        let store = Store::open(Some(temp.path())).expect("store");
-        fixture.install(&store);
-        let old_route = fixture.raw_route(&store);
-        let proposed = fixture.card(
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2),
-            2,
-            89,
-        );
-        let prepared =
-            prepare_local_transport_route_install(&store, &fixture.manifest, &proposed, 2)
-                .expect("prepare");
-        let winner = LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 90, 3);
-        store
-            .transport_bindings()
-            .install_update(&fixture.authority(), &winner)
-            .expect("race winner");
-
-        assert!(matches!(
-            apply_local_transport_route_install(&store, &prepared, false),
-            Err(HubCardStoreError::TransportBinding(
-                crate::TransportBindingStoreError::AuthorizationBindingChanged
-            ))
-        ));
-        assert_eq!(fixture.selected(&store), winner);
-        assert!(matches!(
-            store.hub_cards().local_route_card(fixture.account_id),
-            Err(HubCardStoreError::AuthorityMismatch)
-        ));
-        assert_eq!(fixture.raw_route(&store), old_route);
-    }
-
-    #[test]
-    fn atomic_local_transport_route_unrelated_binding_race_has_no_effects() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let fixture = LocalInstallFixture::new();
-        let store = Store::open(Some(temp.path())).expect("store");
-        let old = fixture.install(&store);
-        let old_binding = fixture.selected(&store);
-        let proposed = fixture.card(
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2),
-            2,
-            89,
-        );
-        let prepared =
-            prepare_local_transport_route_install(&store, &fixture.manifest, &proposed, 2)
-                .expect("prepare");
-        let unrelated = LocalInstallFixture::binding(&fixture.account_id, &fixture.device_b, 90, 2);
-        store
-            .transport_bindings()
-            .install_update(&fixture.authority(), &unrelated)
-            .expect("unrelated race");
-
-        assert!(matches!(
-            apply_local_transport_route_install(&store, &prepared, false),
-            Err(HubCardStoreError::TransportBinding(
-                crate::TransportBindingStoreError::AuthorizationBindingChanged
-            ))
-        ));
-        assert_eq!(fixture.selected(&store), old_binding);
-        assert_eq!(
-            store
-                .hub_cards()
-                .local_route_card(fixture.account_id)
-                .expect("route")
-                .expect("old route"),
-            old.card().clone()
-        );
-    }
-
-    #[test]
     fn atomic_local_transport_route_injected_abort_survives_reopen() {
         let temp = tempfile::tempdir().expect("tempdir");
         let fixture = LocalInstallFixture::new();
@@ -3214,7 +3115,7 @@ mod tests {
             old_card = old.card().clone();
             old_binding = fixture.selected(&store);
             let proposed = fixture.card(
-                LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2),
+                LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 2),
                 2,
                 89,
             );
@@ -3236,46 +3137,6 @@ mod tests {
                 .expect("route")
                 .expect("old route"),
             old_card
-        );
-    }
-
-    #[test]
-    fn atomic_local_transport_route_endpoint_conflict_has_no_effects() {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let fixture = LocalInstallFixture::new();
-        let store = Store::open(Some(temp.path())).expect("store");
-        let old = fixture.install(&store);
-        let old_binding = fixture.selected(&store);
-        let endpoint_owner =
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_b, 88, 2);
-        store
-            .transport_bindings()
-            .install_update(&fixture.authority(), &endpoint_owner)
-            .expect("rotate endpoint owner");
-        let conflicting = fixture.card(
-            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 88, 2),
-            2,
-            89,
-        );
-
-        assert!(matches!(
-            store.hub_cards().put_current_local_route_with_transport(
-                &fixture.manifest,
-                &conflicting,
-                2
-            ),
-            Err(HubCardStoreError::TransportBinding(
-                crate::TransportBindingStoreError::EndpointIdInUse
-            ))
-        ));
-        assert_eq!(fixture.selected(&store), old_binding);
-        assert_eq!(
-            store
-                .hub_cards()
-                .local_route_card(fixture.account_id)
-                .expect("route")
-                .expect("old route"),
-            old.card().clone()
         );
     }
 }

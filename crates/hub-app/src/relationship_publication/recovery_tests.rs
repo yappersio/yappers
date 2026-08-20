@@ -8,7 +8,7 @@ use hub_core::{
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, PacketId},
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest::{DeviceManifest, DirectAddresses, RelayUrls},
     receipt::ReceiptUnsigned,
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -34,7 +34,7 @@ use hub_crypto::{
 use hub_store::{
     AccountViewEvidenceStoreError, GovernanceStoreError, InboxReceiveContext, InitialIdentity,
     PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate, RelationshipDocumentDescriptor,
-    RelationshipStoreError, Store, StoreError, TransportBindingSelector,
+    RelationshipStoreError, Store, StoreError,
 };
 use hub_viewbase::{
     ExternalContactEvidenceCatalog, ManifestCatalog, RelationshipLaneInput,
@@ -92,22 +92,10 @@ impl TestAccount {
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
         let endpoint_secret = IrohEndpointSecret::from_bytes([marker.wrapping_add(40); 32]);
         let endpoint = hub_net::IrohSecretKey::from_bytes(&endpoint_secret.to_bytes()).public();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes(*endpoint.as_bytes()),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -151,7 +139,8 @@ impl TestAccount {
                 signer_device_id: self.device.device_id(),
                 signer_device_generation: self.device.generation(),
                 signer_public_key: self.device.signing_key().public_key(),
-                transport_binding: entry.transport_binding.clone(),
+                iroh_endpoint_id: entry.iroh_endpoint_id,
+                route: None,
                 manifest_id: self.manifest.manifest_id,
                 manifest_generation: self.manifest.id_body.generation,
                 inline_manifest_proof: None,
@@ -475,23 +464,11 @@ impl TestPair {
 
     fn replacement_authorization(&self) -> RootGovernanceEnvelope {
         let replacement = DeviceKeyBundle::generate(1, &mut PatternEntropy(201)).unwrap();
-        let replacement_binding = replacement
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: self.sender.account_id(),
-                device_id: replacement.device_id(),
-                device_generation: replacement.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([202; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         self.sender
             .root
             .authorize_device(
                 &replacement,
-                replacement_binding,
+                IrohEndpointId::from_bytes([202; 32]),
                 self.sender.manifest.id_body.mailbox_inbox_id,
                 GovernanceRefs::new(vec![self.sender.authorization.unsigned.governance_op_id])
                     .unwrap(),
@@ -1391,35 +1368,11 @@ fn concurrent_same_event_count_document_update_is_retryable_then_recovers() {
         .get_relationship(&descriptor)
         .unwrap()
         .unwrap();
-    let entry = pair
-        .local
-        .manifest
-        .id_body
-        .active_devices
-        .as_slice()
-        .iter()
-        .find(|entry| entry.device_id == pair.local.device.device_id())
-        .unwrap();
-    let binding = &entry.transport_binding.unsigned;
-    let token = app
-        .store()
-        .transport_bindings()
-        .commit_token(
-            TransportBindingSelector {
-                account_id: pair.local.account_id(),
-                device_id: pair.local.device.device_id(),
-                device_generation: pair.local.device.generation(),
-            },
-            binding.iroh_endpoint_id,
-            binding.addressing_generation,
-        )
-        .unwrap();
     let authority = PeerCommitAuthority::new(
         app.store()
             .governance()
             .frontier(pair.local.account_id())
             .unwrap(),
-        token,
     )
     .unwrap();
     let peer_update = PeerSyncStateUpdate {

@@ -1,7 +1,7 @@
-use hub_core::{
+﻿use hub_core::{
     codec::{CanonicalWireError, encode_canonical_body},
     ids::{AccountId, GovernanceOpId, IrohEndpointId, ManifestId},
-    manifest::{DeviceManifest, TransportBinding},
+    manifest::{DeviceManifest, DeviceRouteEnvelope},
     manifest_refresh::{
         AssembledManifestRefreshClosure, ManifestRefreshEvidenceEntry,
         ManifestRefreshEvidenceSetHashBody, ManifestRefreshRequest,
@@ -9,14 +9,24 @@ use hub_core::{
         derive_manifest_refresh_route_hash,
     },
 };
-use hub_viewbase::{ManifestCatalog, ManifestCatalogError, ManifestError};
+use hub_viewbase::{
+    GovernanceAuthoritySnapshot, ManifestCatalog, ManifestCatalogError, ManifestError,
+    validate_complete_governance,
+};
 use redb::ReadableDatabase;
 
 use crate::{
+    DeviceRouteInstallOutcome, DeviceRouteSelector, DeviceRouteStoreError,
     GovernanceDeltaApplyError, GovernanceDeltaApplyOutcome, GovernanceDeltaPrepareError,
     HubCardPutOutcome, ManifestPutOutcome, ManifestStoreError, PairingBootstrapStoreError,
-    PairingWriterManifestOutcome, Store, StoreError, TransportBindingCommitToken,
-    TransportBindingSelector, TransportBindingStoreError,
+    PairingWriterManifestOutcome, Store, StoreError,
+    device_route::{
+        ensure_current_authority_in_write,
+        prepared::{
+            PreparedRouteAdmission, apply_checked_route_admission_in_write,
+            check_route_admission_after_governance, prepare_route_admission_in_read,
+        },
+    },
     governance::{
         PreparedFullClosure, apply_prepared_full_closure_in_write, prepare_full_closure_in_read,
     },
@@ -36,30 +46,20 @@ use crate::{
         check_prepared_writer_manifest_transition_in_write,
         prepare_writer_manifest_transition_in_read,
     },
-    transport_binding::{
-        enforce_commit_token_for_binding,
-        prepared::{
-            PreparedTransportAdoptionBatch, TransportAdoptionBatchReport,
-            TransportAdoptionConflict, TransportAdoptionRowOutcome,
-            TransportAdoptionSelectorOutcome, apply_checked_transport_adoption_batch_in_write,
-            check_transport_adoption_after_governance, prepare_transport_adoption_batch_in_read,
-        },
-        recheck_commit_token_in_read,
-    },
 };
 
 /// Sealed same-account adoption prepared against one durable read snapshot.
 struct PreparedSameAccountManifestAdoption {
     account_id: AccountId,
     request: ManifestRefreshRequest,
-    requester_token: TransportBindingCommitToken,
-    requester_binding: TransportBinding,
-    advertised_responder: TransportBinding,
+    requester_authority: GovernanceAuthoritySnapshot,
+    authenticated_requester_endpoint_id: IrohEndpointId,
+    advertised_responder: Option<DeviceRouteEnvelope>,
     target_manifest: DeviceManifest,
     governance: PreparedFullClosure,
     manifest: PreparedTrustedManifestInsert,
     writer: PreparedWriterManifestTransition,
-    transport: PreparedTransportAdoptionBatch,
+    device_route: Option<PreparedRouteAdmission>,
     route: PreparedAdoptionRoute,
     digest: [u8; 32],
     _seal: PreparedSameAccountManifestAdoptionSeal,
@@ -93,42 +93,10 @@ enum CheckedAdoptionRoute<'prepared, 'write> {
     Remove(CheckedLocalRouteRemoval<'prepared, 'write>),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SameAccountTransportRowOutcome {
-    Inserted,
-    Updated,
-    Resolved,
-    AlreadyCurrent,
-    RetainedNewer,
-    Conflicted,
-    EndpointConflicted,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SameAccountTransportSelectorOutcome {
-    pub selector: TransportBindingSelector,
-    pub outcome: SameAccountTransportRowOutcome,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SameAccountTransportConflict {
-    Generation {
-        selector: TransportBindingSelector,
-        generation: u32,
-    },
-    ResponderEndpoint {
-        selector: TransportBindingSelector,
-        generation: u32,
-        endpoint_id: IrohEndpointId,
-        owner: TransportBindingSelector,
-    },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SameAccountTransportAdoption {
-    pub baseline_outcomes: Vec<SameAccountTransportSelectorOutcome>,
-    pub responder_outcome: SameAccountTransportSelectorOutcome,
-    pub conflicts: Vec<SameAccountTransportConflict>,
+pub struct SameAccountDeviceRouteAdoption {
+    pub selector: Option<DeviceRouteSelector>,
+    pub outcome: Option<DeviceRouteInstallOutcome>,
     pub changed: bool,
 }
 
@@ -146,7 +114,7 @@ pub struct SameAccountManifestAdoption {
     pub governance: GovernanceDeltaApplyOutcome,
     pub manifest: ManifestPutOutcome,
     pub writer: PairingWriterManifestOutcome,
-    pub transport: SameAccountTransportAdoption,
+    pub device_route: SameAccountDeviceRouteAdoption,
     pub route: SameAccountRouteOutcome,
     pub changed: bool,
 }
@@ -155,7 +123,6 @@ impl Store {
     pub fn adopt_same_account_manifest(
         &self,
         request: &ManifestRefreshRequest,
-        requester_token: &TransportBindingCommitToken,
         refresh: &AssembledManifestRefreshClosure,
         now_ms: u64,
     ) -> Result<SameAccountManifestAdoption, SameAccountManifestAdoptionError> {
@@ -163,13 +130,7 @@ impl Store {
         refresh.closure.validate_shape()?;
         validate_commitments(refresh)?;
         validate_request_refresh_binding(request, refresh)?;
-        let prepared = prepare_same_account_manifest_adoption(
-            self,
-            request,
-            requester_token,
-            refresh,
-            now_ms,
-        )?;
+        let prepared = prepare_same_account_manifest_adoption(self, request, refresh, now_ms)?;
         apply_prepared_same_account_manifest_adoption(self, &prepared, false)
     }
 }
@@ -177,12 +138,11 @@ impl Store {
 fn prepare_same_account_manifest_adoption(
     store: &Store,
     request: &ManifestRefreshRequest,
-    requester_token: &TransportBindingCommitToken,
     refresh: &AssembledManifestRefreshClosure,
     now_ms: u64,
 ) -> Result<PreparedSameAccountManifestAdoption, SameAccountManifestAdoptionError> {
     let read = store.database().begin_read().map_err(StoreError::from)?;
-    let requester_binding = validate_requester_authority_in_read(&read, request, requester_token)?;
+    let requester_authority = validate_requester_authority_in_read(&read, request)?;
     let governance = prepare_full_closure_in_read(
         &read,
         &refresh.envelopes,
@@ -208,26 +168,27 @@ fn prepare_same_account_manifest_adoption(
         request.unsigned.requester_manifest_id,
         target_manifest,
     )?;
-    let transport = prepare_transport_adoption_batch_in_read(
-        &read,
-        governance.authority(),
-        &refresh.route_card.unsigned.transport_binding,
-    )?;
-    let route =
-        prepare_adoption_route_in_read(&read, target_manifest, refresh, &transport, now_ms)?;
+    let device_route = refresh
+        .route_card
+        .unsigned
+        .route
+        .as_ref()
+        .map(|route| prepare_route_admission_in_read(&read, governance.authority(), route, now_ms))
+        .transpose()?;
+    let route = prepare_adoption_route_in_read(&read, target_manifest, refresh, now_ms)?;
     drop(read);
 
     let mut prepared = PreparedSameAccountManifestAdoption {
         account_id: target_manifest.id_body.account_id,
         request: request.clone(),
-        requester_token: requester_token.clone(),
-        requester_binding,
-        advertised_responder: refresh.route_card.unsigned.transport_binding.clone(),
+        requester_authority,
+        authenticated_requester_endpoint_id: request.unsigned.initiator_endpoint_id,
+        advertised_responder: refresh.route_card.unsigned.route.clone(),
         target_manifest: target_manifest.clone(),
         governance,
         manifest,
         writer,
-        transport,
+        device_route,
         route,
         digest: [0; 32],
         _seal: PreparedSameAccountManifestAdoptionSeal,
@@ -239,21 +200,22 @@ fn prepare_same_account_manifest_adoption(
 fn validate_requester_authority_in_read(
     read: &redb::ReadTransaction,
     request: &ManifestRefreshRequest,
-    requester_token: &TransportBindingCommitToken,
-) -> Result<TransportBinding, SameAccountManifestAdoptionError> {
+) -> Result<GovernanceAuthoritySnapshot, SameAccountManifestAdoptionError> {
     let unsigned = &request.unsigned;
-    let selector = TransportBindingSelector {
-        account_id: unsigned.requester_account,
-        device_id: unsigned.requester_device_id,
-        device_generation: unsigned.requester_device_generation,
-    };
-    if requester_token.selector() != selector {
+    let governance = crate::governance::snapshot_in_read(read, unsigned.requester_account)?;
+    let complete = validate_complete_governance(unsigned.requester_account, &governance.operations)
+        .map_err(|_| SameAccountManifestAdoptionError::AuthorityMismatch)?;
+    let authority = complete
+        .authority_snapshot()
+        .map_err(|_| SameAccountManifestAdoptionError::AuthorityMismatch)?;
+    let requester_manifest = authority.manifest();
+    if requester_manifest.manifest_id != unsigned.requester_manifest_id
+        || !trusted_snapshot_in_read(read, unsigned.requester_account)?
+            .iter()
+            .any(|trusted| trusted == requester_manifest)
+    {
         return Err(SameAccountManifestAdoptionError::AuthorityMismatch);
     }
-    let requester_manifest = trusted_snapshot_in_read(read, unsigned.requester_account)?
-        .into_iter()
-        .find(|manifest| manifest.manifest_id == unsigned.requester_manifest_id)
-        .ok_or(SameAccountManifestAdoptionError::AuthorityMismatch)?;
     let requester = requester_manifest
         .id_body
         .active_devices
@@ -264,44 +226,35 @@ fn validate_requester_authority_in_read(
                 && entry.device_generation == unsigned.requester_device_generation
         })
         .ok_or(SameAccountManifestAdoptionError::AuthorityMismatch)?;
-    hub_crypto::verify_manifest_refresh_request_signature(requester.signing_public_key, request)?;
-    let selected = recheck_commit_token_in_read(read, requester_token)?;
-    if selected.unsigned.account_id != unsigned.requester_account
-        || selected.unsigned.device_id != unsigned.requester_device_id
-        || selected.unsigned.device_generation != unsigned.requester_device_generation
-        || selected.unsigned.iroh_endpoint_id != unsigned.initiator_endpoint_id
-    {
+    if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id {
         return Err(SameAccountManifestAdoptionError::AuthorityMismatch);
     }
-    Ok(selected)
+    hub_crypto::verify_manifest_refresh_request_signature(requester.signing_public_key, request)?;
+    if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id {
+        return Err(SameAccountManifestAdoptionError::AuthorityMismatch);
+    }
+    Ok(authority)
 }
 
 fn prepare_adoption_route_in_read(
     read: &redb::ReadTransaction,
     target_manifest: &DeviceManifest,
     refresh: &AssembledManifestRefreshClosure,
-    transport: &PreparedTransportAdoptionBatch,
     now_ms: u64,
 ) -> Result<PreparedAdoptionRoute, SameAccountManifestAdoptionError> {
     let account_id = refresh.closure.responder_account;
-    if responder_binding_is_selected(transport.responder_outcome().outcome) {
-        match prepare_adopted_refresh_route_in_read(
-            read,
-            target_manifest,
-            &refresh.route_card,
-            &refresh.envelopes,
-            now_ms,
-        ) {
-            Ok(route) => Ok(PreparedAdoptionRoute::Install(Box::new(route))),
-            Err(error) if is_nonfatal_route_conflict(&error) => Ok(PreparedAdoptionRoute::Remove(
-                Box::new(prepare_removal_in_read(read, account_id)?),
-            )),
-            Err(error) => Err(error.into()),
-        }
-    } else {
-        Ok(PreparedAdoptionRoute::Remove(Box::new(
-            prepare_removal_in_read(read, account_id)?,
-        )))
+    match prepare_adopted_refresh_route_in_read(
+        read,
+        target_manifest,
+        &refresh.route_card,
+        &refresh.envelopes,
+        now_ms,
+    ) {
+        Ok(route) => Ok(PreparedAdoptionRoute::Install(Box::new(route))),
+        Err(error) if is_nonfatal_route_conflict(&error) => Ok(PreparedAdoptionRoute::Remove(
+            Box::new(prepare_removal_in_read(read, account_id)?),
+        )),
+        Err(error) => Err(error.into()),
     }
 }
 
@@ -314,11 +267,7 @@ fn apply_prepared_same_account_manifest_adoption(
     let mut write = store.database().begin_write().map_err(StoreError::from)?;
     configure_write(&mut write)?;
 
-    enforce_commit_token_for_binding(
-        &write,
-        &prepared.requester_token,
-        &prepared.requester_binding,
-    )?;
+    ensure_current_authority_in_write(&write, &prepared.requester_authority)?;
     let checked_manifest = check_prepared_trusted_in_write(&write, &prepared.manifest)?;
     let checked_writer =
         check_prepared_writer_manifest_transition_in_write(&write, &prepared.writer)?;
@@ -333,11 +282,16 @@ fn apply_prepared_same_account_manifest_adoption(
 
     let applied_governance = apply_prepared_full_closure_in_write(&write, &prepared.governance)?;
     let governance = applied_governance.outcome();
-    let checked_transport =
-        check_transport_adoption_after_governance(&applied_governance, &prepared.transport)?;
+    let checked_device_route = prepared
+        .device_route
+        .as_ref()
+        .map(|route| check_route_admission_after_governance(&applied_governance, route))
+        .transpose()?;
     let manifest = apply_checked_trusted_in_write(checked_manifest)?;
     let writer = apply_checked_writer_manifest_transition_in_write(checked_writer)?;
-    let transport = apply_checked_transport_adoption_batch_in_write(checked_transport)?;
+    let device_route = checked_device_route
+        .map(apply_checked_route_admission_in_write)
+        .transpose()?;
     let route = match checked_route {
         CheckedAdoptionRoute::Install(route) => {
             SameAccountRouteOutcome::Installed(apply_checked_adopted_route_in_write(route)?)
@@ -352,7 +306,7 @@ fn apply_prepared_same_account_manifest_adoption(
     let changed = governance == GovernanceDeltaApplyOutcome::Applied
         || manifest == ManifestPutOutcome::Inserted
         || writer_changed(writer)
-        || transport.changed()
+        || device_route.as_ref().is_some_and(|report| report.changed())
         || route_changed;
     if changed {
         crate::account_view::invalidate_in_write(&write, prepared.account_id)?;
@@ -374,7 +328,11 @@ fn apply_prepared_same_account_manifest_adoption(
         governance,
         manifest,
         writer,
-        transport: map_transport_report(transport),
+        device_route: SameAccountDeviceRouteAdoption {
+            selector: device_route.as_ref().map(|report| report.selector()),
+            outcome: device_route.as_ref().map(|report| report.outcome()),
+            changed: device_route.as_ref().is_some_and(|report| report.changed()),
+        },
         route,
         changed,
     })
@@ -387,11 +345,15 @@ fn verify_prepared_same_account_manifest_adoption(
     if prepared.target_manifest.id_body.account_id != prepared.account_id
         || unsigned.requester_account != prepared.account_id
         || unsigned.responder_account != prepared.account_id
-        || prepared.requester_token.selector().account_id != prepared.account_id
+        || prepared.requester_authority.manifest().id_body.account_id != prepared.account_id
+        || prepared.authenticated_requester_endpoint_id != unsigned.initiator_endpoint_id
         || prepared.writer.account_id() != prepared.account_id
         || prepared.writer.target_manifest_id() != prepared.target_manifest.manifest_id
         || prepared.governance.authority().manifest() != &prepared.target_manifest
-        || prepared.advertised_responder.unsigned.account_id != prepared.account_id
+        || prepared
+            .advertised_responder
+            .as_ref()
+            .is_some_and(|route| route.unsigned.account_id != prepared.account_id)
         || prepared.digest != prepared_same_account_manifest_adoption_digest(prepared)?
     {
         return Err(SameAccountManifestAdoptionError::PreparedStateChanged);
@@ -405,15 +367,25 @@ fn prepared_same_account_manifest_adoption_digest(
     let mut hasher =
         blake3::Hasher::new_derive_key("hub.prepared-same-account-manifest-adoption.v2");
     digest_part(&mut hasher, &encode_canonical_body(&prepared.request)?);
-    digest_part(&mut hasher, &prepared.requester_token.digest());
     digest_part(
         &mut hasher,
-        &encode_canonical_body(&prepared.requester_binding)?,
+        prepared
+            .requester_authority
+            .manifest()
+            .manifest_id
+            .as_bytes(),
+    );
+    digest_part(
+        &mut hasher,
+        prepared.authenticated_requester_endpoint_id.as_bytes(),
     );
     digest_part(&mut hasher, prepared.governance.digest());
     digest_part(&mut hasher, prepared.manifest.digest());
     digest_part(&mut hasher, &prepared.writer.digest());
-    digest_part(&mut hasher, prepared.transport.digest());
+    match &prepared.device_route {
+        Some(route) => digest_part(&mut hasher, route.digest()),
+        None => digest_part(&mut hasher, &[]),
+    }
     digest_part(&mut hasher, &prepared.route.digest());
     Ok(*hasher.finalize().as_bytes())
 }
@@ -429,15 +401,18 @@ fn validate_request_refresh_binding(
 ) -> Result<(), SameAccountManifestAdoptionError> {
     let unsigned = &request.unsigned;
     let card = &refresh.route_card.unsigned;
-    let responder = &card.transport_binding.unsigned;
     if unsigned.requester_account != unsigned.responder_account
         || unsigned.responder_account != refresh.closure.responder_account
         || card.account_id != unsigned.responder_account
         || card.manifest_id != refresh.closure.target_manifest_id
-        || responder.account_id != unsigned.responder_account
-        || responder.device_id != unsigned.responder_device_id
-        || responder.device_generation != unsigned.responder_device_generation
-        || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
+        || card.signer_device_id != unsigned.responder_device_id
+        || card.signer_device_generation != unsigned.responder_device_generation
+        || card.iroh_endpoint_id != unsigned.responder_endpoint_id
+        || card.route.as_ref().is_some_and(|route| {
+            route.unsigned.account_id != unsigned.responder_account
+                || route.unsigned.device_id != unsigned.responder_device_id
+                || route.unsigned.device_generation != unsigned.responder_device_generation
+        })
     {
         return Err(SameAccountManifestAdoptionError::AuthorityMismatch);
     }
@@ -470,16 +445,6 @@ fn validate_commitments(
     Ok(())
 }
 
-fn responder_binding_is_selected(outcome: TransportAdoptionRowOutcome) -> bool {
-    matches!(
-        outcome,
-        TransportAdoptionRowOutcome::Inserted
-            | TransportAdoptionRowOutcome::Updated
-            | TransportAdoptionRowOutcome::Resolved
-            | TransportAdoptionRowOutcome::AlreadyCurrent
-    )
-}
-
 fn is_nonfatal_route_conflict(error: &crate::HubCardStoreError) -> bool {
     matches!(
         error,
@@ -493,70 +458,6 @@ fn writer_changed(outcome: PairingWriterManifestOutcome) -> bool {
         outcome,
         PairingWriterManifestOutcome::Advanced | PairingWriterManifestOutcome::Disabled
     )
-}
-
-fn map_transport_report(report: TransportAdoptionBatchReport) -> SameAccountTransportAdoption {
-    SameAccountTransportAdoption {
-        baseline_outcomes: report
-            .baseline_outcomes()
-            .iter()
-            .copied()
-            .map(map_transport_outcome)
-            .collect(),
-        responder_outcome: map_transport_outcome(report.responder_outcome()),
-        conflicts: report
-            .conflicts()
-            .iter()
-            .map(map_transport_conflict)
-            .collect(),
-        changed: report.changed(),
-    }
-}
-
-fn map_transport_outcome(
-    outcome: TransportAdoptionSelectorOutcome,
-) -> SameAccountTransportSelectorOutcome {
-    SameAccountTransportSelectorOutcome {
-        selector: outcome.selector,
-        outcome: match outcome.outcome {
-            TransportAdoptionRowOutcome::Inserted => SameAccountTransportRowOutcome::Inserted,
-            TransportAdoptionRowOutcome::Updated => SameAccountTransportRowOutcome::Updated,
-            TransportAdoptionRowOutcome::Resolved => SameAccountTransportRowOutcome::Resolved,
-            TransportAdoptionRowOutcome::AlreadyCurrent => {
-                SameAccountTransportRowOutcome::AlreadyCurrent
-            }
-            TransportAdoptionRowOutcome::RetainedNewer => {
-                SameAccountTransportRowOutcome::RetainedNewer
-            }
-            TransportAdoptionRowOutcome::Conflicted => SameAccountTransportRowOutcome::Conflicted,
-            TransportAdoptionRowOutcome::EndpointConflicted => {
-                SameAccountTransportRowOutcome::EndpointConflicted
-            }
-        },
-    }
-}
-
-fn map_transport_conflict(conflict: &TransportAdoptionConflict) -> SameAccountTransportConflict {
-    match conflict {
-        TransportAdoptionConflict::Generation {
-            selector,
-            generation,
-        } => SameAccountTransportConflict::Generation {
-            selector: *selector,
-            generation: *generation,
-        },
-        TransportAdoptionConflict::ResponderEndpoint {
-            selector,
-            generation,
-            endpoint_id,
-            owner,
-        } => SameAccountTransportConflict::ResponderEndpoint {
-            selector: *selector,
-            generation: *generation,
-            endpoint_id: *endpoint_id,
-            owner: *owner,
-        },
-    }
 }
 
 fn configure_write(write: &mut redb::WriteTransaction) -> Result<(), StoreError> {
@@ -593,9 +494,11 @@ pub enum SameAccountManifestAdoptionError {
     #[error(transparent)]
     GovernanceApply(#[from] GovernanceDeltaApplyError),
     #[error(transparent)]
+    Governance(#[from] crate::GovernanceStoreError),
+    #[error(transparent)]
     Manifest(#[from] ManifestStoreError),
     #[error(transparent)]
-    TransportBinding(#[from] TransportBindingStoreError),
+    DeviceRoute(#[from] DeviceRouteStoreError),
     #[error(transparent)]
     Pairing(#[from] PairingBootstrapStoreError),
     #[error(transparent)]

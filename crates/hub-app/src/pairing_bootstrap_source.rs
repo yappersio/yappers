@@ -28,13 +28,12 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, DeviceEncryptionKey, DeviceKeyBundle, verify_account_governance_page_signature,
-    verify_account_governance_request_signature, verify_pairing_authorization_proposal,
-    verify_transport_binding,
+    verify_account_governance_request_signature, verify_pairing_approver_route_for_manifest,
+    verify_pairing_authorization_proposal,
 };
 use hub_net::PairingGovernanceProvider;
 use hub_store::{
     DocumentStoreError, GovernanceStoreError, HubCardStoreError, ManifestStoreError, Store,
-    TransportBindingSelector, TransportBindingStoreError,
 };
 use hub_viewbase::{CompleteGovernanceError, ManifestError};
 
@@ -121,7 +120,7 @@ impl PairingBootstrapSource {
             return Err(PairingBootstrapSourceError::AuthorizationMismatch);
         }
         validate_approver(&transcript, &derived_manifest, &approver)?;
-        let source_transport_binding = load_active_source_binding(
+        validate_active_source(
             &derived_manifest,
             &approver,
             PairingRecoveryDeviceSelector {
@@ -130,7 +129,6 @@ impl PairingBootstrapSource {
                 device_generation: transcript.challenge.approver_device_generation,
             },
             transcript.challenge.approver_endpoint_id,
-            store,
         )
         .map_err(PairingBootstrapSourceError::for_qr_approver)?;
         let bundle = build_bundle(
@@ -138,7 +136,10 @@ impl PairingBootstrapSource {
             authorization.transcript_digest(),
             authorization.operation().clone(),
             derived_manifest,
-            source_transport_binding,
+            transcript.challenge.approver_device_id,
+            transcript.challenge.approver_device_generation,
+            transcript.challenge.approver_endpoint_id,
+            transcript.challenge.approver_route.clone(),
             store,
         )?;
         bundle
@@ -188,19 +189,21 @@ impl PairingBootstrapSource {
         {
             return Err(PairingBootstrapSourceError::TrustedManifestMismatch);
         }
-        let source_transport_binding = load_active_source_binding(
+        validate_active_source(
             &derived_manifest,
             &source,
             request.unsigned.source,
             request.unsigned.source_endpoint_id,
-            store,
         )?;
         let bundle = build_bundle(
             proposal.session_id,
             proposal.transcript_digest,
             authorization,
             derived_manifest,
-            source_transport_binding,
+            request.unsigned.source.device_id,
+            request.unsigned.source.device_generation,
+            request.unsigned.source_endpoint_id,
+            None,
             store,
         )?;
         bundle
@@ -303,12 +306,7 @@ impl PairingBootstrapSource {
                 != self.transcript.offer.proposed_device_generation
             || unsigned.requester_manifest_id != self.bundle.manifest.manifest_id
             || unsigned.initiator_endpoint_id != self.transcript.offer.initiator_endpoint_id
-            || unsigned.responder_endpoint_id
-                != self
-                    .bundle
-                    .source_transport_binding
-                    .unsigned
-                    .iroh_endpoint_id
+            || unsigned.responder_endpoint_id != self.bundle.source_endpoint_id
             || unsigned.limit != self.bundle.catch_up.governance_page_records
         {
             return None;
@@ -323,8 +321,7 @@ impl PairingBootstrapSource {
             .find(|entry| {
                 entry.device_id == unsigned.requester_device_id
                     && entry.device_generation == unsigned.requester_device_generation
-                    && entry.transport_binding.unsigned.iroh_endpoint_id
-                        == unsigned.initiator_endpoint_id
+                    && entry.iroh_endpoint_id == unsigned.initiator_endpoint_id
             })?;
         verify_account_governance_request_signature(requester.signing_public_key, request).ok()?;
         Some(())
@@ -409,7 +406,10 @@ fn build_bundle(
     transcript_digest: hub_core::wire::PairingTranscriptDigest,
     authorization_operation: RootGovernanceEnvelope,
     manifest: hub_core::manifest::DeviceManifest,
-    source_transport_binding: hub_core::manifest::TransportBinding,
+    source_device_id: hub_core::ids::DeviceId,
+    source_device_generation: u32,
+    source_endpoint_id: hub_core::ids::IrohEndpointId,
+    source_route: Option<hub_core::manifest::DeviceRouteEnvelope>,
     store: &Store,
 ) -> Result<PairingBootstrapBundle, PairingBootstrapSourceError> {
     let account_id = manifest.id_body.account_id;
@@ -445,7 +445,10 @@ fn build_bundle(
         authorization_operation_id: authorization_operation.unsigned.governance_op_id,
         authorization_operation,
         manifest,
-        source_transport_binding,
+        source_device_id,
+        source_device_generation,
+        source_endpoint_id,
+        source_route,
         account_route,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads,
@@ -458,13 +461,12 @@ fn build_bundle(
     })
 }
 
-fn load_active_source_binding(
+fn validate_active_source(
     manifest: &hub_core::manifest::DeviceManifest,
     source: &DeviceKeyBundle,
     selector: PairingRecoveryDeviceSelector,
     endpoint_id: hub_core::ids::IrohEndpointId,
-    store: &Store,
-) -> Result<hub_core::manifest::TransportBinding, PairingBootstrapSourceError> {
+) -> Result<(), PairingBootstrapSourceError> {
     if selector.account_id != manifest.id_body.account_id
         || selector.device_id != source.device_id()
         || selector.device_generation != source.generation()
@@ -483,27 +485,11 @@ fn load_active_source_binding(
         .ok_or(PairingBootstrapSourceError::SourceMismatch)?;
     if entry.signing_public_key != source.signing_key().public_key()
         || entry.encryption_public_key != source.encryption_key().public_key()
-        || entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
+        || entry.iroh_endpoint_id != endpoint_id
     {
         return Err(PairingBootstrapSourceError::SourceMismatch);
     }
-    let binding = store
-        .transport_bindings()
-        .get(TransportBindingSelector {
-            account_id: selector.account_id,
-            device_id: selector.device_id,
-            device_generation: selector.device_generation,
-        })?
-        .ok_or(PairingBootstrapSourceError::SourceRouteMissing)?;
-    if binding.unsigned.account_id != selector.account_id
-        || binding.unsigned.device_id != selector.device_id
-        || binding.unsigned.device_generation != selector.device_generation
-        || binding.unsigned.iroh_endpoint_id != endpoint_id
-    {
-        return Err(PairingBootstrapSourceError::SourceMismatch);
-    }
-    verify_transport_binding(entry.signing_public_key, &binding)?;
-    Ok(binding)
+    Ok(())
 }
 
 fn account_route(card: &hub_core::hub_card::HubCard) -> PairingBootstrapAccountRoute {
@@ -563,10 +549,12 @@ fn validate_approver(
         .ok_or(PairingBootstrapSourceError::ApproverMismatch)?;
     if entry.signing_public_key != approver.signing_key().public_key()
         || entry.encryption_public_key != approver.encryption_key().public_key()
-        || entry.transport_binding.unsigned.iroh_endpoint_id != challenge.approver_endpoint_id
+        || entry.iroh_endpoint_id != challenge.approver_endpoint_id
     {
         return Err(PairingBootstrapSourceError::ApproverMismatch);
     }
+    verify_pairing_approver_route_for_manifest(transcript, manifest)
+        .map_err(|_| PairingBootstrapSourceError::ApproverMismatch)?;
     Ok(())
 }
 
@@ -624,14 +612,10 @@ pub enum PairingBootstrapSourceError {
     GovernanceChanged,
     #[error("approver device does not match transcript and current manifest")]
     ApproverMismatch,
-    #[error("approver transport route is missing")]
-    ApproverRouteMissing,
     #[error("recovery request is invalid")]
     InvalidRecoveryRequest,
     #[error("recovery source is not an active current manifest device")]
     SourceMismatch,
-    #[error("recovery source transport route is missing")]
-    SourceRouteMissing,
     #[error("pairing bootstrap bundle is invalid")]
     InvalidBootstrap,
     #[error(transparent)]
@@ -647,8 +631,6 @@ pub enum PairingBootstrapSourceError {
     #[error(transparent)]
     GovernanceStore(#[from] GovernanceStoreError),
     #[error(transparent)]
-    TransportBindingStore(#[from] TransportBindingStoreError),
-    #[error(transparent)]
     HubCardStore(#[from] HubCardStoreError),
     #[error(transparent)]
     Crypto(#[from] CryptoError),
@@ -658,7 +640,6 @@ impl PairingBootstrapSourceError {
     fn for_qr_approver(self) -> Self {
         match self {
             Self::SourceMismatch => Self::ApproverMismatch,
-            Self::SourceRouteMissing => Self::ApproverRouteMissing,
             error => error,
         }
     }

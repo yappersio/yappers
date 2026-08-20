@@ -476,10 +476,10 @@ impl FriendPacketIngress {
         if current_entry != proved_entry {
             return Err(FriendPacketIngressError::SenderDeviceAuthorityMismatch);
         }
-        if authenticated_sender.is_some_and(|endpoint_id| {
-            current_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
-        }) {
-            return Err(FriendPacketIngressError::TransportBindingMismatch);
+        if authenticated_sender
+            .is_some_and(|endpoint_id| current_entry.iroh_endpoint_id != endpoint_id)
+        {
+            return Err(FriendPacketIngressError::DeviceRouteMismatch);
         }
         Ok(authority_guard)
     }
@@ -573,8 +573,8 @@ pub enum FriendPacketIngressError {
     CurrentSenderDeviceInactive,
     #[error("proved sender device entry does not match locally trusted current authority")]
     SenderDeviceAuthorityMismatch,
-    #[error("authenticated Iroh peer does not match sender transport binding")]
-    TransportBindingMismatch,
+    #[error("authenticated Iroh peer does not match sender device route")]
+    DeviceRouteMismatch,
     #[error("current peer governance is unavailable for provider claim admission")]
     PeerGovernanceUnavailable,
     #[error("generated receipt carrier is invalid")]
@@ -599,7 +599,7 @@ impl FriendPacketIngressError {
             | Self::PeerGovernanceUnavailable => {
                 LocalDiagnosticFriendPacketFailure::SenderAuthority
             }
-            Self::TransportBindingMismatch => LocalDiagnosticFriendPacketFailure::TransportBinding,
+            Self::DeviceRouteMismatch => LocalDiagnosticFriendPacketFailure::DeviceRoute,
             Self::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
             Self::FriendIngress(error) => friend_ingress_diagnostic_failure(error),
             Self::ContentOffer(_) | Self::Canonical(_) => {
@@ -639,8 +639,8 @@ const fn friend_ingress_diagnostic_failure(
         | crate::FriendIngressError::PeerDeviceAuthorityMismatch => {
             LocalDiagnosticFriendPacketFailure::SenderAuthority
         }
-        crate::FriendIngressError::TransportBindingMismatch => {
-            LocalDiagnosticFriendPacketFailure::TransportBinding
+        crate::FriendIngressError::DeviceRouteMismatch => {
+            LocalDiagnosticFriendPacketFailure::DeviceRoute
         }
         crate::FriendIngressError::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
         crate::FriendIngressError::Canonical(_)
@@ -745,8 +745,8 @@ mod diagnostic_tests {
                 Failure::SenderAuthority,
             ),
             (
-                FriendPacketIngressError::TransportBindingMismatch,
-                Failure::TransportBinding,
+                FriendPacketIngressError::DeviceRouteMismatch,
+                Failure::DeviceRoute,
             ),
             (
                 FriendPacketIngressError::PeerGovernanceUnavailable,
@@ -789,8 +789,8 @@ mod diagnostic_tests {
                 Failure::SenderAuthority,
             ),
             (
-                crate::FriendIngressError::TransportBindingMismatch,
-                Failure::TransportBinding,
+                crate::FriendIngressError::DeviceRouteMismatch,
+                Failure::DeviceRoute,
             ),
             (
                 crate::FriendIngressError::RecipientDeviceInactive,

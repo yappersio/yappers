@@ -34,9 +34,9 @@ use crate::{
         open_pairing_recovery_payload, seal_pairing_recovery_payload, validate_hpke_public_key,
     },
     signing::{
-        verify_pairing_recovery_bootstrap_signature, verify_pairing_recovery_installed_signature,
-        verify_pairing_recovery_request_signature, verify_root_governance,
-        verify_transport_binding,
+        verify_device_route_signature, verify_pairing_recovery_bootstrap_signature,
+        verify_pairing_recovery_installed_signature, verify_pairing_recovery_request_signature,
+        verify_root_governance,
     },
 };
 
@@ -223,7 +223,7 @@ pub fn prepare_pairing_recovery_request(
         authorization_proposal: proposal.clone(),
         requester: requester_selector,
         source,
-        requester_endpoint_id: proposal.initial_transport_binding.unsigned.iroh_endpoint_id,
+        requester_endpoint_id: proposal.stable_device_proof.unsigned.iroh_endpoint_id,
         source_endpoint_id,
         requester_nonce,
         proposal_hash,
@@ -493,15 +493,18 @@ fn validate_recovery_bundle(
     .map_err(|_| CryptoError::PairingRecoveryFailed)?;
     let source = active_device(bundle, request.unsigned.source)?;
     if source.signing_public_key != source_signing_public_key
-        || source.transport_binding.unsigned.iroh_endpoint_id != request.unsigned.source_endpoint_id
+        || source.iroh_endpoint_id != request.unsigned.source_endpoint_id
     {
         return Err(CryptoError::PairingRecoveryFailed);
     }
-    verify_transport_binding(source_signing_public_key, &bundle.source_transport_binding)
+    bundle
+        .validate_source_route_shape()
         .map_err(|_| CryptoError::PairingRecoveryFailed)?;
-    for entry in bundle.manifest.id_body.active_devices.as_slice() {
-        verify_transport_binding(entry.signing_public_key, &entry.transport_binding)
+    if let Some(route) = &bundle.source_route {
+        verify_device_route_signature(source_signing_public_key, route)
             .map_err(|_| CryptoError::PairingRecoveryFailed)?;
+    }
+    for entry in bundle.manifest.id_body.active_devices.as_slice() {
         validate_hpke_public_key(entry.encryption_public_key)
             .map_err(|_| CryptoError::PairingRecoveryFailed)?;
     }

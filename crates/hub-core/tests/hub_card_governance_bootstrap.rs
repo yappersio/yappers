@@ -1,5 +1,5 @@
 use hub_core::{
-    bounded::BoundedBytes,
+    bounded::{BoundedBytes, BoundedVec},
     codec::{decode_canonical_body, encode_canonical_body},
     governance::{
         DeviceRevokedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
@@ -25,7 +25,8 @@ use hub_core::{
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId},
     limits::{INLINE_HUB_CARD_BYTES, MANIFEST_PROOF_BYTES},
     manifest::{
-        DirectAddresses, ManifestProofBytes, RelayUrls, TransportBinding, TransportBindingUnsigned,
+        DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
+        ManifestProofBytes, RelayUrls,
     },
     manifest_refresh::{
         ManifestRefreshBody, derive_manifest_refresh_envelope_digest,
@@ -59,20 +60,23 @@ fn route_card() -> HubCard {
             signer_device_id: device_id,
             signer_device_generation: 4,
             signer_public_key: Ed25519PublicKey::from_bytes([4; 32]),
-            transport_binding: TransportBinding {
+            iroh_endpoint_id: endpoint_id,
+            route: Some(DeviceRouteEnvelope {
                 version: WireVersion::new(),
-                unsigned: TransportBindingUnsigned {
+                unsigned: DeviceRouteUnsigned {
                     version: WireVersion::new(),
                     account_id,
                     device_id,
                     device_generation: 4,
-                    iroh_endpoint_id: endpoint_id,
-                    addressing_generation: 2,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                    route_generation: 2,
+                    issued_at_ms: 1,
+                    expires_at_ms: 2,
+                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
                     relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 },
                 device_signature: Ed25519Signature::from_bytes([5; 64]),
-            },
+            }),
             manifest_id: ManifestId::from_bytes([6; 32]),
             manifest_generation: 8,
             inline_manifest_proof: None,
@@ -140,7 +144,7 @@ fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
         responder_device_id: card.unsigned.signer_device_id,
         responder_device_generation: card.unsigned.signer_device_generation,
         initiator_endpoint_id: IrohEndpointId::from_bytes([11; 32]),
-        responder_endpoint_id: card.unsigned.transport_binding.unsigned.iroh_endpoint_id,
+        responder_endpoint_id: card.unsigned.iroh_endpoint_id,
         purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
         request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([12; 32]),
         limit: 512,
@@ -399,33 +403,33 @@ fn public_pages_assemble_and_carriers_round_trip() {
     assert_eq!(
         derive_hub_card_hash(&fixture.card).unwrap().as_bytes(),
         &[
-            0x1d, 0xf8, 0x34, 0x87, 0x60, 0x78, 0x11, 0x19, 0xd3, 0x72, 0xd0, 0xe7, 0xe2, 0xf7,
-            0xda, 0xa2, 0x11, 0xec, 0x17, 0x84, 0x2c, 0x23, 0x57, 0xc3, 0x73, 0xf2, 0x0e, 0xf2,
-            0x2f, 0xca, 0xd1, 0xab,
+            0xca, 0x2a, 0x66, 0x93, 0x8c, 0x5f, 0xc0, 0x36, 0x4b, 0x1f, 0xe3, 0x5b, 0x1a, 0xdf,
+            0xd5, 0x6d, 0xe7, 0x43, 0x3e, 0x25, 0x94, 0x55, 0xba, 0xa3, 0x76, 0x5d, 0x7f, 0x67,
+            0xf6, 0xf2, 0x4c, 0x5e,
         ]
     );
     assert_eq!(
         fixture.request.request_id.as_bytes(),
         &[
-            0x86, 0xc0, 0x04, 0x69, 0xe2, 0x82, 0xdd, 0xe9, 0xfd, 0xe9, 0x5a, 0x80, 0x7f, 0xf7,
-            0xee, 0x2b, 0xb6, 0xc4, 0xa6, 0xc8, 0x9c, 0x8f, 0xcf, 0xb1, 0x3c, 0x13, 0xae, 0x93,
-            0x12, 0x64, 0x69, 0x08,
+            0xcc, 0xaf, 0x13, 0xaf, 0x14, 0xe2, 0xd8, 0xa8, 0xc2, 0x67, 0xe9, 0x65, 0x2c, 0x13,
+            0x5a, 0x64, 0x40, 0x06, 0x09, 0x8b, 0xff, 0x0a, 0xf7, 0xaf, 0x69, 0xe9, 0xaf, 0x97,
+            0x31, 0x9b, 0x1b, 0xfd,
         ]
     );
     assert_eq!(
         fixture.anchor.anchor_id.as_bytes(),
         &[
-            0x49, 0xa0, 0x6c, 0xdf, 0x0f, 0xd5, 0x9b, 0xf6, 0xd0, 0x4c, 0x81, 0x7c, 0x7a, 0x1f,
-            0x56, 0x62, 0x8e, 0x20, 0xa6, 0x87, 0x86, 0x06, 0x4f, 0x35, 0xa4, 0xb0, 0x1f, 0xdb,
-            0x32, 0x62, 0xd8, 0xf9,
+            0x2d, 0x2d, 0xfc, 0xaa, 0x84, 0x9c, 0x65, 0x54, 0x1c, 0x20, 0xca, 0xb2, 0xfc, 0xf2,
+            0x40, 0x28, 0x73, 0x4a, 0x4a, 0x8c, 0x80, 0x79, 0x60, 0x10, 0x58, 0x5a, 0xa2, 0x95,
+            0xf3, 0x72, 0x31, 0x91,
         ]
     );
     assert_eq!(
         fixture.pages[0].page_id.as_bytes(),
         &[
-            0x90, 0x67, 0x33, 0xd4, 0x32, 0xdf, 0x3f, 0xcb, 0xe8, 0x2a, 0xce, 0x2f, 0x8e, 0x4d,
-            0x2d, 0x13, 0xbd, 0x9c, 0x79, 0x07, 0xcf, 0x54, 0xc0, 0x04, 0x6b, 0xf2, 0xe1, 0x92,
-            0xdf, 0xa4, 0xe5, 0x37,
+            0x38, 0xc9, 0x5f, 0x63, 0x75, 0x40, 0xb5, 0x72, 0x79, 0x6a, 0xf3, 0x87, 0xab, 0xea,
+            0x9c, 0x12, 0x3b, 0x69, 0x10, 0x0a, 0xc7, 0x2b, 0xac, 0x39, 0xf7, 0x57, 0x40, 0xb7,
+            0x3d, 0x41, 0x82, 0x8e,
         ]
     );
     assert_eq!(
@@ -489,6 +493,45 @@ fn public_pages_assemble_and_carriers_round_trip() {
             .unwrap(),
         fixture.pages[0]
     );
+}
+
+#[test]
+#[ignore]
+fn emit_public_page_bootstrap_vectors() {
+    let fixture = fixture(513);
+    let vectors = [
+        (
+            "HUB_CARD_HASH",
+            data_encoding::HEXLOWER.encode(derive_hub_card_hash(&fixture.card).unwrap().as_bytes()),
+        ),
+        (
+            "REQUEST_ID",
+            data_encoding::HEXLOWER.encode(fixture.request.request_id.as_bytes()),
+        ),
+        (
+            "ANCHOR_ID",
+            data_encoding::HEXLOWER.encode(fixture.anchor.anchor_id.as_bytes()),
+        ),
+        (
+            "FIRST_PAGE_ID",
+            data_encoding::HEXLOWER.encode(fixture.pages[0].page_id.as_bytes()),
+        ),
+        (
+            "EVIDENCE_SET_HASH",
+            data_encoding::HEXLOWER.encode(fixture.anchor.unsigned.evidence_set_hash.as_bytes()),
+        ),
+    ];
+    let output = vectors
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, format!("{output}\n")).unwrap();
+    } else {
+        println!("{output}");
+    }
 }
 
 #[test]

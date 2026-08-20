@@ -79,7 +79,6 @@ closed_u16_registry!(AudioSessionDenyReason, UnknownDenyReason, {
 pub struct AudioSessionParticipantBinding {
     pub participant: AudioParticipant,
     pub endpoint_id: IrohEndpointId,
-    pub addressing_generation: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,7 +166,7 @@ impl AudioSessionParticipantBinding {
         self.participant
             .validate_shape()
             .map_err(|_| AudioSessionShapeError::InvalidParticipant)?;
-        if is_zero(self.endpoint_id.as_bytes()) || self.addressing_generation == 0 {
+        if is_zero(self.endpoint_id.as_bytes()) {
             return Err(AudioSessionShapeError::InvalidParticipant);
         }
         Ok(())
@@ -257,11 +256,6 @@ impl AudioSessionParameters {
             || self.answerer.endpoint_id != expected.answerer.endpoint_id
         {
             return Err(AudioSessionShapeError::EndpointMismatch);
-        }
-        if self.offerer.addressing_generation != expected.offerer.addressing_generation
-            || self.answerer.addressing_generation != expected.answerer.addressing_generation
-        {
-            return Err(AudioSessionShapeError::AddressingGenerationMismatch);
         }
         if self.transport_epoch != expected.transport_epoch {
             return Err(AudioSessionShapeError::TransportEpochMismatch);
@@ -632,10 +626,8 @@ pub enum AudioSessionShapeError {
     ScopeMismatch,
     #[error("live-audio codec differs from accepted controls")]
     CodecMismatch,
-    #[error("live-audio EndpointId differs from current transport binding")]
+    #[error("live-audio stable/current EndpointId mismatch")]
     EndpointMismatch,
-    #[error("live-audio addressing generation differs from current transport binding")]
-    AddressingGenerationMismatch,
     #[error("live-audio transport epoch differs from expected epoch")]
     TransportEpochMismatch,
     #[error("live-audio deadline differs from accepted controls")]

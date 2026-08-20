@@ -38,7 +38,6 @@ use hub_core::{
         AccountId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId, RoomId,
         RoomOperationId,
     },
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     message::MessageType,
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -466,7 +465,7 @@ async fn signed_peer_governance_refresh_promotes_verified_closure() {
     let peer_authorize = peer_root
         .authorize_device(
             &peer_device,
-            transport_binding(
+            stable_endpoint(
                 peer_root.account_id(),
                 &peer_device,
                 IrohEndpointId::from_bytes([121; 32]),
@@ -579,7 +578,7 @@ impl FrontierChangingPeerGovernanceService {
         let authorize = root
             .authorize_device(
                 &temporary,
-                transport_binding(
+                stable_endpoint(
                     account_id,
                     &temporary,
                     IrohEndpointId::from_bytes([251; 32]),
@@ -653,7 +652,7 @@ async fn peer_governance_frontier_change_before_persistence_fails_closed() {
     let peer_authorize = peer_root
         .authorize_device(
             &peer_device,
-            transport_binding(
+            stable_endpoint(
                 peer_root.account_id(),
                 &peer_device,
                 IrohEndpointId::from_bytes([127; 32]),
@@ -929,81 +928,6 @@ async fn responder_rejects_wrong_manifest_and_second_open_without_commit() {
         before_document
     );
     assert_eq!(peer_state(&fixture.app_b, peer_key), before_peer);
-    fixture.endpoint_a.close().await;
-    timeout(TEST_TIMEOUT, router.shutdown())
-        .await
-        .expect("router shutdown timeout")
-        .expect("router shutdown");
-}
-
-#[tokio::test]
-async fn dial_window_binding_rotation_rejects_before_sync_open() {
-    let fixture = Fixture::new(121, true).await;
-    let peer_key = PeerSyncKey::new(
-        fixture.descriptor.account_id,
-        fixture.descriptor.document_id,
-        fixture.device_a.device_id(),
-        fixture.device_a.generation(),
-    )
-    .expect("A peer-sync key");
-    let before_document = document_snapshot(&fixture.app_b, &fixture.descriptor);
-    let before_peer = peer_state(&fixture.app_b, peer_key);
-    let router = HubRouterBuilder::new(fixture.endpoint_b)
-        .accept_handler(
-            HubProtocol::DeviceSync,
-            DeviceSyncHandler::new(
-                fixture.app_b.clone(),
-                fixture.device_b.clone(),
-                DeviceSyncRuntimeConfig::production(),
-            ),
-        )
-        .expect("register device-sync handler")
-        .spawn()
-        .expect("spawn B router");
-    let client = DeviceSyncClient::new(DeviceSyncRuntimeConfig::production());
-    let rotated_endpoint = endpoint_id(&IrohSecretKey::from_bytes(&[125; 32]));
-    let rotation = transport_binding_at_generation(
-        fixture.descriptor.account_id,
-        &fixture.device_b,
-        rotated_endpoint,
-        2,
-    );
-    let error = client
-        .sync_document_with_connection_hook(
-            &fixture.app_a,
-            &fixture.endpoint_a,
-            DeviceSyncTarget::new(
-                fixture.device_b.device_id(),
-                fixture.device_b.generation(),
-                router.endpoint().addr(),
-            )
-            .expect("B sync target"),
-            &fixture.device_a,
-            fixture.descriptor.clone(),
-            || async {
-                fixture
-                    .app_a
-                    .install_transport_binding(fixture.descriptor.account_id, &rotation)
-                    .expect("rotate B binding during dial window");
-            },
-        )
-        .await
-        .expect_err("stale connected target must reject before sync open");
-    assert!(
-        matches!(
-            error,
-            DeviceSyncNetworkError::Authority(SyncAuthorityStateError::Authorization(
-                AuthorizedPeerError::CurrentBindingChanged | AuthorizedPeerError::EndpointMismatch
-            ))
-        ),
-        "unexpected stale-target error: {error:?}"
-    );
-    assert_eq!(
-        document_snapshot(&fixture.app_b, &fixture.descriptor),
-        before_document
-    );
-    assert_eq!(peer_state(&fixture.app_b, peer_key), before_peer);
-
     fixture.endpoint_a.close().await;
     timeout(TEST_TIMEOUT, router.shutdown())
         .await
@@ -1539,7 +1463,7 @@ fn install_accounts(
     let authorize_a = root
         .authorize_device(
             device_a,
-            transport_binding(account_id, device_a, endpoint_a_id),
+            stable_endpoint(account_id, device_a, endpoint_a_id),
             mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
@@ -1548,7 +1472,7 @@ fn install_accounts(
     let authorize_b = root
         .authorize_device(
             device_b,
-            transport_binding(account_id, device_b, endpoint_b_id),
+            stable_endpoint(account_id, device_b, endpoint_b_id),
             mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("A governance ref"),
@@ -1621,7 +1545,7 @@ fn grow_governance_to_operation_count(
         let authorize = root
             .authorize_device(
                 &device,
-                transport_binding(account_id, &device, endpoint),
+                stable_endpoint(account_id, &device, endpoint),
                 MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(frontier.clone()).expect("governance parent"),
                 logical_height,
@@ -1728,32 +1652,12 @@ fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
+fn stable_endpoint(
+    _account_id: AccountId,
+    _device: &DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
-) -> hub_core::manifest::TransportBinding {
-    transport_binding_at_generation(account_id, device, endpoint_id, 1)
-}
-
-fn transport_binding_at_generation(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_id: IrohEndpointId,
-    addressing_generation: u32,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).expect("empty direct addresses"),
-            relay_urls: RelayUrls::new(Vec::new()).expect("empty relay URLs"),
-        })
-        .expect("sign transport binding")
+) -> IrohEndpointId {
+    endpoint_id
 }
 
 fn signed_operation(

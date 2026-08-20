@@ -23,7 +23,7 @@ use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
+        RelayUrls,
     },
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -65,22 +65,10 @@ impl RelationshipAccountFixture {
             .unwrap();
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap());
         let endpoint_secret = IrohSecretKey::from_bytes(&[marker.wrapping_add(20); 32]);
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorize = root
             .authorize_device(
                 device.as_ref(),
-                binding,
+                IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -148,7 +136,8 @@ impl RelationshipAccountFixture {
                 signer_device_id: self.device.device_id(),
                 signer_device_generation: self.device.generation(),
                 signer_public_key: self.device.signing_key().public_key(),
-                transport_binding: entry.transport_binding,
+                iroh_endpoint_id: entry.iroh_endpoint_id,
+                route: None,
                 manifest_id: self.proof.manifest.manifest_id,
                 manifest_generation: self.proof.manifest.id_body.generation,
                 inline_manifest_proof: Some(self.proof_bytes()),

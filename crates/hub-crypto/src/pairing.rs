@@ -3,10 +3,10 @@
 use std::fmt;
 
 use hub_core::{
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest::{DeviceManifest, DeviceRouteEnvelope},
     pairing::{
         PairingAuthorizationProposal, PairingConfirmation, PairingPreAuthorizationTranscript,
-        PairingSessionSecret, derive_pairing_transcript_digest,
+        PairingSessionSecret, PairingStableDeviceProofUnsigned, derive_pairing_transcript_digest,
     },
     wire::{
         HpkeEncapsulation, PairingConfirmationCiphertext, PairingConfirmationRole, X25519PublicKey,
@@ -19,7 +19,7 @@ use crate::{
     provider::{
         open_pairing_psk_confirmation, seal_pairing_psk_confirmation, validate_hpke_public_key,
     },
-    signing::verify_transport_binding,
+    signing::{verify_device_route_signature, verify_pairing_stable_device_proof},
 };
 
 /// Fixed Iroh TLS-exporter label for QR pairing connection binding.
@@ -70,7 +70,7 @@ impl VerifiedPairingAuthorizationProposal {
 pub fn create_pairing_authorization_proposal(
     initiator: &DeviceKeyBundle,
     transcript: &PairingPreAuthorizationTranscript,
-    addressing_generation: u32,
+    initial_route: Option<DeviceRouteEnvelope>,
 ) -> Result<PairingAuthorizationProposal, CryptoError> {
     transcript
         .validate_shape()
@@ -83,19 +83,20 @@ pub fn create_pairing_authorization_proposal(
     {
         return Err(CryptoError::SelectorMismatch);
     }
-    let unsigned = TransportBindingUnsigned {
-        version: hub_core::wire::WireVersion::new(),
-        account_id: transcript.challenge.requested_account_id,
-        device_id: initiator.device_id(),
-        device_generation: initiator.generation(),
-        iroh_endpoint_id: offer.initiator_endpoint_id,
-        addressing_generation,
-        direct_addresses: DirectAddresses::new(offer.direct_addresses.clone().into_inner())
-            .map_err(|_| CryptoError::InvalidProtocolBody)?,
-        relay_urls: RelayUrls::new(offer.relay_urls.clone().into_inner())
-            .map_err(|_| CryptoError::InvalidProtocolBody)?,
-    };
-    let initial_transport_binding = initiator.sign_transport_binding(unsigned)?;
+    let transcript_digest = derive_pairing_transcript_digest(transcript)
+        .map_err(|_| CryptoError::CanonicalTranscriptFailed)?;
+    let stable_device_proof =
+        initiator.sign_pairing_stable_device_proof(PairingStableDeviceProofUnsigned {
+            version: hub_core::wire::WireVersion::new(),
+            session_id: offer.session_id,
+            requested_account_id: transcript.challenge.requested_account_id,
+            transcript_digest,
+            device_id: initiator.device_id(),
+            device_generation: initiator.generation(),
+            signing_public_key: initiator.signing_key().public_key(),
+            encryption_public_key: initiator.encryption_key().public_key(),
+            iroh_endpoint_id: offer.initiator_endpoint_id,
+        })?;
     let proposal = PairingAuthorizationProposal {
         version: hub_core::wire::WireVersion::new(),
         session_id: offer.session_id,
@@ -104,9 +105,9 @@ pub fn create_pairing_authorization_proposal(
         proposed_device_generation: initiator.generation(),
         signing_public_key: initiator.signing_key().public_key(),
         encryption_public_key: initiator.encryption_key().public_key(),
-        transcript_digest: derive_pairing_transcript_digest(transcript)
-            .map_err(|_| CryptoError::CanonicalTranscriptFailed)?,
-        initial_transport_binding,
+        transcript_digest,
+        stable_device_proof,
+        initial_route,
     };
     proposal
         .validate_for_transcript(transcript)
@@ -121,12 +122,69 @@ pub fn verify_pairing_authorization_proposal(
     proposal
         .validate_for_transcript(transcript)
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_transport_binding(
-        proposal.signing_public_key,
-        &proposal.initial_transport_binding,
-    )?;
+    verify_pairing_stable_device_proof(proposal.signing_public_key, &proposal.stable_device_proof)?;
     validate_hpke_public_key(proposal.encryption_public_key)?;
     Ok(VerifiedPairingAuthorizationProposal(proposal.clone()))
+}
+
+pub fn verify_pairing_initial_route_for_manifest(
+    proposal: &PairingAuthorizationProposal,
+    manifest: &DeviceManifest,
+) -> Result<(), CryptoError> {
+    let Some(route) = &proposal.initial_route else {
+        return Ok(());
+    };
+    proposal
+        .validate_initial_route_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    manifest
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == proposal.initiator_device_id
+                && entry.device_generation == proposal.proposed_device_generation
+        })
+        .ok_or(CryptoError::SelectorMismatch)?;
+    if manifest.id_body.account_id != proposal.requested_account_id
+        || entry.signing_public_key != proposal.signing_public_key
+        || entry.encryption_public_key != proposal.encryption_public_key
+        || entry.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
+    {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    verify_device_route_signature(entry.signing_public_key, route)
+}
+
+pub fn verify_pairing_approver_route_for_manifest(
+    transcript: &PairingPreAuthorizationTranscript,
+    manifest: &DeviceManifest,
+) -> Result<(), CryptoError> {
+    transcript
+        .validate_for_derived_manifest(manifest)
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    transcript
+        .challenge
+        .validate_approver_route_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let Some(route) = &transcript.challenge.approver_route else {
+        return Ok(());
+    };
+    let entry = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == transcript.challenge.approver_device_id
+                && entry.device_generation == transcript.challenge.approver_device_generation
+        })
+        .ok_or(CryptoError::SelectorMismatch)?;
+    verify_device_route_signature(entry.signing_public_key, route)
 }
 
 /// Canonical connection-exporter context for this pre-authorization transcript.

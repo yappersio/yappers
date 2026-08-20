@@ -4,10 +4,7 @@ use hub_core::{
         AccountId, IrohEndpointId, MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId,
         RoomId,
     },
-    manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBinding, TransportBindingUnsigned,
-    },
+    manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody},
     manifest_authority::ManifestAuthorityCommitment,
     wire::{Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
 };
@@ -258,21 +255,9 @@ fn authorize(
     logical_height: u64,
     marker: u8,
 ) -> RootGovernanceEnvelope {
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     root.authorize_device(
         device,
-        binding,
+        IrohEndpointId::from_bytes([marker; 32]),
         MailboxInboxId::from_bytes([42; 32]),
         parents,
         logical_height,
@@ -295,20 +280,6 @@ fn invalid_commitment(account_id: AccountId) -> ManifestAuthorityCommitment {
 
 fn unvalidated_manifest(account_id: AccountId) -> DeviceManifest {
     let device_id = hub_core::ids::DeviceId::from_bytes([4; 32]);
-    let binding = TransportBinding {
-        version: WireVersion::new(),
-        unsigned: TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id,
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        },
-        device_signature: Ed25519Signature::from_bytes([6; 64]),
-    };
     DeviceManifest {
         version: WireVersion::new(),
         manifest_id: ManifestId::from_bytes([7; 32]),
@@ -322,7 +293,7 @@ fn unvalidated_manifest(account_id: AccountId) -> DeviceManifest {
                 device_generation: 1,
                 signing_public_key: Ed25519PublicKey::from_bytes([8; 32]),
                 encryption_public_key: X25519PublicKey::from_bytes([9; 32]),
-                transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([10; 32]),

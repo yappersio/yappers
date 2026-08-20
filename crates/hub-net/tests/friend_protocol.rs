@@ -10,14 +10,12 @@ use hub_core::{
     ids::{DeliveryId, IrohEndpointId, MailboxInboxId},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
-        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, TransportBinding,
-        TransportBindingUnsigned, derive_manifest_id,
+        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, derive_manifest_id,
     },
     wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, RootSigningKey,
-    encrypt_packet,
+    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet,
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
@@ -52,11 +50,11 @@ impl AccountFixture {
             .derive_root_signing_key()
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
-        let binding = transport_binding(&root, &device, marker);
+        let endpoint_id = IrohEndpointId::from_bytes([marker; 32]);
         let authorization = root
             .authorize_device(
                 &device,
-                binding.clone(),
+                endpoint_id,
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -68,7 +66,7 @@ impl AccountFixture {
             generation: 1,
             governance_heads: GovernanceRefs::new(vec![authorization.unsigned.governance_op_id])
                 .unwrap(),
-            active_devices: ActiveDevices::new(vec![device_entry(&device, binding)]).unwrap(),
+            active_devices: ActiveDevices::new(vec![device_entry(&device, endpoint_id)]).unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
         };
         let manifest = DeviceManifest {
@@ -92,35 +90,13 @@ impl AccountFixture {
     }
 }
 
-fn transport_binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    marker: u8,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-            addressing_generation: 1,
-            direct_addresses: hub_core::manifest::DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: hub_core::manifest::RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
-}
-
-fn device_entry(
-    device: &DeviceKeyBundle,
-    transport_binding: TransportBinding,
-) -> ActiveDeviceEntry {
+fn device_entry(device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId) -> ActiveDeviceEntry {
     ActiveDeviceEntry {
         device_id: device.device_id(),
         device_generation: device.generation(),
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
-        transport_binding,
+        iroh_endpoint_id,
     }
 }
 

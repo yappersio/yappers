@@ -11,14 +11,14 @@ use crate::{
         DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope, ScopeIdBody,
         derive_scope_id,
     },
-    ids::{DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
+    ids::{DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{
         PAIRING_BOOTSTRAP_BUNDLE_BYTES, PAIRING_BOOTSTRAP_CATALOG_PAGE_RECORDS,
         PAIRING_BOOTSTRAP_CIPHERTEXT_BYTES, PAIRING_BOOTSTRAP_CONFIRMATION_BYTES,
         PAIRING_BOOTSTRAP_ENVELOPE_BYTES, PAIRING_BOOTSTRAP_GOVERNANCE_PAGE_RECORDS,
         SYNC_OFFER_DOCUMENTS,
     },
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBinding},
+    manifest::{DeviceManifest, DeviceRouteEnvelope, DirectAddresses, RelayUrls},
     pairing::{
         PairingAuthorizationProposal, PairingPreAuthorizationTranscript,
         derive_pairing_transcript_digest,
@@ -82,7 +82,10 @@ pub struct PairingBootstrapBundle {
     pub authorization_operation_id: GovernanceOpId,
     pub authorization_operation: RootGovernanceEnvelope,
     pub manifest: DeviceManifest,
-    pub source_transport_binding: TransportBinding,
+    pub source_device_id: DeviceId,
+    pub source_device_generation: u32,
+    pub source_endpoint_id: IrohEndpointId,
+    pub source_route: Option<DeviceRouteEnvelope>,
     pub account_route: Option<PairingBootstrapAccountRoute>,
     pub catch_up: PairingBootstrapCatchUpPlan,
     pub document_hints: PairingBootstrapDocuments,
@@ -156,16 +159,14 @@ impl PairingBootstrapBundle {
             .as_slice()
             .iter()
             .find(|entry| {
-                entry.device_id == self.source_transport_binding.unsigned.device_id
-                    && entry.device_generation
-                        == self.source_transport_binding.unsigned.device_generation
+                entry.device_id == self.source_device_id
+                    && entry.device_generation == self.source_device_generation
             })
             .ok_or(PairingBootstrapShapeError::InvalidSourceBinding)?;
-        if self.source_transport_binding.unsigned.account_id != self.manifest.id_body.account_id
-            || self.source_transport_binding.unsigned.iroh_endpoint_id
-                != source.transport_binding.unsigned.iroh_endpoint_id
-            || self.source_transport_binding.unsigned.addressing_generation
-                < source.transport_binding.unsigned.addressing_generation
+        if self.source_device_id.as_bytes() == &[0; 32]
+            || self.source_device_generation == 0
+            || self.source_endpoint_id.as_bytes() == &[0; 32]
+            || self.source_endpoint_id != source.iroh_endpoint_id
         {
             return Err(PairingBootstrapShapeError::InvalidSourceBinding);
         }
@@ -225,12 +226,9 @@ impl PairingBootstrapBundle {
     ) -> Result<(), PairingBootstrapShapeError> {
         self.validate_shape()?;
         self.validate_transcript_target(transcript)?;
-        if self.source_transport_binding.unsigned.device_id
-            != transcript.challenge.approver_device_id
-            || self.source_transport_binding.unsigned.device_generation
-                != transcript.challenge.approver_device_generation
-            || self.source_transport_binding.unsigned.iroh_endpoint_id
-                != transcript.challenge.approver_endpoint_id
+        if self.source_device_id != transcript.challenge.approver_device_id
+            || self.source_device_generation != transcript.challenge.approver_device_generation
+            || self.source_endpoint_id != transcript.challenge.approver_endpoint_id
         {
             return Err(PairingBootstrapShapeError::InvalidSourceBinding);
         }
@@ -249,12 +247,10 @@ impl PairingBootstrapBundle {
             .validate_for_transcript(transcript)
             .map_err(|_| PairingBootstrapShapeError::TargetDeviceMismatch)?;
         self.validate_transcript_target(transcript)?;
-        let binding = &self.source_transport_binding.unsigned;
         if source.account_id != self.manifest.id_body.account_id
-            || binding.account_id != source.account_id
-            || binding.device_id != source.device_id
-            || binding.device_generation != source.device_generation
-            || binding.iroh_endpoint_id != source_endpoint_id
+            || self.source_device_id != source.device_id
+            || self.source_device_generation != source.device_generation
+            || self.source_endpoint_id != source_endpoint_id
         {
             return Err(PairingBootstrapShapeError::InvalidSourceBinding);
         }
@@ -271,7 +267,7 @@ impl PairingBootstrapBundle {
             .ok_or(PairingBootstrapShapeError::TargetDeviceMissing)?;
         if target.signing_public_key != proposal.signing_public_key
             || target.encryption_public_key != proposal.encryption_public_key
-            || target.transport_binding != proposal.initial_transport_binding
+            || target.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
         {
             return Err(PairingBootstrapShapeError::TargetDeviceMismatch);
         }
@@ -307,24 +303,32 @@ impl PairingBootstrapBundle {
             || target.device_generation != transcript.offer.proposed_device_generation
             || target.signing_public_key != transcript.offer.signing_public_key
             || target.encryption_public_key != transcript.offer.encryption_public_key
-            || target.transport_binding.unsigned.iroh_endpoint_id
-                != transcript.offer.initiator_endpoint_id
-            || target
-                .transport_binding
-                .unsigned
-                .direct_addresses
-                .as_slice()
-                != transcript.offer.direct_addresses.as_slice()
-            || target.transport_binding.unsigned.relay_urls.as_slice()
-                != transcript.offer.relay_urls.as_slice()
+            || target.iroh_endpoint_id != transcript.offer.initiator_endpoint_id
             || payload.device_id != target.device_id
             || payload.device_generation != target.device_generation
             || payload.signing_public_key != target.signing_public_key
             || payload.encryption_public_key != target.encryption_public_key
-            || payload.initial_transport_binding != target.transport_binding
+            || payload.iroh_endpoint_id != target.iroh_endpoint_id
             || payload.mailbox_inbox_id != self.manifest.id_body.mailbox_inbox_id
         {
             return Err(PairingBootstrapShapeError::TargetDeviceMismatch);
+        }
+        Ok(())
+    }
+}
+
+impl PairingBootstrapBundle {
+    pub fn validate_source_route_shape(&self) -> Result<(), PairingBootstrapShapeError> {
+        if let Some(route) = &self.source_route {
+            route
+                .validate_shape()
+                .map_err(|_| PairingBootstrapShapeError::InvalidSourceRoute)?;
+            if route.unsigned.account_id != self.manifest.id_body.account_id
+                || route.unsigned.device_id != self.source_device_id
+                || route.unsigned.device_generation != self.source_device_generation
+            {
+                return Err(PairingBootstrapShapeError::InvalidSourceRoute);
+            }
         }
         Ok(())
     }
@@ -419,8 +423,10 @@ pub enum PairingBootstrapShapeError {
     InvalidAuthorization,
     #[error("pairing bootstrap manifest is invalid")]
     InvalidManifest,
-    #[error("pairing bootstrap source transport binding is invalid")]
+    #[error("pairing bootstrap stable source selector or EndpointId is invalid")]
     InvalidSourceBinding,
+    #[error("pairing bootstrap source route is invalid")]
+    InvalidSourceRoute,
     #[error("pairing bootstrap document hint is invalid")]
     InvalidDocument,
     #[error("pairing bootstrap document hints must be sorted and unique")]

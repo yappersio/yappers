@@ -1,5 +1,5 @@
 use hub_core::{
-    bounded::{BoundedBytes, BoundedVec},
+    bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::encode_canonical_body,
     governance::{
         DeviceRevokedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
@@ -10,8 +10,9 @@ use hub_core::{
         ManifestId, PacketId, RoomId, RoomOperationId,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
+        DeviceRouteHintMode, DeviceRouteUnsigned, DirectRouteAddress, ManifestIdBody, RelayUrls,
+        derive_manifest_id,
     },
     receipt::ReceiptUnsigned,
     relationship::{
@@ -33,12 +34,11 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
-    verify_receipt_for_manifest, verify_relationship_event_signature,
-    verify_room_metadata_acceptance_receipt_for_manifest,
+    verify_device_route_signature, verify_receipt_for_manifest,
+    verify_relationship_event_signature, verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature,
     verify_room_terminal_governance_acceptance_receipt_for_manifest,
     verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
-    verify_transport_binding,
 };
 
 struct PatternEntropy(u8);
@@ -140,7 +140,7 @@ fn root_governance_signature_is_strict_and_account_bound() {
 }
 
 #[test]
-fn transport_binding_signature_binds_endpoint_and_device_key() {
+fn device_route_signature_binds_all_hint_modes_and_device_key() {
     let root = AccountMnemonic::import(
         "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
     )
@@ -149,36 +149,76 @@ fn transport_binding_signature_binds_endpoint_and_device_key() {
     .unwrap();
     let mut entropy = PatternEntropy(10);
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let modes = [
+        (DeviceRouteHintMode::ENDPOINT_ONLY, Vec::new(), Vec::new()),
+        (
+            DeviceRouteHintMode::DIRECT_ONLY,
+            vec![DirectRouteAddress::Ipv4 {
+                octets: [127, 0, 0, 1],
+                port: 49_152,
+            }],
+            Vec::new(),
+        ),
+        (
+            DeviceRouteHintMode::RELAY_ONLY,
+            Vec::new(),
+            vec!["https://relay.example/"],
+        ),
+        (
+            DeviceRouteHintMode::DIRECT_AND_RELAY,
+            vec![DirectRouteAddress::Ipv4 {
+                octets: [127, 0, 0, 1],
+                port: 49_152,
+            }],
+            vec!["https://relay.example/"],
+        ),
+    ];
+    for (mode, direct, relay) in modes {
+        let route = device
+            .sign_device_route(route_unsigned(
+                root.account_id(),
+                device.device_id(),
+                device.generation(),
+                1,
+                mode,
+                direct,
+                relay,
+            ))
+            .unwrap();
+        verify_device_route_signature(device.signing_key().public_key(), &route).unwrap();
+    }
     let binding = device
-        .sign_transport_binding(binding_unsigned(
+        .sign_device_route(route_unsigned(
             root.account_id(),
             device.device_id(),
             device.generation(),
-            IrohEndpointId::from_bytes([44; 32]),
+            1,
+            DeviceRouteHintMode::ENDPOINT_ONLY,
+            Vec::new(),
+            Vec::new(),
         ))
         .unwrap();
 
-    verify_transport_binding(device.signing_key().public_key(), &binding).unwrap();
-
     let mut tampered = binding.clone();
-    tampered.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([45; 32]);
+    tampered.unsigned.route_generation = 2;
     assert_eq!(
-        verify_transport_binding(device.signing_key().public_key(), &tampered).unwrap_err(),
+        verify_device_route_signature(device.signing_key().public_key(), &tampered).unwrap_err(),
         CryptoError::InvalidSignature
     );
 
     let other_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     assert_eq!(
-        verify_transport_binding(other_device.signing_key().public_key(), &binding).unwrap_err(),
+        verify_device_route_signature(other_device.signing_key().public_key(), &binding)
+            .unwrap_err(),
         CryptoError::InvalidSignature
     );
 }
 
 #[test]
-fn invalid_transport_binding_is_rejected_before_signing() {
+fn invalid_device_route_is_rejected_before_signing() {
     let mut entropy = PatternEntropy(20);
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
-    let unsigned = binding_unsigned(
+    let unsigned = route_unsigned(
         AccountMnemonic::import(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         )
@@ -188,15 +228,15 @@ fn invalid_transport_binding_is_rejected_before_signing() {
         .account_id(),
         device.device_id(),
         0,
-        IrohEndpointId::from_bytes([7; 32]),
+        1, DeviceRouteHintMode::ENDPOINT_ONLY, Vec::new(), Vec::new(),
     );
 
     assert_eq!(
-        device.sign_transport_binding(unsigned).unwrap_err(),
+        device.sign_device_route(unsigned).unwrap_err(),
         CryptoError::InvalidProtocolBody
     );
 
-    let mismatched = binding_unsigned(
+    let mismatched = route_unsigned(
         AccountMnemonic::import(
             "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
         )
@@ -206,10 +246,10 @@ fn invalid_transport_binding_is_rejected_before_signing() {
         .account_id(),
         DeviceId::from_bytes([99; 32]),
         device.generation(),
-        IrohEndpointId::from_bytes([7; 32]),
+        1, DeviceRouteHintMode::ENDPOINT_ONLY, Vec::new(), Vec::new(),
     );
     assert_eq!(
-        device.sign_transport_binding(mismatched).unwrap_err(),
+        device.sign_device_route(mismatched).unwrap_err(),
         CryptoError::SigningIdentityMismatch
     );
 }
@@ -454,14 +494,7 @@ fn terminal_governance_acceptance_receipt_requires_exact_target_manifest_device(
 }
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
-    let binding = device
-        .sign_transport_binding(binding_unsigned(
-            account_id,
-            device.device_id(),
-            device.generation(),
-            IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-        ))
-        .unwrap();
+    let endpoint_id = IrohEndpointId::from_bytes(*device.device_id().as_bytes());
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -472,7 +505,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            transport_binding: binding,
+            iroh_endpoint_id: endpoint_id,
         }])
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
@@ -509,20 +542,31 @@ fn governance_unsigned(account_id: hub_core::ids::AccountId) -> RootGovernanceUn
     }
 }
 
-fn binding_unsigned(
+fn route_unsigned(
     account_id: hub_core::ids::AccountId,
     device_id: DeviceId,
     device_generation: u32,
-    endpoint_id: IrohEndpointId,
-) -> TransportBindingUnsigned {
-    TransportBindingUnsigned {
+    route_generation: u64,
+    hint_mode: DeviceRouteHintMode,
+    direct_addresses: Vec<DirectRouteAddress>,
+    relays: Vec<&str>,
+) -> DeviceRouteUnsigned {
+    DeviceRouteUnsigned {
         version: WireVersion::new(),
         account_id,
         device_id,
         device_generation,
-        iroh_endpoint_id: endpoint_id,
-        addressing_generation: 1,
-        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        route_generation,
+        issued_at_ms: 1,
+        expires_at_ms: 600_001,
+        hint_mode,
+        direct_addresses: DeviceRouteDirectAddresses::new(direct_addresses).unwrap(),
+        relay_urls: RelayUrls::new(
+            relays
+                .into_iter()
+                .map(|value| BoundedString::new(value.to_owned()).unwrap())
+                .collect(),
+        )
+        .unwrap(),
     }
 }

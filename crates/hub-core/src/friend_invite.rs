@@ -118,7 +118,7 @@ mod tests {
     use crate::{
         hub_card::{HubCard, HubCardUnsigned},
         ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-        manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+        manifest::{DirectAddresses, RelayUrls},
         wire::{Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, WireVersion},
     };
 
@@ -134,20 +134,8 @@ mod tests {
                 signer_device_id: DeviceId::from_bytes([2; 32]),
                 signer_device_generation: 1,
                 signer_public_key: Ed25519PublicKey::from_bytes([3; 32]),
-                transport_binding: TransportBinding {
-                    version: WireVersion::new(),
-                    unsigned: TransportBindingUnsigned {
-                        version: WireVersion::new(),
-                        account_id: AccountId::from_bytes([1; 32]),
-                        device_id: DeviceId::from_bytes([2; 32]),
-                        device_generation: 1,
-                        iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
-                        addressing_generation: 1,
-                        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    },
-                    device_signature: Ed25519Signature::from_bytes([5; 64]),
-                },
+                iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
+                route: None,
                 manifest_id: ManifestId::from_bytes([6; 32]),
                 manifest_generation: 1,
                 inline_manifest_proof: None,

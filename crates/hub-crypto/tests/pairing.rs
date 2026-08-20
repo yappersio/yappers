@@ -5,16 +5,18 @@ use hub_core::{
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
-        ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteEnvelope,
+        DeviceRouteHintMode, DeviceRouteUnsigned, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
         ManifestAuthoritySubject,
     },
     pairing::{
-        PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
-        PairingRelayUrls, PairingSessionOffer, PairingSessionSecret,
+        PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
+        PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
+        PairingSessionSecret,
     },
     wire::{
         Ed25519Signature, PairingConfirmationCiphertext, PairingConfirmationRole, PairingMode,
@@ -24,7 +26,8 @@ use hub_core::{
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PairingExporterSecret,
     create_pairing_authorization_proposal, open_pairing_confirmation, pairing_exporter_context,
-    seal_pairing_confirmation, verify_pairing_authorization_proposal,
+    seal_pairing_confirmation, verify_device_route_signature,
+    verify_pairing_authorization_proposal, verify_pairing_initial_route_for_manifest,
 };
 
 const PAIRING_VECTOR: &str =
@@ -280,35 +283,41 @@ fn zero_qr_secret_and_zero_exporter_fail_closed() {
 }
 
 #[test]
-fn authorization_proposal_is_device_signed_and_transcript_bound() {
+fn stable_authorization_proposal_is_device_signed_and_transcript_bound() {
     let fixture = Fixture::new();
-    let proposal =
-        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 1).unwrap();
+    let initial_route = route(
+        fixture.transcript.challenge.requested_account_id,
+        &fixture.initiator,
+        1,
+    );
+    let proposal = create_pairing_authorization_proposal(
+        &fixture.initiator,
+        &fixture.transcript,
+        Some(initial_route),
+    )
+    .unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
     assert_eq!(verified.proposal(), &proposal);
     assert_eq!(
-        proposal.initial_transport_binding.unsigned.iroh_endpoint_id,
+        proposal.stable_device_proof.unsigned.iroh_endpoint_id,
         fixture.transcript.offer.initiator_endpoint_id
     );
     assert_eq!(
-        proposal
-            .initial_transport_binding
-            .unsigned
-            .direct_addresses
-            .as_slice(),
-        fixture.transcript.offer.direct_addresses.as_slice()
+        proposal.initial_route.as_ref().unwrap().unsigned.hint_mode,
+        DeviceRouteHintMode::ENDPOINT_ONLY
     );
     assert_eq!(
         proposal
-            .initial_transport_binding
+            .initial_route
+            .as_ref()
+            .unwrap()
             .unsigned
-            .relay_urls
-            .as_slice(),
-        fixture.transcript.offer.relay_urls.as_slice()
+            .route_generation,
+        1
     );
 
     let mut tampered = proposal.clone();
-    tampered.initial_transport_binding.device_signature = Ed25519Signature::from_bytes([99; 64]);
+    tampered.stable_device_proof.device_signature = Ed25519Signature::from_bytes([99; 64]);
     assert!(verify_pairing_authorization_proposal(&tampered, &fixture.transcript).is_err());
 
     let mut changed_transcript = fixture.transcript.clone();
@@ -316,10 +325,42 @@ fn authorization_proposal_is_device_signed_and_transcript_bound() {
     assert!(verify_pairing_authorization_proposal(&proposal, &changed_transcript).is_err());
 
     assert!(
-        create_pairing_authorization_proposal(&fixture.approver, &fixture.transcript, 1).is_err()
+        create_pairing_authorization_proposal(&fixture.approver, &fixture.transcript, None)
+            .is_err()
     );
+    let mut invalid_route = proposal.initial_route.unwrap();
+    invalid_route.unsigned.route_generation = 0;
     assert!(
-        create_pairing_authorization_proposal(&fixture.initiator, &fixture.transcript, 0).is_err()
+        create_pairing_authorization_proposal(
+            &fixture.initiator,
+            &fixture.transcript,
+            Some(invalid_route),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn initial_route_signature_is_checked_only_for_manifest_cache_admission() {
+    let fixture = Fixture::new();
+    let proposal = create_pairing_authorization_proposal(
+        &fixture.initiator,
+        &fixture.transcript,
+        Some(route(
+            fixture.transcript.challenge.requested_account_id,
+            &fixture.initiator,
+            1,
+        )),
+    )
+    .unwrap();
+    let mut tampered = proposal.clone();
+    tampered.initial_route.as_mut().unwrap().device_signature =
+        Ed25519Signature::from_bytes([99; 64]);
+    assert!(verify_pairing_authorization_proposal(&tampered, &fixture.transcript).is_ok());
+    assert_eq!(
+        verify_pairing_initial_route_for_manifest(&tampered, &proposal_manifest(&proposal))
+            .unwrap_err(),
+        hub_crypto::CryptoError::InvalidSignature
     );
 }
 
@@ -425,22 +466,11 @@ impl Fixture {
         let account_id = root.account_id();
         let mailbox = MailboxInboxId::from_bytes([33; 32]);
         let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
-        let transport_binding = approver
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: approver.device_id(),
-                device_generation: approver.generation(),
-                iroh_endpoint_id: approver_endpoint_id,
-                addressing_generation: 1,
-                direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-                relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
+        let approver_route = route(account_id, &approver, 1);
         let authorize_approver = root
             .authorize_device(
                 &approver,
-                transport_binding.clone(),
+                approver_endpoint_id,
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -457,7 +487,7 @@ impl Fixture {
                 device_generation: approver.generation(),
                 signing_public_key: approver.signing_key().public_key(),
                 encryption_public_key: approver.encryption_key().public_key(),
-                transport_binding: transport_binding.clone(),
+                iroh_endpoint_id: approver_endpoint_id,
             }])
             .unwrap(),
             mailbox_inbox_id: mailbox,
@@ -504,7 +534,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: manifest_id,
             approver_encryption_public_key: approver.encryption_key().public_key(),
-            approver_transport_binding: transport_binding,
+            approver_route: Some(approver_route),
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority: pairing_manifest_authority(&proof, &approver, session_id),
         };
@@ -518,6 +548,52 @@ impl Fixture {
             },
         }
     }
+}
+
+fn proposal_manifest(proposal: &PairingAuthorizationProposal) -> DeviceManifest {
+    let id_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id: proposal.requested_account_id,
+        generation: 1,
+        governance_heads: BoundedVec::new(Vec::new()).unwrap(),
+        active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
+            device_id: proposal.initiator_device_id,
+            device_generation: proposal.proposed_device_generation,
+            signing_public_key: proposal.signing_public_key,
+            encryption_public_key: proposal.encryption_public_key,
+            iroh_endpoint_id: proposal.stable_device_proof.unsigned.iroh_endpoint_id,
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([0x70; 32]),
+    };
+    DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&id_body).unwrap(),
+        id_body,
+    }
+}
+
+fn route(
+    account_id: AccountId,
+    device: &DeviceKeyBundle,
+    route_generation: u64,
+) -> DeviceRouteEnvelope {
+    let route = device
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            route_generation,
+            issued_at_ms: 1_000,
+            expires_at_ms: 2_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    verify_device_route_signature(device.signing_key().public_key(), &route).unwrap();
+    route
 }
 
 fn pairing_manifest_authority(

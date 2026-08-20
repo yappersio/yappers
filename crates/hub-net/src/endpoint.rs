@@ -1,5 +1,5 @@
 use std::{
-    net::{Ipv4Addr, SocketAddr},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6},
     num::NonZeroU16,
     time::Duration,
 };
@@ -8,6 +8,7 @@ use hub_core::{
     bounded::{BoundedString, BoundedVec},
     ids::IrohEndpointId as CoreEndpointId,
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
+    manifest::{DeviceRouteEnvelope, DirectRouteAddress},
 };
 
 use iroh::{
@@ -134,6 +135,47 @@ pub fn endpoint_addr_from_hints<const DIRECTS: usize, const RELAYS: usize>(
     Ok(address)
 }
 
+pub fn endpoint_addr_from_id(
+    endpoint_id: CoreEndpointId,
+) -> Result<iroh::EndpointAddr, EndpointHintError> {
+    let id = iroh::EndpointId::from_bytes(endpoint_id.as_bytes())
+        .map_err(|_| EndpointHintError::InvalidEndpointId)?;
+    Ok(iroh::EndpointAddr::new(id))
+}
+
+pub fn endpoint_addr_from_device_route(
+    endpoint_id: CoreEndpointId,
+    route: Option<&DeviceRouteEnvelope>,
+) -> Result<iroh::EndpointAddr, EndpointHintError> {
+    let mut address = endpoint_addr_from_id(endpoint_id)?;
+    let Some(route) = route else {
+        return Ok(address);
+    };
+    route
+        .validate_shape()
+        .map_err(|_| EndpointHintError::InvalidDeviceRoute)?;
+    for direct in route.unsigned.direct_addresses.as_slice() {
+        let socket = match direct {
+            DirectRouteAddress::Ipv4 { octets, port } => {
+                SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::from(*octets), *port))
+            }
+            DirectRouteAddress::Ipv6 { octets, port } => {
+                SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(*octets), *port, 0, 0))
+            }
+        };
+        address = address.with_ip_addr(socket);
+    }
+    for relay in route.unsigned.relay_urls.as_slice() {
+        address = address.with_relay_url(
+            relay
+                .as_str()
+                .parse::<iroh::RelayUrl>()
+                .map_err(|_| EndpointHintError::InvalidRelayUrl)?,
+        );
+    }
+    Ok(address)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EndpointHintError {
     #[error("Iroh endpoint id hint is invalid")]
@@ -142,6 +184,8 @@ pub enum EndpointHintError {
     InvalidDirectAddress,
     #[error("Iroh relay URL hint is invalid")]
     InvalidRelayUrl,
+    #[error("device route hint is invalid")]
+    InvalidDeviceRoute,
 }
 
 fn hub_transport_config() -> QuicTransportConfig {

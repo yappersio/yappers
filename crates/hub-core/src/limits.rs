@@ -10,6 +10,13 @@ pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
 pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
 pub const DEVICE_SYNC_CONTROL_BODY_BYTES: usize = 262_144;
+pub const DEVICE_ROUTE_UNSIGNED_BODY_BYTES: usize = 8_192;
+pub const DEVICE_ROUTE_ENVELOPE_VERSION_BYTES: usize = 1;
+pub const DEVICE_ROUTE_ENVELOPE_SIGNATURE_BYTES: usize = 64;
+pub const DEVICE_ROUTE_ENVELOPE_BODY_BYTES: usize = DEVICE_ROUTE_UNSIGNED_BODY_BYTES
+    + DEVICE_ROUTE_ENVELOPE_VERSION_BYTES
+    + DEVICE_ROUTE_ENVELOPE_SIGNATURE_BYTES;
+pub const DEVICE_ROUTE_FRAME_BYTES: usize = HEADER_BYTES + DEVICE_ROUTE_ENVELOPE_BODY_BYTES;
 pub const GOVERNANCE_SIGNED_OP_BODY_BYTES: usize = 131_072;
 pub const HUB_CARD_NETWORK_BODY_BYTES: usize = 131_072;
 pub const RECEIPT_BODY_BYTES: usize = 16_384;
@@ -453,9 +460,8 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
         MessageType::MailboxCommand => MAILBOX_RECORD_BODY_BYTES,
-        MessageType::TransportBinding | MessageType::DeviceSync | MessageType::Pairing => {
-            DEVICE_SYNC_CONTROL_BODY_BYTES
-        }
+        MessageType::DeviceRoute => DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
+        MessageType::DeviceSync | MessageType::Pairing => DEVICE_SYNC_CONTROL_BODY_BYTES,
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,
         MessageType::RoomSiblingSession => ROOM_SESSION_HELLO_BYTES,
         MessageType::RoomSiblingBootstrap => ROOM_BOOTSTRAP_BODY_BYTES,

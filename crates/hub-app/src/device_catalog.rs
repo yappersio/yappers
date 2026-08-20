@@ -26,7 +26,7 @@ use hub_net::{
     AuthenticatedTransportPeer, DeviceCatalogClient, DeviceCatalogService,
     DeviceCatalogServiceError, IrohEndpoint, IrohEndpointAddr,
 };
-use hub_store::{PairingCatchUpEvidence, TransportBindingSelector};
+use hub_store::PairingCatchUpEvidence;
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use crate::{HubApp, friend_ingress::validate_manifest_proof, sync::AccountDocumentDescriptor};
@@ -103,9 +103,8 @@ impl DeviceCatalogIngress {
             self.local_device.device_id(),
             self.local_device.generation(),
         )?;
-        if requester.transport_binding.unsigned.iroh_endpoint_id != unsigned.initiator_endpoint_id
-            || responder.transport_binding.unsigned.iroh_endpoint_id
-                != unsigned.responder_endpoint_id
+        if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id
+            || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
         {
             return Err(DeviceCatalogError::Unauthorized);
         }
@@ -410,7 +409,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             responder_device_generation,
         )?;
         let destination_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
-        if responder.transport_binding.unsigned.iroh_endpoint_id != destination_id {
+        if responder.iroh_endpoint_id != destination_id {
             return Err(DeviceCatalogError::Unauthorized);
         }
         let mut nonce = [0_u8; 32];
@@ -421,7 +420,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
             requester_device_id: local_device.device_id(),
             requester_device_generation: local_device.generation(),
             requester_manifest_id: current_manifest.manifest_id,
-            initiator_endpoint_id: requester.transport_binding.unsigned.iroh_endpoint_id,
+            initiator_endpoint_id: requester.iroh_endpoint_id,
             responder_endpoint_id: destination_id,
             request_nonce: CatalogRequestNonce::from_bytes(nonce),
             peer_governance_summaries: summaries,
@@ -543,30 +542,15 @@ impl<'app> DeviceCatalogUseCases<'app> {
             responder_page.unsigned.responder_device_id,
             responder_page.unsigned.responder_device_generation,
         )?;
-        let bindings = self.app.store().transport_bindings();
-        let requester_token = bindings.commit_token(
-            TransportBindingSelector {
-                account_id: request.account_id,
-                device_id: request.requester_device_id,
-                device_generation: request.requester_device_generation,
-            },
-            request.initiator_endpoint_id,
-            requester.transport_binding.unsigned.addressing_generation,
-        )?;
-        let responder_token = bindings.commit_token(
-            TransportBindingSelector {
-                account_id: request.account_id,
-                device_id: responder.device_id,
-                device_generation: responder.device_generation,
-            },
-            request.responder_endpoint_id,
-            responder.transport_binding.unsigned.addressing_generation,
-        )?;
-        self.app.store().pairing_catch_up().record(
-            &fetched.evidence,
-            &requester_token,
-            &responder_token,
-        )?;
+        if requester.iroh_endpoint_id != request.initiator_endpoint_id
+            || responder.iroh_endpoint_id != request.responder_endpoint_id
+        {
+            return Err(DeviceCatalogError::Unauthorized);
+        }
+        self.app
+            .store()
+            .pairing_catch_up()
+            .record(&fetched.evidence)?;
         Ok(())
     }
 
@@ -1199,8 +1183,6 @@ pub enum DeviceCatalogError {
     #[error(transparent)]
     Entropy(#[from] hub_crypto::EntropyError),
     #[error(transparent)]
-    TransportBinding(#[from] hub_store::TransportBindingStoreError),
-    #[error(transparent)]
     PairingCatchUp(Box<hub_store::PairingCatchUpStoreError>),
     #[error(transparent)]
     ManifestStore(#[from] hub_store::ManifestStoreError),
@@ -1268,7 +1250,7 @@ mod tests {
         ids::{MailboxInboxId, ManifestAuthorityEvidenceSetHash, PeerGovernanceEvidenceSetHash},
         manifest::{
             DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
-            ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
+            ManifestProofBytes, RelayUrls,
         },
         manifest_authority::{
             ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
@@ -1312,22 +1294,10 @@ mod tests {
             .derive_root_signing_key()
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(value)).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([value.wrapping_add(1); 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes([value.wrapping_add(1); 32]),
                 MailboxInboxId::from_bytes([value.wrapping_add(2); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -1377,22 +1347,10 @@ mod tests {
         .derive_root_signing_key()
         .unwrap();
         let peer_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(151)).unwrap();
-        let peer_binding = peer_device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: peer_root.account_id(),
-                device_id: peer_device.device_id(),
-                device_generation: peer_device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([152; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let peer_authorization = peer_root
             .authorize_device(
                 &peer_device,
-                peer_binding,
+                IrohEndpointId::from_bytes([152; 32]),
                 MailboxInboxId::from_bytes([153; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -1535,22 +1493,10 @@ mod tests {
         .derive_root_signing_key()
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(100)).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([101; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding.clone(),
+                IrohEndpointId::from_bytes([101; 32]),
                 MailboxInboxId::from_bytes([102; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -1577,7 +1523,8 @@ mod tests {
                 signer_device_id: device.device_id(),
                 signer_device_generation: device.generation(),
                 signer_public_key: device.signing_key().public_key(),
-                transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([101; 32]),
+                route: None,
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: Some(
@@ -1622,22 +1569,10 @@ mod tests {
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
         let endpoint_id = IrohEndpointId::from_bytes([41; 32]);
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: endpoint_id,
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                endpoint_id,
                 MailboxInboxId::from_bytes([42; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,

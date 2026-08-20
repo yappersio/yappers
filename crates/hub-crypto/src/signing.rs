@@ -29,7 +29,7 @@ use hub_core::{
     mailbox::{MailboxDeviceCommand, MailboxDeviceCommandUnsigned},
     manifest::{
         DeviceManifest, DeviceManifestCheckpoint, DeviceManifestCheckpointUnsigned,
-        TransportBinding, TransportBindingUnsigned,
+        DeviceRouteEnvelope, DeviceRouteUnsigned,
     },
     manifest_authority::{
         ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned,
@@ -41,6 +41,7 @@ use hub_core::{
         derive_manifest_refresh_request_id,
     },
     packet::{PacketEnvelope, PacketSignable},
+    pairing::{PairingStableDeviceProof, PairingStableDeviceProofUnsigned},
     pairing_recovery::{
         PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryInstalled,
         PairingRecoveryInstalledUnsigned, PairingRecoveryRequest, PairingRecoveryRequestUnsigned,
@@ -80,9 +81,6 @@ use hub_core::{
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
     room_terminal_governance::{
         RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
-    },
-    sender_authority::{
-        SenderAuthorityBinding, SenderAuthorityBindingUnsigned, derive_sender_authority_binding_id,
     },
     space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
     space_blob_preflight::{
@@ -774,7 +772,9 @@ pub fn verify_content_provider_claim_signature(
         &claim.unsigned,
         claim.device_signature,
     )?;
-    verify_transport_binding(signing_public_key, &claim.unsigned.transport_binding)?;
+    if let Some(route) = &claim.unsigned.route {
+        verify_device_route_signature(signing_public_key, route)?;
+    }
     Ok(())
 }
 
@@ -796,7 +796,9 @@ pub fn verify_room_branding_provider_claim_signature(
         &claim.unsigned,
         claim.device_signature,
     )?;
-    verify_transport_binding(signing_public_key, &claim.unsigned.transport_binding)?;
+    if let Some(route) = &claim.unsigned.route {
+        verify_device_route_signature(signing_public_key, route)?;
+    }
     Ok(())
 }
 
@@ -816,7 +818,9 @@ pub fn verify_room_provider_hint_signature(
         &hint.unsigned,
         hint.device_signature,
     )?;
-    verify_transport_binding(signing_public_key, &hint.unsigned.transport_binding)?;
+    if let Some(route) = &hint.unsigned.route {
+        verify_device_route_signature(signing_public_key, route)?;
+    }
     Ok(())
 }
 
@@ -1394,43 +1398,6 @@ pub fn verify_manifest_authority_binding_signature(
     )
 }
 
-pub(crate) fn sign_sender_authority_binding(
-    signing_key: &SigningSecret,
-    unsigned: SenderAuthorityBindingUnsigned,
-) -> Result<SenderAuthorityBinding, CryptoError> {
-    unsigned
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let binding_id = derive_sender_authority_binding_id(&unsigned)
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature = sign_canonical(
-        signing_key,
-        SignatureDomain::SenderAuthorityBinding,
-        &unsigned,
-    )?;
-    Ok(SenderAuthorityBinding {
-        version: WireVersion::new(),
-        binding_id,
-        unsigned,
-        device_signature,
-    })
-}
-
-pub fn verify_sender_authority_binding_signature(
-    signing_public_key: Ed25519PublicKey,
-    binding: &SenderAuthorityBinding,
-) -> Result<(), CryptoError> {
-    binding
-        .validate_shape()
-        .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    verify_canonical(
-        signing_public_key,
-        SignatureDomain::SenderAuthorityBinding,
-        &binding.unsigned,
-        binding.device_signature,
-    )
-}
-
 pub fn verify_manifest_refresh_page_signature(
     signing_public_key: Ed25519PublicKey,
     page: &ManifestRefreshPage,
@@ -1591,40 +1558,64 @@ pub fn verify_hub_card_governance_bootstrap_page_signature(
     )
 }
 
-pub(crate) fn sign_transport_binding(
+pub(crate) fn sign_device_route(
     signing_key: &SigningSecret,
-    unsigned: TransportBindingUnsigned,
-) -> Result<TransportBinding, CryptoError> {
+    unsigned: DeviceRouteUnsigned,
+) -> Result<DeviceRouteEnvelope, CryptoError> {
     unsigned
-        .validate_hint_order()
+        .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    let device_signature =
-        sign_canonical(signing_key, SignatureDomain::TransportBinding, &unsigned)?;
-    Ok(TransportBinding {
+    let device_signature = sign_canonical(signing_key, SignatureDomain::DeviceRoute, &unsigned)?;
+    Ok(DeviceRouteEnvelope {
         version: WireVersion::new(),
         unsigned,
         device_signature,
     })
 }
 
-pub fn verify_transport_binding(
+pub(crate) fn sign_pairing_stable_device_proof(
+    signing_key: &SigningSecret,
+    unsigned: PairingStableDeviceProofUnsigned,
+) -> Result<PairingStableDeviceProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::PairingControl, &unsigned)?;
+    Ok(PairingStableDeviceProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub fn verify_pairing_stable_device_proof(
     signing_public_key: Ed25519PublicKey,
-    binding: &TransportBinding,
-) -> Result<VerifiedTransportBinding, CryptoError> {
-    binding
-        .unsigned
-        .validate_hint_order()
+    proof: &PairingStableDeviceProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
     verify_canonical(
         signing_public_key,
-        SignatureDomain::TransportBinding,
-        &binding.unsigned,
-        binding.device_signature,
-    )?;
-    Ok(VerifiedTransportBinding {
+        SignatureDomain::PairingControl,
+        &proof.unsigned,
+        proof.device_signature,
+    )
+}
+
+pub fn verify_device_route_signature(
+    signing_public_key: Ed25519PublicKey,
+    route: &DeviceRouteEnvelope,
+) -> Result<(), CryptoError> {
+    route
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
         signing_public_key,
-        binding: binding.clone(),
-    })
+        SignatureDomain::DeviceRoute,
+        &route.unsigned,
+        route.device_signature,
+    )
 }
 
 pub(crate) fn sign_hub_card(
@@ -1709,49 +1700,6 @@ pub(crate) fn verify_room_member_profile_card_signature(
         &card.unsigned,
         card.device_signature,
     )
-}
-
-#[derive(Clone)]
-pub struct VerifiedTransportBinding {
-    signing_public_key: Ed25519PublicKey,
-    binding: TransportBinding,
-}
-
-impl VerifiedTransportBinding {
-    #[must_use]
-    pub fn binding(&self) -> &TransportBinding {
-        &self.binding
-    }
-
-    #[must_use]
-    pub const fn signing_public_key(&self) -> Ed25519PublicKey {
-        self.signing_public_key
-    }
-
-    #[must_use]
-    pub fn into_inner(self) -> TransportBinding {
-        self.binding
-    }
-}
-
-impl std::fmt::Debug for VerifiedTransportBinding {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("VerifiedTransportBinding")
-            .field("signing_public_key", &self.signing_public_key)
-            .field("account_id", &self.binding.unsigned.account_id)
-            .field("device_id", &self.binding.unsigned.device_id)
-            .field(
-                "device_generation",
-                &self.binding.unsigned.device_generation,
-            )
-            .field(
-                "addressing_generation",
-                &self.binding.unsigned.addressing_generation,
-            )
-            .field("iroh_endpoint_id", &self.binding.unsigned.iroh_endpoint_id)
-            .finish_non_exhaustive()
-    }
 }
 
 pub(crate) fn sign_packet(
@@ -2052,12 +2000,11 @@ fn canonical_preimage<T: CanonicalBody>(
 #[cfg(test)]
 mod room_branding_provider_tests {
     use hub_core::{
-        bounded::BoundedVec,
-        ids::{
-            AccountId, DeviceId, IrohEndpointId, ManifestId, RoomBrandingBlobHash, RoomBrandingId,
-            RoomId,
+        ids::{AccountId, DeviceId, ManifestId, RoomBrandingBlobHash, RoomBrandingId, RoomId},
+        manifest::{
+            DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode,
+            DeviceRouteUnsigned, RelayUrls,
         },
-        manifest::{TransportBinding, TransportBindingUnsigned},
         room_branding_provider::{RoomBrandingProviderClaim, RoomBrandingProviderClaimUnsigned},
         wire::{Ed25519Signature, WireVersion},
     };
@@ -2067,7 +2014,7 @@ mod room_branding_provider_tests {
     use crate::provider::SigningSecret;
 
     #[test]
-    fn outer_valid_claim_still_rejects_invalid_nested_transport_signature() {
+    fn outer_valid_claim_still_rejects_invalid_nested_route_signature() {
         let signing_key = SigningSecret::from_seed(Zeroizing::new([11; 32]));
         let account_id = AccountId::from_bytes([1; 32]);
         let unsigned = RoomBrandingProviderClaimUnsigned {
@@ -2080,20 +2027,22 @@ mod room_branding_provider_tests {
             provider_device_id: DeviceId::from_bytes([5; 32]),
             provider_device_generation: 1,
             provider_manifest_id: ManifestId::from_bytes([6; 32]),
-            transport_binding: TransportBinding {
+            route: Some(DeviceRouteEnvelope {
                 version: WireVersion::new(),
-                unsigned: TransportBindingUnsigned {
+                unsigned: DeviceRouteUnsigned {
                     version: WireVersion::new(),
                     account_id,
                     device_id: DeviceId::from_bytes([5; 32]),
                     device_generation: 1,
-                    iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
-                    addressing_generation: 1,
-                    direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-                    relay_urls: BoundedVec::new(Vec::new()).unwrap(),
+                    route_generation: 1,
+                    issued_at_ms: 100,
+                    expires_at_ms: 200,
+                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
                 },
                 device_signature: Ed25519Signature::from_bytes([8; 64]),
-            },
+            }),
             provider_sequence: 1,
             available: true,
             issued_at_ms: 100,

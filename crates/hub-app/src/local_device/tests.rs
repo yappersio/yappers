@@ -26,25 +26,24 @@ fn local_restart_port_uses_unique_canonical_loopback_route() {
         vec!["203.0.113.4:4040"],
         vec!["[::1]:5050"],
         vec!["127.0.0.1:0"],
-        vec!["127.0.0.1:06060"],
-        vec!["not-a-socket"],
         vec!["127.0.0.1:6060", "127.0.0.1:7070"],
     ] {
-        let addresses = bounded_addresses(addresses.into_iter().map(str::to_owned)).unwrap();
+        let addresses =
+            bounded_addresses(addresses.into_iter().map(|value| value.parse().unwrap())).unwrap();
         assert!(matches!(
             local_ipv4_loopback_port(&addresses, &empty_relays),
             Err(LocalDeviceBindError::InvalidLocalTransportRoute)
         ));
     }
 
-    let loopback = bounded_addresses(std::iter::once("127.0.0.1:6060".to_owned())).unwrap();
+    let loopback = bounded_addresses(std::iter::once("127.0.0.1:6060".parse().unwrap())).unwrap();
     let relay = bounded_relays(std::iter::once("https://relay.example".to_owned())).unwrap();
     assert!(matches!(
         local_ipv4_loopback_port(&loopback, &relay),
         Err(LocalDeviceBindError::InvalidLocalTransportRoute)
     ));
 
-    let eligible = bounded_addresses(std::iter::once("127.0.0.1:6060".to_owned())).unwrap();
+    let eligible = bounded_addresses(std::iter::once("127.0.0.1:6060".parse().unwrap())).unwrap();
     assert_eq!(
         local_ipv4_loopback_port(&eligible, &empty_relays).unwrap(),
         NonZeroU16::new(6060)
@@ -53,25 +52,13 @@ fn local_restart_port_uses_unique_canonical_loopback_route() {
     let discovered = bounded_addresses(
         ["127.0.0.1:6060", "203.0.113.4:4040"]
             .into_iter()
-            .map(str::to_owned),
+            .map(|value| value.parse().unwrap()),
     )
     .unwrap();
     assert_eq!(
         local_ipv4_loopback_port(&discovered, &empty_relays).unwrap(),
         NonZeroU16::new(6060)
     );
-
-    for addresses in [
-        vec!["127.0.0.1:6060", "not-a-socket"],
-        vec!["127.0.0.1:6060", "203.0.113.4:04040"],
-        vec!["127.0.0.1:6060", "203.0.113.4:0"],
-    ] {
-        let addresses = bounded_addresses(addresses.into_iter().map(str::to_owned)).unwrap();
-        assert!(matches!(
-            local_ipv4_loopback_port(&addresses, &empty_relays),
-            Err(LocalDeviceBindError::InvalidLocalTransportRoute)
-        ));
-    }
 }
 
 #[tokio::test]
@@ -97,15 +84,16 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
         node.endpoint().id().as_bytes(),
         identity.iroh_endpoint_id().as_bytes()
     );
-    let binding = node.refresh_transport_binding(&app).unwrap();
-    assert_eq!(binding.unsigned.addressing_generation, 2);
-    assert!(!binding.unsigned.direct_addresses.is_empty());
+    let observed_now_ms = unix_time_ms().unwrap();
+    let route = node.refresh_device_route(&app, observed_now_ms).unwrap();
+    assert_eq!(route.unsigned.route_generation, 1);
+    assert!(!route.unsigned.direct_addresses.is_empty());
     assert_eq!(
-        node.refresh_transport_binding(&app)
+        node.refresh_device_route(&app, observed_now_ms)
             .unwrap()
             .unsigned
-            .addressing_generation,
-        2
+            .route_generation,
+        1
     );
     let local_port = node
         .endpoint()
@@ -129,11 +117,11 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
     }));
     assert_eq!(
         restarted
-            .refresh_transport_binding(&app)
+            .refresh_device_route(&app, unix_time_ms().unwrap())
             .unwrap()
             .unsigned
-            .addressing_generation,
-        2
+            .route_generation,
+        1
     );
     restarted.shutdown().await;
 }
@@ -188,8 +176,10 @@ async fn windows_device_unlock_reuses_endpoint_across_restart() {
         node.endpoint().id().as_bytes(),
         identity.iroh_endpoint_id().as_bytes()
     );
-    let binding = node.refresh_transport_binding(&reopened).unwrap();
-    assert_eq!(binding.unsigned.addressing_generation, 2);
+    let route = node
+        .refresh_device_route(&reopened, unix_time_ms().unwrap())
+        .unwrap();
+    assert_eq!(route.unsigned.route_generation, 1);
     node.shutdown().await;
 }
 

@@ -1,10 +1,10 @@
-use std::collections::BTreeSet;
+﻿use std::collections::BTreeSet;
 
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 32;
+pub const CURRENT_SCHEMA_VERSION: u64 = 33;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -96,7 +96,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::PROFILE_CACHE)?;
     write.open_table(schema::PROFILE_SEARCH_INDEX)?;
     write.open_table(schema::ACTIVITY_PUBLICATIONS)?;
-    write.open_table(schema::TRANSPORT_BINDINGS)?;
+    write.open_table(schema::DEVICE_ROUTES)?;
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;

@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+﻿use std::collections::BTreeSet;
 
 use hub_core::{
     ids::{CiphertextBlobHash, ContentId},
@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 150] = [
+const EXPECTED_TABLES: [&str; 144] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -55,7 +55,7 @@ const EXPECTED_TABLES: [&str; 150] = [
     "profile_search_index",
     "activity_publications",
     "activity_retention_ready",
-    "transport_bindings",
+    "device_routes",
     "hub_cards",
     "local_mailbox_routes",
     "local_mailbox_route_grace",
@@ -79,13 +79,7 @@ const EXPECTED_TABLES: [&str; 150] = [
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
-    "peer_transport_bindings",
-    "peer_transport_frontier",
-    "peer_endpoint_owners",
     "hub_card_current",
-    "peer_transport_pairs",
-    "peer_transport_usage",
-    "peer_transport_directory_usage",
     "room_core",
     "room_sibling_bootstrap_completions",
     "room_branding_records",
@@ -133,7 +127,7 @@ const EXPECTED_TABLES: [&str; 150] = [
     "room_account_authority_state",
     "room_account_authority_governance",
     "room_account_authority_manifests",
-    "room_transport_bindings",
+    "room_device_routes",
     "content_transfers",
     "content_pins",
     "content_leases",
@@ -170,7 +164,7 @@ const EXPECTED_TABLES: [&str; 150] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 32);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 33);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -192,6 +186,41 @@ fn fresh_baseline_reopens_with_plain_table_names() {
     drop(database);
 
     let reopened = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_thirty_two_table_mismatch_is_archived_before_recreation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 32)
+        .unwrap();
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("stale_v32_table"))
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(
+        archive
+            .expect("v32 database should be archived")
+            .join("hub.redb")
+            .exists()
+    );
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
 }
 

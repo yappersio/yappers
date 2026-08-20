@@ -136,7 +136,7 @@ impl MailboxInbox {
         {
             return Err(MailboxInboxError::RecipientKeyMismatch);
         }
-        let endpoint_id = entry.transport_binding.unsigned.iroh_endpoint_id;
+        let endpoint_id = entry.iroh_endpoint_id;
         let manifest_id = manifest.manifest_id;
         let friend_control = FriendRequestIngress::new_with_authority(
             Arc::clone(&app),
@@ -468,7 +468,7 @@ impl MailboxInbox {
                         && entry.signing_public_key == self.recipient.signing_key().public_key()
                         && entry.encryption_public_key
                             == self.recipient.encryption_key().public_key()
-                        && entry.transport_binding.unsigned.iroh_endpoint_id == self.endpoint_id
+                        && entry.iroh_endpoint_id == self.endpoint_id
                 })
         {
             return Err(MailboxInboxError::LocalAuthorityStale);

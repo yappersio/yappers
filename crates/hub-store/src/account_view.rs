@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+﻿use std::collections::HashSet;
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
@@ -1132,6 +1132,13 @@ pub(crate) fn prepare_current_accepted_contact_in_read(
         .map_err(map_current_accepted_contact_evidence_error)?;
     if checkpoint.frontier.quarantine != evidence.quarantine_frontier
         || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+        || !validated_checkpoint_matches_current_evidence_in_read(
+            read,
+            local_account,
+            &checkpoint,
+            &evidence,
+        )
+        .map_err(PreparedCurrentAcceptedContactError::Store)?
     {
         return Err(PreparedCurrentAcceptedContactError::AccountViewUnavailable);
     }
@@ -2055,7 +2062,7 @@ pub enum PreparedCurrentSiblingRoomIntentError {
     InvalidPrepared,
 }
 
-fn validate_checkpoint_candidate_shape(
+pub(crate) fn validate_checkpoint_candidate_shape(
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     candidate: &UntrustedAccountViewEvidence,
 ) -> Result<(), AccountViewCheckpointStoreError> {
@@ -2311,7 +2318,6 @@ pub(crate) mod sibling_room_intent_tests {
             AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, RoomId,
             RoomOperationId,
         },
-        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
         relationship_store::RelationshipQuarantineFrontier,
         room::{
             RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomName, RoomVisibility,
@@ -2373,7 +2379,7 @@ pub(crate) mod sibling_room_intent_tests {
         let authorization = root
             .authorize_device(
                 &device,
-                binding(&root, &device, 53),
+                IrohEndpointId::from_bytes([53; 32]),
                 MailboxInboxId::from_bytes([54; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -2383,7 +2389,7 @@ pub(crate) mod sibling_room_intent_tests {
         let provider_authorization = root
             .authorize_device(
                 &provider_device,
-                binding(&root, &provider_device, 55),
+                IrohEndpointId::from_bytes([55; 32]),
                 MailboxInboxId::from_bytes([54; 32]),
                 GovernanceRefs::new(vec![authorization.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -2557,7 +2563,7 @@ pub(crate) mod sibling_room_intent_tests {
             let receiver_op = root
                 .authorize_device(
                     &receiver,
-                    binding(&root, &receiver, 31),
+                    IrohEndpointId::from_bytes([31; 32]),
                     mailbox,
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
@@ -2566,7 +2572,7 @@ pub(crate) mod sibling_room_intent_tests {
             let provider_op = root
                 .authorize_device(
                     &provider_device,
-                    binding(&root, &provider_device, 32),
+                    IrohEndpointId::from_bytes([32; 32]),
                     mailbox,
                     GovernanceRefs::new(vec![receiver_op.unsigned.governance_op_id]).unwrap(),
                     1,
@@ -2699,25 +2705,6 @@ pub(crate) mod sibling_room_intent_tests {
         }
     }
 
-    fn binding(
-        root: &RootSigningKey,
-        device: &DeviceKeyBundle,
-        marker: u8,
-    ) -> hub_core::manifest::TransportBinding {
-        device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap()
-    }
-
     fn validated_manifest(operations: &[RootGovernanceEnvelope]) -> ValidatedManifest {
         let authority =
             validate_complete_governance(operations[0].unsigned.id_body.account_id, operations)
@@ -2747,11 +2734,18 @@ pub(crate) mod sibling_room_intent_tests {
     }
 
     fn put_trusted_checkpoint(store: &Store, checkpoint: &AccountViewCheckpoint) {
-        put_checkpoint(store, checkpoint);
         let read = store.database().begin_read().unwrap();
         let evidence = load_evidence_in_read(&read, checkpoint.account_id, None).unwrap();
         drop(read);
         let write = store.database().begin_write().unwrap();
+        write
+            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+            .unwrap()
+            .insert(
+                checkpoint.account_id.as_bytes().as_slice(),
+                encode_canonical_body(checkpoint).unwrap().as_slice(),
+            )
+            .unwrap();
         persist_validated_evidence_token_in_write(
             &write,
             checkpoint.account_id,

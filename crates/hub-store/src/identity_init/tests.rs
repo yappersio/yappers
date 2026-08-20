@@ -1,13 +1,10 @@
-use hub_core::{
-    bounded::{BoundedString, BoundedVec},
+﻿use hub_core::{
+    bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
         ManifestAuthoritySubject,
@@ -71,10 +68,7 @@ fn initial_identity_installs_vaults_and_authority_across_restart() {
         assert_eq!(local.device_generation(), device.device_generation);
         assert_eq!(local.governance_op_id(), operation_id);
         assert_eq!(local.manifest_id(), manifest_id);
-        assert_eq!(
-            local.iroh_endpoint_id(),
-            device.transport_binding.unsigned.iroh_endpoint_id
-        );
+        assert_eq!(local.iroh_endpoint_id(), device.iroh_endpoint_id);
     }
     let reopened = Store::open(Some(directory.path())).unwrap();
     assert_vaults(&reopened, account_id);
@@ -224,7 +218,7 @@ fn paired_identity_staging_without_bootstrap_survives_restart_exactly() {
     let initiator = DeviceKeyBundle::generate(2, &mut PatternEntropy(100)).unwrap();
     let endpoint_secret = IrohEndpointSecret::from_bytes([41; 32]);
     let transcript = pairing_transcript(&initiator);
-    let proposal = create_pairing_authorization_proposal(&initiator, &transcript, 1).unwrap();
+    let proposal = create_pairing_authorization_proposal(&initiator, &transcript, None).unwrap();
     let vault = VaultRecord::seal_device_windows(
         proposal.requested_account_id,
         &initiator,
@@ -251,9 +245,10 @@ fn paired_identity_staging_without_bootstrap_survives_restart_exactly() {
     let pending = reopened.pending_paired_identity().unwrap().unwrap();
     assert!(pending.matches_authorization(&transcript, &proposal));
     assert_eq!(
-        pending.transport_binding(),
-        &proposal.initial_transport_binding
+        pending.iroh_endpoint_id(),
+        transcript.offer.initiator_endpoint_id
     );
+    assert_eq!(pending.initial_route(), None);
     let unlocked = reopened
         .vault()
         .unlock_device_windows(VaultKey::new(
@@ -280,7 +275,8 @@ fn conflicting_paired_identity_staging_preserves_first_pending_identity() {
     let directory = tempfile::tempdir().unwrap();
     let initiator_a = DeviceKeyBundle::generate(2, &mut PatternEntropy(120)).unwrap();
     let transcript_a = pairing_transcript(&initiator_a);
-    let proposal_a = create_pairing_authorization_proposal(&initiator_a, &transcript_a, 1).unwrap();
+    let proposal_a =
+        create_pairing_authorization_proposal(&initiator_a, &transcript_a, None).unwrap();
     let vault_a = VaultRecord::seal_device_windows(
         proposal_a.requested_account_id,
         &initiator_a,
@@ -292,7 +288,8 @@ fn conflicting_paired_identity_staging_preserves_first_pending_identity() {
 
     let initiator_b = DeviceKeyBundle::generate(3, &mut PatternEntropy(140)).unwrap();
     let transcript_b = pairing_transcript(&initiator_b);
-    let proposal_b = create_pairing_authorization_proposal(&initiator_b, &transcript_b, 1).unwrap();
+    let proposal_b =
+        create_pairing_authorization_proposal(&initiator_b, &transcript_b, None).unwrap();
     let vault_b = VaultRecord::seal_device_windows(
         proposal_b.requested_account_id,
         &initiator_b,
@@ -333,22 +330,10 @@ fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTra
     let account_id = root.account_id();
     let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
     let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
-    let transport_binding = approver
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: approver.device_id(),
-            device_generation: approver.generation(),
-            iroh_endpoint_id: approver_endpoint_id,
-            addressing_generation: 1,
-            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorization = root
         .authorize_device(
             &approver,
-            transport_binding,
+            approver_endpoint_id,
             MailboxInboxId::from_bytes([33; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -417,9 +402,7 @@ fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTra
             approver_device_generation: approver.generation(),
             approver_manifest_id: manifest.manifest_id,
             approver_encryption_public_key: approver.encryption_key().public_key(),
-            approver_transport_binding: manifest.id_body.active_devices.as_slice()[0]
-                .transport_binding
-                .clone(),
+            approver_route: None,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority,
         },
@@ -433,22 +416,10 @@ fn identity_with_mnemonic(seed: u8, words: &str) -> (InitialIdentity, AccountId)
     let mut entropy = PatternEntropy(seed);
     let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
     let endpoint_secret = IrohEndpointSecret::from_bytes([seed.wrapping_add(1); 32]);
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([seed.wrapping_add(2); 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorization = root
         .authorize_device(
             &device,
-            binding,
+            endpoint_secret.endpoint_id(),
             MailboxInboxId::from_bytes([seed.wrapping_add(3); 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,

@@ -183,12 +183,10 @@ impl<'app> DeviceManagementUseCases<'app> {
                     },
                     is_local: device.device_id == identity.device_id()
                         && generation.device_generation == identity.device_generation(),
-                    iroh_endpoint_id: generation.authorization.as_ref().map(|authorization| {
-                        authorization
-                            .initial_transport_binding
-                            .unsigned
-                            .iroh_endpoint_id
-                    }),
+                    iroh_endpoint_id: generation
+                        .authorization
+                        .as_ref()
+                        .map(|authorization| authorization.iroh_endpoint_id),
                 })
             })
             .collect();

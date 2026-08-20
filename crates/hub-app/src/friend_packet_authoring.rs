@@ -404,7 +404,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             )?;
             let mut resealed =
                 reseal_content_offer(&existing, &content_key, peer_route.manifest(), entropy)?;
-            let provider = local
+            local
                 .manifest
                 .id_body
                 .active_devices
@@ -414,10 +414,8 @@ impl<'app> FriendPacketAuthoring<'app> {
                     entry.device_id == device.device_id()
                         && entry.device_generation == device.generation()
                 })
-                .ok_or(FriendPacketAuthoringError::LocalDeviceInactive)?
-                .transport_binding
-                .clone();
-            resealed.descriptor.provider_hints = ContentProviderHints::new(vec![provider])
+                .ok_or(FriendPacketAuthoringError::LocalDeviceInactive)?;
+            resealed.descriptor.provider_hints = ContentProviderHints::new(Vec::new())
                 .map_err(|_| FriendPacketAuthoringError::InvalidProviderHints)?;
             resealed
                 .validate_shape()

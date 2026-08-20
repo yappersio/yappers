@@ -1,4 +1,4 @@
-#![cfg(windows)]
+﻿#![cfg(windows)]
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
@@ -15,7 +15,7 @@ use hub_core::{
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest::DeviceRouteUnsigned,
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
         PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
@@ -34,8 +34,7 @@ use hub_crypto::{
 };
 use hub_store::{
     PairedIdentity, PairingBootstrapStage, PairingCatchUpEvidence, PairingCatchUpStoreError,
-    RelationshipStoreError, Store, StoreError, TransportBindingInstallOutcome,
-    TransportBindingSelector, TransportBindingStoreError,
+    RelationshipStoreError, Store, StoreError,
 };
 use hub_viewbase::validate_complete_governance;
 use redb::TableDefinition;
@@ -82,7 +81,7 @@ impl Fixture {
         let first_authorization = root
             .authorize_device(
                 &first,
-                binding(&root, &first, first_endpoint, 1),
+                first_endpoint,
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -135,9 +134,7 @@ impl Fixture {
                 approver_device_generation: first.generation(),
                 approver_manifest_id: first_manifest.manifest_id,
                 approver_encryption_public_key: first.encryption_key().public_key(),
-                approver_transport_binding: first_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .clone(),
+                approver_route: Some(binding(&root, &first, first_endpoint, 1)),
                 approver_nonce: PairingNonce::from_bytes([34; 32]),
                 manifest_authority:
                     hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
@@ -153,11 +150,11 @@ impl Fixture {
                     .unwrap(),
             },
         };
-        let proposal = create_pairing_authorization_proposal(&second, &transcript, 1).unwrap();
+        let proposal = create_pairing_authorization_proposal(&second, &transcript, None).unwrap();
         let second_authorization = root
             .authorize_device(
                 &second,
-                proposal.initial_transport_binding.clone(),
+                proposal.stable_device_proof.unsigned.iroh_endpoint_id,
                 mailbox,
                 GovernanceRefs::new(vec![first_authorization.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -176,9 +173,10 @@ impl Fixture {
             transcript_digest: proposal.transcript_digest,
             authorization_operation_id: second_authorization.unsigned.governance_op_id,
             authorization_operation: second_authorization,
-            source_transport_binding: manifest.id_body.active_devices.as_slice()[0]
-                .transport_binding
-                .clone(),
+            source_device_id: first.device_id(),
+            source_device_generation: first.generation(),
+            source_endpoint_id: first_endpoint,
+            source_route: transcript.challenge.approver_route.clone(),
             account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: manifest.id_body.governance_heads.clone(),
@@ -330,40 +328,6 @@ impl Fixture {
             .install_opened_for_pending_identity(&self.opened(), &self.governance)
             .unwrap();
     }
-
-    fn tokens(
-        &self,
-        store: &Store,
-    ) -> (
-        hub_store::TransportBindingCommitToken,
-        hub_store::TransportBindingCommitToken,
-    ) {
-        let requester = store
-            .transport_bindings()
-            .commit_token(
-                TransportBindingSelector {
-                    account_id: self.account_id(),
-                    device_id: self.second.device_id(),
-                    device_generation: self.second.generation(),
-                },
-                self.second_endpoint,
-                1,
-            )
-            .unwrap();
-        let responder = store
-            .transport_bindings()
-            .commit_token(
-                TransportBindingSelector {
-                    account_id: self.account_id(),
-                    device_id: self.first.device_id(),
-                    device_generation: self.first.generation(),
-                },
-                self.first_endpoint,
-                1,
-            )
-            .unwrap();
-        (requester, responder)
-    }
 }
 
 #[test]
@@ -373,15 +337,8 @@ fn signed_complete_catalog_survives_restart_and_replay() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
     let evidence = fixture.evidence();
-    let (requester, responder) = fixture.tokens(&store);
-    store
-        .pairing_catch_up()
-        .record(&evidence, &requester, &responder)
-        .unwrap();
-    store
-        .pairing_catch_up()
-        .record(&evidence, &requester, &responder)
-        .unwrap();
+    store.pairing_catch_up().record(&evidence).unwrap();
+    store.pairing_catch_up().record(&evidence).unwrap();
     assert_eq!(
         store.pairing_catch_up().get(fixture.account_id()).unwrap(),
         Some(evidence.clone())
@@ -444,16 +401,9 @@ fn relationship_catalog_reservation_is_atomic_idempotent_and_survives_restart() 
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
-    let (requester, responder) = fixture.tokens(&store);
 
-    store
-        .pairing_catch_up()
-        .record(&evidence, &requester, &responder)
-        .unwrap();
-    store
-        .pairing_catch_up()
-        .record(&evidence, &requester, &responder)
-        .unwrap();
+    store.pairing_catch_up().record(&evidence).unwrap();
+    store.pairing_catch_up().record(&evidence).unwrap();
     let candidate = store
         .account_views()
         .load_checkpoint_candidate(fixture.account_id())
@@ -506,16 +456,10 @@ fn replacement_catalog_cannot_remove_reserved_relationship() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
-    let (requester, responder) = fixture.tokens(&store);
-    store
-        .pairing_catch_up()
-        .record(&evidence, &requester, &responder)
-        .unwrap();
+    store.pairing_catch_up().record(&evidence).unwrap();
 
     assert!(matches!(
-        store
-            .pairing_catch_up()
-            .record(&fixture.evidence(), &requester, &responder),
+        store.pairing_catch_up().record(&fixture.evidence()),
         Err(PairingCatchUpStoreError::Relationship(
             RelationshipStoreError::PairingCatalogMismatch
         ))
@@ -559,12 +503,9 @@ fn relationship_catalog_quota_failure_rolls_back_every_row() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
-    let (requester, responder) = fixture.tokens(&store);
 
     assert!(matches!(
-        store
-            .pairing_catch_up()
-            .record(&evidence, &requester, &responder),
+        store.pairing_catch_up().record(&evidence),
         Err(PairingCatchUpStoreError::Relationship(
             RelationshipStoreError::PeerQuotaExceeded
         ))
@@ -602,15 +543,12 @@ fn catalog_head_tamper_leaves_no_partial_row() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
-    let (requester, responder) = fixture.tokens(&store);
     let mut evidence = fixture.evidence();
     let mut entries = evidence.pages[0].unsigned.entries.clone().into_inner();
     entries[0].heads = SyncHeads::new(vec![[99; 32]]).unwrap();
     evidence.pages[0].unsigned.entries = BoundedVec::new(entries).unwrap();
     assert!(matches!(
-        store
-            .pairing_catch_up()
-            .record(&evidence, &requester, &responder),
+        store.pairing_catch_up().record(&evidence),
         Err(PairingCatchUpStoreError::Crypto(_))
     ));
     assert!(
@@ -644,11 +582,8 @@ fn catalog_cannot_omit_bootstrap_document_hint() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
     let evidence = fixture.evidence();
-    let (requester, responder) = fixture.tokens(&store);
     assert!(matches!(
-        store
-            .pairing_catch_up()
-            .record(&evidence, &requester, &responder),
+        store.pairing_catch_up().record(&evidence),
         Err(PairingCatchUpStoreError::IncompleteDocumentCatalog)
     ));
     assert!(
@@ -661,37 +596,16 @@ fn catalog_cannot_omit_bootstrap_document_hint() {
 }
 
 #[test]
-fn stale_transport_binding_token_leaves_no_partial_row() {
+fn invalid_catalog_evidence_leaves_no_partial_row() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
-    let evidence = fixture.evidence();
-    let (requester, responder) = fixture.tokens(&store);
-    let authority = validate_complete_governance(fixture.account_id(), &fixture.governance)
-        .unwrap()
-        .authority_snapshot()
-        .unwrap();
-    let updated = binding(
-        &fixture.root,
-        &fixture.first,
-        IrohEndpointId::from_bytes([50; 32]),
-        2,
-    );
-    assert_eq!(
-        store
-            .transport_bindings()
-            .install_update(&authority, &updated)
-            .unwrap(),
-        TransportBindingInstallOutcome::Updated
-    );
+    let mut evidence = fixture.evidence();
+    evidence.pages.clear();
     assert!(matches!(
-        store
-            .pairing_catch_up()
-            .record(&evidence, &requester, &responder),
-        Err(PairingCatchUpStoreError::TransportBinding(
-            TransportBindingStoreError::AuthorizationBindingChanged
-        ))
+        store.pairing_catch_up().record(&evidence),
+        Err(PairingCatchUpStoreError::InvalidEvidence)
     ));
     assert!(
         store
@@ -709,7 +623,6 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
     let evidence = fixture.evidence();
-    let (requester, responder) = fixture.tokens(&store);
     let revoke = fixture
         .root
         .revoke_device(
@@ -738,9 +651,7 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
         )
         .unwrap();
     assert!(matches!(
-        store
-            .pairing_catch_up()
-            .record(&evidence, &requester, &responder),
+        store.pairing_catch_up().record(&evidence),
         Err(PairingCatchUpStoreError::AuthorityMismatch)
     ));
     assert!(
@@ -759,11 +670,7 @@ fn corrupt_catalog_evidence_fails_startup_audit() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
     let evidence = fixture.evidence();
-    let (requester, responder) = fixture.tokens(&store);
-    store
-        .pairing_catch_up()
-        .record(&evidence, &requester, &responder)
-        .unwrap();
+    store.pairing_catch_up().record(&evidence).unwrap();
     let path = store.database_path();
     drop(store);
 
@@ -786,19 +693,22 @@ fn corrupt_catalog_evidence_fails_startup_audit() {
 fn binding(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-    addressing_generation: u32,
-) -> hub_core::manifest::TransportBinding {
+    _endpoint: IrohEndpointId,
+    route_generation: u64,
+) -> hub_core::manifest::DeviceRouteEnvelope {
     device
-        .sign_transport_binding(TransportBindingUnsigned {
+        .sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
-            iroh_endpoint_id: endpoint,
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            route_generation,
+            issued_at_ms: 1,
+            expires_at_ms: 600_001,
+            hint_mode: hub_core::manifest::DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: hub_core::manifest::DeviceRouteDirectAddresses::new(Vec::new())
+                .unwrap(),
+            relay_urls: hub_core::manifest::RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
 }

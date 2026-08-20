@@ -11,7 +11,7 @@ use hub_core::{
 use crate::{
     CryptoError,
     governance::verify_manifest_governance_proof,
-    signing::{verify_hub_card_signature, verify_transport_binding},
+    signing::{verify_device_route_signature, verify_hub_card_signature},
 };
 
 #[derive(Clone)]
@@ -99,29 +99,13 @@ pub(crate) fn validate_hub_card_manifest_binding<'a>(
                 && entry.device_generation == unsigned.signer_device_generation
         })
         .ok_or(CryptoError::SelectorMismatch)?;
-    if signer.signing_public_key != unsigned.signer_public_key {
-        return Err(CryptoError::SelectorMismatch);
-    }
-
-    let baseline = &signer.transport_binding;
-    let advertised = &unsigned.transport_binding;
-    let baseline_generation = baseline.unsigned.addressing_generation;
-    let advertised_generation = advertised.unsigned.addressing_generation;
-    if advertised_generation < baseline_generation
-        || (advertised_generation == baseline_generation && advertised != baseline)
-        || resolved_manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .any(|entry| {
-                entry.device_id != unsigned.signer_device_id
-                    && entry.transport_binding.unsigned.iroh_endpoint_id
-                        == advertised.unsigned.iroh_endpoint_id
-            })
+    if signer.signing_public_key != unsigned.signer_public_key
+        || signer.iroh_endpoint_id != unsigned.iroh_endpoint_id
     {
         return Err(CryptoError::SelectorMismatch);
     }
-    verify_transport_binding(signer.signing_public_key, advertised)?;
+    if let Some(route) = &unsigned.route {
+        verify_device_route_signature(signer.signing_public_key, route)?;
+    }
     Ok(signer)
 }

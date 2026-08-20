@@ -1,4 +1,4 @@
-mod governance {
+﻿mod governance {
     pub use hub_viewbase::{CompleteGovernance, DeviceGenerationState};
 }
 
@@ -24,8 +24,7 @@ use hub_core::{
         OperationId, ScopeId,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     wire::{DeviceOperationKind, Ed25519Signature, WireVersion},
 };
@@ -375,23 +374,11 @@ fn public_source_api_rejects_manifest_from_an_unaccepted_governance_branch() {
         index: 0,
     };
     let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
-    let peer_binding = peer
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.root.account_id(),
-            device_id: peer.device_id(),
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let alternate = fixture
         .root
         .authorize_device(
             &peer,
-            peer_binding,
+            IrohEndpointId::from_bytes([18; 32]),
             MailboxInboxId::from_bytes([9; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -565,18 +552,6 @@ impl Fixture {
     fn new() -> Self {
         let account_id = AccountId::from_bytes([7; 32]);
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
@@ -587,7 +562,7 @@ impl Fixture {
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
-                transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),
@@ -704,22 +679,10 @@ impl TrustedFixture {
         .derive_root_signing_key()
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorize = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes([8; 32]),
                 MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -752,23 +715,11 @@ impl TrustedFixture {
             index: 0,
         };
         let peer = DeviceKeyBundle::generate(1, &mut peer_entropy).unwrap();
-        let peer_binding = peer
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: self.root.account_id(),
-                device_id: peer.device_id(),
-                device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorize_peer = self
             .root
             .authorize_device(
                 &peer,
-                peer_binding,
+                IrohEndpointId::from_bytes([18; 32]),
                 MailboxInboxId::from_bytes([9; 32]),
                 GovernanceRefs::new(vec![self.authorize.unsigned.governance_op_id]).unwrap(),
                 1,

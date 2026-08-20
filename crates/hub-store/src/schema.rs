@@ -1,4 +1,4 @@
-use redb::TableDefinition;
+﻿use redb::TableDefinition;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -69,8 +69,8 @@ pub(crate) const ACTIVITY_PUBLICATIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_publications");
 pub(crate) const ACTIVITY_RETENTION_READY: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("activity_retention_ready");
-pub(crate) const TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("transport_bindings");
+pub(crate) const DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("device_routes");
 pub(crate) const HUB_CARDS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("hub_cards");
 pub(crate) const LOCAL_MAILBOX_ROUTES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_mailbox_routes");
@@ -116,20 +116,8 @@ pub(crate) const PEER_GOVERNANCE_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_usage");
 pub(crate) const PEER_GOVERNANCE_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("peer_governance_directory_usage");
-pub(crate) const PEER_TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_transport_bindings");
-pub(crate) const PEER_TRANSPORT_FRONTIER: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_transport_frontier");
-pub(crate) const PEER_ENDPOINT_OWNERS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_endpoint_owners");
 pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("hub_card_current");
-pub(crate) const PEER_TRANSPORT_PAIRS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_transport_pairs");
-pub(crate) const PEER_TRANSPORT_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_transport_usage");
-pub(crate) const PEER_TRANSPORT_DIRECTORY_USAGE: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("peer_transport_directory_usage");
 pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
 pub(crate) const ROOM_SIBLING_BOOTSTRAP_COMPLETIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_sibling_bootstrap_completions");
@@ -220,8 +208,8 @@ pub(crate) const ROOM_ACCOUNT_AUTHORITY_GOVERNANCE: TableDefinition<&[u8], &[u8]
     TableDefinition::new("room_account_authority_governance");
 pub(crate) const ROOM_ACCOUNT_AUTHORITY_MANIFESTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_account_authority_manifests");
-pub(crate) const ROOM_TRANSPORT_BINDINGS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("room_transport_bindings");
+pub(crate) const ROOM_DEVICE_ROUTES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_device_routes");
 pub(crate) const CONTENT_TRANSFERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("content_transfers");
 pub(crate) const CONTENT_PINS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("content_pins");
@@ -286,7 +274,7 @@ pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8
 pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -311,20 +299,14 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 35] = [
     PEER_GOVERNANCE_STAGING,
     PEER_GOVERNANCE_USAGE,
     PEER_GOVERNANCE_DIRECTORY_USAGE,
-    PEER_TRANSPORT_BINDINGS,
-    PEER_TRANSPORT_FRONTIER,
-    PEER_ENDPOINT_OWNERS,
     HUB_CARD_CURRENT,
-    PEER_TRANSPORT_PAIRS,
-    PEER_TRANSPORT_USAGE,
-    PEER_TRANSPORT_DIRECTORY_USAGE,
     ROOM_ACCOUNT_AUTHORITY_STATE,
     ROOM_ACCOUNT_AUTHORITY_GOVERNANCE,
     ROOM_ACCOUNT_AUTHORITY_MANIFESTS,
-    ROOM_TRANSPORT_BINDINGS,
+    ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 150] = [
+pub(crate) const TABLE_NAMES: [&str; 144] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -364,7 +346,7 @@ pub(crate) const TABLE_NAMES: [&str; 150] = [
     "profile_search_index",
     "activity_publications",
     "activity_retention_ready",
-    "transport_bindings",
+    "device_routes",
     "hub_cards",
     "local_mailbox_routes",
     "local_mailbox_route_grace",
@@ -388,13 +370,7 @@ pub(crate) const TABLE_NAMES: [&str; 150] = [
     "peer_governance_staging",
     "peer_governance_usage",
     "peer_governance_directory_usage",
-    "peer_transport_bindings",
-    "peer_transport_frontier",
-    "peer_endpoint_owners",
     "hub_card_current",
-    "peer_transport_pairs",
-    "peer_transport_usage",
-    "peer_transport_directory_usage",
     "room_core",
     "room_sibling_bootstrap_completions",
     "room_branding_records",
@@ -442,7 +418,7 @@ pub(crate) const TABLE_NAMES: [&str; 150] = [
     "room_account_authority_state",
     "room_account_authority_governance",
     "room_account_authority_manifests",
-    "room_transport_bindings",
+    "room_device_routes",
     "content_transfers",
     "content_pins",
     "content_leases",

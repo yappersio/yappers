@@ -8,7 +8,7 @@ use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
     manifest::{ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint},
-    sender_authority::{SenderAuthorityClosure, SenderAuthorityClosureSource},
+    manifest_authority_closure::{ManifestAuthorityClosure, ManifestAuthorityClosureSource},
 };
 use hub_crypto::{verify_governance_operation_crypto, verify_manifest_checkpoint};
 
@@ -61,7 +61,7 @@ pub struct TrustedHistoricalManifest {
     manifest: Arc<DeviceManifest>,
     anchor_manifest_id: ManifestId,
     closure: Arc<HistoricalClosureSource>,
-    closure_source: SenderAuthorityClosureSource,
+    closure_source: ManifestAuthorityClosureSource,
 }
 
 #[derive(Debug)]
@@ -116,12 +116,12 @@ impl TrustedHistoricalManifest {
     }
 
     #[must_use]
-    pub const fn closure_source(&self) -> &SenderAuthorityClosureSource {
+    pub const fn closure_source(&self) -> &ManifestAuthorityClosureSource {
         &self.closure_source
     }
 }
 
-impl SenderAuthorityClosure for HistoricalClosureSource {
+impl ManifestAuthorityClosure for HistoricalClosureSource {
     fn len(&self) -> usize {
         self.operation_ids.len()
     }
@@ -410,7 +410,7 @@ impl ManifestCatalog {
                 .into(),
         });
         let closure_source =
-            SenderAuthorityClosureSource::new(Arc::<HistoricalClosureSource>::clone(&closure));
+            ManifestAuthorityClosureSource::new(Arc::<HistoricalClosureSource>::clone(&closure));
         Ok(TrustedHistoricalManifest {
             manifest: Arc::new(advertised.clone()),
             anchor_manifest_id: anchor.manifest_id,
@@ -1027,11 +1027,8 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
-        manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            RelayUrls, TransportBindingUnsigned,
-        },
-        sender_authority::SenderAuthorityClosureSource,
+        manifest::{ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody},
+        manifest_authority_closure::ManifestAuthorityClosureSource,
         wire::WireVersion,
     };
     use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
@@ -1073,7 +1070,7 @@ mod tests {
         for mutation in [
             EntryMutation::SigningKey,
             EntryMutation::EncryptionKey,
-            EntryMutation::BaselineBinding,
+            EntryMutation::EndpointId,
         ] {
             let (historical, mut anchor) = trusted_pair(&historical_manifest);
             let current = Arc::make_mut(&mut anchor.manifest);
@@ -1086,8 +1083,8 @@ mod tests {
                 EntryMutation::EncryptionKey => {
                     entry.encryption_public_key = replacement.encryption_key().public_key();
                 }
-                EntryMutation::BaselineBinding => {
-                    entry.transport_binding = binding(&author, 11);
+                EntryMutation::EndpointId => {
+                    entry.iroh_endpoint_id = IrohEndpointId::from_bytes([11; 32]);
                 }
             }
             current.id_body.active_devices = ActiveDevices::new(entries).unwrap();
@@ -1122,7 +1119,7 @@ mod tests {
     enum EntryMutation {
         SigningKey,
         EncryptionKey,
-        BaselineBinding,
+        EndpointId,
     }
 
     fn trusted_pair(
@@ -1134,7 +1131,7 @@ mod tests {
             operation_ids: Arc::new([]),
         });
         let closure_source =
-            SenderAuthorityClosureSource::new(Arc::<HistoricalClosureSource>::clone(&closure));
+            ManifestAuthorityClosureSource::new(Arc::<HistoricalClosureSource>::clone(&closure));
         (
             TrustedHistoricalManifest {
                 manifest: Arc::clone(&manifest),
@@ -1165,27 +1162,12 @@ mod tests {
                     device_generation: device.generation(),
                     signing_public_key: device.signing_key().public_key(),
                     encryption_public_key: device.encryption_key().public_key(),
-                    transport_binding: binding(device, endpoint),
+                    iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
                 }])
                 .unwrap(),
                 mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),
             },
         }
-    }
-
-    fn binding(device: &DeviceKeyBundle, endpoint: u8) -> hub_core::manifest::TransportBinding {
-        device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: AccountId::from_bytes([4; 32]),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
-                addressing_generation: u32::from(endpoint),
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap()
     }
 
     fn device(marker: u8, generation: u32) -> DeviceKeyBundle {

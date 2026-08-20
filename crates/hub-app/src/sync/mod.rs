@@ -45,7 +45,7 @@ mod session;
 mod space_blob_preflight;
 
 pub(crate) use account::{DocumentOwnerError, DocumentOwners, RoomOwners};
-pub(crate) use authorization::{AccountAuthorityOwner, CurrentTransportBindings};
+pub(crate) use authorization::AccountAuthorityOwner;
 pub use authorization::{AuthorizedPeerContext, AuthorizedPeerError, NegotiatedSyncBudget};
 pub use catch_up::{AuthorizedDocumentSyncOffer, DocumentCatchUpError, DocumentCatchUpPlan};
 pub use document::{
@@ -100,8 +100,8 @@ pub(crate) use room_durability::{
     reconcile_room_durability_outbox_page,
 };
 pub(crate) use room_lifecycle_directory::{
-    CurrentRoomLifecycleDial, CurrentRoomLifecycleRoute, RoomLifecycleDirectoryPurpose,
-    current_room_lifecycle_directory, recheck_room_lifecycle_route_for_dial,
+    CurrentRoomLifecycleDial, RoomLifecycleDirectoryPurpose, current_room_lifecycle_directory,
+    recheck_room_lifecycle_route_for_dial,
 };
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveIngressHandler,
@@ -147,7 +147,8 @@ pub(crate) use room_open_join_network::{RoomOpenJoinNetwork, RoomOpenJoinNetwork
 pub(crate) use room_provider::{
     RoomAuthorityRoute, apply_bootstrap_room_provider_hint, apply_room_provider_hint,
     author_room_provider_hint, revalidate_room_authority_route, revalidate_room_provider_route,
-    room_authority_route, room_provider_routes, room_sibling_authority_route,
+    room_authority_route, room_authority_route_for_device, room_provider_routes,
+    room_sibling_authority_route,
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
 pub use room_registry::{

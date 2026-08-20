@@ -17,7 +17,6 @@ use hub_core::{
         OperationId, PacketId, RoomId, RoomOperationId,
     },
     limits::ROOM_MEMBERSHIP_FRONTIER_TIPS,
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     room::{RoomGenesis, RoomGenesisIntent, RoomLimitProfile, RoomVisibility, derive_room_id},
     room_join::RoomMembershipWitness,
     view::derive_account_view_id,
@@ -254,7 +253,7 @@ fn rejected_governance_does_not_change_hash_and_buffered_governance_blocks_snaps
         .root
         .authorize_device(
             &extra_device,
-            transport_binding(fixture.account_id, &extra_device, 82),
+            IrohEndpointId::from_bytes([82; 32]),
             MailboxInboxId::from_bytes([9; 32]),
             GovernanceRefs::new(vec![GovernanceOpId::from_bytes([88; 32])]).unwrap(),
             1,
@@ -1056,7 +1055,7 @@ impl Fixture {
         let authorize_a = root
             .authorize_device(
                 &device_a,
-                transport_binding(account_id, &device_a, 11),
+                IrohEndpointId::from_bytes([11; 32]),
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -1065,7 +1064,7 @@ impl Fixture {
         let authorize_b = root
             .authorize_device(
                 &device_b,
-                transport_binding(account_id, &device_b, 12),
+                IrohEndpointId::from_bytes([12; 32]),
                 mailbox,
                 GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -1679,25 +1678,6 @@ struct ProfileOperations {
     device_a_first: SignedOp,
     device_a_second: SignedOp,
     device_b: SignedOp,
-}
-
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_byte: u8,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }
 
 fn device(id_byte: u8) -> DeviceKeyBundle {

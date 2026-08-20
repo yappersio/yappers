@@ -1,5 +1,5 @@
 use hub_core::{
-    bounded::{BoundedBytes, BoundedString, BoundedVec},
+    bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
     control::{MailboxCommand, PairingBody},
     device_sync::{DeviceSyncBody, DeviceSyncRecord, SyncBudget, SyncHeads, SyncOpen},
@@ -18,8 +18,9 @@ use hub_core::{
     },
     manifest::{
         ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint,
-        DeviceManifestCheckpointUnsigned, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        DeviceManifestCheckpointUnsigned, DeviceRouteDirectAddresses, DeviceRouteEnvelope,
+        DeviceRouteHintMode, DeviceRouteUnsigned, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
     packet::{
         KeySlotAad, PacketAad, PacketEnvelope, PacketIdBody, PacketSignable, PayloadDescriptor,
@@ -44,8 +45,8 @@ use hub_core::{
 pub(super) struct FixtureGraph {
     pub(super) capability_secret: CapabilitySecret,
     pub(super) encryption_public_key: X25519PublicKey,
-    pub(super) transport_binding_unsigned: TransportBindingUnsigned,
-    pub(super) transport_binding: TransportBinding,
+    pub(super) device_route_unsigned: DeviceRouteUnsigned,
+    pub(super) device_route: DeviceRouteEnvelope,
     pub(super) device_authorized: DeviceAuthorizedPayload,
     pub(super) device_revoked: DeviceRevokedPayload,
     pub(super) governance_id_body: GovernanceOpIdBody,
@@ -94,21 +95,22 @@ impl FixtureGraph {
         let recipient_manifest_id = ManifestId::from_bytes(bytes32(24));
         let recipient_encryption_public_key = X25519PublicKey::from_bytes(bytes32(25));
 
-        let transport_binding_unsigned = TransportBindingUnsigned {
+        let device_route_unsigned = DeviceRouteUnsigned {
             version,
             account_id,
             device_id,
             device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(7)),
-            addressing_generation: 1,
-            direct_addresses: BoundedVec::new(vec![bounded_string("127.0.0.1:1")])
-                .expect("fixture direct address must fit"),
-            relay_urls: BoundedVec::new(vec![bounded_string("https://relay.example")])
-                .expect("fixture relay URL must fit"),
+            route_generation: 1,
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new())
+                .expect("empty fixture route addresses must fit"),
+            relay_urls: RelayUrls::new(Vec::new()).expect("empty fixture relay URLs must fit"),
         };
-        let transport_binding = TransportBinding {
+        let device_route = DeviceRouteEnvelope {
             version,
-            unsigned: transport_binding_unsigned.clone(),
+            unsigned: device_route_unsigned.clone(),
             device_signature: signature_bytes(8),
         };
 
@@ -118,7 +120,7 @@ impl FixtureGraph {
             device_generation: 1,
             signing_public_key,
             encryption_public_key,
-            initial_transport_binding: transport_binding.clone(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(7)),
             mailbox_inbox_id,
         };
         let governance_id_body = GovernanceOpIdBody {
@@ -157,7 +159,7 @@ impl FixtureGraph {
                 device_generation: 1,
                 signing_public_key,
                 encryption_public_key,
-                transport_binding: transport_binding.clone(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(7)),
             }])
             .expect("fixture active device must fit"),
             mailbox_inbox_id,
@@ -199,7 +201,8 @@ impl FixtureGraph {
             signer_device_id: device_id,
             signer_device_generation: 1,
             signer_public_key: signing_public_key,
-            transport_binding: transport_binding.clone(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(7)),
+            route: Some(device_route.clone()),
             manifest_id: manifest.manifest_id,
             manifest_generation: manifest.id_body.generation,
             inline_manifest_proof: Some(proof_bytes.clone()),
@@ -268,10 +271,14 @@ impl FixtureGraph {
             hpke_enc: HpkeEncapsulation::from_bytes(bytes32(26)),
             wrapped_key_ciphertext: WrappedKeyCiphertext::from_bytes([27; 48]),
         };
-        let packet_route = PacketRoute {
+        let historical_packet_route = PacketRoute {
             from_account: account_id,
             from_device: device_id,
-            sender_manifest_id: manifest.manifest_id,
+            sender_manifest_id: ManifestId::from_bytes([
+                0xbb, 0x7a, 0x19, 0x17, 0x42, 0x7b, 0xe1, 0xb5, 0xe9, 0x72, 0x31, 0xb2, 0xe9, 0x8c,
+                0xa0, 0x71, 0x1c, 0xcb, 0x99, 0x6f, 0x9b, 0x3b, 0xec, 0xb7, 0x0d, 0x74, 0x3a, 0xa5,
+                0x3e, 0x46, 0x52, 0x02,
+            ]),
             to_account: recipient_account_id,
             recipient_manifest_id,
         };
@@ -279,7 +286,7 @@ impl FixtureGraph {
             PacketKind::FRIEND_REQUEST,
             FRIEND_REQUEST_CONTENT_TYPE,
             17,
-            &packet_route,
+            &historical_packet_route,
             &recipient_slot,
         );
         let packet_aad = packet.packet_aad();
@@ -319,6 +326,20 @@ impl FixtureGraph {
             unsigned: receipt_unsigned.clone(),
             device_signature: signature_bytes(19),
         };
+
+        let friend_request_packet = build_packet(
+            PacketKind::FRIEND_REQUEST,
+            FRIEND_REQUEST_CONTENT_TYPE,
+            17,
+            &PacketRoute {
+                from_account: account_id,
+                from_device: device_id,
+                sender_manifest_id: manifest.manifest_id,
+                to_account: recipient_account_id,
+                recipient_manifest_id,
+            },
+            &recipient_slot,
+        );
 
         let request_id = FriendRequestId::from_bytes([20; 16]);
         let requested_body = RelationshipContactRequested {
@@ -362,11 +383,11 @@ impl FixtureGraph {
             sender_manifest_governance_proof:
                 hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
                     proof_bytes,
-                    &packet,
+                    &friend_request_packet,
                     signature_bytes(28),
                 )
                 .expect("fixture friend authority carrier must build"),
-            packet: packet.clone(),
+            packet: friend_request_packet,
         };
         let friend_request_payload = FriendRequestPayload {
             version,
@@ -415,8 +436,8 @@ impl FixtureGraph {
         Self {
             capability_secret,
             encryption_public_key,
-            transport_binding_unsigned,
-            transport_binding,
+            device_route_unsigned,
+            device_route,
             device_authorized,
             device_revoked,
             governance_id_body,
@@ -525,10 +546,6 @@ fn build_packet(
         packet_id,
         device_signature: signature_bytes(marker),
     }
-}
-
-fn bounded_string<const N: usize>(value: &str) -> BoundedString<N> {
-    BoundedString::new(value.to_owned()).expect("fixture string must fit")
 }
 
 const fn bytes32(value: u8) -> [u8; 32] {

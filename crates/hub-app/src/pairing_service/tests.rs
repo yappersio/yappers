@@ -13,10 +13,7 @@ use hub_core::{
         DIRECT_ADDRESS_STRING_BYTES, PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
         PAIRING_SESSION_CONTROL_TTL_MS,
     },
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
         ManifestAuthoritySubject,
@@ -212,9 +209,10 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let staged = store.pending_paired_identity().unwrap().unwrap();
     assert!(staged.matches_authorization(&fixture.transcript, &proposal));
     assert_eq!(
-        staged.transport_binding(),
-        &proposal.initial_transport_binding
+        staged.iroh_endpoint_id(),
+        fixture.transcript.offer.initiator_endpoint_id
     );
+    assert_eq!(staged.initial_route(), proposal.initial_route.as_ref());
     let vault = store
         .vault()
         .unlock_device_platform_user(VaultKey::new(
@@ -820,7 +818,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: proof.manifest.manifest_id,
             approver_encryption_public_key: entry.encryption_public_key,
-            approver_transport_binding: entry.transport_binding.clone(),
+            approver_route: None,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
             manifest_authority,
         };
@@ -928,22 +926,10 @@ fn approver_proof(
     approver: &DeviceKeyBundle,
     transport: &SecretKey,
 ) -> ManifestGovernanceProof {
-    let binding = approver
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: approver.device_id(),
-            device_generation: approver.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*transport.public().as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorize = root
         .authorize_device(
             approver,
-            binding,
+            IrohEndpointId::from_bytes(*transport.public().as_bytes()),
             MailboxInboxId::from_bytes([31; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,

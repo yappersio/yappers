@@ -5,7 +5,6 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{MailboxOutcome, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, OsEntropy, VaultPassword};
@@ -149,22 +148,11 @@ fn grow_governance_past_inline_limit(app: &HubApp) {
     for marker in 0_u16..256 {
         let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
         let endpoint_marker = marker.to_le_bytes()[0].wrapping_add(80);
-        let transport_binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
+        let endpoint_id = IrohEndpointId::from_bytes([endpoint_marker; 32]);
         let authorize = root
             .authorize_device(
                 &device,
-                transport_binding,
+                endpoint_id,
                 mailbox_inbox_id,
                 GovernanceRefs::new(frontier.clone()).unwrap(),
                 logical_height,

@@ -86,7 +86,9 @@ fn sync_failures_have_fixed_redacted_classes() {
         AccountSyncFailureClass::LocalState
     );
     assert_eq!(
-        classify_sync_failure(&AccountSyncError::PeerBindingUnavailable),
+        classify_sync_failure(&AccountSyncError::EndpointHint(
+            hub_net::EndpointHintError::InvalidEndpointId,
+        )),
         AccountSyncFailureClass::RouteUnavailable
     );
     assert_eq!(

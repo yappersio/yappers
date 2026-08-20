@@ -16,10 +16,7 @@ use hub_core::{
 };
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-use crate::{
-    CryptoError, DeviceKeyBundle,
-    signing::{verify_audio_session_proof_signature, verify_transport_binding},
-};
+use crate::{CryptoError, DeviceKeyBundle, signing::verify_audio_session_proof_signature};
 
 pub use hub_core::audio_session::AUDIO_SESSION_EXPORTER_LABEL;
 
@@ -168,11 +165,7 @@ fn validate_manifest_participant(
                 && entry.device_generation == participant.participant.device_generation
         })
         .ok_or(CryptoError::SelectorMismatch)?;
-    verify_transport_binding(entry.signing_public_key, &entry.transport_binding)?;
-    let binding = &entry.transport_binding.unsigned;
-    if binding.iroh_endpoint_id != participant.endpoint_id
-        || binding.addressing_generation != participant.addressing_generation
-    {
+    if entry.iroh_endpoint_id != participant.endpoint_id {
         return Err(CryptoError::SelectorMismatch);
     }
     Ok(entry)

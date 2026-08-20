@@ -10,13 +10,10 @@ use hub_core::{
         SignedOp, SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId, OperationId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
-use hub_store::{
-    SourceSelector, Store, TransportBindingInstallOutcome, TransportBindingStoreError,
-};
+use hub_store::{SourceSelector, Store};
 use hub_viewbase::{
     AccountReduceError, AccountReducerInput, DocumentCatalog, ExternalContactEvidenceCatalog,
     ManifestCatalog, ManifestError, reduce_account, reduce_source_generation,
@@ -61,7 +58,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
     let authorize_a = root
         .authorize_device(
             &device_a,
-            transport_binding(account_id, &device_a, 11),
+            stable_endpoint(account_id, &device_a, 11),
             mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
@@ -70,7 +67,7 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
     let authorize_b = root
         .authorize_device(
             &device_b,
-            transport_binding(account_id, &device_b, 12),
+            stable_endpoint(account_id, &device_b, 12),
             mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize parent"),
@@ -89,13 +86,8 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
         .append(&authorize_b, &first_frontier)
         .expect("persist authorize B");
     let external_contacts = ExternalContactEvidenceCatalog::empty();
-    let pre_revoke = app
-        .rebuild_account(account_id, &[], &external_contacts)
+    app.rebuild_account(account_id, &[], &external_contacts)
         .expect("install current authority");
-    let stale_transport_authority = pre_revoke
-        .governance
-        .authority_snapshot()
-        .expect("pre-revoke transport authority");
     let context = app
         .authorize_sync_peer(
             account_id,
@@ -155,13 +147,6 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
             hub_app::sync::AuthorizedPeerError::DurableGovernanceChanged
         ))
     ));
-    let post_revoke_update = transport_binding_generation(account_id, &device_b, 13, 2);
-    assert!(matches!(
-        app.store()
-            .transport_bindings()
-            .install_update(&stale_transport_authority, &post_revoke_update),
-        Err(TransportBindingStoreError::GovernanceChanged)
-    ));
 
     app.rebuild_account(account_id, &[], &external_contacts)
         .expect("install post-revoke authority");
@@ -174,154 +159,6 @@ fn durable_revoke_invalidates_sync_context_until_full_rebuild() {
         ),
         Err(hub_app::SyncAuthorityStateError::Authorization(
             hub_app::sync::AuthorizedPeerError::PeerNotActive
-        ))
-    ));
-}
-
-#[test]
-fn transport_binding_rotation_survives_restart_and_rejects_stale_evidence() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let root = AccountMnemonic::import(MNEMONIC)
-        .expect("mnemonic")
-        .derive_root_signing_key()
-        .expect("root key");
-    let account_id = root.account_id();
-    let device_a = device(1);
-    let inactive_device = device(2);
-    let mailbox = MailboxInboxId::from_bytes([9; 32]);
-    let baseline = transport_binding(account_id, &device_a, 11);
-    let authorize_a = root
-        .authorize_device(
-            &device_a,
-            baseline.clone(),
-            mailbox,
-            GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
-            0,
-        )
-        .expect("authorize device A");
-    let external_contacts = ExternalContactEvidenceCatalog::empty();
-
-    {
-        let app = HubApp::open(Some(temp.path())).expect("app");
-        app.store()
-            .governance()
-            .append(&authorize_a, &[])
-            .expect("persist authorize A");
-        let rebuilt = app
-            .rebuild_account(account_id, &[], &external_contacts)
-            .expect("install baseline authority");
-        let transport_authority = rebuilt
-            .governance
-            .authority_snapshot()
-            .expect("transport authority");
-        let stale_context = app
-            .authorize_sync_peer(
-                account_id,
-                device_a.device_id(),
-                device_a.generation(),
-                IrohEndpointId::from_bytes([11; 32]),
-            )
-            .expect("authorize baseline endpoint");
-
-        let update = transport_binding_generation(account_id, &device_a, 22, 2);
-        assert_eq!(
-            app.store()
-                .transport_bindings()
-                .install_update(&transport_authority, &update)
-                .expect("install direct store rotation"),
-            TransportBindingInstallOutcome::Updated
-        );
-        assert!(matches!(
-            app.revalidate_sync_peer(&stale_context),
-            Err(hub_app::SyncAuthorityStateError::Authorization(
-                hub_app::sync::AuthorizedPeerError::EndpointMismatch
-            ))
-        ));
-        assert_eq!(
-            app.authorize_sync_peer(
-                account_id,
-                device_a.device_id(),
-                device_a.generation(),
-                IrohEndpointId::from_bytes([22; 32]),
-            )
-            .expect("authorize rotated endpoint")
-            .addressing_generation(),
-            2
-        );
-
-        let conflict = transport_binding_generation(account_id, &device_a, 23, 2);
-        assert!(matches!(
-            app.install_transport_binding(account_id, &conflict),
-            Err(hub_app::SyncAuthorityStateError::TransportBinding(
-                TransportBindingStoreError::AddressingGenerationConflicted { generation: 2 }
-            ))
-        ));
-        assert!(matches!(
-            app.authorize_sync_peer(
-                account_id,
-                device_a.device_id(),
-                device_a.generation(),
-                IrohEndpointId::from_bytes([22; 32]),
-            ),
-            Err(hub_app::SyncAuthorityStateError::TransportBinding(
-                TransportBindingStoreError::AddressingGenerationConflicted { generation: 2 }
-            ))
-        ));
-        assert!(matches!(
-            app.install_transport_binding(account_id, &baseline),
-            Err(hub_app::SyncAuthorityStateError::TransportBinding(
-                TransportBindingStoreError::AddressingGenerationConflicted { generation: 2 }
-            ))
-        ));
-
-        let mut forged = transport_binding_generation(account_id, &device_a, 24, 3);
-        forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
-        assert!(matches!(
-            app.install_transport_binding(account_id, &forged),
-            Err(hub_app::SyncAuthorityStateError::TransportBinding(
-                TransportBindingStoreError::Crypto(_)
-            ))
-        ));
-        let recovery = transport_binding_generation(account_id, &device_a, 24, 3);
-        assert_eq!(
-            app.install_transport_binding(account_id, &recovery)
-                .expect("resolve conflict with higher generation"),
-            TransportBindingInstallOutcome::Updated
-        );
-        let inactive = transport_binding(account_id, &inactive_device, 31);
-        assert!(matches!(
-            app.install_transport_binding(account_id, &inactive),
-            Err(hub_app::SyncAuthorityStateError::Authorization(
-                hub_app::sync::AuthorizedPeerError::PeerNotActive
-            ))
-        ));
-    }
-
-    let reopened = HubApp::open(Some(temp.path())).expect("reopen app");
-    reopened
-        .rebuild_account(account_id, &[], &external_contacts)
-        .expect("rebuild rotated authority");
-    assert_eq!(
-        reopened
-            .authorize_sync_peer(
-                account_id,
-                device_a.device_id(),
-                device_a.generation(),
-                IrohEndpointId::from_bytes([24; 32]),
-            )
-            .expect("rotated endpoint survives restart")
-            .addressing_generation(),
-        3
-    );
-    assert!(matches!(
-        reopened.authorize_sync_peer(
-            account_id,
-            device_a.device_id(),
-            device_a.generation(),
-            IrohEndpointId::from_bytes([11; 32]),
-        ),
-        Err(hub_app::SyncAuthorityStateError::Authorization(
-            hub_app::sync::AuthorizedPeerError::EndpointMismatch
         ))
     ));
 }
@@ -342,7 +179,7 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
     let authorize_a = root
         .authorize_device(
             &device_a,
-            transport_binding(account_id, &device_a, 11),
+            stable_endpoint(account_id, &device_a, 11),
             mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
@@ -360,7 +197,7 @@ fn restart_rebuilds_canonical_account_view_from_persisted_dtos() {
     let authorize_b = root
         .authorize_device(
             &device_b,
-            transport_binding(account_id, &device_b, 12),
+            stable_endpoint(account_id, &device_b, 12),
             mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize parent"),
@@ -625,43 +462,12 @@ fn account_core_document(account_id: AccountId) -> DocumentIdBody {
     }
 }
 
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
+fn stable_endpoint(
+    _account_id: AccountId,
+    _device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).expect("direct addresses"),
-            relay_urls: RelayUrls::new(Vec::new()).expect("relay urls"),
-        })
-        .expect("transport binding")
-}
-
-fn transport_binding_generation(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_byte: u8,
-    addressing_generation: u32,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).expect("direct addresses"),
-            relay_urls: RelayUrls::new(Vec::new()).expect("relay urls"),
-        })
-        .expect("transport binding")
+) -> IrohEndpointId {
+    IrohEndpointId::from_bytes([endpoint_byte; 32])
 }
 
 fn device(seed: u8) -> DeviceKeyBundle {

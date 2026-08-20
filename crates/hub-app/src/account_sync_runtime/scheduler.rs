@@ -439,7 +439,6 @@ fn classify_catalog_failure(error: &crate::DeviceCatalogError) -> &'static str {
         DeviceCatalogError::AccountView(_) => "account_view",
         DeviceCatalogError::AccountViewCheckpoint(_) => "account_view_checkpoint",
         DeviceCatalogError::GovernanceStore(_) => "governance_store",
-        DeviceCatalogError::TransportBinding(_) => "transport_binding",
         DeviceCatalogError::PairingCatchUp(_) => "pairing_catch_up",
         DeviceCatalogError::ManifestStore(_) => "manifest_store",
         DeviceCatalogError::PeerGovernanceStore(_) => "peer_governance_store",
@@ -560,16 +559,13 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::Manifest(_)
         | AccountSyncError::Store(_)
         | AccountSyncError::Document(_)
-        | AccountSyncError::TransportBinding(_)
         | AccountSyncError::Limit(_)
         | AccountSyncError::PairingRuntime(_)
         | AccountSyncError::ManifestAuthority(_)
         | AccountSyncError::Rebuild(_)
         | AccountSyncError::RebuildView(_)
         | AccountSyncError::ActivityRetention(_) => AccountSyncFailureClass::LocalState,
-        AccountSyncError::PeerBindingUnavailable | AccountSyncError::EndpointHint(_) => {
-            AccountSyncFailureClass::RouteUnavailable
-        }
+        AccountSyncError::EndpointHint(_) => AccountSyncFailureClass::RouteUnavailable,
         AccountSyncError::PeerNotActive => AccountSyncFailureClass::PeerAuthority,
         AccountSyncError::CatalogDescriptorConflict
         | AccountSyncError::InvalidCatalogEntry

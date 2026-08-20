@@ -2,7 +2,6 @@ use hub_core::{
     bounded::BoundedVec,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     peer_governance::{
         PeerGovernanceEvidenceEntry, PeerGovernanceEvidenceSetHashBody,
         derive_peer_governance_envelope_digest, derive_peer_governance_evidence_set_hash,
@@ -50,22 +49,10 @@ fn peer_closure() -> (
         },
     )
     .unwrap();
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorize = root
         .authorize_device(
             &device,
-            binding,
+            IrohEndpointId::from_bytes([4; 32]),
             MailboxInboxId::from_bytes([5; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -101,18 +88,7 @@ fn staged_refresh_is_non_authoritative_and_promotes_after_restart() {
     let local_authorize = local_root
         .authorize_device(
             &local_device,
-            local_device
-                .sign_transport_binding(TransportBindingUnsigned {
-                    version: WireVersion::new(),
-                    account_id: local_root.account_id(),
-                    device_id: local_device.device_id(),
-                    device_generation: local_device.generation(),
-                    iroh_endpoint_id: IrohEndpointId::from_bytes([9; 32]),
-                    addressing_generation: 1,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                })
-                .unwrap(),
+            IrohEndpointId::from_bytes([9; 32]),
             MailboxInboxId::from_bytes([10; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,

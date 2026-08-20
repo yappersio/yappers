@@ -1,4 +1,4 @@
-//! Atomic root-free pairing bootstrap installation and catch-up state.
+﻿//! Atomic root-free pairing bootstrap installation and catch-up state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -13,24 +13,19 @@ use hub_core::{
 };
 use hub_crypto::{OpenedPairingBootstrap, OpenedPairingRecoveryBootstrap};
 use hub_viewbase::{
-    CompleteGovernanceError, GovernanceAuthoritySnapshot, ManifestCatalog, ManifestCatalogError,
-    ManifestError, ValidatedManifest, validate_complete_governance,
+    CompleteGovernanceError, ManifestCatalog, ManifestCatalogError, ManifestError,
+    ValidatedManifest, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
     GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreError,
-    TransportBindingStoreError,
     governance::{install_closure_in_empty_account_in_write, snapshot_in_read, snapshot_in_write},
     manifest::{
         apply_prepared_trusted_in_write, prepare_trusted_in_read, trusted_snapshot_in_read,
         trusted_snapshot_in_write,
     },
     schema,
-    transport_binding::{
-        install_pairing_baselines_in_write, verify_pairing_baselines_in_read,
-        verify_pairing_baselines_in_write,
-    },
 };
 
 mod pending;
@@ -398,8 +393,6 @@ impl<'store> PairingBootstrapRepository<'store> {
         )?;
         let manifest = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         debug_assert!(matches!(manifest, ManifestPutOutcome::Inserted));
-        install_pairing_baselines_in_write(&write, &prepared.authority)?;
-
         state::apply_checked_in_write(checked_bootstrap)?;
         write.commit().map_err(StoreError::from)?;
         Ok(PairingBootstrapInstallOutcome::Installed)
@@ -410,17 +403,16 @@ fn validate_pending_bundle(
     pending: &crate::PairedIdentity,
     bundle: &PairingBootstrapBundle,
 ) -> Result<(), PairingBootstrapStoreError> {
-    let source = &bundle.source_transport_binding.unsigned;
     bundle
         .validate_for_recovery(
             pending.transcript(),
             pending.proposal(),
             PairingRecoveryDeviceSelector {
-                account_id: source.account_id,
-                device_id: source.device_id,
-                device_generation: source.device_generation,
+                account_id: bundle.manifest.id_body.account_id,
+                device_id: bundle.source_device_id,
+                device_generation: bundle.source_device_generation,
             },
-            source.iroh_endpoint_id,
+            bundle.source_endpoint_id,
         )
         .map_err(|_| PairingBootstrapStoreError::PendingIdentityMismatch)
 }
@@ -497,9 +489,7 @@ pub(crate) fn audit_pairing_bootstraps(database: &redb::Database) -> Result<(), 
             let prepared = PreparedBootstrap::new(&opened, &closure)?;
             verify_durable_install_in_read(&read, &prepared, &durable)?;
             match bootstrap.stage {
-                PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {
-                    verify_pairing_baselines_in_read(&read, &prepared.authority)?;
-                }
+                PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {}
                 PairingBootstrapStage::Ready => {
                     verify_ready_install_in_read(&read, &bootstrap, &durable)?;
                 }
@@ -647,7 +637,6 @@ fn verify_ready_install_in_read(
             ));
         }
     }
-    verify_pairing_baselines_in_read(read, &authority)?;
     Ok(())
 }
 
@@ -655,7 +644,6 @@ struct PreparedBootstrap {
     account_id: AccountId,
     operations_by_id: BTreeMap<GovernanceOpId, RootGovernanceEnvelope>,
     topological_operations: Vec<RootGovernanceEnvelope>,
-    authority: GovernanceAuthoritySnapshot,
     validated_manifest: ValidatedManifest,
 }
 
@@ -670,8 +658,7 @@ impl PreparedBootstrap {
         let source = pairing_source(bundle)?;
         if opened.bootstrap_hash != bootstrap_hash
             || opened.source != source
-            || opened.source_endpoint_id
-                != bundle.source_transport_binding.unsigned.iroh_endpoint_id
+            || opened.source_endpoint_id != bundle.source_endpoint_id
         {
             return Err(PairingBootstrapStoreError::InvalidBootstrap);
         }
@@ -754,7 +741,6 @@ impl PreparedBootstrap {
             account_id,
             operations_by_id,
             topological_operations,
-            authority,
             validated_manifest,
         })
     }
@@ -797,7 +783,7 @@ impl<'a> OpenedBootstrapRef<'a> {
             bootstrap_hash: derive_pairing_bootstrap_hash(bundle)
                 .map_err(|_| PairingBootstrapStoreError::InvalidBootstrap)?,
             source: pairing_source(bundle)?,
-            source_endpoint_id: bundle.source_transport_binding.unsigned.iroh_endpoint_id,
+            source_endpoint_id: bundle.source_endpoint_id,
         })
     }
 }
@@ -805,14 +791,10 @@ impl<'a> OpenedBootstrapRef<'a> {
 fn pairing_source(
     bundle: &PairingBootstrapBundle,
 ) -> Result<PairingRecoveryDeviceSelector, PairingBootstrapStoreError> {
-    let source = &bundle.source_transport_binding.unsigned;
-    if source.account_id != bundle.manifest.id_body.account_id {
-        return Err(PairingBootstrapStoreError::InvalidBootstrap);
-    }
     Ok(PairingRecoveryDeviceSelector {
-        account_id: source.account_id,
-        device_id: source.device_id,
-        device_generation: source.device_generation,
+        account_id: bundle.manifest.id_body.account_id,
+        device_id: bundle.source_device_id,
+        device_generation: bundle.source_device_generation,
     })
 }
 
@@ -876,7 +858,6 @@ fn verify_durable_install(
             "pairing bootstrap trusted manifest is missing",
         ));
     }
-    verify_pairing_baselines_in_write(write, &prepared.authority)?;
     Ok(())
 }
 
@@ -931,8 +912,6 @@ pub enum PairingBootstrapStoreError {
     ManifestCatalog(#[from] ManifestCatalogError),
     #[error(transparent)]
     ManifestStore(#[from] ManifestStoreError),
-    #[error(transparent)]
-    TransportBinding(#[from] TransportBindingStoreError),
     #[error(transparent)]
     Vault(#[from] crate::VaultAccessError),
     #[error(transparent)]

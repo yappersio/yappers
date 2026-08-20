@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     fs,
     path::{Path, PathBuf},
     sync::Mutex,
@@ -43,7 +43,7 @@ impl Store {
         crate::identity_init::recover_pending(&store)?;
         crate::identity_init::marker::audit(&store)?;
         crate::account_backup::reconcile(&store)?;
-        crate::transport_binding::bootstrap_transport_binding_state(&store.database)?;
+        crate::device_route::bootstrap_device_route_state(&store.database)?;
         crate::manifest::audit_trusted(&store.database)?;
         crate::manifest::audit_candidates(&store.database)?;
         crate::pairing_bootstrap::state::audit(&store.database)?;
@@ -57,7 +57,6 @@ impl Store {
         crate::profile_cache::audit(&store)?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
-        crate::peer_transport::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
         crate::document_recovery::audit(&store.database)?;
         crate::outbox::audit_packet_evidence(&store.database)?;
@@ -65,7 +64,7 @@ impl Store {
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
         crate::inbox::audit_inbox(&store.database)?;
         crate::hub_card::audit_hub_cards(&store.database)?;
-        crate::transport_binding::audit_transport_bindings(&store.database)?;
+        crate::device_route::audit_device_routes(&store.database)?;
         crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
         crate::hub_card::local_route::audit(&store.database)?;
         crate::room_core::audit(&store.database)?;
@@ -132,7 +131,7 @@ impl Store {
         crate::outbox::audit_room_join_request_dispatch(&store.database)?;
         crate::outbox::audit_room_join_grant_dispatch(&store.database)?;
         crate::room_account_authority::audit(&store.database)?;
-        crate::room_transport_binding::audit(&store.database)?;
+        crate::room_device_route::audit(&store.database)?;
         crate::room_sibling_completion::audit(&store.database)?;
         crate::content_meta::audit(&store.database)
             .map_err(|_| StoreError::Corrupt("content transfer audit failed"))?;
@@ -250,8 +249,13 @@ impl Store {
     }
 
     #[must_use]
-    pub fn transport_bindings(&self) -> crate::TransportBindingRepository<'_> {
-        crate::TransportBindingRepository::new(self)
+    pub fn device_routes(&self) -> crate::DeviceRouteRepository<'_> {
+        crate::DeviceRouteRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn peer_destinations(&self) -> crate::PeerDestinationRepository<'_> {
+        crate::PeerDestinationRepository::new(self)
     }
 
     #[must_use]
@@ -272,11 +276,6 @@ impl Store {
     #[must_use]
     pub fn peer_governance_refresh(&self) -> crate::PeerGovernanceRefreshRepository<'_> {
         crate::PeerGovernanceRefreshRepository::new(self)
-    }
-
-    #[must_use]
-    pub fn peer_transports(&self) -> crate::PeerTransportRepository<'_> {
-        crate::PeerTransportRepository::new(self)
     }
 
     #[must_use]

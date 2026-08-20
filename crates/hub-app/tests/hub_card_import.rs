@@ -7,7 +7,7 @@ use hub_core::{
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses,
         GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
-        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        RelayUrls, derive_manifest_id,
     },
     wire::{Ed25519Signature, FriendSubmissionSecret, WireVersion},
 };
@@ -31,7 +31,7 @@ impl EntropySource for PatternEntropy {
 struct Fixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
-    binding: TransportBinding,
+    endpoint_id: IrohEndpointId,
     authorize: hub_core::governance::RootGovernanceEnvelope,
     mailbox: MailboxInboxId,
 }
@@ -43,23 +43,12 @@ impl Fixture {
             .derive_root_signing_key()
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(70)).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([7; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
+        let endpoint_id = IrohEndpointId::from_bytes([7; 32]);
         let mailbox = MailboxInboxId::from_bytes([8; 32]);
         let authorize = root
             .authorize_device(
                 &device,
-                binding.clone(),
+                endpoint_id,
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -68,7 +57,7 @@ impl Fixture {
         Self {
             root,
             device,
-            binding,
+            endpoint_id,
             authorize,
             mailbox,
         }
@@ -86,7 +75,7 @@ impl Fixture {
                 device_generation: self.device.generation(),
                 signing_public_key: self.device.signing_key().public_key(),
                 encryption_public_key: self.device.encryption_key().public_key(),
-                transport_binding: self.binding.clone(),
+                iroh_endpoint_id: self.endpoint_id,
             }])
             .unwrap(),
             mailbox_inbox_id: mailbox,
@@ -130,7 +119,8 @@ impl Fixture {
                 signer_device_id: self.device.device_id(),
                 signer_device_generation: self.device.generation(),
                 signer_public_key: self.device.signing_key().public_key(),
-                transport_binding: self.binding.clone(),
+                iroh_endpoint_id: self.endpoint_id,
+                route: None,
                 manifest_id: proof.manifest.manifest_id,
                 manifest_generation: proof.manifest.id_body.generation,
                 inline_manifest_proof: inline.then(|| {

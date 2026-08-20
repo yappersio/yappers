@@ -1,4 +1,4 @@
-use hub_core::{
+﻿use hub_core::{
     bounded::BoundedVec,
     device_catalog::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
@@ -8,10 +8,7 @@ use hub_core::{
         AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, ManifestId,
         PairingSessionId,
     },
-    manifest::{
-        ActiveDevices, DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned,
-        derive_manifest_id,
-    },
+    manifest::{ActiveDevices, DeviceManifest, derive_manifest_id},
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
@@ -23,7 +20,7 @@ use redb::ReadableDatabase;
 
 use super::super::bootstrap_snapshot_in_read;
 use super::*;
-use crate::{PairingCatchUpEvidence, Store, StoreError, TransportBindingSelector, schema};
+use crate::{PairingCatchUpEvidence, Store, StoreError, schema};
 
 const MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -63,7 +60,7 @@ impl Fixture {
         let responder_authorization = root
             .authorize_device(
                 &responder,
-                binding(&root, &responder, 40),
+                IrohEndpointId::from_bytes([40; 32]),
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -72,7 +69,7 @@ impl Fixture {
         let writer_authorization = root
             .authorize_device(
                 &writer,
-                binding(&root, &writer, 41),
+                IrohEndpointId::from_bytes([41; 32]),
                 mailbox,
                 GovernanceRefs::new(vec![responder_authorization.unsigned.governance_op_id])
                     .unwrap(),
@@ -86,15 +83,6 @@ impl Fixture {
             .unwrap()
             .manifest()
             .clone();
-        let source_transport_binding = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| entry.device_id == responder.device_id())
-            .unwrap()
-            .transport_binding
-            .clone();
         let catalog_id = derive_catalog_id(&empty_catalog(root.account_id())).unwrap();
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
@@ -103,7 +91,10 @@ impl Fixture {
             authorization_operation_id: writer_authorization.unsigned.governance_op_id,
             authorization_operation: writer_authorization,
             manifest: manifest.clone(),
-            source_transport_binding,
+            source_device_id: responder.device_id(),
+            source_device_generation: responder.generation(),
+            source_endpoint_id: IrohEndpointId::from_bytes([40; 32]),
+            source_route: None,
             account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: manifest.id_body.governance_heads.clone(),
@@ -212,8 +203,6 @@ impl Fixture {
             .iter()
             .find(|entry| entry.device_id == self.writer.device_id())
             .unwrap()
-            .transport_binding
-            .unsigned
             .iroh_endpoint_id;
         let responder_endpoint = manifest
             .id_body
@@ -222,8 +211,6 @@ impl Fixture {
             .iter()
             .find(|entry| entry.device_id == self.responder.device_id())
             .unwrap()
-            .transport_binding
-            .unsigned
             .iroh_endpoint_id;
         let request = self
             .writer
@@ -293,7 +280,7 @@ fn foreign_account_manifest() -> DeviceManifest {
     let authorization = root
         .authorize_device(
             &foreign,
-            binding(&root, &foreign, 71),
+            IrohEndpointId::from_bytes([71; 32]),
             MailboxInboxId::from_bytes([72; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -318,25 +305,6 @@ fn device(seed: u8) -> DeviceKeyBundle {
     .unwrap()
 }
 
-fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint: u8,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
-}
-
 fn store_with_ready(fixture: &Fixture) -> (tempfile::TempDir, Store) {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -346,52 +314,9 @@ fn store_with_ready(fixture: &Fixture) -> (tempfile::TempDir, Store) {
         .pairing_bootstraps()
         .install_prepared(&fixture.snapshot.bundle, &prepared)
         .unwrap();
-    let manifest = fixture.current_manifest();
-    let requester = store
-        .transport_bindings()
-        .commit_token(
-            TransportBindingSelector {
-                account_id: fixture.account_id(),
-                device_id: fixture.writer.device_id(),
-                device_generation: fixture.writer.generation(),
-            },
-            manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .find(|entry| entry.device_id == fixture.writer.device_id())
-                .unwrap()
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id,
-            1,
-        )
-        .unwrap();
-    let responder = store
-        .transport_bindings()
-        .commit_token(
-            TransportBindingSelector {
-                account_id: fixture.account_id(),
-                device_id: fixture.responder.device_id(),
-                device_generation: fixture.responder.generation(),
-            },
-            manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .find(|entry| entry.device_id == fixture.responder.device_id())
-                .unwrap()
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id,
-            1,
-        )
-        .unwrap();
     store
         .pairing_catch_up()
-        .record(&fixture.catch_up_evidence(), &requester, &responder)
+        .record(&fixture.catch_up_evidence())
         .unwrap();
     let encoded = encode_value(&fixture.snapshot).unwrap();
     let read = store.database().begin_read().unwrap();
@@ -490,7 +415,6 @@ fn install_revoked_writer_authority(store: &Store, fixture: &Fixture) -> DeviceM
         &manifest,
     );
     let write = store.database().begin_write().unwrap();
-    crate::transport_binding::reconcile_manifest_baselines_in_write(&write, &authority).unwrap();
     let checked = check_prepared_writer_manifest_transition_in_write(&write, &prepared).unwrap();
     assert_eq!(
         apply_checked_writer_manifest_transition_in_write(checked).unwrap(),
@@ -728,7 +652,7 @@ fn dropped_outer_writer_manifest_transition_reopens_unchanged() {
 }
 
 #[test]
-fn ready_disabled_after_writer_revoke_reopens_with_current_baselines() {
+fn ready_disabled_after_writer_revoke_reopens_with_current_authority() {
     let fixture = Fixture::new();
     let (directory, store) = store_with_ready(&fixture);
     let manifest = install_revoked_writer_authority(&store, &fixture);
@@ -789,31 +713,6 @@ fn ready_enabled_manifest_mismatch_fails_startup_audit() {
         apply(&store, &prepared),
         PairingWriterManifestOutcome::Advanced
     );
-    drop(store);
-
-    assert!(matches!(
-        Store::open(Some(directory.path())),
-        Err(StoreError::Corrupt(
-            "pairing bootstrap startup audit failed"
-        ))
-    ));
-}
-
-#[test]
-fn ready_active_current_baseline_missing_fails_startup_audit() {
-    let fixture = Fixture::new();
-    let (directory, store) = store_with_ready(&fixture);
-    let write = store.database().begin_write().unwrap();
-    crate::transport_binding::remove_test_record_in_write(
-        &write,
-        TransportBindingSelector {
-            account_id: fixture.account_id(),
-            device_id: fixture.responder.device_id(),
-            device_generation: fixture.responder.generation(),
-        },
-    )
-    .unwrap();
-    write.commit().unwrap();
     drop(store);
 
     assert!(matches!(

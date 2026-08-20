@@ -4,7 +4,7 @@ use hub_core::{
     manifest_authority::ManifestAuthorityPage,
     pairing::PairingPreAuthorizationTranscript,
 };
-use hub_crypto::verify_transport_binding;
+use hub_crypto::verify_pairing_approver_route_for_manifest;
 use hub_net::AuthenticatedTransportPeer;
 use hub_viewbase::ValidatedManifest;
 
@@ -165,25 +165,12 @@ fn validate_verified_recovery_manifest(
         })
         .ok_or(PairingApproverAdmissionError::ApproverDeviceInactive)?;
     if device.encryption_public_key != challenge.approver_encryption_public_key
-        || device.transport_binding.unsigned.iroh_endpoint_id != challenge.approver_endpoint_id
+        || device.iroh_endpoint_id != challenge.approver_endpoint_id
     {
-        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+        return Err(PairingApproverAdmissionError::ApproverAuthorityMismatch);
     }
-    let binding = &challenge.approver_transport_binding;
-    let unsigned = &binding.unsigned;
-    if unsigned.account_id != challenge.requested_account_id
-        || unsigned.device_id != device.device_id
-        || unsigned.device_generation != device.device_generation
-        || unsigned.iroh_endpoint_id != challenge.approver_endpoint_id
-        || unsigned.addressing_generation < device.transport_binding.unsigned.addressing_generation
-    {
-        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
-    }
-    verify_transport_binding(device.signing_public_key, binding)?;
-    Ok(ActiveDeviceEntry {
-        transport_binding: binding.clone(),
-        ..device.clone()
-    })
+    verify_pairing_approver_route_for_manifest(transcript, manifest)?;
+    Ok(device.clone())
 }
 
 fn validate_approver_proof(
@@ -202,7 +189,7 @@ fn validate_approver_proof(
     .map_err(|_| PairingApproverAdmissionError::ManifestDoesNotMatchCompleteProof)?;
     let manifest = validated.manifest;
     let challenge = &transcript.challenge;
-    let mut device = manifest
+    let device = manifest
         .id_body
         .active_devices
         .as_slice()
@@ -214,22 +201,11 @@ fn validate_approver_proof(
         .ok_or(PairingApproverAdmissionError::ApproverDeviceInactive)?
         .clone();
     if device.encryption_public_key != challenge.approver_encryption_public_key
-        || device.transport_binding.unsigned.iroh_endpoint_id != peer_endpoint_id
+        || device.iroh_endpoint_id != peer_endpoint_id
     {
-        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+        return Err(PairingApproverAdmissionError::ApproverAuthorityMismatch);
     }
-    let binding = &challenge.approver_transport_binding;
-    let unsigned = &binding.unsigned;
-    if unsigned.account_id != challenge.requested_account_id
-        || unsigned.device_id != device.device_id
-        || unsigned.device_generation != device.device_generation
-        || unsigned.iroh_endpoint_id != peer_endpoint_id
-        || unsigned.addressing_generation < device.transport_binding.unsigned.addressing_generation
-    {
-        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
-    }
-    verify_transport_binding(device.signing_public_key, binding)?;
-    device.transport_binding = binding.clone();
+    verify_pairing_approver_route_for_manifest(transcript, &manifest)?;
 
     if manifest
         .id_body
@@ -240,11 +216,10 @@ fn validate_approver_proof(
             entry.device_id == transcript.offer.initiator_device_id
                 || entry.signing_public_key == transcript.offer.signing_public_key
                 || entry.encryption_public_key == transcript.offer.encryption_public_key
-                || entry.transport_binding.unsigned.iroh_endpoint_id
-                    == transcript.offer.initiator_endpoint_id
+                || entry.iroh_endpoint_id == transcript.offer.initiator_endpoint_id
         })
     {
-        return Err(PairingApproverAdmissionError::ApproverBindingMismatch);
+        return Err(PairingApproverAdmissionError::ApproverAuthorityMismatch);
     }
     Ok(VerifiedPairingApproverProof {
         manifest: validated
@@ -269,8 +244,10 @@ pub enum PairingApproverAdmissionError {
     ManifestNotValidated,
     #[error("pairing approver device is not active in the trusted manifest")]
     ApproverDeviceInactive,
-    #[error("pairing approver binding does not match the trusted manifest")]
-    ApproverBindingMismatch,
+    #[error(
+        "pairing approver stable authority or optional route does not match the trusted manifest"
+    )]
+    ApproverAuthorityMismatch,
     #[error(transparent)]
     Registry(#[from] PairingSessionRegistryError),
     #[error(transparent)]
@@ -295,10 +272,7 @@ mod tests {
         governance::GovernanceRefs,
         ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
         limits::DIRECT_ADDRESS_STRING_BYTES,
-        manifest::{
-            DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof,
-            ManifestProofBytes, RelayUrls, TransportBindingUnsigned,
-        },
+        manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
         pairing::{
             PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
             PairingRelayUrls, PairingSessionOffer,
@@ -348,22 +322,10 @@ mod tests {
             let mut approver = None;
             for value in [20, 40, 60] {
                 let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(value)).unwrap();
-                let binding = device
-                    .sign_transport_binding(TransportBindingUnsigned {
-                        version: WireVersion::new(),
-                        account_id: root.account_id(),
-                        device_id: device.device_id(),
-                        device_generation: device.generation(),
-                        iroh_endpoint_id: IrohEndpointId::from_bytes([value + 1; 32]),
-                        addressing_generation: 1,
-                        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    })
-                    .unwrap();
                 let operation = root
                     .authorize_device(
                         &device,
-                        binding,
+                        IrohEndpointId::from_bytes([value + 1; 32]),
                         mailbox,
                         GovernanceRefs::new(parents).unwrap(),
                         operations.len() as u64,
@@ -426,12 +388,12 @@ mod tests {
                     mode: PairingMode::QR,
                     session_id,
                     requested_account_id: self.root.account_id(),
-                    approver_endpoint_id: approver.transport_binding.unsigned.iroh_endpoint_id,
+                    approver_endpoint_id: approver.iroh_endpoint_id,
                     approver_device_id: approver.device_id,
                     approver_device_generation: approver.device_generation,
                     approver_manifest_id: proof.manifest.manifest_id,
                     approver_encryption_public_key: approver.encryption_public_key,
-                    approver_transport_binding: approver.transport_binding.clone(),
+                    approver_route: None,
                     approver_nonce: PairingNonce::from_bytes([72; 32]),
                     manifest_authority:
                         hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
@@ -475,83 +437,6 @@ mod tests {
                 .cloned()
                 .collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn staged_recovery_sources_use_signed_current_approver_route() {
-        let fixture = Fixture::new();
-        let mut transcript = fixture.transcript(&fixture.proof);
-        let manifest_binding = transcript.challenge.approver_transport_binding.clone();
-        let current_binding = fixture
-            .approver
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: fixture.root.account_id(),
-                device_id: fixture.approver.device_id(),
-                device_generation: fixture.approver.generation(),
-                iroh_endpoint_id: manifest_binding.unsigned.iroh_endpoint_id,
-                addressing_generation: manifest_binding.unsigned.addressing_generation + 1,
-                direct_addresses: DirectAddresses::new(vec![
-                    BoundedString::<DIRECT_ADDRESS_STRING_BYTES>::new("127.0.0.1:5060".to_owned())
-                        .unwrap(),
-                ])
-                .unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
-        transcript.challenge.approver_transport_binding = current_binding.clone();
-
-        let sources = verified_staged_recovery_sources(
-            &transcript,
-            None,
-            fixture.requester.device_id(),
-            fixture.requester.generation(),
-        )
-        .unwrap();
-
-        assert_eq!(sources[0].transport_binding, current_binding);
-        assert_ne!(sources[0].transport_binding, manifest_binding);
-        for source in &sources[1..] {
-            let manifest_source = fixture
-                .proof
-                .manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .find(|entry| {
-                    entry.device_id == source.device_id
-                        && entry.device_generation == source.device_generation
-                })
-                .unwrap();
-            assert_eq!(source.transport_binding, manifest_source.transport_binding);
-        }
-    }
-
-    #[test]
-    fn staged_recovery_sources_reject_tampered_current_binding_signature() {
-        let fixture = Fixture::new();
-        let mut transcript = fixture.transcript(&fixture.proof);
-        let mut signature = transcript
-            .challenge
-            .approver_transport_binding
-            .device_signature
-            .into_bytes();
-        signature[0] ^= 1;
-        transcript
-            .challenge
-            .approver_transport_binding
-            .device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
-
-        assert!(matches!(
-            verified_staged_recovery_sources(
-                &transcript,
-                None,
-                fixture.requester.device_id(),
-                fixture.requester.generation(),
-            ),
-            Err(PairingApproverAdmissionError::Crypto(_))
-        ));
     }
 
     #[test]
@@ -624,7 +509,7 @@ mod tests {
         let fixture = Fixture::new();
         let transcript = fixture.transcript(&fixture.proof);
         let proposal =
-            create_pairing_authorization_proposal(&fixture.requester, &transcript, 1).unwrap();
+            create_pairing_authorization_proposal(&fixture.requester, &transcript, None).unwrap();
         let vault = VaultRecord::seal_device_windows(
             fixture.root.account_id(),
             &fixture.requester,

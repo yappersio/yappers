@@ -186,8 +186,7 @@ impl PairingRecoveryRequestUnsigned {
         if self.requester.account_id != proposal.requested_account_id
             || self.requester.device_id != proposal.initiator_device_id
             || self.requester.device_generation != proposal.proposed_device_generation
-            || self.requester_endpoint_id
-                != proposal.initial_transport_binding.unsigned.iroh_endpoint_id
+            || self.requester_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
         {
             return Err(PairingRecoveryShapeError::RequestMismatch);
         }

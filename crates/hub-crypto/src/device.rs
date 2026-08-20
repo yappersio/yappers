@@ -13,9 +13,10 @@ use hub_core::{
         HubCardGovernanceBootstrapPage, HubCardGovernanceBootstrapPageUnsigned,
     },
     ids::{DeviceId, EncryptionKeyId},
-    manifest::{ManifestGovernanceProof, TransportBinding, TransportBindingUnsigned},
+    manifest::{DeviceRouteEnvelope, DeviceRouteUnsigned, ManifestGovernanceProof},
     manifest_authority::{ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned},
     packet::PacketSignable,
+    pairing::{PairingStableDeviceProof, PairingStableDeviceProofUnsigned},
     pairing_recovery::{
         PairingRecoveryBootstrap, PairingRecoveryBootstrapUnsigned, PairingRecoveryInstalled,
         PairingRecoveryInstalledUnsigned, PairingRecoveryRequest, PairingRecoveryRequestUnsigned,
@@ -47,7 +48,6 @@ use hub_core::{
     room_terminal_governance::{
         RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
     },
-    sender_authority::{SenderAuthorityBinding, SenderAuthorityBindingUnsigned},
     space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
     space_blob_preflight::{SignedSpaceBlobPreflightProof, SpaceBlobPreflightProofUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
@@ -62,11 +62,12 @@ use crate::{
     signing::{
         sign_account_governance_page, sign_account_governance_request, sign_audio_session_proof,
         sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
-        sign_device_operation, sign_hub_card, sign_hub_card_governance_bootstrap_anchor,
-        sign_hub_card_governance_bootstrap_page, sign_mailbox_device_command,
-        sign_manifest_authority_binding, sign_manifest_refresh_page, sign_manifest_refresh_request,
-        sign_packet, sign_pairing_recovery_bootstrap, sign_pairing_recovery_installed,
-        sign_pairing_recovery_request, sign_peer_governance_page, sign_peer_governance_request,
+        sign_device_operation, sign_device_route, sign_hub_card,
+        sign_hub_card_governance_bootstrap_anchor, sign_hub_card_governance_bootstrap_page,
+        sign_mailbox_device_command, sign_manifest_authority_binding, sign_manifest_refresh_page,
+        sign_manifest_refresh_request, sign_packet, sign_pairing_recovery_bootstrap,
+        sign_pairing_recovery_installed, sign_pairing_recovery_request,
+        sign_pairing_stable_device_proof, sign_peer_governance_page, sign_peer_governance_request,
         sign_profile_card, sign_receipt, sign_relationship_event,
         sign_room_approval_join_admission, sign_room_approval_join_denial,
         sign_room_approval_join_request, sign_room_approval_join_secret_proof,
@@ -75,10 +76,9 @@ use crate::{
         sign_room_join_session_request_proof, sign_room_member_profile_card,
         sign_room_metadata_acceptance_receipt, sign_room_open_join_request, sign_room_operation,
         sign_room_provider_hint, sign_room_session_proof, sign_room_sibling_proof,
-        sign_room_terminal_governance_acceptance_receipt, sign_sender_authority_binding,
-        sign_space_attachment_key_grant, sign_space_blob_preflight_proof,
-        sign_stream_resume_capability, sign_stream_session_proof, sign_transport_binding,
-        verify_device_operation, verify_transport_binding,
+        sign_room_terminal_governance_acceptance_receipt, sign_space_attachment_key_grant,
+        sign_space_blob_preflight_proof, sign_stream_resume_capability, sign_stream_session_proof,
+        verify_device_operation, verify_device_route_signature,
     },
 };
 
@@ -399,15 +399,14 @@ impl DeviceKeyBundle {
         &self,
         unsigned: RoomProviderHintUnsigned,
     ) -> Result<SignedRoomProviderHint, CryptoError> {
-        let binding = &unsigned.transport_binding.unsigned;
         if unsigned.provider_device_id != self.device_id
             || unsigned.provider_device_generation != self.generation
-            || binding.device_id != self.device_id
-            || binding.device_generation != self.generation
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
+        if let Some(route) = &unsigned.route {
+            verify_device_route_signature(self.signing_key.public_key(), route)?;
+        }
         sign_room_provider_hint(&self.signing_key.0, unsigned)
     }
 
@@ -415,15 +414,14 @@ impl DeviceKeyBundle {
         &self,
         unsigned: ContentProviderClaimUnsigned,
     ) -> Result<ContentProviderClaim, CryptoError> {
-        let binding = &unsigned.transport_binding.unsigned;
         if unsigned.provider_device_id != self.device_id
             || unsigned.provider_device_generation != self.generation
-            || binding.device_id != self.device_id
-            || binding.device_generation != self.generation
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
+        if let Some(route) = &unsigned.route {
+            verify_device_route_signature(self.signing_key.public_key(), route)?;
+        }
         sign_content_provider_claim(&self.signing_key.0, unsigned)
     }
 
@@ -431,15 +429,14 @@ impl DeviceKeyBundle {
         &self,
         unsigned: RoomBrandingProviderClaimUnsigned,
     ) -> Result<RoomBrandingProviderClaim, CryptoError> {
-        let binding = &unsigned.transport_binding.unsigned;
         if unsigned.provider_device_id != self.device_id
             || unsigned.provider_device_generation != self.generation
-            || binding.device_id != self.device_id
-            || binding.device_generation != self.generation
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
+        if let Some(route) = &unsigned.route {
+            verify_device_route_signature(self.signing_key.public_key(), route)?;
+        }
         sign_room_branding_provider_claim(&self.signing_key.0, unsigned)
     }
 
@@ -645,18 +642,6 @@ impl DeviceKeyBundle {
         sign_manifest_authority_binding(&self.signing_key.0, unsigned)
     }
 
-    pub fn sign_sender_authority_binding(
-        &self,
-        unsigned: SenderAuthorityBindingUnsigned,
-    ) -> Result<SenderAuthorityBinding, CryptoError> {
-        if unsigned.signer_device_id != self.device_id
-            || unsigned.signer_device_generation != self.generation
-        {
-            return Err(CryptoError::SigningIdentityMismatch);
-        }
-        sign_sender_authority_binding(&self.signing_key.0, unsigned)
-    }
-
     pub fn sign_account_governance_page(
         &self,
         unsigned: hub_core::account_governance::AccountGovernancePageUnsigned,
@@ -686,17 +671,31 @@ impl DeviceKeyBundle {
         Ok(LocallyAuthoredSourceOperation(operation.clone()))
     }
 
-    pub fn sign_transport_binding(
+    pub fn sign_device_route(
         &self,
-        unsigned: TransportBindingUnsigned,
-    ) -> Result<TransportBinding, CryptoError> {
+        unsigned: DeviceRouteUnsigned,
+    ) -> Result<DeviceRouteEnvelope, CryptoError> {
         unsigned
-            .validate_hint_order()
+            .validate_shape()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
         if unsigned.device_id != self.device_id || unsigned.device_generation != self.generation {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        sign_transport_binding(&self.signing_key.0, unsigned)
+        sign_device_route(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_pairing_stable_device_proof(
+        &self,
+        unsigned: PairingStableDeviceProofUnsigned,
+    ) -> Result<PairingStableDeviceProof, CryptoError> {
+        if unsigned.device_id != self.device_id
+            || unsigned.device_generation != self.generation
+            || unsigned.signing_public_key != self.signing_key.public_key()
+            || unsigned.encryption_public_key != self.encryption_key.public_key()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_pairing_stable_device_proof(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_hub_card(&self, unsigned: HubCardUnsigned) -> Result<HubCard, CryptoError> {
@@ -706,7 +705,9 @@ impl DeviceKeyBundle {
         {
             return Err(CryptoError::SigningIdentityMismatch);
         }
-        verify_transport_binding(self.signing_key.public_key(), &unsigned.transport_binding)?;
+        if let Some(route) = &unsigned.route {
+            verify_device_route_signature(self.signing_key.public_key(), route)?;
+        }
         let card = sign_hub_card(&self.signing_key.0, unsigned)?;
         if let Some(proof_bytes) = &card.unsigned.inline_manifest_proof {
             let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())

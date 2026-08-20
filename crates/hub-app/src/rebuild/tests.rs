@@ -7,7 +7,6 @@ use hub_core::{
         derive_document_id, derive_operation_id, derive_scope_id,
     },
     ids::{IrohEndpointId, MailboxInboxId, OperationId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{AccountOperationKind, DeviceOperationKind, DocumentKind, WireVersion},
 };
 use hub_crypto::{
@@ -371,7 +370,7 @@ fn fixture() -> RebuildFixture {
     let authorize_a = root
         .authorize_device(
             &device_a,
-            transport_binding(account_id, &device_a, 11),
+            endpoint_id(11),
             mailbox,
             GovernanceRefs::new(Vec::new()).expect("empty governance refs"),
             0,
@@ -388,7 +387,7 @@ fn fixture() -> RebuildFixture {
     let authorize_b = root
         .authorize_device(
             &device_b,
-            transport_binding(account_id, &device_b, 12),
+            endpoint_id(12),
             mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id])
                 .expect("authorize B parent"),
@@ -407,7 +406,7 @@ fn fixture() -> RebuildFixture {
     let authorize_c = root
         .authorize_device(
             &device_c,
-            transport_binding(account_id, &device_c, 13),
+            endpoint_id(13),
             mailbox,
             GovernanceRefs::new(vec![authorize_b.unsigned.governance_op_id])
                 .expect("authorize C parent"),
@@ -562,23 +561,8 @@ fn account_core_document(account_id: AccountId) -> DocumentIdBody {
     }
 }
 
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_byte: u8,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).expect("direct addresses"),
-            relay_urls: RelayUrls::new(Vec::new()).expect("relay urls"),
-        })
-        .expect("transport binding")
+fn endpoint_id(endpoint_byte: u8) -> IrohEndpointId {
+    IrohEndpointId::from_bytes([endpoint_byte; 32])
 }
 
 fn device(seed: u8) -> DeviceKeyBundle {

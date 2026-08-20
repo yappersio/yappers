@@ -80,8 +80,7 @@ mod tests {
         governance::GovernanceRefs,
         ids::{AccountId, IrohEndpointId, MailboxInboxId},
         manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
         profile_card::ProfileCardUnsigned,
         wire::WireVersion,
@@ -143,18 +142,6 @@ mod tests {
     }
 
     fn build_manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
-        let transport_binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
@@ -165,7 +152,7 @@ mod tests {
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
-                transport_binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),

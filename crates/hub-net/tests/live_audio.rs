@@ -13,7 +13,6 @@ use hub_core::{
         AudioSessionHello, AudioSessionParameters, AudioSessionParticipantBinding,
         AudioSessionProof, AudioSessionRole, AudioSessionTranscript,
     },
-    bounded::BoundedVec,
     governance::GovernanceRefs,
     ids::{AccountId, AudioSessionId, IrohEndpointId, MailboxInboxId, PacketId},
     limits::{
@@ -21,8 +20,7 @@ use hub_core::{
         AUDIO_SAMPLE_RATE_HZ,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, TransportBindingUnsigned,
-        derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     wire::{
         AudioAdmissionSecret, AudioSessionNonce, WireVersion, derive_audio_admission_capability_id,
@@ -525,8 +523,7 @@ fn participant(manifest: &DeviceManifest) -> AudioSessionParticipantBinding {
             device_generation: device.device_generation,
             manifest_id: manifest.manifest_id,
         },
-        endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
-        addressing_generation: device.transport_binding.unsigned.addressing_generation,
+        endpoint_id: device.iroh_endpoint_id,
     }
 }
 
@@ -536,18 +533,6 @@ fn build_manifest(
     device: &DeviceKeyBundle,
     endpoint_id: IrohEndpointId,
 ) -> DeviceManifest {
-    let transport_binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation: generation,
-            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -558,7 +543,7 @@ fn build_manifest(
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            transport_binding,
+            iroh_endpoint_id: endpoint_id,
         }])
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),

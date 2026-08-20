@@ -2,7 +2,10 @@ use hub_core::{
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
+        RelayUrls,
+    },
     manifest_refresh::{
         ManifestRefreshPageEnvelopes, ManifestRefreshPageUnsigned, ManifestRefreshRequestUnsigned,
         derive_manifest_refresh_page_id, derive_manifest_refresh_request_id,
@@ -11,7 +14,8 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
-    verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
+    verify_device_route_signature, verify_manifest_refresh_page_signature,
+    verify_manifest_refresh_request_signature,
 };
 
 const MNEMONIC: &str =
@@ -69,18 +73,21 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
     )
     .unwrap();
 
-    let binding = responder
-        .sign_transport_binding(TransportBindingUnsigned {
+    let route = responder
+        .sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: responder_account,
             device_id: responder.device_id(),
             device_generation: responder.generation(),
-            iroh_endpoint_id: responder_endpoint_id,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            route_generation: 1,
+            issued_at_ms: 100,
+            expires_at_ms: 200,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
             relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap();
+    verify_device_route_signature(responder.signing_key().public_key(), &route).unwrap();
     let route_card = responder
         .sign_hub_card(HubCardUnsigned {
             version: WireVersion::new(),
@@ -89,7 +96,8 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
             signer_device_id: responder.device_id(),
             signer_device_generation: responder.generation(),
             signer_public_key: responder.signing_key().public_key(),
-            transport_binding: binding,
+            iroh_endpoint_id: responder_endpoint_id,
+            route: Some(route),
             manifest_id: target_manifest_id,
             manifest_generation: 2,
             inline_manifest_proof: None,
@@ -146,11 +154,11 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
     assert_eq!(
         page.responder_signature.as_bytes(),
         &[
-            0x3a, 0xbf, 0x04, 0x1a, 0x76, 0x37, 0x4d, 0x25, 0x76, 0x9c, 0x0d, 0xd8, 0x4c, 0x95,
-            0x80, 0x42, 0x97, 0x7e, 0xf8, 0x5c, 0x45, 0xad, 0x72, 0x8d, 0x14, 0x37, 0x7e, 0x6b,
-            0x63, 0xd4, 0xbe, 0xe8, 0xd4, 0xe2, 0x96, 0x97, 0xf6, 0xbb, 0xc7, 0xef, 0xeb, 0xf3,
-            0x28, 0xf8, 0xc9, 0x51, 0x08, 0x1d, 0xb9, 0x54, 0x10, 0x6b, 0xf2, 0x17, 0x6e, 0x0f,
-            0x84, 0x47, 0xff, 0x6c, 0xce, 0x8a, 0xe4, 0x0f,
+            0xf1, 0x53, 0x62, 0x22, 0x5b, 0x46, 0xd7, 0xe8, 0x80, 0xe9, 0x1c, 0x5a, 0x9d, 0xb9,
+            0x2d, 0x97, 0x79, 0x25, 0x04, 0x89, 0x66, 0x01, 0x64, 0xeb, 0xbd, 0x28, 0x01, 0x24,
+            0x6f, 0xcb, 0xd9, 0x6f, 0x25, 0xe7, 0xbb, 0xa4, 0x5c, 0x9c, 0x07, 0x57, 0x52, 0xa6,
+            0x1d, 0xe0, 0x82, 0x4d, 0x27, 0xf2, 0x0d, 0x17, 0x69, 0x9b, 0xd9, 0x67, 0xab, 0xcd,
+            0x49, 0xc8, 0xd8, 0x7a, 0x28, 0x1c, 0xb8, 0x06,
         ]
     );
     let mut wrong_page_selector = page.unsigned.clone();
@@ -179,6 +187,114 @@ fn manifest_refresh_signatures_bind_request_and_page_domains() {
         verify_manifest_refresh_page_signature(responder.signing_key().public_key(), &page_tamper),
         Err(CryptoError::InvalidSignature)
     );
+}
+
+/// Emits the request and terminal-page signatures from the deterministic fixture.
+#[test]
+#[ignore]
+fn emit_manifest_refresh_signature_vectors() {
+    let requester = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+    let responder = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+    let root = AccountMnemonic::import(MNEMONIC)
+        .unwrap()
+        .derive_root_signing_key()
+        .unwrap();
+    let responder_account = root.account_id();
+    let initiator_endpoint_id = IrohEndpointId::from_bytes([30; 32]);
+    let responder_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
+    let target_manifest_id = ManifestId::from_bytes([32; 32]);
+    let request = requester
+        .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
+            version: WireVersion::new(),
+            requester_account: AccountId::from_bytes([33; 32]),
+            requester_device_id: requester.device_id(),
+            requester_device_generation: requester.generation(),
+            requester_manifest_id: ManifestId::from_bytes([34; 32]),
+            initiator_endpoint_id,
+            responder_account,
+            responder_device_id: responder.device_id(),
+            responder_device_generation: responder.generation(),
+            responder_endpoint_id,
+            request_nonce: ManifestRefreshRequestNonce::from_bytes([35; 32]),
+            limit: 16,
+        })
+        .unwrap();
+    let route = responder
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: responder_account,
+            device_id: responder.device_id(),
+            device_generation: responder.generation(),
+            route_generation: 1,
+            issued_at_ms: 100,
+            expires_at_ms: 200,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let route_card = responder
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: responder_account,
+            rotation_epoch: 0,
+            signer_device_id: responder.device_id(),
+            signer_device_generation: responder.generation(),
+            signer_public_key: responder.signing_key().public_key(),
+            iroh_endpoint_id: responder_endpoint_id,
+            route: Some(route),
+            manifest_id: target_manifest_id,
+            manifest_generation: 2,
+            inline_manifest_proof: None,
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([36; 32]),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: MailboxInboxId::from_bytes([37; 32]),
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([38; 16]),
+        })
+        .unwrap();
+    let envelope = root
+        .revoke_device(
+            DeviceId::from_bytes([39; 32]),
+            1,
+            0,
+            None,
+            GovernanceRefs::new(Vec::new()).unwrap(),
+            0,
+        )
+        .unwrap();
+    let page = responder
+        .sign_manifest_refresh_page(ManifestRefreshPageUnsigned {
+            version: WireVersion::new(),
+            request_id: request.request_id,
+            request_nonce: request.unsigned.request_nonce,
+            requester_account: request.unsigned.requester_account,
+            responder_account,
+            target_manifest_id,
+            target_governance_heads: GovernanceRefs::new(vec![envelope.unsigned.governance_op_id])
+                .unwrap(),
+            responder_device_id: responder.device_id(),
+            responder_device_generation: responder.generation(),
+            initiator_endpoint_id,
+            responder_endpoint_id,
+            closure_id: hub_core::ids::ManifestRefreshClosureId::from_bytes([40; 32]),
+            page_index: 0,
+            envelopes: ManifestRefreshPageEnvelopes::new(vec![envelope]).unwrap(),
+            next_cursor: None,
+            complete: true,
+            route_card: Some(route_card),
+        })
+        .unwrap();
+    let output = format!(
+        "REQUEST_SIGNATURE={}\nPAGE_SIGNATURE={}",
+        data_encoding::HEXLOWER.encode(request.requester_signature.as_bytes()),
+        data_encoding::HEXLOWER.encode(page.responder_signature.as_bytes()),
+    );
+    if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, format!("{output}\n")).unwrap();
+    } else {
+        println!("{output}");
+    }
 }
 
 #[test]

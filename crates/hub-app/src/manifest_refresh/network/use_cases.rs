@@ -11,12 +11,12 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, ManifestRefreshClient};
-use hub_store::{OutboxDelivery, TransportBindingSelector};
+use hub_store::OutboxDelivery;
 use hub_viewbase::validate_complete_governance;
 
 use super::{
     ManifestRefreshNetworkError, RESPONSE_PAGE_RECORDS, acquire_manifest_refresh_blocking_permit,
-    active_device, recheck_binding_token, selected_binding_with_token,
+    active_device,
 };
 use crate::{
     AcceptedContactManifestRefreshReport, HubApp, ManifestRefreshConnection,
@@ -61,47 +61,29 @@ impl ManifestRefreshUseCases {
         let requester_encryption_key = local_device.encryption_key().public_key();
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
-        let (manifest, requester_binding, requester_token, responder_binding, responder_token) =
-            tokio::task::spawn_blocking(move || {
-                let _permit = permit;
-                let loaded = load_governance(app.store(), account_id)?;
-                let complete = validate_complete_governance(account_id, &loaded.operations)?;
-                if complete.reduction().governance_heads != loaded.frontier {
-                    return Err(ManifestRefreshNetworkError::Unavailable);
-                }
-                let manifest = complete.authority_snapshot()?.manifest().clone();
-                let requester =
-                    active_device(&manifest, requester_device_id, requester_device_generation)?;
+        let manifest = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let loaded = load_governance(app.store(), account_id)?;
+            let complete = validate_complete_governance(account_id, &loaded.operations)?;
+            if complete.reduction().governance_heads != loaded.frontier {
+                return Err(ManifestRefreshNetworkError::Unavailable);
+            }
+            let manifest = complete.authority_snapshot()?.manifest().clone();
+            let requester =
+                active_device(&manifest, requester_device_id, requester_device_generation)?;
+            let responder =
                 active_device(&manifest, responder_device_id, responder_device_generation)?;
-                if requester.signing_public_key != requester_signing_key
-                    || requester.encryption_public_key != requester_encryption_key
-                {
-                    return Err(ManifestRefreshNetworkError::Unauthorized);
-                }
-                let requester_selector = TransportBindingSelector {
-                    account_id,
-                    device_id: requester_device_id,
-                    device_generation: requester_device_generation,
-                };
-                let responder_selector = TransportBindingSelector {
-                    account_id,
-                    device_id: responder_device_id,
-                    device_generation: responder_device_generation,
-                };
-                let requester_binding =
-                    selected_binding_with_token(&app, requester_selector, local_endpoint_id)?;
-                let responder_binding =
-                    selected_binding_with_token(&app, responder_selector, destination_id)?;
-                Ok((
-                    manifest,
-                    requester_binding.0,
-                    requester_binding.1,
-                    responder_binding.0,
-                    responder_binding.1,
-                ))
-            })
-            .await
-            .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
+            if requester.signing_public_key != requester_signing_key
+                || requester.encryption_public_key != requester_encryption_key
+                || requester.iroh_endpoint_id != local_endpoint_id
+                || responder.iroh_endpoint_id != destination_id
+            {
+                return Err(ManifestRefreshNetworkError::Unauthorized);
+            }
+            Ok(manifest)
+        })
+        .await
+        .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
         let mut nonce = [0_u8; 32];
         entropy.fill(&mut nonce)?;
         let request =
@@ -111,16 +93,14 @@ impl ManifestRefreshUseCases {
                 requester_device_id: local_device.device_id(),
                 requester_device_generation: local_device.generation(),
                 requester_manifest_id: manifest.manifest_id,
-                initiator_endpoint_id: requester_binding.unsigned.iroh_endpoint_id,
+                initiator_endpoint_id: local_endpoint_id,
                 responder_account: account_id,
                 responder_device_id,
                 responder_device_generation,
-                responder_endpoint_id: responder_binding.unsigned.iroh_endpoint_id,
+                responder_endpoint_id: destination_id,
                 request_nonce: ManifestRefreshRequestNonce::from_bytes(nonce),
                 limit: RESPONSE_PAGE_RECORDS,
             })?;
-        recheck_binding_token(&self.app, &requester_token)?;
-        recheck_binding_token(&self.app, &responder_token)?;
         let response = self.client.fetch(endpoint, destination, &request).await?;
         let (authenticated_peer, pages) = response.into_parts();
         let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
@@ -220,8 +200,8 @@ impl ManifestRefreshUseCases {
             )?;
             if requester.signing_public_key != requester_signing_key
                 || requester.encryption_public_key != requester_encryption_key
-                || requester.transport_binding.unsigned.iroh_endpoint_id != local_endpoint_id
-                || responder.transport_binding.unsigned.iroh_endpoint_id != destination_id
+                || requester.iroh_endpoint_id != local_endpoint_id
+                || responder.iroh_endpoint_id != destination_id
             {
                 return Err(ManifestRefreshNetworkError::Unauthorized);
             }

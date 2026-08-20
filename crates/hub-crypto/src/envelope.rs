@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::{
     CryptoError, DeviceKeyBundle, EntropySource,
     provider::{open_payload, seal_payload, unwrap_content_key, wrap_content_key},
-    signing::{verify_packet_signature, verify_transport_binding},
+    signing::verify_packet_signature,
 };
 
 /// Non-cryptographic packet fields supplied by the app/store layer.
@@ -355,9 +355,6 @@ pub(crate) fn validate_manifest(manifest: &DeviceManifest) -> Result<(), CryptoE
     manifest
         .validate_integrity()
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-    for entry in manifest.id_body.active_devices.as_slice() {
-        verify_transport_binding(entry.signing_public_key, &entry.transport_binding)?;
-    }
     Ok(())
 }
 

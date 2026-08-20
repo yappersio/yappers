@@ -1,4 +1,4 @@
-//! Authority validation for root-verified public Hub Card bootstrap evidence.
+﻿//! Authority validation for root-verified public Hub Card bootstrap evidence.
 
 use std::fmt;
 
@@ -200,14 +200,9 @@ fn validate_responder_endpoint(
     responder: &ActiveDeviceEntry,
     anchor_endpoint_id: hub_core::ids::IrohEndpointId,
 ) -> Result<(), HubCardGovernanceBootstrapAuthorityError> {
-    let advertised = &card.unsigned.transport_binding;
-    let baseline = &responder.transport_binding;
-    let advertised_endpoint_id = advertised.unsigned.iroh_endpoint_id;
-    let advertised_generation = advertised.unsigned.addressing_generation;
-    let baseline_generation = baseline.unsigned.addressing_generation;
+    let advertised_endpoint_id = card.unsigned.iroh_endpoint_id;
     if anchor_endpoint_id != advertised_endpoint_id
-        || advertised_generation < baseline_generation
-        || (advertised_generation == baseline_generation && advertised != baseline)
+        || responder.iroh_endpoint_id != advertised_endpoint_id
         || manifest
             .id_body
             .active_devices
@@ -215,7 +210,7 @@ fn validate_responder_endpoint(
             .iter()
             .any(|entry| {
                 entry.device_id != responder.device_id
-                    && entry.transport_binding.unsigned.iroh_endpoint_id == advertised_endpoint_id
+                    && entry.iroh_endpoint_id == advertised_endpoint_id
             })
     {
         return Err(HubCardGovernanceBootstrapAuthorityError::ResponderEndpointMismatch);

@@ -160,13 +160,13 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
     body(
         &mut vectors,
-        "BODY_TRANSPORT_BINDING",
-        &graph.transport_binding,
+        "BODY_DEVICE_ROUTE_ENVELOPE",
+        &graph.device_route,
     );
     body(
         &mut vectors,
-        "BODY_TRANSPORT_BINDING_UNSIGNED",
-        &graph.transport_binding_unsigned,
+        "BODY_DEVICE_ROUTE_UNSIGNED",
+        &graph.device_route_unsigned,
     );
 
     frame(&mut vectors, "FRAME_DEVICE_MANIFEST", &graph.manifest);
@@ -187,11 +187,7 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
         &graph.root_governance,
     );
     frame(&mut vectors, "FRAME_SIGNED_OP", &graph.signed_op);
-    frame(
-        &mut vectors,
-        "FRAME_TRANSPORT_BINDING",
-        &graph.transport_binding,
-    );
+    frame(&mut vectors, "FRAME_DEVICE_ROUTE", &graph.device_route);
 
     signature(
         &mut vectors,
@@ -243,9 +239,9 @@ pub fn golden_vectors() -> Vec<(&'static str, Vec<u8>)> {
     );
     signature(
         &mut vectors,
-        "SIGNATURE_PREIMAGE_TRANSPORT_BINDING",
-        SignatureDomain::TransportBinding,
-        &graph.transport_binding_unsigned,
+        "SIGNATURE_PREIMAGE_DEVICE_ROUTE",
+        SignatureDomain::DeviceRoute,
+        &graph.device_route_unsigned,
     );
 
     aad(

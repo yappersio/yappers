@@ -73,19 +73,14 @@ impl HubApp {
             .governance()
             .persisted_frontier_token(account_id)?;
         let budget = {
-            let mut owners = self
+            let owners = self
                 .account_authority
                 .lock()
                 .map_err(|_| SyncAuthorityStateError::Unavailable)?;
             let state = owners
-                .get_mut(&account_id)
+                .get(&account_id)
                 .ok_or(SyncAuthorityStateError::AccountNotInstalled)?;
             state.owner.ensure_durable_frontier(&before)?;
-            self.refresh_current_binding(
-                state,
-                context.peer_device_id(),
-                context.peer_device_generation(),
-            )?;
             state.owner.validate_open_descriptor(
                 context,
                 open,

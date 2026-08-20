@@ -21,7 +21,7 @@ fn message_registry_is_exact_and_closed() {
     let registered = [
         (MessageType::RootGovernance, 0x0001),
         (MessageType::DeviceOperation, 0x0002),
-        (MessageType::TransportBinding, 0x0003),
+        (MessageType::DeviceRoute, 0x0003),
         (MessageType::DeviceManifest, 0x0004),
         (MessageType::HubCard, 0x0005),
         (MessageType::FriendRequest, 0x0006),
@@ -49,12 +49,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::RoomSiblingBootstrap, 0x001c),
         (MessageType::RoomTerminalGovernance, 0x001d),
         (MessageType::SpaceBlobPreflight, 0x001e),
+        (MessageType::RoomJoin, 0x001f),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x001f, u16::MAX] {
+    for code in [0, 0x0020, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }

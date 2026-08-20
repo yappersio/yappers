@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+﻿use std::collections::BTreeMap;
 
 use hub_core::{
     bounded::BoundedVec,
@@ -9,7 +9,7 @@ use hub_core::{
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, AccountViewCheckpointId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     manifest::{
-        DeviceManifest, DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned,
+        DeviceManifest, DeviceRouteEnvelope, DeviceRouteUnsigned, DirectAddresses, RelayUrls,
     },
     manifest_refresh::{
         AssembledManifestRefreshClosure, ManifestRefreshClosureIdBody,
@@ -34,7 +34,7 @@ use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use super::*;
 use crate::{
     PairingBootstrapSnapshot, PairingBootstrapStage, PairingCatchUpEvidence, PairingReadyState,
-    PairingWriterAuthority, TransportBindingInstallOutcome, schema,
+    PairingWriterAuthority, schema,
 };
 
 const REQUESTER_ENDPOINT: IrohEndpointId = IrohEndpointId::from_bytes([31; 32]);
@@ -60,7 +60,7 @@ struct Fixture {
     target_governance: Vec<RootGovernanceEnvelope>,
     initial_manifest: DeviceManifest,
     target_manifest: DeviceManifest,
-    initial_responder: TransportBinding,
+    initial_responder: DeviceRouteEnvelope,
 }
 
 impl Fixture {
@@ -73,11 +73,10 @@ impl Fixture {
         let responder = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let added = DeviceKeyBundle::generate(1, &mut PatternEntropy(30)).unwrap();
         let mailbox = MailboxInboxId::from_bytes([40; 32]);
-        let responder_binding = binding(&root, &responder, RESPONDER_ENDPOINT, 1);
         let authorize_responder = root
             .authorize_device(
                 &responder,
-                responder_binding.clone(),
+                RESPONDER_ENDPOINT,
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -86,7 +85,7 @@ impl Fixture {
         let authorize_requester = root
             .authorize_device(
                 &requester,
-                binding(&root, &requester, REQUESTER_ENDPOINT, 1),
+                REQUESTER_ENDPOINT,
                 mailbox,
                 GovernanceRefs::new(vec![authorize_responder.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -95,7 +94,7 @@ impl Fixture {
         let authorize_added = root
             .authorize_device(
                 &added,
-                binding(&root, &added, IrohEndpointId::from_bytes([35; 32]), 1),
+                IrohEndpointId::from_bytes([35; 32]),
                 mailbox,
                 GovernanceRefs::new(vec![authorize_requester.unsigned.governance_op_id]).unwrap(),
                 2,
@@ -106,6 +105,7 @@ impl Fixture {
         target_governance.push(authorize_added);
         let initial_manifest = authority(&initial_governance).manifest().clone();
         let target_manifest = authority(&target_governance).manifest().clone();
+        let initial_responder = binding(&root, &responder, RESPONDER_ENDPOINT, 1);
         Self {
             root,
             requester,
@@ -114,7 +114,7 @@ impl Fixture {
             target_governance,
             initial_manifest,
             target_manifest,
-            initial_responder: responder_binding,
+            initial_responder,
         }
     }
 
@@ -123,7 +123,6 @@ impl Fixture {
     }
 
     fn setup(&self, store: &Store) {
-        let authority = authority(&self.initial_governance);
         store
             .governance()
             .merge_closure(
@@ -136,12 +135,6 @@ impl Fixture {
             store.manifests().put_trusted(&validated).unwrap(),
             ManifestPutOutcome::Inserted
         );
-        for entry in self.initial_manifest.id_body.active_devices.as_slice() {
-            store
-                .transport_bindings()
-                .reconcile_baseline(&authority, entry.device_id, entry.device_generation)
-                .unwrap();
-        }
         let initial_card = self.card(self.initial_responder.clone(), &self.initial_manifest, 1);
         let verified = verify_hub_card(&initial_card, &self.initial_manifest).unwrap();
         store
@@ -152,17 +145,17 @@ impl Fixture {
         put_checkpoint_bytes(store, &[9, 8, 7, 6]);
     }
 
-    fn case(&self, endpoint: IrohEndpointId, addressing_generation: u32) -> AdoptionCase {
-        self.case_with_requester_endpoint(endpoint, addressing_generation, REQUESTER_ENDPOINT)
+    fn case(&self, endpoint: IrohEndpointId, route_generation: u64) -> AdoptionCase {
+        self.case_with_requester_endpoint(endpoint, route_generation, REQUESTER_ENDPOINT)
     }
 
     fn case_with_requester_endpoint(
         &self,
         endpoint: IrohEndpointId,
-        addressing_generation: u32,
+        route_generation: u64,
         requester_endpoint: IrohEndpointId,
     ) -> AdoptionCase {
-        let advertised = binding(&self.root, &self.responder, endpoint, addressing_generation);
+        let advertised = binding(&self.root, &self.responder, endpoint, route_generation);
         let route_card = self.card(advertised, &self.target_manifest, 2);
         let mut envelopes = self.target_governance.clone();
         envelopes.sort_by_key(|operation| operation.unsigned.governance_op_id);
@@ -212,7 +205,7 @@ impl Fixture {
 
     fn card(
         &self,
-        transport_binding: TransportBinding,
+        route: DeviceRouteEnvelope,
         manifest: &DeviceManifest,
         rotation_epoch: u32,
     ) -> HubCard {
@@ -224,7 +217,15 @@ impl Fixture {
                 signer_device_id: self.responder.device_id(),
                 signer_device_generation: self.responder.generation(),
                 signer_public_key: self.responder.signing_key().public_key(),
-                transport_binding,
+                iroh_endpoint_id: manifest
+                    .id_body
+                    .active_devices
+                    .as_slice()
+                    .iter()
+                    .find(|entry| entry.device_id == self.responder.device_id())
+                    .unwrap()
+                    .iroh_endpoint_id,
+                route: Some(route),
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
@@ -234,17 +235,6 @@ impl Fixture {
                 mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
                 friend_submission_secret: FriendSubmissionSecret::from_bytes([81; 16]),
             })
-            .unwrap()
-    }
-
-    fn requester_token(&self, store: &Store) -> TransportBindingCommitToken {
-        store
-            .transport_bindings()
-            .commit_token(
-                selector(self.account_id(), &self.requester),
-                REQUESTER_ENDPOINT,
-                1,
-            )
             .unwrap()
     }
 
@@ -311,7 +301,6 @@ struct RawState {
     manifest_state: BTreeMap<Vec<u8>, Vec<u8>>,
     pairing: BTreeMap<Vec<u8>, Vec<u8>>,
     pairing_state: BTreeMap<Vec<u8>, Vec<u8>>,
-    transport: BTreeMap<Vec<u8>, Vec<u8>>,
     routes: BTreeMap<Vec<u8>, Vec<u8>>,
     grace: BTreeMap<Vec<u8>, Vec<u8>>,
     route_current: BTreeMap<Vec<u8>, Vec<u8>>,
@@ -325,44 +314,26 @@ fn dynamic_responder_binding_adopts_atomically_and_installs_route() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
     let case = fixture.case(DYNAMIC_ENDPOINT, 2);
-    let token = fixture.requester_token(&store);
     let before = raw_state(&store);
-    let revision = transport_revision(&before);
 
     let result = store
-        .adopt_same_account_manifest(&case.request, &token, &case.refresh, 2)
+        .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
     let after = raw_state(&store);
 
     assert_eq!(result.governance, GovernanceDeltaApplyOutcome::Applied);
     assert_eq!(result.manifest, ManifestPutOutcome::Inserted);
     assert_eq!(result.writer, PairingWriterManifestOutcome::Advanced);
-    assert_eq!(
-        result.transport.responder_outcome.outcome,
-        SameAccountTransportRowOutcome::Updated
-    );
     assert!(matches!(
         result.route,
         SameAccountRouteOutcome::Installed(HubCardPutOutcome::Updated)
     ));
     assert!(result.changed);
-    assert_eq!(transport_revision(&after), revision + 1);
     assert_ne!(after.governance, before.governance);
     assert_ne!(after.manifests, before.manifests);
     assert_ne!(after.pairing, before.pairing);
-    assert_ne!(after.transport, before.transport);
     assert_ne!(after.routes, before.routes);
     assert!(after.checkpoints.is_empty());
-    assert_eq!(
-        store
-            .transport_bindings()
-            .get(selector(fixture.account_id(), &fixture.responder))
-            .unwrap()
-            .unwrap()
-            .unsigned
-            .iroh_endpoint_id,
-        DYNAMIC_ENDPOINT
-    );
     assert_eq!(
         store
             .hub_cards()
@@ -371,83 +342,8 @@ fn dynamic_responder_binding_adopts_atomically_and_installs_route() {
             .unwrap()
             .current()
             .unsigned
-            .transport_binding
-            .unsigned
             .iroh_endpoint_id,
         DYNAMIC_ENDPOINT
-    );
-}
-
-#[test]
-fn requester_binding_rotation_after_prepare_has_no_effects() {
-    let directory = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let store = Store::open(Some(directory.path())).unwrap();
-    fixture.setup(&store);
-    let case = fixture.case(DYNAMIC_ENDPOINT, 2);
-    let token = fixture.requester_token(&store);
-    let prepared =
-        prepare_same_account_manifest_adoption(&store, &case.request, &token, &case.refresh, 2)
-            .unwrap();
-    let initial_authority = authority(&fixture.initial_governance);
-    let rotated = binding(
-        &fixture.root,
-        &fixture.requester,
-        IrohEndpointId::from_bytes([36; 32]),
-        2,
-    );
-    assert!(matches!(
-        store
-            .transport_bindings()
-            .install_update(&initial_authority, &rotated)
-            .unwrap(),
-        TransportBindingInstallOutcome::Updated
-    ));
-    let after_rotation = raw_state(&store);
-
-    assert!(apply_prepared_same_account_manifest_adoption(&store, &prepared, false).is_err());
-    assert_eq!(raw_state(&store), after_rotation);
-}
-
-#[test]
-fn newer_selected_requester_binding_authorizes_old_manifest_member() {
-    let directory = tempfile::tempdir().unwrap();
-    let fixture = Fixture::new();
-    let store = Store::open(Some(directory.path())).unwrap();
-    fixture.setup(&store);
-    let newer_endpoint = IrohEndpointId::from_bytes([36; 32]);
-    let initial_authority = authority(&fixture.initial_governance);
-    let newer = binding(&fixture.root, &fixture.requester, newer_endpoint, 2);
-    assert_eq!(
-        store
-            .transport_bindings()
-            .install_update(&initial_authority, &newer)
-            .unwrap(),
-        TransportBindingInstallOutcome::Updated
-    );
-    let token = store
-        .transport_bindings()
-        .commit_token(
-            selector(fixture.account_id(), &fixture.requester),
-            newer_endpoint,
-            2,
-        )
-        .unwrap();
-    let case = fixture.case_with_requester_endpoint(DYNAMIC_ENDPOINT, 2, newer_endpoint);
-
-    let result = store
-        .adopt_same_account_manifest(&case.request, &token, &case.refresh, 2)
-        .unwrap();
-
-    assert!(result.changed);
-    assert_eq!(result.governance, GovernanceDeltaApplyOutcome::Applied);
-    assert_eq!(
-        store
-            .transport_bindings()
-            .get(selector(fixture.account_id(), &fixture.requester))
-            .unwrap()
-            .unwrap(),
-        newer
     );
 }
 
@@ -458,31 +354,18 @@ fn equal_responder_binding_conflict_commits_authority_and_removes_route() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
     let case = fixture.case(CONFLICT_ENDPOINT, 1);
-    let token = fixture.requester_token(&store);
-
     let result = store
-        .adopt_same_account_manifest(&case.request, &token, &case.refresh, 2)
+        .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
     let state = raw_state(&store);
 
     assert_eq!(result.governance, GovernanceDeltaApplyOutcome::Applied);
     assert_eq!(result.manifest, ManifestPutOutcome::Inserted);
     assert_eq!(result.writer, PairingWriterManifestOutcome::Advanced);
-    assert_eq!(
-        result.transport.responder_outcome.outcome,
-        SameAccountTransportRowOutcome::Conflicted
-    );
-    assert!(!result.transport.conflicts.is_empty());
     assert_eq!(result.route, SameAccountRouteOutcome::Removed);
     assert!(state.routes.is_empty());
     assert!(state.grace.is_empty());
     assert!(state.checkpoints.is_empty());
-    assert!(
-        store
-            .transport_bindings()
-            .get(selector(fixture.account_id(), &fixture.responder))
-            .is_err()
-    );
     assert!(
         store
             .hub_cards()
@@ -499,16 +382,14 @@ fn exact_replay_preserves_checkpoint_and_reports_unchanged() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.setup(&store);
     let case = fixture.case(DYNAMIC_ENDPOINT, 2);
-    let first_token = fixture.requester_token(&store);
     store
-        .adopt_same_account_manifest(&case.request, &first_token, &case.refresh, 2)
+        .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
     put_checkpoint_bytes(&store, &[1, 3, 3, 7]);
     let before = raw_state(&store);
-    let replay_token = fixture.requester_token(&store);
 
     let result = store
-        .adopt_same_account_manifest(&case.request, &replay_token, &case.refresh, 2)
+        .adopt_same_account_manifest(&case.request, &case.refresh, 2)
         .unwrap();
 
     assert_eq!(
@@ -517,7 +398,6 @@ fn exact_replay_preserves_checkpoint_and_reports_unchanged() {
     );
     assert_eq!(result.manifest, ManifestPutOutcome::AlreadyPresent);
     assert_eq!(result.writer, PairingWriterManifestOutcome::AlreadyCurrent);
-    assert!(!result.transport.changed);
     assert!(matches!(
         result.route,
         SameAccountRouteOutcome::Installed(HubCardPutOutcome::AlreadyPresent)
@@ -534,10 +414,8 @@ fn injected_adoption_fault_reopens_all_state_unchanged() {
     fixture.setup(&store);
     remove_checkpoint(&store, fixture.account_id());
     let case = fixture.case(DYNAMIC_ENDPOINT, 2);
-    let token = fixture.requester_token(&store);
     let prepared =
-        prepare_same_account_manifest_adoption(&store, &case.request, &token, &case.refresh, 2)
-            .unwrap();
+        prepare_same_account_manifest_adoption(&store, &case.request, &case.refresh, 2).unwrap();
     let before = raw_state(&store);
 
     assert!(matches!(
@@ -564,8 +442,8 @@ fn injected_adoption_fault_reopens_all_state_unchanged() {
             .unwrap()
             .current()
             .unsigned
-            .transport_binding,
-        fixture.initial_responder
+            .route,
+        Some(fixture.initial_responder)
     );
 }
 
@@ -575,8 +453,6 @@ fn adoption_guard_races_have_no_effects() {
         GuardRace::Governance,
         GuardRace::Manifest,
         GuardRace::Writer,
-        GuardRace::TransportControl,
-        GuardRace::TransportRow,
         GuardRace::Route,
         GuardRace::RouteRevision,
     ] {
@@ -585,9 +461,8 @@ fn adoption_guard_races_have_no_effects() {
         let store = Store::open(Some(directory.path())).unwrap();
         fixture.setup(&store);
         let case = fixture.case(DYNAMIC_ENDPOINT, 2);
-        let token = fixture.requester_token(&store);
         let prepared =
-            prepare_same_account_manifest_adoption(&store, &case.request, &token, &case.refresh, 2)
+            prepare_same_account_manifest_adoption(&store, &case.request, &case.refresh, 2)
                 .unwrap();
 
         race.mutate(&store, &fixture);
@@ -625,8 +500,6 @@ enum GuardRace {
     Governance,
     Manifest,
     Writer,
-    TransportControl,
-    TransportRow,
     Route,
     RouteRevision,
 }
@@ -656,15 +529,6 @@ impl GuardRace {
                 schema::PAIRING_BOOTSTRAPS,
                 fixture.account_id().as_bytes(),
             ),
-            Self::TransportControl => mutate_existing(
-                &write,
-                schema::TRANSPORT_BINDINGS,
-                b"\xffhub.transport-binding-state.v1",
-            ),
-            Self::TransportRow => {
-                let key = transport_key(selector(fixture.account_id(), &fixture.responder));
-                mutate_existing(&write, schema::TRANSPORT_BINDINGS, &key);
-            }
             Self::Route => mutate_existing(
                 &write,
                 schema::LOCAL_MAILBOX_ROUTES,
@@ -688,40 +552,27 @@ fn mutate_existing(
     table.insert(key, value.as_slice()).unwrap();
 }
 
-fn transport_key(selector: TransportBindingSelector) -> Vec<u8> {
-    let mut key = Vec::with_capacity(68);
-    key.extend_from_slice(selector.account_id.as_bytes());
-    key.extend_from_slice(selector.device_id.as_bytes());
-    key.extend_from_slice(&selector.device_generation.to_be_bytes());
-    key
-}
-
 fn binding(
     root: &RootSigningKey,
     device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-    addressing_generation: u32,
-) -> TransportBinding {
+    _endpoint: IrohEndpointId,
+    route_generation: u64,
+) -> DeviceRouteEnvelope {
     device
-        .sign_transport_binding(TransportBindingUnsigned {
+        .sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
-            iroh_endpoint_id: endpoint,
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            route_generation,
+            issued_at_ms: 1,
+            expires_at_ms: 600_001,
+            hint_mode: hub_core::manifest::DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: hub_core::manifest::DeviceRouteDirectAddresses::new(Vec::new())
+                .unwrap(),
             relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
         .unwrap()
-}
-
-fn selector(account_id: AccountId, device: &DeviceKeyBundle) -> TransportBindingSelector {
-    TransportBindingSelector {
-        account_id,
-        device_id: device.device_id(),
-        device_generation: device.generation(),
-    }
 }
 
 fn authority(operations: &[RootGovernanceEnvelope]) -> GovernanceAuthoritySnapshot {
@@ -753,7 +604,10 @@ fn install_ready_writer(store: &Store, fixture: &Fixture) {
         authorization_operation_id: fixture.initial_governance[1].unsigned.governance_op_id,
         authorization_operation: fixture.initial_governance[1].clone(),
         manifest: fixture.initial_manifest.clone(),
-        source_transport_binding: fixture.initial_responder.clone(),
+        source_device_id: fixture.responder.device_id(),
+        source_device_generation: fixture.responder.generation(),
+        source_endpoint_id: RESPONDER_ENDPOINT,
+        source_route: Some(fixture.initial_responder.clone()),
         account_route: None,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads: fixture.initial_manifest.id_body.governance_heads.clone(),
@@ -773,18 +627,9 @@ fn install_ready_writer(store: &Store, fixture: &Fixture) {
             bundle: bundle.clone(),
         },
     );
-    let requester = fixture.requester_token(store);
-    let responder = store
-        .transport_bindings()
-        .commit_token(
-            selector(fixture.account_id(), &fixture.responder),
-            RESPONDER_ENDPOINT,
-            1,
-        )
-        .unwrap();
     store
         .pairing_catch_up()
-        .record(&fixture.catch_up_evidence(&bundle), &requester, &responder)
+        .record(&fixture.catch_up_evidence(&bundle))
         .unwrap();
 
     let ready = PairingReadyState {
@@ -873,7 +718,6 @@ fn raw_state(store: &Store) -> RawState {
         manifest_state: raw_table(&read, schema::MANIFEST_STATE),
         pairing: raw_table(&read, schema::PAIRING_BOOTSTRAPS),
         pairing_state: raw_table(&read, schema::PAIRING_BOOTSTRAP_STATE),
-        transport: raw_table(&read, schema::TRANSPORT_BINDINGS),
         routes: raw_table(&read, schema::LOCAL_MAILBOX_ROUTES),
         grace: raw_table(&read, schema::LOCAL_MAILBOX_ROUTE_GRACE),
         route_current: raw_table(&read, schema::HUB_CARD_CURRENT),
@@ -894,12 +738,4 @@ fn raw_table(
             (key.value().to_vec(), value.value().to_vec())
         })
         .collect()
-}
-
-fn transport_revision(state: &RawState) -> u64 {
-    let control = state
-        .transport
-        .get(b"\xffhub.transport-binding-state.v1".as_slice())
-        .unwrap();
-    u64::from_be_bytes(control[2..10].try_into().unwrap())
 }

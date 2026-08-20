@@ -1,10 +1,8 @@
 use hub_core::{
-    bounded::BoundedString,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned, DirectAddresses,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDevices, DeviceManifest, DeviceManifestCheckpointUnsigned, derive_manifest_id,
     },
     wire::WireVersion,
 };
@@ -828,24 +826,14 @@ impl Fixture {
         height: u64,
         endpoint_byte: u8,
     ) -> RootGovernanceEnvelope {
-        let direct_addresses = DirectAddresses::new(vec![
-            BoundedString::new(format!("127.0.0.1:{}", 4000 + u16::from(endpoint_byte))).unwrap(),
-        ])
-        .unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: self.root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-                addressing_generation: u32::from(endpoint_byte) + 1,
-                direct_addresses,
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         self.root
-            .authorize_device(device, binding, self.mailbox, parents, height)
+            .authorize_device(
+                device,
+                IrohEndpointId::from_bytes([endpoint_byte; 32]),
+                self.mailbox,
+                parents,
+                height,
+            )
             .unwrap()
     }
 }

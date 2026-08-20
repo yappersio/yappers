@@ -371,8 +371,6 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
     assert_eq!(
         prepared.destination.id.as_bytes(),
         pair.receiver_manifest.id_body.active_devices.as_slice()[0]
-            .transport_binding
-            .unsigned
             .iroh_endpoint_id
             .as_bytes()
     );
@@ -473,10 +471,7 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
         .accept_handler(
             HubProtocol::LiveAudio,
             LiveAudioProtocolHandler::new(
-                pair.receiver_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .unsigned
-                    .iroh_endpoint_id,
+                pair.receiver_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
                 responder,
             ),
         )
@@ -496,10 +491,7 @@ async fn authenticated_live_audio_exchanges_pcm_without_durable_media() {
     )
     .unwrap();
     let client = LiveAudioClient::new(
-        pair.sender_manifest.id_body.active_devices.as_slice()[0]
-            .transport_binding
-            .unsigned
-            .iroh_endpoint_id,
+        pair.sender_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
         Arc::new(prepared.authorization),
     );
     let sender_session = client
@@ -727,10 +719,7 @@ async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
         .accept_handler(
             HubProtocol::LiveAudio,
             LiveAudioProtocolHandler::new(
-                pair.receiver_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .unsigned
-                    .iroh_endpoint_id,
+                pair.receiver_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
                 responder,
             ),
         )
@@ -750,10 +739,7 @@ async fn authenticated_silent_live_audio_ends_at_useful_idle_deadline() {
     )
     .unwrap();
     let client = LiveAudioClient::new(
-        pair.sender_manifest.id_body.active_devices.as_slice()[0]
-            .transport_binding
-            .unsigned
-            .iroh_endpoint_id,
+        pair.sender_manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
         Arc::new(prepared.authorization),
     );
     let sender_session = client

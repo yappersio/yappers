@@ -35,7 +35,7 @@ use hub_crypto::{
     create_audio_session_proof, verify_audio_session_proof,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, IrohEndpointAddr, endpoint_addr_from_hints,
+    AuthenticatedTransportPeer, IrohEndpointAddr, endpoint_addr_from_id,
     live_audio::{
         AudioHandshakeAttempt, AudioHandshakeError, AudioSessionInitiatorAuth,
         AudioSessionResponderAuth, PreparedAudioResponder,
@@ -168,12 +168,7 @@ pub fn prepare_audio_session(
         fresh_nonce(&mut OsEntropy)?,
         transport_epoch,
     );
-    let binding = &snapshot.answerer_entry.transport_binding.unsigned;
-    let destination = endpoint_addr_from_hints(
-        binding.iroh_endpoint_id,
-        &binding.direct_addresses,
-        &binding.relay_urls,
-    )?;
+    let destination = endpoint_addr_from_id(snapshot.answerer_entry.iroh_endpoint_id)?;
     Ok(PreparedAudioSession {
         hello,
         destination,
@@ -214,13 +209,7 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
             HandshakeRole::INITIATOR,
             initiator.parameters.transport_epoch,
         )?;
-        if peer.endpoint_id()
-            != snapshot
-                .offerer_entry
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id
-        {
+        if peer.endpoint_id() != snapshot.offerer_entry.iroh_endpoint_id {
             return Err(AudioHandshakeError::EndpointOrRoleMismatch);
         }
         let responder = expected_hello(
@@ -264,13 +253,7 @@ impl AudioSessionResponderAuth for AudioSessionResponderAuthService {
         proof: &AudioSessionProof,
     ) -> Result<Self::Authorization, AudioHandshakeError> {
         let snapshot = self.current_snapshot(transcript)?;
-        if peer.endpoint_id()
-            != snapshot
-                .offerer_entry
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id
-        {
+        if peer.endpoint_id() != snapshot.offerer_entry.iroh_endpoint_id {
             return Err(AudioHandshakeError::EndpointOrRoleMismatch);
         }
         let secret = proof
@@ -335,13 +318,7 @@ impl AudioSessionInitiatorAuth for AudioSessionInitiatorAuthService {
         proof: &AudioSessionProof,
     ) -> Result<Self::Authorization, AudioHandshakeError> {
         let snapshot = self.current_snapshot(transcript)?;
-        if peer.endpoint_id()
-            != snapshot
-                .answerer_entry
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id
-        {
+        if peer.endpoint_id() != snapshot.answerer_entry.iroh_endpoint_id {
             return Err(AudioHandshakeError::EndpointOrRoleMismatch);
         }
         verify_audio_session_proof(

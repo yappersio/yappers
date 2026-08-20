@@ -34,6 +34,11 @@ pub(crate) struct AccountRecoveryContext {
 }
 
 impl AccountRecoveryContext {
+    #[cfg(test)]
+    pub(crate) const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
     pub(crate) fn load(
         app: &HubApp,
         material: AccountRecoveryMaterial,
@@ -59,10 +64,6 @@ impl AccountRecoveryContext {
 
     pub(crate) const fn material(&self) -> AccountRecoveryMaterial {
         self.material
-    }
-
-    pub(crate) const fn account_id(&self) -> AccountId {
-        self.account_id
     }
 
     fn claim(
@@ -271,7 +272,7 @@ fn validate_claim(
     if payload.device_id != claim.body.device_id
         || payload.device_generation != claim.body.device_generation
         || payload.mailbox_inbox_id != context.material.mailbox_inbox_id()
-        || payload.initial_transport_binding.unsigned.iroh_endpoint_id != authenticated_endpoint
+        || payload.iroh_endpoint_id != authenticated_endpoint
     {
         return Err(AccountRecoveryError::InvalidAuthorization);
     }
@@ -311,7 +312,7 @@ fn merge_claim(
                 && entry.device_generation == payload.device_generation
                 && entry.signing_public_key == payload.signing_public_key
                 && entry.encryption_public_key == payload.encryption_public_key
-                && entry.transport_binding == payload.initial_transport_binding
+                && entry.iroh_endpoint_id == payload.iroh_endpoint_id
         })
         && incoming_ids.iter().all(|incoming_id| {
             current
@@ -328,20 +329,9 @@ fn merge_claim(
                 != current.complete().reduction().governance_heads.as_slice()
         });
     if already_member {
-        let binding_outcome = app.store().transport_bindings().reconcile_current(
-            context.account_id,
-            payload.device_id,
-            payload.device_generation,
-        )?;
         app.rebuild_current_account_authority(context.account_id)?;
         app.rebuild_account_view(context.account_id)?;
-        if projection_stale
-            || matches!(
-                binding_outcome,
-                hub_store::TransportBindingInstallOutcome::Inserted
-                    | hub_store::TransportBindingInstallOutcome::Updated
-            )
-        {
+        if projection_stale {
             app.notify_account_state_changed(context.account_id);
         }
         return Ok(());
@@ -366,7 +356,7 @@ fn merge_claim(
             .any(|entry| {
                 entry.device_id == payload.device_id
                     && entry.device_generation == payload.device_generation
-                    && entry.transport_binding.unsigned.iroh_endpoint_id == claim.body.endpoint_id
+                    && entry.iroh_endpoint_id == claim.body.endpoint_id
             })
     {
         return Err(AccountRecoveryError::AuthorizationRejected);
@@ -374,11 +364,6 @@ fn merge_claim(
     app.store()
         .governance()
         .merge_closure(&operations, &complete.reduction().governance_heads)?;
-    app.store().transport_bindings().reconcile_current(
-        context.account_id,
-        payload.device_id,
-        payload.device_generation,
-    )?;
     app.rebuild_current_account_authority(context.account_id)?;
     app.rebuild_account_view(context.account_id)?;
     app.notify_account_state_changed(context.account_id);
@@ -441,8 +426,6 @@ pub enum AccountRecoveryError {
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]
     GovernanceStore(#[from] hub_store::GovernanceStoreError),
-    #[error(transparent)]
-    TransportBinding(#[from] hub_store::TransportBindingStoreError),
     #[error(transparent)]
     CurrentAuthority(#[from] crate::CurrentAccountAuthorityError),
     #[error(transparent)]

@@ -15,7 +15,7 @@ use hub_core::{
         WireVersion,
     },
 };
-use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet, verify_transport_binding};
+use hub_crypto::{DeviceKeyBundle, decrypt_verified_packet};
 use hub_net::live_audio::AudioHandshakeError;
 use hub_store::{AudioSessionRecord, AudioSessionRole, AudioSessionState};
 
@@ -236,8 +236,6 @@ fn exact_active_device(
         })
         .cloned()
         .ok_or(AdmissionError::Changed)?;
-    verify_transport_binding(entry.signing_public_key, &entry.transport_binding)
-        .map_err(|_| AdmissionError::Changed)?;
     Ok(entry)
 }
 
@@ -358,8 +356,7 @@ fn participant_binding(
 ) -> AudioSessionParticipantBinding {
     AudioSessionParticipantBinding {
         participant,
-        endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
-        addressing_generation: entry.transport_binding.unsigned.addressing_generation,
+        endpoint_id: entry.iroh_endpoint_id,
     }
 }
 

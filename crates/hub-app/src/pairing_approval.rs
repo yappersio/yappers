@@ -156,6 +156,11 @@ impl<'app> PairingApprovalUseCases<'app> {
             prepared.ceremony,
             self.app.store(),
         )?;
+        admit_initial_route_cache(
+            self.app,
+            &outcome.authorization,
+            prepared.clock.now().wall_ms(),
+        );
         let account_id = outcome.authorization.manifest().id_body.account_id;
         let governance_heads = outcome.authorization.governance().frontier();
         let checkpoint_stale = self
@@ -248,6 +253,23 @@ impl<'app> PairingApprovalUseCases<'app> {
             .await?;
         Ok(report)
     }
+}
+
+fn admit_initial_route_cache(
+    app: &HubApp,
+    authorization: &QuarantinedDeviceAuthorization,
+    observed_now_ms: u64,
+) {
+    let Some(route) = authorization.initial_route() else {
+        return;
+    };
+    let Ok(authority) = authorization.governance().complete().authority_snapshot() else {
+        return;
+    };
+    let _ = app
+        .store()
+        .device_routes()
+        .admit(&authority, route, observed_now_ms);
 }
 
 impl AuthorizedPairingDevice {

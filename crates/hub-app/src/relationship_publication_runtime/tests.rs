@@ -12,7 +12,7 @@ use hub_core::{
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, PacketId},
-    manifest::{DeviceManifest, DirectAddresses, RelayUrls, TransportBindingUnsigned},
+    manifest::{DeviceManifest, DirectAddresses, RelayUrls},
     receipt::ReceiptUnsigned,
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
@@ -300,22 +300,10 @@ impl RealAccount {
             .derive_root_signing_key()
             .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(40); 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes([marker.wrapping_add(40); 32]),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -358,7 +346,8 @@ impl RealAccount {
                 signer_device_id: self.device.device_id(),
                 signer_device_generation: self.device.generation(),
                 signer_public_key: self.device.signing_key().public_key(),
-                transport_binding: entry.transport_binding.clone(),
+                iroh_endpoint_id: entry.iroh_endpoint_id,
+                route: None,
                 manifest_id: self.manifest.manifest_id,
                 manifest_generation: self.manifest.id_body.generation,
                 inline_manifest_proof: None,

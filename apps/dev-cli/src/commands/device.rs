@@ -1,6 +1,7 @@
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Subcommand;
 use hub_app::{
@@ -185,7 +186,13 @@ async fn sync(
         .await?
         .bind(mode)
         .await?;
-    node.refresh_transport_binding(&app)?;
+    let observed_now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| DeviceCommandError::ClockBeforeUnixEpoch)?
+        .as_millis()
+        .try_into()
+        .map_err(|_| DeviceCommandError::ClockMillisOverflow)?;
+    node.refresh_device_route(&app, observed_now_ms)?;
     let report = app
         .account_sync()
         .sync_peer(
@@ -445,6 +452,10 @@ pub enum DeviceCommandError {
     JsonUnsupported,
     #[error("device id must be exactly 64 lowercase hexadecimal characters")]
     InvalidDeviceId,
+    #[error("local wall clock is before Unix epoch")]
+    ClockBeforeUnixEpoch,
+    #[error("local wall clock milliseconds exceed u64 range")]
+    ClockMillisOverflow,
     #[error("pairing QR payload is empty")]
     PairingCodeMissing,
     #[error("pairing QR payload exceeds 2048 bytes")]
@@ -472,7 +483,7 @@ pub enum DeviceCommandError {
     #[error(transparent)]
     DeviceBind(#[from] hub_app::LocalDeviceBindError),
     #[error(transparent)]
-    TransportBinding(#[from] hub_app::LocalTransportBindingError),
+    DeviceRouteEnvelope(#[from] hub_app::LocalDeviceRouteEnvelopeError),
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
 }

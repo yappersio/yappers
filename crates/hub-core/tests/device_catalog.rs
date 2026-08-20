@@ -17,7 +17,7 @@ use hub_core::{
         AccountId, CatalogPageId, CatalogRequestId, DeviceId, IrohEndpointId, MailboxInboxId,
         ManifestAuthorityEvidenceSetHash, ManifestId, PeerGovernanceEvidenceSetHash,
     },
-    manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+    manifest::{DirectAddresses, RelayUrls},
     manifest_authority::{
         ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
         ManifestAuthorityCommitment, ManifestAuthoritySubject,
@@ -92,22 +92,8 @@ fn hub_card(account_marker: u8) -> HubCard {
             signer_device_id: device_id,
             signer_device_generation: 1,
             signer_public_key: Ed25519PublicKey::from_bytes([account_marker; 32]),
-            transport_binding: TransportBinding {
-                version: WireVersion::new(),
-                unsigned: TransportBindingUnsigned {
-                    version: WireVersion::new(),
-                    account_id,
-                    device_id,
-                    device_generation: 1,
-                    iroh_endpoint_id: IrohEndpointId::from_bytes(
-                        [account_marker.wrapping_add(2); 32],
-                    ),
-                    addressing_generation: 1,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                },
-                device_signature: Ed25519Signature::from_bytes([account_marker; 64]),
-            },
+            iroh_endpoint_id: IrohEndpointId::from_bytes([account_marker.wrapping_add(2); 32]),
+            route: None,
             manifest_id: ManifestId::from_bytes([account_marker.wrapping_add(3); 32]),
             manifest_generation: 1,
             inline_manifest_proof: None,

@@ -8,7 +8,6 @@ use hub_core::{
         GovernanceRefs, OperationIdBody, SignedOpUnsigned, derive_operation_id,
     },
     ids::{FriendRequestId, IrohEndpointId},
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
         RelationshipEventUnsigned, derive_relationship_event_id,
@@ -63,18 +62,6 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
     };
     let account_id = initialized.identity().account_id();
     let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
-    let binding = target
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: target.device_id(),
-            device_generation: target.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([70; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
 
     let current = load_current_governance(app.store(), account_id).unwrap();
     let complete = validate_complete_governance(account_id, current.operations()).unwrap();
@@ -84,7 +71,7 @@ fn lists_and_revokes_active_device_at_validated_empty_head() {
         device_generation: target.generation(),
         signing_public_key: target.signing_key().public_key(),
         encryption_public_key: target.encryption_key().public_key(),
-        initial_transport_binding: binding,
+        iroh_endpoint_id: IrohEndpointId::from_bytes([70; 32]),
         mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
     };
     let root = unlock_root(&app, account_id, &password);
@@ -179,18 +166,6 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
     };
     let account_id = initialized.identity().account_id();
     let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(120)).unwrap();
-    let binding = target
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: target.device_id(),
-            device_generation: target.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([121; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let current = load_current_governance(app.store(), account_id).unwrap();
     let complete = validate_complete_governance(account_id, current.operations()).unwrap();
     let root = unlock_root(&app, account_id, &password);
@@ -203,7 +178,7 @@ fn stale_revoke_ceremony_cannot_freeze_newly_accepted_target_source() {
                 device_generation: target.generation(),
                 signing_public_key: target.signing_key().public_key(),
                 encryption_public_key: target.encryption_key().public_key(),
-                initial_transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([121; 32]),
                 mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
             },
             GovernanceRefs::new(current.frontier().to_vec()).unwrap(),
@@ -433,18 +408,6 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
     };
     let account_id = initialized.identity().account_id();
     let target = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
-    let binding = target
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: target.device_id(),
-            device_generation: target.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let current = load_current_governance(app.store(), account_id).unwrap();
     let complete = validate_complete_governance(account_id, current.operations()).unwrap();
     let authorization = unlock_root(&app, account_id, &password)
@@ -456,7 +419,7 @@ fn revoke_atomically_publishes_accepted_relationship_lane_freeze() {
                 device_generation: target.generation(),
                 signing_public_key: target.signing_key().public_key(),
                 encryption_public_key: target.encryption_key().public_key(),
-                initial_transport_binding: binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
                 mailbox_inbox_id: complete.reduction().mailbox_inbox_id.unwrap(),
             },
             GovernanceRefs::new(current.frontier().to_vec()).unwrap(),

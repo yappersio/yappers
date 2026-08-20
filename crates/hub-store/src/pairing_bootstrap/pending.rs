@@ -1,8 +1,8 @@
-use hub_core::{
+﻿use hub_core::{
     codec::decode_canonical_body, governance::DeviceAuthorizedPayload,
     pairing_bootstrap::PairingBootstrapBundle,
 };
-use hub_crypto::{DeviceVaultSession, verify_transport_binding};
+use hub_crypto::{DeviceVaultSession, verify_device_route_signature};
 
 use crate::PairedIdentity;
 
@@ -23,7 +23,7 @@ pub(super) fn validate(
         || device.generation() != proposal.proposed_device_generation
         || device.signing_key().public_key() != proposal.signing_public_key
         || device.encryption_key().public_key() != proposal.encryption_public_key
-        || endpoint_id != proposal.initial_transport_binding.unsigned.iroh_endpoint_id
+        || endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
     {
         return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
     }
@@ -40,7 +40,7 @@ pub(super) fn validate(
         || authorized.device_generation != proposal.proposed_device_generation
         || authorized.signing_public_key != proposal.signing_public_key
         || authorized.encryption_public_key != proposal.encryption_public_key
-        || authorized.initial_transport_binding != proposal.initial_transport_binding
+        || authorized.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
     {
         return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
     }
@@ -58,12 +58,11 @@ pub(super) fn validate(
         .ok_or(PairingBootstrapStoreError::PendingIdentityMismatch)?;
     if target.signing_public_key != proposal.signing_public_key
         || target.encryption_public_key != proposal.encryption_public_key
-        || target.transport_binding != proposal.initial_transport_binding
+        || target.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
     {
         return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
     }
 
-    let source_binding = &bundle.source_transport_binding;
     let source = bundle
         .manifest
         .id_body
@@ -71,13 +70,15 @@ pub(super) fn validate(
         .as_slice()
         .iter()
         .find(|entry| {
-            entry.device_id == source_binding.unsigned.device_id
-                && entry.device_generation == source_binding.unsigned.device_generation
+            entry.device_id == bundle.source_device_id
+                && entry.device_generation == bundle.source_device_generation
         })
         .ok_or(PairingBootstrapStoreError::PendingIdentityMismatch)?;
-    if source.transport_binding.unsigned.iroh_endpoint_id
-        != source_binding.unsigned.iroh_endpoint_id
-        || verify_transport_binding(source.signing_public_key, source_binding).is_err()
+    if source.iroh_endpoint_id != bundle.source_endpoint_id {
+        return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+    }
+    if let Some(route) = &bundle.source_route
+        && verify_device_route_signature(source.signing_public_key, route).is_err()
     {
         return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
     }

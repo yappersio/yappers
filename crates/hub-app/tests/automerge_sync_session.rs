@@ -27,7 +27,6 @@ use hub_core::{
     ids::{
         AccountId, DeliveryId, IrohEndpointId, MailboxInboxId, ManifestId, OperationId, PacketId,
     },
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     wire::{
         AccountOperationKind, ActivityDirection, ContentType, DeviceOperationKind, DocumentKind,
         Ed25519Signature, PacketKind, WireVersion,
@@ -63,7 +62,7 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
     let authorize_a = root
         .authorize_device(
             &device_a,
-            transport_binding(account_id, &device_a, 11),
+            stable_endpoint(account_id, &device_a, 11),
             mailbox,
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -72,7 +71,7 @@ fn fixture(path_a: &std::path::Path, path_b: &std::path::Path) -> Fixture {
     let authorize_b = root
         .authorize_device(
             &device_b,
-            transport_binding(account_id, &device_b, 12),
+            stable_endpoint(account_id, &device_b, 12),
             mailbox,
             GovernanceRefs::new(vec![authorize_a.unsigned.governance_op_id]).unwrap(),
             1,
@@ -1512,23 +1511,12 @@ fn actor(device: &DeviceKeyBundle) -> DocumentActor {
     DocumentActor::new(device.device_id(), device.generation()).unwrap()
 }
 
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
+fn stable_endpoint(
+    _account_id: AccountId,
+    _device: &DeviceKeyBundle,
     endpoint_byte: u8,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_byte; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
+) -> IrohEndpointId {
+    IrohEndpointId::from_bytes([endpoint_byte; 32])
 }
 
 fn device(seed: u8) -> DeviceKeyBundle {

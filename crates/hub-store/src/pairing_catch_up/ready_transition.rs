@@ -1,16 +1,15 @@
-use hub_core::{
+﻿use hub_core::{
     account_view::AccountViewCheckpoint,
     codec::encode_canonical_body,
     device_catalog::derive_catalog_id,
     ids::{AccountId, CatalogId, ManifestId},
-    manifest::TransportBinding,
 };
 use hub_crypto::CryptographicallyVerifiedHubCard;
 use hub_viewbase::{ManifestCatalog, ValidatedManifest, validate_complete_governance};
 use redb::ReadableTable;
 
 use crate::{
-    AccountViewCheckpointStoreError, StoreError, TransportBindingCommitToken,
+    AccountViewCheckpointStoreError, StoreError,
     account_view::{
         PreparedAccountEvidenceCas, UntrustedAccountViewEvidence,
         check_prepared_account_evidence_in_read, check_prepared_account_evidence_in_write,
@@ -24,10 +23,6 @@ use crate::{
     pairing_bootstrap::{PairingBootstrapSnapshot, PairingBootstrapStage, state},
     peer_governance::pair_snapshot_in_read,
     schema,
-    transport_binding::{
-        enforce_commit_token, install_pairing_source_update_in_write,
-        prepare_commit_token_for_binding_in_read,
-    },
 };
 
 use super::{
@@ -62,10 +57,6 @@ pub(crate) struct PreparedPairingReadyTransition {
     account_evidence: PreparedAccountEvidenceCas,
     bootstrap: state::PreparedBootstrapMutation,
     evidence: RawValueGuard,
-    requester_transport: TransportBindingCommitToken,
-    responder_transport: TransportBindingCommitToken,
-    source_transport_binding: TransportBinding,
-    source_transport_identity: [u8; 32],
     catalog_id: CatalogId,
     catalog_identity: [u8; 32],
     manifest_id: ManifestId,
@@ -119,12 +110,6 @@ pub(crate) fn prepare_in_read(
     )?;
     validate_catalog_manifests_in_read(read, prepared.catalog.manifest_refs.as_slice())?;
 
-    let requester_transport =
-        prepare_commit_token_for_binding_in_read(read, &prepared.requester_binding)?;
-    let responder_transport =
-        prepare_commit_token_for_binding_in_read(read, &prepared.responder_binding)?;
-    let source_transport_binding = bootstrap.bundle.source_transport_binding.clone();
-    let source_transport_identity = serialized_digest(&source_transport_binding)?;
     let hub_cards = prepare_hub_card_batch(read, account_id, checkpoint, &prepared)?;
     let ready = validate_ready_checkpoint(checkpoint, &manifest, &prepared)?;
     let next_bootstrap = ready_bootstrap(&bootstrap, ready)?;
@@ -156,10 +141,6 @@ pub(crate) fn prepare_in_read(
         account_evidence,
         bootstrap,
         evidence: evidence_guard,
-        requester_transport,
-        responder_transport,
-        source_transport_binding,
-        source_transport_identity,
         catalog_id,
         catalog_identity,
         manifest_id: manifest.manifest_id,
@@ -225,8 +206,6 @@ fn apply_in_write_inner(
         &prepared.trusted_manifest,
     )
     .map_err(|_| PairingCatchUpStoreError::PreparedStateChanged)?;
-    enforce_commit_token(write, &prepared.requester_transport)?;
-    enforce_commit_token(write, &prepared.responder_transport)?;
     let hub_cards = check_prepared_hub_card_batch_in_write(write, &prepared.hub_cards)?;
     check_raw_mutation(
         write,
@@ -235,13 +214,7 @@ fn apply_in_write_inner(
     )?;
     check_raw_mutation(write, schema::ACTIVITY_RETENTION_READY, &prepared.retention)?;
 
-    let authority = validate_complete_governance(
-        prepared.account_id,
-        &crate::governance::snapshot_in_write(write, prepared.account_id)?.operations,
-    )?
-    .authority_snapshot()?;
     apply_checked_hub_card_batch_in_write(hub_cards)?;
-    install_pairing_source_update_in_write(write, &authority, &prepared.source_transport_binding)?;
     state::apply_checked_in_write(bootstrap)?;
     apply_raw_mutation(
         write,
@@ -489,8 +462,6 @@ fn ensure_shape(prepared: &PreparedPairingReadyTransition) -> Result<(), Pairing
         || prepared.ready.ready_manifest_id != prepared.manifest_id
         || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
         || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
-        || serialized_digest(&prepared.source_transport_binding)?
-            != prepared.source_transport_identity
         || prepared.checkpoint.key.as_slice() != prepared.account_id.as_bytes().as_slice()
         || prepared.retention.key.as_slice() != prepared.account_id.as_bytes().as_slice()
     {
@@ -509,8 +480,6 @@ fn ensure_writer_shape(
         || prepared.ready.ready_manifest_id != prepared.manifest_id
         || prepared.trusted_manifest.manifest_id() != prepared.manifest_id
         || prepared.bootstrap.proposed_row() != Some(prepared.ready_bytes.as_slice())
-        || serialized_digest(&prepared.source_transport_binding)?
-            != prepared.source_transport_identity
         || prepared.checkpoint.key.as_slice() != prepared.account_id.as_bytes().as_slice()
         || prepared.retention.key.as_slice() != prepared.account_id.as_bytes().as_slice()
     {
@@ -529,9 +498,6 @@ fn derive_digest(
     hasher.update(&prepared.account_evidence.digest());
     hasher.update(&prepared.bootstrap.digest());
     hash_raw_guard(&mut hasher, prepared.evidence);
-    hasher.update(&prepared.requester_transport.digest());
-    hasher.update(&prepared.responder_transport.digest());
-    hasher.update(&prepared.source_transport_identity);
     hasher.update(prepared.catalog_id.as_bytes());
     hasher.update(&prepared.catalog_identity);
     hasher.update(prepared.manifest_id.as_bytes());

@@ -17,6 +17,7 @@ mod content_resource_policy;
 mod content_staging;
 mod data_dir;
 mod db;
+mod device_route;
 mod document_recovery;
 mod documents;
 mod durable_fs;
@@ -33,9 +34,9 @@ mod outbox;
 mod packet_persistence;
 mod pairing_bootstrap;
 mod pairing_catch_up;
+mod peer_destination;
 mod peer_governance;
 mod peer_governance_refresh;
-mod peer_transport;
 mod physical_blobs;
 mod pins;
 mod profile_cache;
@@ -51,6 +52,7 @@ mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
 mod room_core_branding;
+mod room_device_route;
 mod room_durability_store;
 mod room_existing_recovery;
 mod room_freeze;
@@ -76,7 +78,6 @@ mod room_sibling_authority_audit;
 mod room_sibling_completion;
 mod room_sibling_provider_route;
 mod room_terminal_governance;
-mod room_transport_binding;
 mod schema;
 mod schema_init;
 mod source_log;
@@ -85,7 +86,6 @@ mod space_read_marker;
 mod stream_resume;
 mod stream_resume_ticket;
 mod stream_session;
-mod transport_binding;
 mod vault;
 
 pub use accepted_contact_manifest_adoption::{
@@ -121,6 +121,12 @@ pub use content_staging::{
 };
 pub use data_dir::{DataDir, HUB_DATA_DIR_ENV};
 pub use db::Store;
+pub use device_route::{
+    DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteRepository, DeviceRouteSelector,
+    DeviceRouteState, DeviceRouteStoreError, MAX_DEVICE_ROUTE_BYTES_PER_ACCOUNT,
+    MAX_DEVICE_ROUTE_BYTES_TOTAL, MAX_DEVICE_ROUTES_PER_ACCOUNT, MAX_DEVICE_ROUTES_TOTAL,
+    SelectedDeviceRoute,
+};
 pub use document_recovery::{
     DocumentRecoveryCursor, DocumentRecoveryRepository, DocumentRecoveryStoreError,
 };
@@ -159,9 +165,8 @@ pub use manifest::{
     ManifestStoreError, PreparedTrustedManifestGuard, TrustedManifestUsageSnapshot,
 };
 pub use manifest_adoption::{
-    SameAccountManifestAdoption, SameAccountManifestAdoptionError, SameAccountRouteOutcome,
-    SameAccountTransportAdoption, SameAccountTransportConflict, SameAccountTransportRowOutcome,
-    SameAccountTransportSelectorOutcome,
+    SameAccountDeviceRouteAdoption, SameAccountManifestAdoption, SameAccountManifestAdoptionError,
+    SameAccountRouteOutcome,
 };
 pub use message_archive::{
     ArchivedMessage, MAX_MESSAGE_ARCHIVE_BYTES, MAX_MESSAGE_ARCHIVE_PAGE,
@@ -194,6 +199,10 @@ pub use pairing_catch_up::{
     MAX_PAIRING_CATCH_UP_BYTES, PairingCatchUpEvidence, PairingCatchUpRepository,
     PairingCatchUpStoreError,
 };
+pub use peer_destination::{
+    PeerDestinationRepository, PeerDestinationStoreError, PeerDialSelection,
+    PreparedPeerDestinationAuthority,
+};
 pub use peer_governance::{
     PeerGovernanceDeltaApplyError, PeerGovernanceDeltaApplyOutcome,
     PeerGovernanceDeltaPrepareError, PeerGovernanceFrontierGuard, PeerGovernanceRepository,
@@ -203,14 +212,6 @@ pub use peer_governance::{
 pub use peer_governance_refresh::{
     PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
     PeerGovernanceRefreshStoreError,
-};
-pub use peer_transport::{
-    MAX_PEER_TRANSPORT_BINDING_BYTES_PER_ACCOUNT, MAX_PEER_TRANSPORT_BINDING_BYTES_TOTAL,
-    MAX_PEER_TRANSPORT_BINDINGS_PER_PAIR, MAX_PEER_TRANSPORT_PAIRS_PER_ACCOUNT,
-    MAX_PEER_TRANSPORT_PAIRS_TOTAL, MAX_PEER_TRANSPORT_SELECTORS_PER_PAIR, PeerCurrentCardToken,
-    PeerTransportApplyError, PeerTransportApplyOutcome, PeerTransportAuthority,
-    PeerTransportPrepareError, PeerTransportRepository, PeerTransportSnapshot,
-    PreparedPeerTransportDelta,
 };
 pub use physical_blobs::{
     MAX_PHYSICAL_BLOB_BYTES_TOTAL, MAX_PHYSICAL_BLOB_GC_CANDIDATES, MAX_PHYSICAL_BLOB_LEASE_TTL_MS,
@@ -305,6 +306,12 @@ pub use room_core::{
 };
 pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
+};
+pub use room_device_route::{
+    MAX_ROOM_DEVICE_ROUTE_BYTES_TOTAL, MAX_ROOM_DEVICE_ROUTES_PER_AUTHORITY,
+    MAX_ROOM_DEVICE_ROUTES_TOTAL, RoomDeviceRouteAdmission, RoomDeviceRouteAvailability,
+    RoomDeviceRouteInstallOutcome, RoomDeviceRouteRepository, RoomDeviceRouteSelection,
+    RoomDeviceRouteStoreError,
 };
 pub use room_durability_store::{
     MAX_ROOM_DURABILITY_BOOK_BYTES_TOTAL, MAX_ROOM_DURABILITY_BOOK_RECORD_BYTES,
@@ -452,11 +459,6 @@ pub use room_terminal_governance::{
     RoomTerminalGovernancePeerCapability, RoomTerminalGovernanceRepository,
     RoomTerminalGovernanceStoreError,
 };
-pub use room_transport_binding::{
-    MAX_ROOM_TRANSPORT_BINDING_BYTES_TOTAL, MAX_ROOM_TRANSPORT_BINDINGS_TOTAL,
-    RoomTransportBindingAdmitOutcome, RoomTransportBindingQuery, RoomTransportBindingRepository,
-    RoomTransportBindingSelection, RoomTransportBindingStoreError,
-};
 pub use schema_init::CURRENT_SCHEMA_VERSION;
 pub use source_log::{
     LocalSourceRepository, MAX_SOURCE_BYTES_PER_ACCOUNT, MAX_SOURCE_OPERATIONS_PER_ACCOUNT,
@@ -512,12 +514,6 @@ pub use stream_session::{
     StreamSessionRecord, StreamSessionRejection, StreamSessionRepository, StreamSessionRole,
     StreamSessionState, StreamSessionStop, StreamSessionStoreError, StreamStartAttemptLease,
     StreamStartLeaseId, StreamStartLeaseToken,
-};
-pub use transport_binding::{
-    MAX_TRANSPORT_BINDING_BYTES_PER_ACCOUNT, MAX_TRANSPORT_BINDING_BYTES_TOTAL,
-    MAX_TRANSPORT_BINDINGS_PER_ACCOUNT, MAX_TRANSPORT_BINDINGS_TOTAL, TransportBindingCommitToken,
-    TransportBindingInstallOutcome, TransportBindingRepository, TransportBindingSelector,
-    TransportBindingStoreError,
 };
 pub use vault::{VaultAccessError, VaultKey, VaultRepository, VaultSnapshot};
 

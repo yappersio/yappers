@@ -105,9 +105,8 @@ impl PeerGovernanceIngress {
             self.local_device.device_id(),
             self.local_device.generation(),
         )?;
-        if requester.transport_binding.unsigned.iroh_endpoint_id != unsigned.initiator_endpoint_id
-            || responder.transport_binding.unsigned.iroh_endpoint_id
-                != unsigned.responder_endpoint_id
+        if requester.iroh_endpoint_id != unsigned.initiator_endpoint_id
+            || responder.iroh_endpoint_id != unsigned.responder_endpoint_id
         {
             return Err(PeerGovernanceError::Unauthorized);
         }
@@ -276,7 +275,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
             responder_device_generation,
         )?;
         let destination_id = IrohEndpointId::from_bytes(*destination.id.as_bytes());
-        if responder.transport_binding.unsigned.iroh_endpoint_id != destination_id {
+        if responder.iroh_endpoint_id != destination_id {
             return Err(PeerGovernanceError::Unauthorized);
         }
         let mut nonce = [0_u8; 32];
@@ -290,7 +289,7 @@ impl<'app> PeerGovernanceUseCases<'app> {
             requester_device_id: local_device.device_id(),
             requester_device_generation: local_device.generation(),
             requester_manifest_id: current_manifest.manifest_id,
-            initiator_endpoint_id: requester.transport_binding.unsigned.iroh_endpoint_id,
+            initiator_endpoint_id: requester.iroh_endpoint_id,
             responder_endpoint_id: destination_id,
             request_nonce: PeerGovernanceRequestNonce::from_bytes(nonce),
             limit: 512,
@@ -576,7 +575,6 @@ mod tests {
         bounded::BoundedVec,
         governance::GovernanceRefs,
         ids::{MailboxInboxId, ManifestAuthorityEvidenceSetHash, PeerGovernanceRequestId},
-        manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
         manifest_authority::{
             ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
             ManifestAuthorityCommitment, ManifestAuthoritySubject,
@@ -606,22 +604,10 @@ mod tests {
         .derive_root_signing_key()
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(1)).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes([2; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes([2; 32]),
                 MailboxInboxId::from_bytes([3; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,

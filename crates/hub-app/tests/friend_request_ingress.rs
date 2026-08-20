@@ -41,8 +41,9 @@ use hub_core::{
     },
     mailbox::derive_friend_submission_capability_id,
     manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
+        RelayUrls,
     },
     message::MessageType,
     relationship::{
@@ -100,6 +101,27 @@ impl EntropySource for PatternEntropy {
     }
 }
 
+fn endpoint_only_route(
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    route_generation: u64,
+) -> DeviceRouteEnvelope {
+    device
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            route_generation,
+            issued_at_ms: 1,
+            expires_at_ms: 600_001,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
+}
+
 struct AccountFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
@@ -116,22 +138,10 @@ impl AccountFixture {
         let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap();
         let endpoint_secret = SecretKey::from_bytes(&[marker.wrapping_add(20); 32]);
         let endpoint = endpoint_secret.public();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint.as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorize = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes(*endpoint.as_bytes()),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -232,7 +242,8 @@ fn card_for_with_inline_proof(
             signer_device_id: device.device_id(),
             signer_device_generation: device.generation(),
             signer_public_key: device.signing_key().public_key(),
-            transport_binding: entry.transport_binding.clone(),
+            iroh_endpoint_id: entry.iroh_endpoint_id,
+            route: None,
             manifest_id: proof.manifest.manifest_id,
             manifest_generation: proof.manifest.id_body.generation,
             inline_manifest_proof: include_inline_proof
@@ -440,9 +451,7 @@ fn content_offer_body(
         &mut PatternEntropy(70),
     )
     .unwrap();
-    let provider = sender.proof.manifest.id_body.active_devices.as_slice()[0]
-        .transport_binding
-        .clone();
+    let provider = endpoint_only_route(&sender.device, sender.root.account_id(), 1);
     let offer = seal_content_offer(
         &encrypted,
         ContentOfferParameters {
@@ -870,10 +879,7 @@ async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
         .receive(wrong.peer(), FriendControlBody::Request(body))
         .unwrap_err();
 
-    assert!(matches!(
-        error,
-        FriendIngressError::TransportBindingMismatch
-    ));
+    assert!(matches!(error, FriendIngressError::DeviceRouteMismatch));
     assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
     let diagnostic = app
         .activity()
@@ -1112,11 +1118,11 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes([95; 32]),
             revision: 1,
             expires_at_ms: Some(10_000),
-            provider_hints: BoundedVec::new(vec![
-                receiver_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .clone(),
-            ])
+            provider_hints: BoundedVec::new(vec![endpoint_only_route(
+                receiver_device.as_ref(),
+                receiver.root.account_id(),
+                1,
+            )])
             .unwrap(),
             file_name: ContentFileName::new("foreign.bin".to_owned()).unwrap(),
             media_type: None,
@@ -2313,25 +2319,13 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
 
     let second_device = DeviceKeyBundle::generate(1, &mut PatternEntropy(151)).unwrap();
     let second_endpoint = SecretKey::from_bytes(&[152; 32]).public();
-    let second_binding = second_device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: receiver_account,
-            device_id: second_device.device_id(),
-            device_generation: second_device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*second_endpoint.as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorize_first = receiver.proof.governance_operations.as_slice()[0].clone();
     let receiver_mailbox = receiver.proof.manifest.id_body.mailbox_inbox_id;
     let authorize_second = receiver
         .root
         .authorize_device(
             &second_device,
-            second_binding,
+            IrohEndpointId::from_bytes(*second_endpoint.as_bytes()),
             receiver_mailbox,
             GovernanceRefs::new(vec![authorize_first.unsigned.governance_op_id]).unwrap(),
             1,
@@ -2494,18 +2488,14 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         &mut PatternEntropy(181),
     )
     .unwrap();
+    let sender_route = endpoint_only_route(sender_device.as_ref(), sender_account, 1);
     let content_offer = seal_content_offer(
         &encrypted_content,
         ContentOfferParameters {
             ciphertext_blob_hash: CiphertextBlobHash::from_bytes([182; 32]),
             revision: 1,
             expires_at_ms: Some(10_000),
-            provider_hints: BoundedVec::new(vec![
-                sender_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .clone(),
-            ])
-            .unwrap(),
+            provider_hints: BoundedVec::new(vec![sender_route.clone()]).unwrap(),
             file_name: ContentFileName::new("refresh.bin".to_owned()).unwrap(),
             media_type: None,
         },
@@ -2727,7 +2717,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         Arc::clone(&sender_device),
         sender_account,
         receiver_account,
-        router.endpoint().addr(),
+        3_400,
     )
     .unwrap()
     .with_manifest_refresh(
@@ -2847,9 +2837,7 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     assert_eq!(refreshed_offer.descriptor.binding.revision, 2);
     assert_eq!(
         refreshed_offer.descriptor.provider_hints.as_slice(),
-        &[sender_manifest.id_body.active_devices.as_slice()[0]
-            .transport_binding
-            .clone()]
+        &[sender_route]
     );
     assert_ne!(
         refreshed_offer.descriptor.encrypted_metadata.nonce,
@@ -3458,7 +3446,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
                 snapshot.manifest().clone(),
                 snapshot.rotation_epoch(),
                 snapshot.cards().to_vec(),
-                snapshot.transport_bindings().to_vec(),
+                snapshot.device_routes().to_vec(),
             )
         });
 
@@ -3509,7 +3497,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
                     snapshot.manifest().clone(),
                     snapshot.rotation_epoch(),
                     snapshot.cards().to_vec(),
-                    snapshot.transport_bindings().to_vec(),
+                    snapshot.device_routes().to_vec(),
                 )
             }),
         card_before
@@ -3676,7 +3664,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
                 Arc::clone(&sender_device),
                 sender_account,
                 receiver_account,
-                receiver_router.endpoint().addr(),
+                3_600,
             )
             .unwrap(),
         )

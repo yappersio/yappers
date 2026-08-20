@@ -23,8 +23,8 @@ use crate::{
     AccountContentRuntimeConfig, AudioSessionResponderAuthService, ContentServePolicyRuntime,
     DefaultMailboxRoute, DeviceCatalogError, DeviceCatalogIngress, FriendIngressError,
     FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
-    IncomingAudioSessions, LocalDeviceBindError, LocalDeviceUnlockError, LocalHubCardError,
-    LocalTransportBindingError, ManifestRefreshIngress, ManifestRefreshRoute,
+    IncomingAudioSessions, LocalDeviceBindError, LocalDeviceRouteEnvelopeError,
+    LocalDeviceUnlockError, LocalHubCardError, ManifestRefreshIngress, ManifestRefreshRoute,
     PairingRecoveryIngress, PairingRuntimeError, PeerGovernanceError, PeerGovernanceIngress,
     account_recovery::{AccountRecoveryContext, AccountRecoveryHandler},
     incoming_audio_responder,
@@ -124,7 +124,7 @@ impl AccountProtocolServer {
             Some(mailbox) => Some(try_with_node_shutdown!(
                 node.prepare_local_hub_card(&app, mailbox, now_ms)
             )),
-            None => try_with_node_shutdown!(node.refresh_local_hub_card_transport(&app, now_ms)),
+            None => try_with_node_shutdown!(node.refresh_local_hub_card_route(&app, now_ms)),
         };
         let identity = node.identity();
         let authority =
@@ -553,7 +553,7 @@ pub enum AccountProtocolServerError {
     #[error(transparent)]
     DeviceBind(#[from] LocalDeviceBindError),
     #[error(transparent)]
-    TransportBinding(#[from] LocalTransportBindingError),
+    DeviceRouteEnvelope(#[from] LocalDeviceRouteEnvelopeError),
     #[error(transparent)]
     PairingRuntime(#[from] PairingRuntimeError),
     #[error(transparent)]

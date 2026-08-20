@@ -26,7 +26,7 @@ use hub_net::{
     FrameIoError, FriendControlBody, FriendPacketClient, FriendPacketClientError,
     FriendRequestClient, FriendRequestClientError, HubConnectError, HubStreamError, IrohEndpoint,
     IrohEndpointAddr, IrohEndpointId, MailboxClient, MailboxItemFrame, ProtocolResourceError,
-    endpoint_addr_from_hints,
+    endpoint_addr_from_device_route, endpoint_addr_from_hints,
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
@@ -617,8 +617,7 @@ impl DeliveryManifestRefreshContext {
             .any(|entry| {
                 entry.device_id == responder_device_id
                     && entry.device_generation == responder_device_generation
-                    && entry.transport_binding.unsigned.iroh_endpoint_id.as_bytes()
-                        == target.destination.id.as_bytes()
+                    && entry.iroh_endpoint_id.as_bytes() == target.destination.id.as_bytes()
             });
         if !local_matches || !responder_matches {
             return Err(DeliveryRetryError::InvalidManifestRefreshContext);
@@ -1074,8 +1073,13 @@ impl<'app> DeliveryRetry<'app> {
                         continue;
                     }
                     snapshot = DeliverySnapshot::new(&delivery);
-                    direct_destination =
-                        current_peer_destination(self.app, peer_account, destination)?;
+                    direct_destination = current_peer_destination(
+                        self.app,
+                        local_account,
+                        peer_account,
+                        now_ms,
+                        Some(destination),
+                    )?;
                     drop(guard);
                 }
             }
@@ -1235,8 +1239,13 @@ impl<'app> DeliveryRetry<'app> {
                             }
                             snapshot = DeliverySnapshot::new(&delivery);
                             envelope = delivery.envelope.clone();
-                            direct_destination =
-                                current_peer_destination(self.app, peer_account, destination)?;
+                            direct_destination = current_peer_destination(
+                                self.app,
+                                local_account,
+                                peer_account,
+                                now_ms,
+                                Some(destination),
+                            )?;
                             let direct_attempt = self
                                 .run_packet_network_attempt(
                                     &envelope,
@@ -3022,38 +3031,25 @@ fn current_peer_manifest_id(
         .ok_or(DeliveryRetryError::PeerRouteUnavailable)
 }
 
-fn current_peer_destination(
+pub(crate) fn current_peer_destination(
     app: &HubApp,
+    local_account: AccountId,
     peer_account: AccountId,
-    configured_destination: &IrohEndpointAddr,
+    now_ms: u64,
+    configured_destination: Option<&IrohEndpointAddr>,
 ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
-    let current = app
+    let authority =
+        app.store()
+            .peer_destinations()
+            .prepare_current(local_account, peer_account, None)?;
+    let selected = app
         .store()
-        .hub_cards()
-        .current(peer_account)?
-        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
-    let binding = current
-        .transport_bindings()
-        .iter()
-        .min_by_key(|binding| {
-            (
-                binding.unsigned.device_id,
-                binding.unsigned.device_generation,
-                binding.unsigned.addressing_generation,
-            )
-        })
-        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
-    let mut destination = endpoint_addr_from_hints(
-        binding.unsigned.iroh_endpoint_id,
-        &binding.unsigned.direct_addresses,
-        &binding.unsigned.relay_urls,
-    )
-    .or_else(|_| {
-        IrohEndpointId::from_bytes(binding.unsigned.iroh_endpoint_id.as_bytes())
-            .map(IrohEndpointAddr::new)
-            .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
-    })?;
-    if destination.id == configured_destination.id {
+        .device_routes()
+        .resolve_peer_for_dial(&authority, now_ms)?;
+    let mut destination = endpoint_addr_from_device_route(selected.endpoint(), selected.route())?;
+    if let Some(configured_destination) = configured_destination
+        && destination.id == configured_destination.id
+    {
         destination
             .addrs
             .extend(configured_destination.addrs.iter().cloned());
@@ -3115,7 +3111,7 @@ impl DeliveryMailboxTarget {
             sender,
             sender_manifest_id: manifest.manifest_id,
             sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            sender_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
+            sender_endpoint_id: entry.iroh_endpoint_id,
         })
     }
 
@@ -3179,8 +3175,7 @@ impl DeliveryMailboxTarget {
                         && entry.device_generation == self.sender.generation()
                         && entry.signing_public_key == self.sender.signing_key().public_key()
                         && entry.encryption_public_key == self.sender.encryption_key().public_key()
-                        && entry.transport_binding.unsigned.iroh_endpoint_id
-                            == self.sender_endpoint_id
+                        && entry.iroh_endpoint_id == self.sender_endpoint_id
                 });
         if !sender_is_current {
             return Err(DeliveryRetryError::InvalidMailboxTarget);
@@ -3224,7 +3219,7 @@ impl DeliveryMailboxDeleteTarget {
             sender,
             sender_manifest_id: manifest.manifest_id,
             sender_mailbox_inbox_id: manifest.id_body.mailbox_inbox_id,
-            sender_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
+            sender_endpoint_id: entry.iroh_endpoint_id,
         })
     }
 
@@ -3242,8 +3237,7 @@ impl DeliveryMailboxDeleteTarget {
                         && entry.device_generation == self.sender.generation()
                         && entry.signing_public_key == self.sender.signing_key().public_key()
                         && entry.encryption_public_key == self.sender.encryption_key().public_key()
-                        && entry.transport_binding.unsigned.iroh_endpoint_id
-                            == self.sender_endpoint_id
+                        && entry.iroh_endpoint_id == self.sender_endpoint_id
                 });
         if sender_is_current {
             Ok(())
@@ -3280,6 +3274,8 @@ pub enum DeliveryRetryError {
     Outbox(#[from] hub_store::OutboxStoreError),
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
+    #[error(transparent)]
+    PeerDestination(#[from] hub_store::PeerDestinationStoreError),
     #[error(transparent)]
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
@@ -3363,8 +3359,7 @@ mod tests {
             RoomId, RoomOperationId,
         },
         manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-            RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
         },
         room::{RoomName, RoomVisibility},
         room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomInvite},
@@ -3588,18 +3583,6 @@ mod tests {
     }
 
     fn manifest(account_id: AccountId, device: &DeviceKeyBundle) -> DeviceManifest {
-        let transport_binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
@@ -3610,7 +3593,7 @@ mod tests {
                 device_generation: device.generation(),
                 signing_public_key: device.signing_key().public_key(),
                 encryption_public_key: device.encryption_key().public_key(),
-                transport_binding,
+                iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([5; 32]),

@@ -7,14 +7,14 @@ use crate::{
     codec::{CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, private},
     domains::IdentifierDomain,
     ids::{
-        AccountId, DeviceId, DocumentId, GovernanceOpId, MailboxInboxId, ManifestId, OperationId,
-        ScopeId,
+        AccountId, DeviceId, DocumentId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
+        ManifestId, OperationId, ScopeId,
     },
     limits::{
         GOVERNANCE_HEADS_PARENTS, GOVERNANCE_SIGNED_OP_BODY_BYTES, SIGNED_OP_DOMAIN_PAYLOAD_BYTES,
     },
-    manifest::TransportBinding,
     message::MessageType,
+    validation::{StableDeviceAuthorityIssue, require_nonzero, validate_stable_device_authority},
     wire::{
         DeviceOperationKind, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, ScopeKind,
         SparseMerkleRoot, WireVersion, X25519PublicKey,
@@ -32,7 +32,7 @@ pub struct DeviceAuthorizedPayload {
     pub device_generation: u32,
     pub signing_public_key: Ed25519PublicKey,
     pub encryption_public_key: X25519PublicKey,
-    pub initial_transport_binding: TransportBinding,
+    pub iroh_endpoint_id: IrohEndpointId,
     pub mailbox_inbox_id: MailboxInboxId,
 }
 
@@ -131,49 +131,70 @@ pub struct SignedOp {
 
 impl DeviceRevokedPayload {
     pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
-        if self.device_generation == 0 {
-            return Err(GovernanceShapeError::InvalidDeviceGeneration);
-        }
-        match (self.frozen_seq, self.frozen_head) {
-            (0, None) | (1.., Some(_)) => Ok(()),
-            _ => Err(GovernanceShapeError::InvalidFreezePoint),
-        }
+        validate_revoke_shape(
+            self.device_id,
+            self.device_generation,
+            self.frozen_seq,
+            self.frozen_head,
+        )
     }
 }
 
 impl DeviceRevokedWithLanesPayload {
     pub fn validate_freeze_point(&self) -> Result<(), GovernanceShapeError> {
-        if self.device_generation == 0 {
-            return Err(GovernanceShapeError::InvalidDeviceGeneration);
-        }
-        match (self.frozen_seq, self.frozen_head) {
-            (0, None) | (1.., Some(_)) => Ok(()),
-            _ => Err(GovernanceShapeError::InvalidFreezePoint),
-        }
+        validate_revoke_shape(
+            self.device_id,
+            self.device_generation,
+            self.frozen_seq,
+            self.frozen_head,
+        )
+    }
+}
+
+fn validate_revoke_shape(
+    device_id: DeviceId,
+    device_generation: u32,
+    frozen_seq: u64,
+    frozen_head: Option<OperationId>,
+) -> Result<(), GovernanceShapeError> {
+    if !require_nonzero(device_id.as_bytes()) {
+        return Err(GovernanceShapeError::ZeroDeviceId);
+    }
+    if device_generation == 0 {
+        return Err(GovernanceShapeError::InvalidDeviceGeneration);
+    }
+    match (frozen_seq, frozen_head) {
+        (0, None) => Ok(()),
+        (1.., Some(head)) if require_nonzero(head.as_bytes()) => Ok(()),
+        (1.., Some(_)) => Err(GovernanceShapeError::ZeroOperationId),
+        _ => Err(GovernanceShapeError::InvalidFreezePoint),
     }
 }
 
 impl DeviceAuthorizedPayload {
     pub fn validate_shape_without_account(&self) -> Result<(), GovernanceShapeError> {
-        let binding = &self.initial_transport_binding.unsigned;
-        if self.device_generation == 0 {
-            return Err(GovernanceShapeError::InvalidDeviceGeneration);
-        }
-        if binding.device_id != self.device_id
-            || binding.device_generation != self.device_generation
-        {
-            return Err(GovernanceShapeError::InitialBindingSelectorMismatch);
-        }
-        binding
-            .validate_hint_order()
-            .map_err(|_| GovernanceShapeError::InvalidInitialBinding)
-    }
-
-    pub fn validate_for_account(&self, account_id: AccountId) -> Result<(), GovernanceShapeError> {
-        self.validate_shape_without_account()?;
-        let binding = &self.initial_transport_binding.unsigned;
-        if binding.account_id != account_id {
-            return Err(GovernanceShapeError::InitialBindingSelectorMismatch);
+        validate_stable_device_authority(
+            self.device_id,
+            self.device_generation,
+            self.signing_public_key,
+            self.encryption_public_key,
+            self.iroh_endpoint_id,
+        )
+        .map_err(|issue| match issue {
+            StableDeviceAuthorityIssue::ZeroDeviceId => GovernanceShapeError::ZeroDeviceId,
+            StableDeviceAuthorityIssue::ZeroDeviceGeneration => {
+                GovernanceShapeError::InvalidDeviceGeneration
+            }
+            StableDeviceAuthorityIssue::ZeroSigningPublicKey => {
+                GovernanceShapeError::ZeroSigningKey
+            }
+            StableDeviceAuthorityIssue::ZeroEncryptionPublicKey => {
+                GovernanceShapeError::ZeroEncryptionKey
+            }
+            StableDeviceAuthorityIssue::ZeroIrohEndpointId => GovernanceShapeError::ZeroEndpointId,
+        })?;
+        if !require_nonzero(self.mailbox_inbox_id.as_bytes()) {
+            return Err(GovernanceShapeError::ZeroMailboxInboxId);
         }
         Ok(())
     }
@@ -181,6 +202,17 @@ impl DeviceAuthorizedPayload {
 
 impl GovernanceOpIdBody {
     pub fn validate_shape(&self) -> Result<(), GovernanceShapeError> {
+        if !require_nonzero(self.account_id.as_bytes()) {
+            return Err(GovernanceShapeError::ZeroAccountId);
+        }
+        if self
+            .parents
+            .as_slice()
+            .iter()
+            .any(|parent| !require_nonzero(parent.as_bytes()))
+        {
+            return Err(GovernanceShapeError::ZeroGovernanceParentId);
+        }
         if !is_strictly_sorted(self.parents.as_slice()) {
             return Err(GovernanceShapeError::GovernanceParentsNotSortedUnique);
         }
@@ -192,22 +224,27 @@ impl GovernanceOpIdBody {
         {
             return Err(GovernanceShapeError::InvalidLogicalHeight);
         }
-        if self.action_kind == GovernanceActionKind::AUTHORIZE {
-            let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
-                self.action_payload.as_slice(),
-            )
-            .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
-            payload.validate_for_account(self.account_id)?;
-        } else if self.action_kind == GovernanceActionKind::REVOKE {
-            crate::codec::decode_canonical_body::<DeviceRevokedPayload>(
-                self.action_payload.as_slice(),
-            )
-            .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
-        } else {
-            crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(
-                self.action_payload.as_slice(),
-            )
-            .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+        match self.action_kind {
+            GovernanceActionKind::AUTHORIZE => {
+                let payload = crate::codec::decode_canonical_body::<DeviceAuthorizedPayload>(
+                    self.action_payload.as_slice(),
+                )
+                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+                payload.validate_shape_without_account()?;
+            }
+            GovernanceActionKind::REVOKE => {
+                crate::codec::decode_canonical_body::<DeviceRevokedPayload>(
+                    self.action_payload.as_slice(),
+                )
+                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+            }
+            GovernanceActionKind::REVOKE_WITH_LANES => {
+                crate::codec::decode_canonical_body::<DeviceRevokedWithLanesPayload>(
+                    self.action_payload.as_slice(),
+                )
+                .map_err(|_| GovernanceShapeError::InvalidActionPayload)?;
+            }
+            _ => return Err(GovernanceShapeError::InvalidActionPayload),
         }
         Ok(())
     }
@@ -288,12 +325,24 @@ fn is_strictly_sorted<T: Ord>(values: &[T]) -> bool {
 pub enum GovernanceShapeError {
     #[error("governance parents must be strictly sorted and unique")]
     GovernanceParentsNotSortedUnique,
+    #[error("account id must not be zero")]
+    ZeroAccountId,
+    #[error("governance parent id must not be zero")]
+    ZeroGovernanceParentId,
+    #[error("device id must not be zero")]
+    ZeroDeviceId,
+    #[error("frozen operation id must not be zero")]
+    ZeroOperationId,
     #[error("device generation must be at least one")]
     InvalidDeviceGeneration,
-    #[error("initial transport binding account/device selector does not match authorization")]
-    InitialBindingSelectorMismatch,
-    #[error("initial transport binding hints or generations are invalid")]
-    InvalidInitialBinding,
+    #[error("device signing key must not be zero")]
+    ZeroSigningKey,
+    #[error("device encryption key must not be zero")]
+    ZeroEncryptionKey,
+    #[error("device EndpointId must not be zero")]
+    ZeroEndpointId,
+    #[error("mailbox inbox id must not be zero")]
+    ZeroMailboxInboxId,
     #[error("V1 governance action schema version must be one")]
     UnsupportedActionSchema,
     #[error("governance genesis height must be zero and non-genesis height must be nonzero")]

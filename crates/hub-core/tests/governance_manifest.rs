@@ -1,5 +1,7 @@
+use std::fmt::Write as _;
+
 use hub_core::{
-    bounded::{BoundedBytes, BoundedString, BoundedVec},
+    bounded::{BoundedBytes, BoundedVec},
     codec::{
         CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
         encode_wire_frame,
@@ -16,8 +18,9 @@ use hub_core::{
         ManifestId, OperationId, ScopeId,
     },
     manifest::{
-        ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, DeviceManifest, DeviceManifestCheckpoint,
+        DeviceManifestCheckpointUnsigned, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, derive_manifest_id,
     },
     message::MessageType,
     wire::{
@@ -30,29 +33,8 @@ fn bytes32(value: u8) -> [u8; 32] {
     [value; 32]
 }
 
-fn binding(account_id: AccountId, device_id: DeviceId) -> TransportBinding {
-    TransportBinding {
-        version: WireVersion::new(),
-        unsigned: TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id,
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(3)),
-            addressing_generation: 1,
-            direct_addresses: BoundedVec::new(vec![
-                BoundedString::new("127.0.0.1:1000".to_owned()).unwrap(),
-                BoundedString::new("127.0.0.1:2000".to_owned()).unwrap(),
-            ])
-            .unwrap(),
-            relay_urls: BoundedVec::new(vec![
-                BoundedString::new("https://relay-a.example".to_owned()).unwrap(),
-                BoundedString::new("https://relay-b.example".to_owned()).unwrap(),
-            ])
-            .unwrap(),
-        },
-        device_signature: Ed25519Signature::from_bytes([4; 64]),
-    }
+fn endpoint() -> IrohEndpointId {
+    IrohEndpointId::from_bytes(bytes32(3))
 }
 
 fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEnvelope {
@@ -62,7 +44,7 @@ fn root_envelope(account_id: AccountId, device_id: DeviceId) -> RootGovernanceEn
         device_generation: 1,
         signing_public_key: Ed25519PublicKey::from_bytes(bytes32(5)),
         encryption_public_key: X25519PublicKey::from_bytes(bytes32(6)),
-        initial_transport_binding: binding(account_id, device_id),
+        iroh_endpoint_id: endpoint(),
         mailbox_inbox_id: MailboxInboxId::from_bytes(bytes32(14)),
     };
     let id_body = GovernanceOpIdBody {
@@ -118,7 +100,7 @@ fn manifest(account_id: AccountId, device_id: DeviceId) -> DeviceManifest {
         device_generation: 1,
         signing_public_key: Ed25519PublicKey::from_bytes(bytes32(5)),
         encryption_public_key: X25519PublicKey::from_bytes(bytes32(6)),
-        transport_binding: binding(account_id, device_id),
+        iroh_endpoint_id: endpoint(),
     };
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
@@ -239,18 +221,86 @@ fn governance_action_kind_rejects_wrong_canonical_payload_schema() {
     root.unsigned.id_body.action_kind = GovernanceActionKind::REVOKE;
     assert!(root.unsigned.id_body.validate_shape().is_err());
 
-    let mut wrong_account = root_envelope(
+    let mut zero_endpoint = root_envelope(
         AccountId::from_bytes(bytes32(1)),
         DeviceId::from_bytes(bytes32(2)),
     );
     let mut payload = decode_canonical_body::<DeviceAuthorizedPayload>(
-        wrong_account.unsigned.id_body.action_payload.as_slice(),
+        zero_endpoint.unsigned.id_body.action_payload.as_slice(),
     )
     .unwrap();
-    payload.initial_transport_binding.unsigned.account_id = AccountId::from_bytes(bytes32(99));
-    wrong_account.unsigned.id_body.action_payload =
+    payload.iroh_endpoint_id = IrohEndpointId::from_bytes([0; 32]);
+    zero_endpoint.unsigned.id_body.action_payload =
+        BoundedBytes::new(postcard::to_allocvec(&payload).unwrap()).unwrap();
+    assert!(zero_endpoint.unsigned.id_body.validate_shape().is_err());
+
+    let mut endpoint_substitution = root_envelope(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    );
+    let mut payload = decode_canonical_body::<DeviceAuthorizedPayload>(
+        endpoint_substitution
+            .unsigned
+            .id_body
+            .action_payload
+            .as_slice(),
+    )
+    .unwrap();
+    payload.iroh_endpoint_id = IrohEndpointId::from_bytes(bytes32(99));
+    endpoint_substitution.unsigned.id_body.action_payload =
         BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap();
-    assert!(wrong_account.unsigned.id_body.validate_shape().is_err());
+    assert!(endpoint_substitution.unsigned.validate_integrity().is_err());
+}
+
+#[test]
+fn governance_required_identifiers_reject_zero() {
+    let mut zero_account = root_envelope(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    );
+    zero_account.unsigned.id_body.account_id = AccountId::from_bytes([0; 32]);
+    assert_eq!(
+        zero_account.unsigned.id_body.validate_shape(),
+        Err(hub_core::governance::GovernanceShapeError::ZeroAccountId)
+    );
+
+    let mut zero_parent = root_envelope(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    );
+    zero_parent.unsigned.id_body.parents =
+        BoundedVec::new(vec![GovernanceOpId::from_bytes([0; 32])]).unwrap();
+    zero_parent.unsigned.id_body.logical_height = 1;
+    assert_eq!(
+        zero_parent.unsigned.id_body.validate_shape(),
+        Err(hub_core::governance::GovernanceShapeError::ZeroGovernanceParentId)
+    );
+
+    let zero_device = DeviceRevokedPayload {
+        version: WireVersion::new(),
+        device_id: DeviceId::from_bytes([0; 32]),
+        device_generation: 1,
+        frozen_seq: 0,
+        frozen_head: None,
+    };
+    assert_eq!(
+        zero_device.validate_freeze_point(),
+        Err(hub_core::governance::GovernanceShapeError::ZeroDeviceId)
+    );
+
+    let zero_head = DeviceRevokedWithLanesPayload {
+        version: WireVersion::new(),
+        device_id: DeviceId::from_bytes(bytes32(2)),
+        device_generation: 1,
+        frozen_seq: 1,
+        frozen_head: Some(OperationId::from_bytes([0; 32])),
+        relationship_lane_map_root: SparseMerkleRoot::from_bytes(bytes32(3)),
+        room_lane_map_root: None,
+    };
+    assert_eq!(
+        zero_head.validate_freeze_point(),
+        Err(hub_core::governance::GovernanceShapeError::ZeroOperationId)
+    );
 }
 
 #[test]
@@ -261,6 +311,164 @@ fn manifest_round_trips_with_derived_id() {
     );
     let frame = encode_wire_frame(&value).unwrap();
     assert_eq!(decode_wire_frame::<DeviceManifest>(&frame).unwrap(), value);
+}
+
+fn assert_manifest_id_body_rejected(
+    id_body: ManifestIdBody,
+    expected: hub_core::manifest::ManifestShapeError,
+) {
+    assert_eq!(id_body.validate_canonical_order(), Err(expected));
+    assert!(derive_manifest_id(&id_body).is_err());
+
+    let invalid = DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: ManifestId::from_bytes(bytes32(99)),
+        id_body,
+    };
+    let body = postcard::to_allocvec(&invalid).unwrap();
+    let frame = encode_frame(MessageType::DeviceManifest, &body).unwrap();
+    assert!(matches!(
+        decode_wire_frame::<DeviceManifest>(&frame),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}
+
+#[test]
+fn manifest_id_body_rejects_zero_account_id() {
+    let mut id_body = manifest(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    )
+    .id_body;
+    id_body.account_id = AccountId::from_bytes([0; 32]);
+    assert_manifest_id_body_rejected(
+        id_body,
+        hub_core::manifest::ManifestShapeError::ZeroAccountId,
+    );
+}
+
+#[test]
+fn manifest_id_body_rejects_zero_generation() {
+    let mut id_body = manifest(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    )
+    .id_body;
+    id_body.generation = 0;
+    assert_manifest_id_body_rejected(
+        id_body,
+        hub_core::manifest::ManifestShapeError::ZeroManifestGeneration,
+    );
+}
+
+#[test]
+fn manifest_id_body_rejects_zero_mailbox_inbox_id() {
+    let mut id_body = manifest(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    )
+    .id_body;
+    id_body.mailbox_inbox_id = MailboxInboxId::from_bytes([0; 32]);
+    assert_manifest_id_body_rejected(
+        id_body,
+        hub_core::manifest::ManifestShapeError::ZeroMailboxInboxId,
+    );
+}
+
+#[test]
+fn manifest_id_body_rejects_zero_governance_head() {
+    let mut id_body = manifest(
+        AccountId::from_bytes(bytes32(1)),
+        DeviceId::from_bytes(bytes32(2)),
+    )
+    .id_body;
+    id_body.governance_heads = BoundedVec::new(vec![
+        GovernanceOpId::from_bytes([0; 32]),
+        GovernanceOpId::from_bytes(bytes32(9)),
+    ])
+    .unwrap();
+    assert_manifest_id_body_rejected(
+        id_body,
+        hub_core::manifest::ManifestShapeError::ZeroGovernanceHead,
+    );
+}
+
+fn checkpoint_unsigned() -> DeviceManifestCheckpointUnsigned {
+    DeviceManifestCheckpointUnsigned {
+        version: WireVersion::new(),
+        account_id: AccountId::from_bytes(bytes32(1)),
+        manifest_id: ManifestId::from_bytes(bytes32(2)),
+        manifest_generation: 1,
+        governance_heads: BoundedVec::new(vec![
+            GovernanceOpId::from_bytes(bytes32(8)),
+            GovernanceOpId::from_bytes(bytes32(9)),
+        ])
+        .unwrap(),
+    }
+}
+
+fn assert_checkpoint_unsigned_rejected(
+    unsigned: DeviceManifestCheckpointUnsigned,
+    expected: hub_core::manifest::ManifestShapeError,
+) {
+    assert_eq!(unsigned.validate_head_order(), Err(expected));
+    assert!(encode_canonical_body(&unsigned).is_err());
+
+    let checkpoint = DeviceManifestCheckpoint {
+        version: WireVersion::new(),
+        unsigned,
+        root_signature: Ed25519Signature::from_bytes([1; 64]),
+    };
+    assert!(encode_canonical_body(&checkpoint).is_err());
+    let body = postcard::to_allocvec(&checkpoint).unwrap();
+    assert!(matches!(
+        decode_canonical_body::<DeviceManifestCheckpoint>(&body),
+        Err(CanonicalWireError::InvalidShape { .. })
+    ));
+}
+
+#[test]
+fn checkpoint_unsigned_rejects_zero_account_id() {
+    let mut unsigned = checkpoint_unsigned();
+    unsigned.account_id = AccountId::from_bytes([0; 32]);
+    assert_checkpoint_unsigned_rejected(
+        unsigned,
+        hub_core::manifest::ManifestShapeError::ZeroAccountId,
+    );
+}
+
+#[test]
+fn checkpoint_unsigned_rejects_zero_manifest_id() {
+    let mut unsigned = checkpoint_unsigned();
+    unsigned.manifest_id = ManifestId::from_bytes([0; 32]);
+    assert_checkpoint_unsigned_rejected(
+        unsigned,
+        hub_core::manifest::ManifestShapeError::ZeroManifestId,
+    );
+}
+
+#[test]
+fn checkpoint_unsigned_rejects_zero_manifest_generation() {
+    let mut unsigned = checkpoint_unsigned();
+    unsigned.manifest_generation = 0;
+    assert_checkpoint_unsigned_rejected(
+        unsigned,
+        hub_core::manifest::ManifestShapeError::ZeroManifestGeneration,
+    );
+}
+
+#[test]
+fn checkpoint_unsigned_rejects_zero_governance_head() {
+    let mut unsigned = checkpoint_unsigned();
+    unsigned.governance_heads = BoundedVec::new(vec![
+        GovernanceOpId::from_bytes([0; 32]),
+        GovernanceOpId::from_bytes(bytes32(9)),
+    ])
+    .unwrap();
+    assert_checkpoint_unsigned_rejected(
+        unsigned,
+        hub_core::manifest::ManifestShapeError::ZeroGovernanceHead,
+    );
 }
 
 #[test]
@@ -345,7 +553,7 @@ fn manifest_rejects_key_and_endpoint_reuse_across_active_devices() {
     let second_device = DeviceId::from_bytes(bytes32(3));
     let mut second = first.clone();
     second.device_id = second_device;
-    second.transport_binding = binding(account_id, second_device);
+    second.iroh_endpoint_id = endpoint();
     value.id_body.active_devices = BoundedVec::new(vec![first.clone(), second.clone()]).unwrap();
 
     assert_eq!(
@@ -386,6 +594,30 @@ fn golden(name: &str) -> Vec<u8> {
 
 #[test]
 fn canonical_identifier_vectors_are_frozen() {
+    for (name, bytes) in canonical_identifier_vectors() {
+        assert_eq!(bytes, golden(name), "golden vector changed: {name}");
+    }
+}
+
+#[test]
+#[ignore = "manual governance-manifest fixture regeneration"]
+fn print_canonical_identifier_vectors() {
+    let mut output = String::from("# Hub governance and manifest canonical vectors.\n");
+    for (name, bytes) in canonical_identifier_vectors() {
+        write!(output, "{name}=").unwrap();
+        for byte in bytes {
+            write!(output, "{byte:02x}").unwrap();
+        }
+        output.push('\n');
+    }
+    if let Some(path) = std::env::var_os("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, output).unwrap();
+    } else {
+        print!("{output}");
+    }
+}
+
+fn canonical_identifier_vectors() -> [(&'static str, Vec<u8>); 10] {
     let account_id = AccountId::from_bytes(bytes32(1));
     let device_id = DeviceId::from_bytes(bytes32(2));
     let scope = ScopeIdBody::account(account_id);
@@ -401,38 +633,34 @@ fn canonical_identifier_vectors_are_frozen() {
     let operation = signed_op(account_id, device_id);
     let manifest = manifest(account_id, device_id);
 
-    assert_eq!(encode_canonical_body(&scope).unwrap(), golden("SCOPE_BODY"));
-    assert_eq!(scope_id.as_bytes().as_slice(), golden("SCOPE_ID"));
-    assert_eq!(
-        encode_canonical_body(&document).unwrap(),
-        golden("DOCUMENT_BODY")
-    );
-    assert_eq!(
-        derive_document_id(&document).unwrap().as_bytes().as_slice(),
-        golden("DOCUMENT_ID")
-    );
-    assert_eq!(
-        encode_canonical_body(&root.unsigned.id_body).unwrap(),
-        golden("GOVERNANCE_BODY")
-    );
-    assert_eq!(
-        root.unsigned.governance_op_id.as_bytes().as_slice(),
-        golden("GOVERNANCE_ID")
-    );
-    assert_eq!(
-        encode_canonical_body(&operation.unsigned.id_body).unwrap(),
-        golden("OPERATION_BODY")
-    );
-    assert_eq!(
-        operation.unsigned.operation_id.as_bytes().as_slice(),
-        golden("OPERATION_ID")
-    );
-    assert_eq!(
-        encode_canonical_body(&manifest.id_body).unwrap(),
-        golden("MANIFEST_BODY")
-    );
-    assert_eq!(
-        manifest.manifest_id.as_bytes().as_slice(),
-        golden("MANIFEST_ID")
-    );
+    [
+        ("SCOPE_BODY", encode_canonical_body(&scope).unwrap()),
+        ("SCOPE_ID", scope_id.as_bytes().to_vec()),
+        ("DOCUMENT_BODY", encode_canonical_body(&document).unwrap()),
+        (
+            "DOCUMENT_ID",
+            derive_document_id(&document).unwrap().as_bytes().to_vec(),
+        ),
+        (
+            "GOVERNANCE_BODY",
+            encode_canonical_body(&root.unsigned.id_body).unwrap(),
+        ),
+        (
+            "GOVERNANCE_ID",
+            root.unsigned.governance_op_id.as_bytes().to_vec(),
+        ),
+        (
+            "OPERATION_BODY",
+            encode_canonical_body(&operation.unsigned.id_body).unwrap(),
+        ),
+        (
+            "OPERATION_ID",
+            operation.unsigned.operation_id.as_bytes().to_vec(),
+        ),
+        (
+            "MANIFEST_BODY",
+            encode_canonical_body(&manifest.id_body).unwrap(),
+        ),
+        ("MANIFEST_ID", manifest.manifest_id.as_bytes().to_vec()),
+    ]
 }

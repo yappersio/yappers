@@ -1,12 +1,10 @@
-use std::collections::BTreeMap;
-
 use hub_core::{
     bounded::BoundedVec,
     device_sync::SyncBudget,
     device_sync::{SyncOpen, SyncOpenShapeError},
     document::SyncDocumentDescriptor,
     ids::{AccountId, DeviceId, GovernanceOpId, IrohEndpointId, ManifestId},
-    manifest::{DeviceManifest, TransportBinding},
+    manifest::DeviceManifest,
     wire::WireVersion,
 };
 
@@ -19,30 +17,21 @@ pub struct AuthorizedPeerContext {
     peer_device_id: DeviceId,
     peer_device_generation: u32,
     authenticated_endpoint_id: IrohEndpointId,
-    addressing_generation: u32,
 }
-
-pub(crate) type CurrentTransportBindings = BTreeMap<(DeviceId, u32), TransportBinding>;
 
 pub(crate) struct AuthorizedManifestRefreshRequester<'a> {
     active: &'a hub_core::manifest::ActiveDeviceEntry,
-    binding: &'a TransportBinding,
 }
 
 impl AuthorizedManifestRefreshRequester<'_> {
     pub(crate) const fn active(&self) -> &hub_core::manifest::ActiveDeviceEntry {
         self.active
     }
-
-    pub(crate) const fn binding(&self) -> &TransportBinding {
-        self.binding
-    }
 }
 
 pub(crate) struct AccountAuthorityOwner {
     account_id: AccountId,
     current_manifest: DeviceManifest,
-    current_bindings: CurrentTransportBindings,
     durable_governance_frontier: Vec<GovernanceOpId>,
 }
 
@@ -50,17 +39,14 @@ impl AccountAuthorityOwner {
     pub(crate) fn from_governance_authority(
         authority: &hub_viewbase::GovernanceAuthoritySnapshot,
         durable_governance_frontier: Vec<GovernanceOpId>,
-        current_bindings: CurrentTransportBindings,
     ) -> Result<Self, AuthorizedPeerError> {
         let manifest = authority.manifest();
         if manifest.id_body.governance_heads.as_slice() != durable_governance_frontier {
             return Err(AuthorizedPeerError::DurableGovernanceChanged);
         }
-        validate_binding_set(manifest, &current_bindings)?;
         Ok(Self {
             account_id: manifest.id_body.account_id,
             current_manifest: manifest.clone(),
-            current_bindings,
             durable_governance_frontier,
         })
     }
@@ -81,13 +67,12 @@ impl AccountAuthorityOwner {
         peer_device_generation: u32,
         authenticated_endpoint_id: IrohEndpointId,
     ) -> Result<AuthorizedPeerContext, AuthorizedPeerError> {
-        find_active_peer(
+        let active = find_active_peer(
             &self.current_manifest,
             peer_device_id,
             peer_device_generation,
         )?;
-        let binding = self.current_binding(peer_device_id, peer_device_generation)?;
-        if binding.unsigned.iroh_endpoint_id != authenticated_endpoint_id {
+        if active.iroh_endpoint_id != authenticated_endpoint_id {
             return Err(AuthorizedPeerError::EndpointMismatch);
         }
         Ok(AuthorizedPeerContext {
@@ -96,7 +81,6 @@ impl AccountAuthorityOwner {
             peer_device_id,
             peer_device_generation,
             authenticated_endpoint_id,
-            addressing_generation: binding.unsigned.addressing_generation,
         })
     }
 
@@ -237,18 +221,13 @@ impl AccountAuthorityOwner {
         {
             return Err(AuthorizedPeerError::CurrentManifestChanged);
         }
-        find_active_peer(
+        let active = find_active_peer(
             &self.current_manifest,
             context.peer_device_id,
             context.peer_device_generation,
         )?;
-        let binding =
-            self.current_binding(context.peer_device_id, context.peer_device_generation)?;
-        if binding.unsigned.iroh_endpoint_id != context.authenticated_endpoint_id {
+        if active.iroh_endpoint_id != context.authenticated_endpoint_id {
             return Err(AuthorizedPeerError::EndpointMismatch);
-        }
-        if binding.unsigned.addressing_generation != context.addressing_generation {
-            return Err(AuthorizedPeerError::CurrentBindingChanged);
         }
         Ok(())
     }
@@ -272,89 +251,11 @@ impl AccountAuthorityOwner {
             return Err(AuthorizedPeerError::CurrentManifestChanged);
         }
         let active = self.active_peer(device_id, device_generation)?;
-        let binding = self.current_binding(device_id, device_generation)?;
-        if binding.unsigned.iroh_endpoint_id != endpoint_id {
+        if active.iroh_endpoint_id != endpoint_id {
             return Err(AuthorizedPeerError::EndpointMismatch);
         }
-        Ok(AuthorizedManifestRefreshRequester { active, binding })
+        Ok(AuthorizedManifestRefreshRequester { active })
     }
-
-    pub(crate) fn install_current_binding(
-        &mut self,
-        binding: TransportBinding,
-    ) -> Result<(), AuthorizedPeerError> {
-        let selector = (
-            binding.unsigned.device_id,
-            binding.unsigned.device_generation,
-        );
-        let active = self.active_peer(selector.0, selector.1)?;
-        if binding.unsigned.account_id != self.account_id
-            || binding.unsigned.account_id != active.transport_binding.unsigned.account_id
-        {
-            return Err(AuthorizedPeerError::BindingSelectorMismatch);
-        }
-        let current = self
-            .current_bindings
-            .get(&selector)
-            .ok_or(AuthorizedPeerError::BindingSetIncomplete)?;
-        match binding
-            .unsigned
-            .addressing_generation
-            .cmp(&current.unsigned.addressing_generation)
-        {
-            std::cmp::Ordering::Less => Err(AuthorizedPeerError::AddressingRollback),
-            std::cmp::Ordering::Equal if binding != *current => {
-                Err(AuthorizedPeerError::AddressingConflict)
-            }
-            std::cmp::Ordering::Equal => Ok(()),
-            std::cmp::Ordering::Greater => {
-                self.current_bindings.insert(selector, binding);
-                Ok(())
-            }
-        }
-    }
-
-    fn current_binding(
-        &self,
-        device_id: DeviceId,
-        device_generation: u32,
-    ) -> Result<&TransportBinding, AuthorizedPeerError> {
-        self.current_bindings
-            .get(&(device_id, device_generation))
-            .ok_or(AuthorizedPeerError::BindingSetIncomplete)
-    }
-}
-
-fn validate_binding_set(
-    manifest: &DeviceManifest,
-    bindings: &CurrentTransportBindings,
-) -> Result<(), AuthorizedPeerError> {
-    if bindings.len() != manifest.id_body.active_devices.len() {
-        return Err(AuthorizedPeerError::BindingSetIncomplete);
-    }
-    for entry in manifest.id_body.active_devices.as_slice() {
-        let binding = bindings
-            .get(&(entry.device_id, entry.device_generation))
-            .ok_or(AuthorizedPeerError::BindingSetIncomplete)?;
-        if binding.unsigned.account_id != manifest.id_body.account_id
-            || binding.unsigned.device_id != entry.device_id
-            || binding.unsigned.device_generation != entry.device_generation
-            || binding.unsigned.addressing_generation
-                < entry.transport_binding.unsigned.addressing_generation
-        {
-            return Err(AuthorizedPeerError::BindingSelectorMismatch);
-        }
-    }
-    for (index, binding) in bindings.values().enumerate() {
-        if bindings
-            .values()
-            .skip(index + 1)
-            .any(|other| binding.unsigned.iroh_endpoint_id == other.unsigned.iroh_endpoint_id)
-        {
-            return Err(AuthorizedPeerError::EndpointReuse);
-        }
-    }
-    Ok(())
 }
 
 fn find_active_peer(
@@ -398,11 +299,6 @@ impl AuthorizedPeerContext {
     pub const fn authenticated_endpoint_id(&self) -> IrohEndpointId {
         self.authenticated_endpoint_id
     }
-
-    #[must_use]
-    pub const fn addressing_generation(&self) -> u32 {
-        self.addressing_generation
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -427,18 +323,6 @@ pub enum AuthorizedPeerError {
     PeerNotActive,
     #[error("authenticated Iroh endpoint does not match the active device binding")]
     EndpointMismatch,
-    #[error("current transport binding changed after peer authorization")]
-    CurrentBindingChanged,
-    #[error("active device generations reuse an Iroh EndpointId")]
-    EndpointReuse,
-    #[error("current transport binding set does not cover every active device")]
-    BindingSetIncomplete,
-    #[error("transport binding selector does not match the active device")]
-    BindingSelectorMismatch,
-    #[error("transport addressing generation cannot move backward")]
-    AddressingRollback,
-    #[error("equal transport addressing generations contain different bindings")]
-    AddressingConflict,
     #[error("sync-open peer selector does not match the authorized context")]
     PeerSelectorMismatch,
     #[error("sync-open document does not match the authorized local document")]
@@ -457,11 +341,8 @@ mod tests {
         bounded::BoundedVec,
         governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
         ids::MailboxInboxId,
-        manifest::{
-            ActiveDeviceEntry, ActiveDevices, DirectAddresses, ManifestIdBody, RelayUrls,
-            TransportBinding, TransportBindingUnsigned, derive_manifest_id,
-        },
-        wire::{DocumentKind, Ed25519PublicKey, Ed25519Signature, WireVersion, X25519PublicKey},
+        manifest::{ActiveDeviceEntry, ActiveDevices, ManifestIdBody, derive_manifest_id},
+        wire::{DocumentKind, Ed25519PublicKey, WireVersion, X25519PublicKey},
     };
 
     use super::*;
@@ -490,20 +371,7 @@ mod tests {
                 device_generation: 4,
                 signing_public_key: Ed25519PublicKey::from_bytes([6; 32]),
                 encryption_public_key: X25519PublicKey::from_bytes([7; 32]),
-                transport_binding: TransportBinding {
-                    version: WireVersion::new(),
-                    unsigned: TransportBindingUnsigned {
-                        version: WireVersion::new(),
-                        account_id,
-                        device_id,
-                        device_generation: 4,
-                        iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
-                        addressing_generation: 1,
-                        direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                        relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    },
-                    device_signature: Ed25519Signature::from_bytes([8; 64]),
-                },
+                iroh_endpoint_id: IrohEndpointId::from_bytes([5; 32]),
             })
             .into_iter()
             .collect();
@@ -523,22 +391,9 @@ mod tests {
     }
 
     fn owner(manifest: DeviceManifest) -> AccountAuthorityOwner {
-        let current_bindings = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .map(|entry| {
-                (
-                    (entry.device_id, entry.device_generation),
-                    entry.transport_binding.clone(),
-                )
-            })
-            .collect();
         AccountAuthorityOwner {
             account_id: manifest.id_body.account_id,
             current_manifest: manifest,
-            current_bindings,
             durable_governance_frontier: Vec::new(),
         }
     }
@@ -604,111 +459,6 @@ mod tests {
                 IrohEndpointId::from_bytes([5; 32]),
             ),
             Err(AuthorizedPeerError::PeerNotActive)
-        ));
-    }
-
-    #[test]
-    fn addressing_update_invalidates_context_and_rejects_rollback_or_conflict() {
-        let mut owner = owner(manifest(1, true));
-        let context = owner
-            .authorize_peer(
-                DeviceId::from_bytes([3; 32]),
-                4,
-                IrohEndpointId::from_bytes([5; 32]),
-            )
-            .unwrap();
-        let mut update = owner
-            .current_binding(DeviceId::from_bytes([3; 32]), 4)
-            .unwrap()
-            .clone();
-        update.unsigned.addressing_generation = 2;
-        owner.install_current_binding(update.clone()).unwrap();
-        assert!(matches!(
-            owner.revalidate(&context),
-            Err(AuthorizedPeerError::CurrentBindingChanged)
-        ));
-
-        let mut conflict = update.clone();
-        conflict.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([10; 32]);
-        assert!(matches!(
-            owner.install_current_binding(conflict),
-            Err(AuthorizedPeerError::AddressingConflict)
-        ));
-
-        let mut rollback = update;
-        rollback.unsigned.addressing_generation = 1;
-        assert!(matches!(
-            owner.install_current_binding(rollback),
-            Err(AuthorizedPeerError::AddressingRollback)
-        ));
-    }
-
-    #[test]
-    fn endpoint_rotation_authorizes_only_new_authenticated_endpoint() {
-        let mut owner = owner(manifest(1, true));
-        let mut update = owner
-            .current_binding(DeviceId::from_bytes([3; 32]), 4)
-            .unwrap()
-            .clone();
-        update.unsigned.addressing_generation = 2;
-        update.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([12; 32]);
-        owner.install_current_binding(update).unwrap();
-
-        assert!(matches!(
-            owner.authorize_peer(
-                DeviceId::from_bytes([3; 32]),
-                4,
-                IrohEndpointId::from_bytes([5; 32]),
-            ),
-            Err(AuthorizedPeerError::EndpointMismatch)
-        ));
-        assert_eq!(
-            owner
-                .authorize_peer(
-                    DeviceId::from_bytes([3; 32]),
-                    4,
-                    IrohEndpointId::from_bytes([12; 32]),
-                )
-                .unwrap()
-                .addressing_generation(),
-            2
-        );
-    }
-
-    #[test]
-    fn selected_binding_set_rejects_endpoint_aliases() {
-        let mut current_manifest = manifest(1, true);
-        let first = current_manifest.id_body.active_devices.as_slice()[0].clone();
-        let mut second = first.clone();
-        second.device_id = DeviceId::from_bytes([13; 32]);
-        second.device_generation = 1;
-        second.signing_public_key = Ed25519PublicKey::from_bytes([14; 32]);
-        second.encryption_public_key = X25519PublicKey::from_bytes([15; 32]);
-        second.transport_binding.unsigned.device_id = second.device_id;
-        second.transport_binding.unsigned.device_generation = second.device_generation;
-        second.transport_binding.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([16; 32]);
-        current_manifest.id_body.active_devices =
-            ActiveDevices::new(vec![first.clone(), second.clone()]).unwrap();
-        current_manifest.manifest_id = derive_manifest_id(&current_manifest.id_body).unwrap();
-        let mut selected = CurrentTransportBindings::from([
-            (
-                (first.device_id, first.device_generation),
-                first.transport_binding,
-            ),
-            (
-                (second.device_id, second.device_generation),
-                second.transport_binding,
-            ),
-        ]);
-        selected
-            .get_mut(&(second.device_id, second.device_generation))
-            .unwrap()
-            .unsigned
-            .iroh_endpoint_id = IrohEndpointId::from_bytes([5; 32]);
-
-        assert!(matches!(
-            validate_binding_set(&current_manifest, &selected),
-            Err(AuthorizedPeerError::EndpointReuse)
         ));
     }
 }

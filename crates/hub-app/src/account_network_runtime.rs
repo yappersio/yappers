@@ -7,12 +7,12 @@ use hub_core::{
     wire::ContactState,
 };
 use hub_net::{
-    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr, IrohEndpointId,
-    endpoint_addr_from_hints,
+    EndpointMode, FilesystemBlobStore, IrohEndpoint, IrohEndpointAddr,
+    endpoint_addr_from_device_route, endpoint_addr_from_hints,
 };
 use hub_store::{
-    DueRoomTerminalGovernanceAcceptanceWork, LocalIdentity,
-    OutgoingRoomTerminalGovernanceObligation, TransportBindingSelector,
+    DeviceRouteSelector, DueRoomTerminalGovernanceAcceptanceWork, LocalIdentity,
+    OutgoingRoomTerminalGovernanceObligation,
 };
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
@@ -911,13 +911,13 @@ fn build_routes(
             unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
             continue;
         };
-        let Some(binding) = snapshot.transport_bindings().iter().min_by_key(|binding| {
-            (
-                binding.unsigned.device_id,
-                binding.unsigned.device_generation,
-                binding.unsigned.addressing_generation,
-            )
-        }) else {
+        let Some(entry) = snapshot
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .first()
+        else {
             unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
             continue;
         };
@@ -925,10 +925,10 @@ fn build_routes(
             unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
             continue;
         };
-        let Some(direct) = binding_destination(binding) else {
-            unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
-            continue;
-        };
+        let direct = device_destination(
+            entry.iroh_endpoint_id,
+            snapshot_route(snapshot.account_id(), snapshot.device_routes(), entry),
+        )?;
         let mailbox = endpoint_addr_from_hints(
             card.unsigned.mailbox_service_endpoint_id,
             &card.unsigned.mailbox_service_direct_addresses,
@@ -936,10 +936,18 @@ fn build_routes(
         );
         if contact.state == ContactState::ACCEPTED {
             let mut destinations = snapshot
-                .transport_bindings()
+                .manifest()
+                .id_body
+                .active_devices
+                .as_slice()
                 .iter()
-                .filter_map(binding_destination)
-                .collect::<Vec<_>>();
+                .map(|entry| {
+                    device_destination(
+                        entry.iroh_endpoint_id,
+                        snapshot_route(snapshot.account_id(), snapshot.device_routes(), entry),
+                    )
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             destinations.sort_unstable_by_key(|destination| *destination.id.as_bytes());
             destinations.dedup_by_key(|destination| *destination.id.as_bytes());
             destinations.truncate(MAX_JOINED_SPACE_PEER_ENDPOINTS_PER_ACCOUNT);
@@ -948,23 +956,13 @@ fn build_routes(
                     JoinedSpacePeerRoute::new(contact.peer_account, destination)
                 }),
             );
-            let mut static_bindings = snapshot.transport_bindings().to_vec();
-            static_bindings.sort_unstable_by_key(|binding| {
-                (
-                    binding.unsigned.device_id,
-                    binding.unsigned.device_generation,
-                    binding.unsigned.iroh_endpoint_id,
-                    binding.unsigned.addressing_generation,
-                )
-            });
-            static_bindings.dedup_by_key(|binding| binding.unsigned.iroh_endpoint_id);
-            static_bindings.truncate(usize::from(
+            destinations.truncate(usize::from(
                 RoomScaleLimitProfile::v1()
                     .config()
                     .active_candidates_per_account,
             ));
             static_contact_route_candidates = static_contact_route_candidates
-                .saturating_add(u16::try_from(static_bindings.len()).unwrap_or(u16::MAX));
+                .saturating_add(u16::try_from(destinations.len()).unwrap_or(u16::MAX));
             room_join_bootstrap.push(RoomJoinBootstrapRoute::new(
                 Arc::clone(&device),
                 identity.account_id(),
@@ -978,13 +976,13 @@ fn build_routes(
             Arc::clone(&device),
             identity.account_id(),
             contact.peer_account,
-            direct,
+            now_ms()?,
         )?
         .with_manifest_refresh(
             Arc::clone(app),
             Arc::clone(&device),
-            binding.unsigned.device_id,
-            binding.unsigned.device_generation,
+            entry.device_id,
+            entry.device_generation,
         )?;
         delivery.push(match mailbox {
             Ok(mailbox) => route.with_mailbox(app, mailbox, Arc::clone(&device))?,
@@ -999,26 +997,37 @@ fn build_routes(
     let mut manifest_refresh = Vec::new();
     let mut account_sync = Vec::new();
     let mut manifest_devices = BTreeSet::new();
-    let mut unresolved_manifest_devices = 0_u16;
+    let unresolved_manifest_devices = 0_u16;
+    let route_authority = authority
+        .governance()
+        .authority_snapshot()
+        .map_err(crate::ManifestAuthorityError::from)?;
+    let observed_now_ms = now_ms()?;
     for entry in manifest.id_body.active_devices.as_slice() {
         if entry.device_id == identity.device_id()
             && entry.device_generation == identity.device_generation()
         {
             continue;
         }
-        let selector = TransportBindingSelector {
+        let selector = DeviceRouteSelector {
             account_id: identity.account_id(),
             device_id: entry.device_id,
             device_generation: entry.device_generation,
         };
-        let Some(binding) = app.store().transport_bindings().get(selector)? else {
-            unresolved_manifest_devices = unresolved_manifest_devices.saturating_add(1);
-            continue;
+        let route = match app.store().device_routes().selected_for_dial(
+            &route_authority,
+            selector,
+            observed_now_ms,
+        ) {
+            Ok(selected) => Some(selected.route().clone()),
+            Err(
+                hub_store::DeviceRouteStoreError::RouteUnavailable
+                | hub_store::DeviceRouteStoreError::RouteExpired { .. }
+                | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
+            ) => None,
+            Err(error) => return Err(error.into()),
         };
-        let Some(destination) = binding_destination(&binding) else {
-            unresolved_manifest_devices = unresolved_manifest_devices.saturating_add(1);
-            continue;
-        };
+        let destination = device_destination(entry.iroh_endpoint_id, route.as_ref())?;
         account_sync.push(AccountSyncRoute::new(
             identity.account_id(),
             entry.device_id,
@@ -1067,23 +1076,23 @@ fn build_routes(
     })
 }
 
-fn binding_destination(binding: &hub_core::manifest::TransportBinding) -> Option<IrohEndpointAddr> {
-    let destination = endpoint_addr_from_hints(
-        binding.unsigned.iroh_endpoint_id,
-        &binding.unsigned.direct_addresses,
-        &binding.unsigned.relay_urls,
-    );
-    if destination.is_err()
-        && binding.unsigned.direct_addresses.is_empty()
-        && binding.unsigned.relay_urls.is_empty()
-    {
-        IrohEndpointId::from_bytes(binding.unsigned.iroh_endpoint_id.as_bytes())
-            .map(IrohEndpointAddr::new)
-            .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
-            .ok()
-    } else {
-        destination.ok()
-    }
+fn snapshot_route<'route>(
+    account_id: AccountId,
+    routes: &'route [hub_core::manifest::DeviceRouteEnvelope],
+    entry: &hub_core::manifest::ActiveDeviceEntry,
+) -> Option<&'route hub_core::manifest::DeviceRouteEnvelope> {
+    routes.iter().find(|route| {
+        route.unsigned.account_id == account_id
+            && route.unsigned.device_id == entry.device_id
+            && route.unsigned.device_generation == entry.device_generation
+    })
+}
+
+fn device_destination(
+    endpoint_id: hub_core::ids::IrohEndpointId,
+    route: Option<&hub_core::manifest::DeviceRouteEnvelope>,
+) -> Result<IrohEndpointAddr, hub_net::EndpointHintError> {
+    endpoint_addr_from_device_route(endpoint_id, route)
 }
 
 pub(crate) async fn deliver_room_terminal_governance_once(
@@ -1225,11 +1234,11 @@ fn build_room_terminal_governance_acceptance_route(
             incoming.provider_device_generation,
             incoming.provider_manifest_id,
         )
-        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderBinding)?;
-    let binding = &incoming.provider_capability.transport_binding;
-    let destination = binding_destination(&binding)
-        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint)?;
-    if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?;
+    let capability = &incoming.provider_capability;
+    let destination = device_destination(capability.endpoint_id, capability.route.as_ref())
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint)?;
+    if destination.id.as_bytes() != capability.endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint);
     }
     Ok(RoomTerminalGovernanceAcceptanceRoute { work, destination })
@@ -1276,11 +1285,11 @@ fn build_room_terminal_governance_route(
             obligation.target_device_generation,
             obligation.target_manifest_id,
         )
-        .map_err(|_| RoomTerminalGovernanceDeliveryError::InvalidTargetBinding)?;
-    let binding = &obligation.target_capability.transport_binding;
-    let destination = binding_destination(&binding)
-        .ok_or(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint)?;
-    if destination.id.as_bytes() != binding.unsigned.iroh_endpoint_id.as_bytes() {
+        .map_err(|_| RoomTerminalGovernanceDeliveryError::InvalidTargetRoute)?;
+    let capability = &obligation.target_capability;
+    let destination = device_destination(capability.endpoint_id, capability.route.as_ref())
+        .map_err(|_| RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint)?;
+    if destination.id.as_bytes() != capability.endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceDeliveryError::InvalidTargetEndpoint);
     }
     Ok(RoomTerminalGovernanceRoute {
@@ -1295,8 +1304,8 @@ pub(crate) enum RoomTerminalGovernanceDeliveryError {
     InvalidRoute,
     #[error("terminal-governance obligation changed before delivery")]
     StaleObligation,
-    #[error("terminal-governance target transport binding is invalid")]
-    InvalidTargetBinding,
+    #[error("terminal-governance target device route is invalid")]
+    InvalidTargetRoute,
     #[error("terminal-governance target endpoint is invalid")]
     InvalidTargetEndpoint,
     #[error(transparent)]
@@ -1308,7 +1317,7 @@ impl RoomTerminalGovernanceDeliveryError {
         match self {
             Self::InvalidRoute => 1,
             Self::StaleObligation => 2,
-            Self::InvalidTargetBinding => 3,
+            Self::InvalidTargetRoute => 3,
             Self::InvalidTargetEndpoint => 4,
             Self::TerminalStore(_) => 5,
         }
@@ -1321,8 +1330,8 @@ pub(crate) enum RoomTerminalGovernanceAcceptanceDeliveryError {
     InvalidRoute,
     #[error("terminal-governance acceptance work changed before delivery")]
     StaleWork,
-    #[error("terminal-governance provider transport binding is invalid")]
-    InvalidProviderBinding,
+    #[error("terminal-governance provider device route is invalid")]
+    InvalidProviderRoute,
     #[error("terminal-governance provider endpoint is invalid")]
     InvalidProviderEndpoint,
     #[error(transparent)]
@@ -1334,7 +1343,7 @@ impl RoomTerminalGovernanceAcceptanceDeliveryError {
         match self {
             Self::InvalidRoute => 1,
             Self::StaleWork => 2,
-            Self::InvalidProviderBinding => 3,
+            Self::InvalidProviderRoute => 3,
             Self::InvalidProviderEndpoint => 4,
             Self::TerminalStore(_) => 5,
         }
@@ -1512,7 +1521,7 @@ pub enum AccountNetworkRuntimeError {
     #[error(transparent)]
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
-    TransportBinding(#[from] hub_store::TransportBindingStoreError),
+    DeviceRouteEnvelope(#[from] hub_store::DeviceRouteStoreError),
     #[error(transparent)]
     EndpointHints(#[from] hub_net::EndpointHintError),
     #[error(transparent)]
@@ -1776,33 +1785,39 @@ mod tests {
     #[tokio::test]
     async fn signed_route_hints_fail_closed_without_id_only_downgrade() {
         let fixture = RoomNetworkFixture::new().await;
-        let mut binding = fixture
+        let mut route = fixture
             .app_b
             .store()
-            .transport_bindings()
-            .get(TransportBindingSelector {
+            .device_routes()
+            .state(DeviceRouteSelector {
                 account_id: fixture.identity_b.account_id(),
                 device_id: fixture.identity_b.device_id(),
                 device_generation: fixture.identity_b.device_generation(),
             })
             .expect("read signed route")
+            .expect("signed route state")
+            .selected_envelope()
+            .cloned()
             .expect("signed route");
-        assert!(!binding.unsigned.direct_addresses.is_empty());
-        binding.unsigned.relay_urls = hub_core::manifest::RelayUrls::new(vec![
+        assert!(!route.unsigned.direct_addresses.is_empty());
+        route.unsigned.relay_urls = hub_core::manifest::RelayUrls::new(vec![
             hub_core::bounded::BoundedString::new("not a relay URL".to_owned())
                 .expect("bounded malformed relay URL"),
         ])
         .expect("bounded relay URLs");
-        assert!(binding_destination(&binding).is_none());
+        assert!(device_destination(fixture.identity_b.iroh_endpoint_id(), Some(&route)).is_err());
 
-        binding.unsigned.direct_addresses =
-            hub_core::manifest::DirectAddresses::new(Vec::new()).expect("empty direct addresses");
-        binding.unsigned.relay_urls =
+        route.unsigned.direct_addresses =
+            hub_core::manifest::DeviceRouteDirectAddresses::new(Vec::new())
+                .expect("empty direct addresses");
+        route.unsigned.relay_urls =
             hub_core::manifest::RelayUrls::new(Vec::new()).expect("empty relay URLs");
-        let id_only = binding_destination(&binding).expect("empty hints allow address lookup");
+        route.unsigned.hint_mode = hub_core::manifest::DeviceRouteHintMode::ENDPOINT_ONLY;
+        let id_only = device_destination(fixture.identity_b.iroh_endpoint_id(), Some(&route))
+            .expect("empty hints allow address lookup");
         assert_eq!(
             id_only.id.as_bytes(),
-            binding.unsigned.iroh_endpoint_id.as_bytes()
+            fixture.identity_b.iroh_endpoint_id().as_bytes()
         );
         assert_eq!(id_only.ip_addrs().count(), 0);
         assert_eq!(id_only.relay_urls().count(), 0);

@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 pub enum MessageType {
     RootGovernance = 0x0001,
     DeviceOperation = 0x0002,
-    TransportBinding = 0x0003,
+    DeviceRoute = 0x0003,
     DeviceManifest = 0x0004,
     HubCard = 0x0005,
     FriendRequest = 0x0006,
@@ -49,7 +49,7 @@ impl MessageType {
         match code {
             0x0001 => Some(Self::RootGovernance),
             0x0002 => Some(Self::DeviceOperation),
-            0x0003 => Some(Self::TransportBinding),
+            0x0003 => Some(Self::DeviceRoute),
             0x0004 => Some(Self::DeviceManifest),
             0x0005 => Some(Self::HubCard),
             0x0006 => Some(Self::FriendRequest),

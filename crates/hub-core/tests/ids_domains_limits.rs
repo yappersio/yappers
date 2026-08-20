@@ -9,7 +9,7 @@ use hub_core::ids::{
     MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
     ManifestAuthorityEnvelopeDigest, ManifestAuthorityEvidenceSetHash, PairingSessionId,
     ReceiptAuthoritySubjectId, RelationshipEventId, RoomId, RoomOperationId,
-    RoomSiblingAuthoritySubjectId, SelectedTransportEvidenceDigest, SenderAuthorityBindingId,
+    RoomSiblingAuthoritySubjectId,
 };
 use hub_core::limits;
 use hub_core::message::MessageType;
@@ -43,8 +43,6 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(ManifestAuthorityEnvelopeDigest::BYTE_LEN, 32);
     assert_eq!(ReceiptAuthoritySubjectId::BYTE_LEN, 32);
     assert_eq!(RoomSiblingAuthoritySubjectId::BYTE_LEN, 32);
-    assert_eq!(SenderAuthorityBindingId::BYTE_LEN, 32);
-    assert_eq!(SelectedTransportEvidenceDigest::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
     assert_eq!(
@@ -58,7 +56,7 @@ fn message_codes_are_explicit_and_closed() {
     let registered = [
         (MessageType::RootGovernance, 0x0001),
         (MessageType::DeviceOperation, 0x0002),
-        (MessageType::TransportBinding, 0x0003),
+        (MessageType::DeviceRoute, 0x0003),
         (MessageType::DeviceManifest, 0x0004),
         (MessageType::HubCard, 0x0005),
         (MessageType::FriendRequest, 0x0006),
@@ -86,6 +84,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::RoomSiblingBootstrap, 0x001c),
         (MessageType::RoomTerminalGovernance, 0x001d),
         (MessageType::SpaceBlobPreflight, 0x001e),
+        (MessageType::RoomJoin, 0x001f),
     ];
 
     for (message_type, code) in registered {
@@ -93,10 +92,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x001f), None);
+    assert_eq!(MessageType::from_code(0x0020), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x1f];
+    let invalid_postcard_code = [0x20];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -207,9 +206,9 @@ fn signature_domain_registry_is_exact() {
             MessageType::DeviceOperation,
         ),
         (
-            SignatureDomain::TransportBinding,
-            b"hub.transport-binding.v1".as_slice(),
-            MessageType::TransportBinding,
+            SignatureDomain::DeviceRoute,
+            b"hub.device-route.v1".as_slice(),
+            MessageType::DeviceRoute,
         ),
         (
             SignatureDomain::DeviceManifest,
@@ -314,11 +313,6 @@ fn signature_domain_registry_is_exact() {
         (
             SignatureDomain::ManifestAuthorityBinding,
             b"hub.manifest-authority-binding.v1".as_slice(),
-            MessageType::ManifestAuthority,
-        ),
-        (
-            SignatureDomain::SenderAuthorityBinding,
-            b"hub.sender-authority-binding.v1".as_slice(),
             MessageType::ManifestAuthority,
         ),
         (
@@ -534,8 +528,8 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::max_body_bytes(MessageType::FriendRequest), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::DeviceManifest), 262_144);
     assert_eq!(
-        limits::max_body_bytes(MessageType::TransportBinding),
-        262_144
+        limits::max_body_bytes(MessageType::DeviceRoute),
+        limits::DEVICE_ROUTE_ENVELOPE_BODY_BYTES
     );
     assert_eq!(limits::max_body_bytes(MessageType::FriendDecision), 524_288);
     assert_eq!(limits::max_body_bytes(MessageType::Packet), 1_048_576);

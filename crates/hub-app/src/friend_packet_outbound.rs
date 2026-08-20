@@ -3,7 +3,7 @@ use hub_core::{
     wire::{ContentType, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, IrohEndpointAddr, IrohEndpointId, endpoint_addr_from_hints};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, endpoint_addr_from_hints};
 use hub_store::{LocalIdentity, OutboxState};
 
 use crate::{
@@ -344,22 +344,10 @@ impl FriendPacketRoute {
             &card.unsigned.mailbox_service_direct_addresses,
             &card.unsigned.mailbox_service_relay_urls,
         )?;
-        let direct = endpoint_addr_from_hints(
-            card.unsigned.transport_binding.unsigned.iroh_endpoint_id,
-            &card.unsigned.transport_binding.unsigned.direct_addresses,
-            &card.unsigned.transport_binding.unsigned.relay_urls,
-        )
-        .or_else(|_| {
-            IrohEndpointId::from_bytes(
-                card.unsigned
-                    .transport_binding
-                    .unsigned
-                    .iroh_endpoint_id
-                    .as_bytes(),
-            )
-            .map(IrohEndpointAddr::new)
-            .map_err(|_| hub_net::EndpointHintError::InvalidEndpointId)
-        })?;
+        let direct = hub_net::endpoint_addr_from_device_route(
+            card.unsigned.iroh_endpoint_id,
+            card.unsigned.route.as_ref(),
+        )?;
         let mailbox = DeliveryMailboxTarget::new(
             app,
             local_account,
@@ -380,8 +368,8 @@ impl FriendPacketRoute {
                     refresh_app,
                     retry_target,
                     std::sync::Arc::clone(&device),
-                    card.unsigned.transport_binding.unsigned.device_id,
-                    card.unsigned.transport_binding.unsigned.device_generation,
+                    card.unsigned.signer_device_id,
+                    card.unsigned.signer_device_generation,
                 )
             })
             .transpose()?;

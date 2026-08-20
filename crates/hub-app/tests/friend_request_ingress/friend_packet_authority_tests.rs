@@ -843,24 +843,13 @@ fn governance_after_sender_revoke(
 ) -> Vec<hub_core::governance::RootGovernanceEnvelope> {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(210)).unwrap();
     let endpoint_secret = SecretKey::from_bytes(&[211; 32]);
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: sender.root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
+    let endpoint_id = IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes());
     let initial = sender.proof.governance_operations.as_slice()[0].clone();
     let authorize = sender
         .root
         .authorize_device(
             &device,
-            binding,
+            endpoint_id,
             sender.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,
@@ -890,24 +879,13 @@ fn governance_after_additional_device(
 ) {
     let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(220)).unwrap();
     let endpoint_secret = SecretKey::from_bytes(&[221; 32]);
-    let binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: account.root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
+    let endpoint_id = IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes());
     let initial = account.proof.governance_operations.as_slice()[0].clone();
     let authorize = account
         .root
         .authorize_device(
             &device,
-            binding,
+            endpoint_id,
             account.proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
             1,

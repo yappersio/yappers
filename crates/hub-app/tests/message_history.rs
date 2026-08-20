@@ -10,10 +10,7 @@ use hub_core::{
     friend::FriendPacketBody,
     governance::GovernanceRefs,
     ids::{AccountId, DeliveryId, IrohEndpointId, MailboxInboxId},
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
@@ -56,22 +53,10 @@ impl LocalAccount {
             .unwrap();
         let device = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(marker)).unwrap());
         let endpoint_secret = SecretKey::from_bytes(&[marker.wrapping_add(20); 32]);
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes()),
                 MailboxInboxId::from_bytes([marker.wrapping_add(1); 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,

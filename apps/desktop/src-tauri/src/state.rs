@@ -2232,7 +2232,7 @@ fn classify_sibling_plan_failure(error: &hub_app::RoomSiblingRecoveryPlanError) 
     match error {
         hub_app::RoomSiblingRecoveryPlanError::Rebuild(_) => "rebuild",
         hub_app::RoomSiblingRecoveryPlanError::Manifest(_) => "manifest",
-        hub_app::RoomSiblingRecoveryPlanError::TransportBinding(_) => "transport_binding",
+        hub_app::RoomSiblingRecoveryPlanError::DeviceRoute(_) => "device_route",
         hub_app::RoomSiblingRecoveryPlanError::PreparedIntent(_) => "prepared_intent",
         hub_app::RoomSiblingRecoveryPlanError::CurrentStateChanged => "current_state_changed",
         hub_app::RoomSiblingRecoveryPlanError::LocalDeviceNotActive => "local_device_not_active",
@@ -2241,6 +2241,7 @@ fn classify_sibling_plan_failure(error: &hub_app::RoomSiblingRecoveryPlanError) 
         }
         hub_app::RoomSiblingRecoveryPlanError::InvalidSelectedBinding => "invalid_selected_binding",
         hub_app::RoomSiblingRecoveryPlanError::ProjectionOverflow => "projection_overflow",
+        hub_app::RoomSiblingRecoveryPlanError::Clock => "clock",
     }
 }
 

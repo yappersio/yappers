@@ -901,7 +901,7 @@ const fn friend_packet_failure_family(
         hub_app::LocalDiagnosticFriendPacketFailure::Carrier => "carrier",
         hub_app::LocalDiagnosticFriendPacketFailure::ManifestProof => "manifest_proof",
         hub_app::LocalDiagnosticFriendPacketFailure::SenderAuthority => "sender_authority",
-        hub_app::LocalDiagnosticFriendPacketFailure::TransportBinding => "transport_binding",
+        hub_app::LocalDiagnosticFriendPacketFailure::DeviceRoute => "device_route",
         hub_app::LocalDiagnosticFriendPacketFailure::PacketCrypto => "packet_crypto",
         hub_app::LocalDiagnosticFriendPacketFailure::Payload => "payload",
         hub_app::LocalDiagnosticFriendPacketFailure::DurableIngress => "durable_ingress",

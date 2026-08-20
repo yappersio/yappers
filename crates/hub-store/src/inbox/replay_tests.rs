@@ -1,4 +1,4 @@
-use std::sync::{
+﻿use std::sync::{
     Arc, Barrier,
     atomic::{AtomicUsize, Ordering},
 };
@@ -24,8 +24,7 @@ use hub_core::{
         RelationshipEventId, RoomId, RoomOperationId,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     receipt::{Receipt, ReceiptUnsigned},
     relationship_store::RelationshipQuarantineFrontier,
@@ -83,7 +82,7 @@ impl Fixture {
             sender_root
                 .authorize_device(
                     &sender,
-                    transport_binding(sender_account, &sender),
+                    IrohEndpointId::from_bytes(*sender.device_id().as_bytes()),
                     MailboxInboxId::from_bytes([1; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,
@@ -888,15 +887,12 @@ fn manifest(
 ) -> DeviceManifest {
     let mut entries: Vec<_> = devices
         .iter()
-        .map(|device| {
-            let binding = transport_binding(account_id, device);
-            ActiveDeviceEntry {
-                device_id: device.device_id(),
-                device_generation: device.generation(),
-                signing_public_key: device.signing_key().public_key(),
-                encryption_public_key: device.encryption_key().public_key(),
-                transport_binding: binding,
-            }
+        .map(|device| ActiveDeviceEntry {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
         })
         .collect();
     entries.sort_unstable_by_key(|entry| entry.device_id);
@@ -913,22 +909,4 @@ fn manifest(
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
-}
-
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*device.device_id().as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }

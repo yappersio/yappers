@@ -692,18 +692,20 @@ async fn admit_space_get(
         *signals.borrow(),
         active_policy_serves.load(Ordering::Acquire),
     )?;
-    let (authority, transport_selection) = crate::sync::revalidate_space_blob_permit_authority(
-        app,
-        endpoint_id,
-        &permit,
-        locked_now_ms,
-    )
-    .map_err(|_| AbortReason::Permission)?;
+    let (authority, requester_authority_guard, local_account_id) =
+        crate::sync::revalidate_space_blob_permit_authority(
+            app,
+            endpoint_id,
+            &permit,
+            locked_now_ms,
+        )
+        .map_err(|_| AbortReason::Permission)?;
     app.store()
         .space_attachments()
         .acquire_serve_lease(
             &authority,
-            &transport_selection,
+            local_account_id,
+            &requester_authority_guard,
             token,
             locked_now_ms,
             MAX_PHYSICAL_BLOB_LEASE_TTL_MS,

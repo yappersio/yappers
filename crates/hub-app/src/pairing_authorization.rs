@@ -4,7 +4,7 @@ use hub_core::{
     codec::decode_canonical_body,
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, GovernanceOpId, PairingSessionId},
-    manifest::DeviceManifest,
+    manifest::{DeviceManifest, DeviceRouteEnvelope},
     wire::{PairingTranscriptDigest, WireVersion},
 };
 use hub_crypto::{
@@ -28,6 +28,7 @@ pub(crate) struct QuarantinedDeviceAuthorization {
     operation: RootGovernanceEnvelope,
     manifest: DeviceManifest,
     governance: GovernanceSnapshot,
+    initial_route: Option<DeviceRouteEnvelope>,
 }
 
 impl QuarantinedDeviceAuthorization {
@@ -49,6 +50,10 @@ impl QuarantinedDeviceAuthorization {
 
     pub(crate) const fn governance(&self) -> &GovernanceSnapshot {
         &self.governance
+    }
+
+    pub(crate) fn initial_route(&self) -> Option<&DeviceRouteEnvelope> {
+        self.initial_route.as_ref()
     }
 }
 
@@ -267,7 +272,7 @@ fn plan_authorization(
         device_generation: proposal.proposed_device_generation,
         signing_public_key: proposal.signing_public_key,
         encryption_public_key: proposal.encryption_public_key,
-        initial_transport_binding: proposal.initial_transport_binding.clone(),
+        iroh_endpoint_id: proposal.stable_device_proof.unsigned.iroh_endpoint_id,
         mailbox_inbox_id,
     };
 
@@ -388,7 +393,7 @@ pub(crate) fn selected_authorization_for_proposal(
         || payload.device_generation != proposal.proposed_device_generation
         || payload.signing_public_key != proposal.signing_public_key
         || payload.encryption_public_key != proposal.encryption_public_key
-        || payload.initial_transport_binding != proposal.initial_transport_binding
+        || payload.iroh_endpoint_id != proposal.stable_device_proof.unsigned.iroh_endpoint_id
     {
         return Err(PairingRootAuthorizationError::AuthorizationRejected);
     }
@@ -407,6 +412,7 @@ fn output(
         operation,
         manifest,
         governance,
+        initial_route: proposal.initial_route.clone(),
     }
 }
 
@@ -447,8 +453,7 @@ fn validate_new_device(
         .any(|entry| {
             entry.signing_public_key == proposal.signing_public_key
                 || entry.encryption_public_key == proposal.encryption_public_key
-                || entry.transport_binding.unsigned.iroh_endpoint_id
-                    == proposal.initial_transport_binding.unsigned.iroh_endpoint_id
+                || entry.iroh_endpoint_id == proposal.stable_device_proof.unsigned.iroh_endpoint_id
         })
     {
         return Err(PairingRootAuthorizationError::ActiveIdentityReuse);
@@ -467,7 +472,7 @@ fn manifest_has_payload(manifest: &DeviceManifest, payload: &DeviceAuthorizedPay
                 && entry.device_generation == payload.device_generation
                 && entry.signing_public_key == payload.signing_public_key
                 && entry.encryption_public_key == payload.encryption_public_key
-                && entry.transport_binding == payload.initial_transport_binding
+                && entry.iroh_endpoint_id == payload.iroh_endpoint_id
         })
 }
 

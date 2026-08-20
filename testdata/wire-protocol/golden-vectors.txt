@@ -1,4 +1,4 @@
-# Hub frame-header golden vectors.
+# Hub wire protocol frame header vectors.
 empty-header-0001=48554200000100010000000000000000
 empty-header-0002=48554200000100020000000000000000
 empty-header-0003=48554200000100030000000000000000

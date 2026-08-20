@@ -19,9 +19,9 @@ use hub_core::{
     ids::{GovernanceOpId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses,
-        GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
-        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
+        DeviceRouteHintMode, DeviceRouteUnsigned, GovernanceProofOperations,
+        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
@@ -290,11 +290,24 @@ impl Fixture {
         let requester_transport = SecretKey::from_bytes(&[32; 32]);
         let source_endpoint_id = endpoint_id(&source_transport);
         let requester_endpoint_id = endpoint_id(&requester_transport);
-        let source_binding = binding(&root, &source, source_endpoint_id);
+        let source_route = source
+            .sign_device_route(DeviceRouteUnsigned {
+                version: WireVersion::new(),
+                account_id: root.account_id(),
+                device_id: source.device_id(),
+                device_generation: source.generation(),
+                route_generation: 1,
+                issued_at_ms: 1_000,
+                expires_at_ms: 601_000,
+                hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap();
         let authorize_source = root
             .authorize_device(
                 &source,
-                source_binding.clone(),
+                source_endpoint_id,
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -305,7 +318,7 @@ impl Fixture {
             mailbox,
             1,
             vec![authorize_source.unsigned.governance_op_id],
-            vec![entry(&source, source_binding.clone())],
+            vec![entry(&source, source_endpoint_id)],
         );
         let stale_proof = ManifestGovernanceProof {
             version: WireVersion::new(),
@@ -359,7 +372,7 @@ impl Fixture {
                 approver_device_generation: source.generation(),
                 approver_manifest_id: stale_manifest.manifest_id,
                 approver_encryption_public_key: source.encryption_key().public_key(),
-                approver_transport_binding: source_binding.clone(),
+                approver_route: Some(source_route.clone()),
                 approver_nonce: PairingNonce::from_bytes([35; 32]),
                 manifest_authority: ManifestAuthorityCarrier {
                     version: WireVersion::new(),
@@ -369,11 +382,12 @@ impl Fixture {
             },
             offer,
         };
-        let proposal = create_pairing_authorization_proposal(&requester, &transcript, 1).unwrap();
+        let proposal =
+            create_pairing_authorization_proposal(&requester, &transcript, None).unwrap();
         let authorization = root
             .authorize_device(
                 &requester,
-                proposal.initial_transport_binding.clone(),
+                requester_endpoint_id,
                 mailbox,
                 GovernanceRefs::new(vec![authorize_source.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -385,8 +399,8 @@ impl Fixture {
             2,
             vec![authorization.unsigned.governance_op_id],
             vec![
-                entry(&source, source_binding.clone()),
-                entry(&requester, proposal.initial_transport_binding.clone()),
+                entry(&source, source_endpoint_id),
+                entry(&requester, requester_endpoint_id),
             ],
         );
         let bundle = PairingBootstrapBundle {
@@ -395,8 +409,11 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization.clone(),
-            source_transport_binding: source_binding,
             manifest: current_manifest,
+            source_device_id: source.device_id(),
+            source_device_generation: source.generation(),
+            source_endpoint_id,
+            source_route: Some(source_route),
             account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: GovernanceRefs::new(vec![
@@ -540,32 +557,13 @@ fn endpoint_id(secret: &SecretKey) -> IrohEndpointId {
     IrohEndpointId::from_bytes(*secret.public().as_bytes())
 }
 
-fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
-}
-
-fn entry(device: &DeviceKeyBundle, transport_binding: TransportBinding) -> ActiveDeviceEntry {
+fn entry(device: &DeviceKeyBundle, endpoint_id: IrohEndpointId) -> ActiveDeviceEntry {
     ActiveDeviceEntry {
         device_id: device.device_id(),
         device_generation: device.generation(),
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
-        transport_binding,
+        iroh_endpoint_id: endpoint_id,
     }
 }
 

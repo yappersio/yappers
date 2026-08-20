@@ -12,8 +12,9 @@ use hub_core::{
     },
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
+        DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
+        ManifestIdBody, RelayUrls, derive_manifest_id,
     },
     wire::{
         Ed25519Signature, FriendSubmissionSecret, HubCardGovernanceBootstrapPurpose,
@@ -22,7 +23,7 @@ use hub_core::{
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
-    verify_hub_card_governance_bootstrap_anchor_signature,
+    verify_device_route_signature, verify_hub_card_governance_bootstrap_anchor_signature,
     verify_hub_card_governance_bootstrap_evidence,
     verify_hub_card_governance_bootstrap_page_signature,
 };
@@ -60,12 +61,12 @@ impl Fixture {
         let responder = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
         let endpoint_id = IrohEndpointId::from_bytes([9; 32]);
-        let transport_binding = binding(root.account_id(), &responder, endpoint_id, 1);
+        let route = route(root.account_id(), &responder, 1);
         let mailbox_inbox_id = MailboxInboxId::from_bytes([10; 32]);
         let operation = root
             .authorize_device(
                 &responder,
-                transport_binding.clone(),
+                endpoint_id,
                 mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -82,7 +83,7 @@ impl Fixture {
                 device_generation: responder.generation(),
                 signing_public_key: responder.signing_key().public_key(),
                 encryption_public_key: responder.encryption_key().public_key(),
-                transport_binding: transport_binding.clone(),
+                iroh_endpoint_id: endpoint_id,
             }])
             .unwrap(),
             mailbox_inbox_id,
@@ -100,7 +101,8 @@ impl Fixture {
                 signer_device_id: responder.device_id(),
                 signer_device_generation: responder.generation(),
                 signer_public_key: responder.signing_key().public_key(),
-                transport_binding,
+                iroh_endpoint_id: endpoint_id,
+                route: Some(route),
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
@@ -343,7 +345,7 @@ fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
         responder_device_id: card.unsigned.signer_device_id,
         responder_device_generation: card.unsigned.signer_device_generation,
         initiator_endpoint_id: IrohEndpointId::from_bytes([13; 32]),
-        responder_endpoint_id: card.unsigned.transport_binding.unsigned.iroh_endpoint_id,
+        responder_endpoint_id: card.unsigned.iroh_endpoint_id,
         purpose: HubCardGovernanceBootstrapPurpose::HUB_CARD_IMPORT,
         request_nonce: HubCardGovernanceBootstrapRequestNonce::from_bytes([14; 32]),
         limit: 512,
@@ -355,24 +357,27 @@ fn request_for(card: &HubCard) -> HubCardGovernanceBootstrapRequest {
     }
 }
 
-fn binding(
+fn route(
     account_id: AccountId,
     device: &DeviceKeyBundle,
-    endpoint_id: IrohEndpointId,
-    addressing_generation: u32,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
+    route_generation: u64,
+) -> DeviceRouteEnvelope {
+    let route = device
+        .sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            route_generation,
+            issued_at_ms: 1_000,
+            expires_at_ms: 2_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
             relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
-        .unwrap()
+        .unwrap();
+    verify_device_route_signature(device.signing_key().public_key(), &route).unwrap();
+    route
 }
 
 fn tampered(signature: Ed25519Signature) -> Ed25519Signature {

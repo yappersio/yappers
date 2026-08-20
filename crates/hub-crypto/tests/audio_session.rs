@@ -5,7 +5,6 @@ use hub_core::{
         AudioSessionHello, AudioSessionHelloTranscript, AudioSessionParameters,
         AudioSessionParticipantBinding, AudioSessionRole,
     },
-    bounded::BoundedVec,
     governance::GovernanceRefs,
     ids::{AccountId, AudioSessionId, IrohEndpointId, MailboxInboxId, PacketId},
     limits::{
@@ -13,8 +12,7 @@ use hub_core::{
         AUDIO_SAMPLE_RATE_HZ,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, TransportBindingUnsigned,
-        derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     wire::{
         AudioAdmissionSecret, AudioSessionNonce, Ed25519PublicKey, Ed25519Signature, WireVersion,
@@ -329,7 +327,7 @@ fn proof_rejects_wrong_key_signature_device_and_manifest() {
 }
 
 #[test]
-fn manifest_binding_rejects_wrong_device_generation_endpoint_and_addressing() {
+fn manifest_binding_rejects_wrong_device_generation_and_stable_endpoint() {
     let fixture = Fixture::new();
     let exporter = session_exporter(70);
 
@@ -347,10 +345,6 @@ fn manifest_binding_rejects_wrong_device_generation_endpoint_and_addressing() {
     let mut wrong_endpoint = fixture.parameters();
     wrong_endpoint.offerer.endpoint_id = IrohEndpointId::from_bytes([0x62; 32]);
     cases.push(wrong_endpoint);
-
-    let mut wrong_addressing = fixture.parameters();
-    wrong_addressing.offerer.addressing_generation += 1;
-    cases.push(wrong_addressing);
 
     for parameters in cases {
         let transcript =
@@ -370,29 +364,21 @@ fn manifest_binding_rejects_wrong_device_generation_endpoint_and_addressing() {
         );
     }
 
-    let mut tampered_manifest = build_manifest(
+    let substituted_manifest = build_manifest(
         fixture.offerer_manifest.id_body.account_id,
         fixture.offerer_manifest.id_body.generation,
         &fixture.offerer,
-        11,
+        0x63,
         12,
     );
-    let mut active_devices = tampered_manifest
-        .id_body
-        .active_devices
-        .clone()
-        .into_inner();
-    active_devices[0].transport_binding.device_signature = Ed25519Signature::from_bytes([0xa5; 64]);
-    tampered_manifest.id_body.active_devices = ActiveDevices::new(active_devices).unwrap();
-    tampered_manifest.manifest_id = derive_manifest_id(&tampered_manifest.id_body).unwrap();
     let mut parameters = fixture.parameters();
-    parameters.context.offerer.manifest_id = tampered_manifest.manifest_id;
+    parameters.context.offerer.manifest_id = substituted_manifest.manifest_id;
     parameters.offerer.participant = parameters.context.offerer;
     let transcript = bind_audio_session_exporter(hello_transcript(parameters), &exporter).unwrap();
     assert_eq!(
         create_audio_session_proof(
             &fixture.offerer,
-            &tampered_manifest,
+            &substituted_manifest,
             parameters,
             &transcript,
             AudioSessionRole::INITIATOR,
@@ -400,7 +386,7 @@ fn manifest_binding_rejects_wrong_device_generation_endpoint_and_addressing() {
             Some(&admission_secret()),
         )
         .unwrap_err(),
-        CryptoError::InvalidSignature
+        CryptoError::SelectorMismatch
     );
 }
 
@@ -425,7 +411,7 @@ fn exporter_context_transcript_and_signature_golden_are_stable() {
 
     assert_eq!(
         HEXLOWER.encode(&context),
-        "7a75cbee4fd1e16fe12ef83f21a25f56db35127cf08ed94aec7be0e331e4414c"
+        "fe7086baa05deb0c2243afbed49044540e07a7f6474d8c8b033d3a5572b00539"
     );
     assert_eq!(
         HEXLOWER.encode(transcript.tls_exporter_digest.as_bytes()),
@@ -433,12 +419,55 @@ fn exporter_context_transcript_and_signature_golden_are_stable() {
     );
     assert_eq!(
         HEXLOWER.encode(transcript.transcript_id().unwrap().as_bytes()),
-        "5261e40100f81e5aadc850313ffee4f44250a01e6de383b05697665b1facf962"
+        "a8cb04268314a46772bb2d08ba0a2b1d36c0c5936dd1e72c1b276ccef5445a59"
     );
     assert_eq!(
         HEXLOWER.encode(proof.device_signature.as_bytes()),
-        "57001d2828f14e29a04d503245f8b45fe9368725d024bf3cfe493ce319517ecf24a4ae27e3aaf78939e409221a25fa1244890420c2fce8350f5d0bf4873e5d06"
+        "cfb98f36dd3b54a28eddee5e6512954ec1f9e245a9272618f00a1f930b40bfadee09374927a8a9b93dbb890c0a7b429de7c0c6a28b97ba87507b769f01057906"
     );
+}
+
+/// Emits deterministic live-audio KATs after intentional stable-identity changes.
+#[test]
+#[ignore]
+fn emit_audio_session_vectors() {
+    let fixture = Fixture::new();
+    let parameters = fixture.parameters();
+    let hello = fixture.hello_transcript();
+    let exporter = session_exporter(70);
+    let context = audio_session_exporter_context(&hello).unwrap();
+    let transcript = bind_audio_session_exporter(hello, &exporter).unwrap();
+    let proof = create_audio_session_proof(
+        &fixture.offerer,
+        &fixture.offerer_manifest,
+        parameters,
+        &transcript,
+        AudioSessionRole::INITIATOR,
+        &exporter,
+        Some(&admission_secret()),
+    )
+    .unwrap();
+    let output = [
+        format!("AUDIO_EXPORTER_CONTEXT_HEX={}", HEXLOWER.encode(&context)),
+        format!(
+            "AUDIO_EXPORTER_DIGEST_HEX={}",
+            HEXLOWER.encode(transcript.tls_exporter_digest.as_bytes())
+        ),
+        format!(
+            "AUDIO_TRANSCRIPT_ID_HEX={}",
+            HEXLOWER.encode(transcript.transcript_id().unwrap().as_bytes())
+        ),
+        format!(
+            "AUDIO_INITIATOR_PROOF_SIGNATURE_HEX={}",
+            HEXLOWER.encode(proof.device_signature.as_bytes())
+        ),
+    ]
+    .join("\n");
+    if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, format!("{output}\n")).unwrap();
+    } else {
+        println!("{output}");
+    }
 }
 
 fn hello_transcript(parameters: AudioSessionParameters) -> AudioSessionHelloTranscript {
@@ -464,8 +493,7 @@ fn participant(manifest: &DeviceManifest) -> AudioSessionParticipantBinding {
             device_generation: device.device_generation,
             manifest_id: manifest.manifest_id,
         },
-        endpoint_id: device.transport_binding.unsigned.iroh_endpoint_id,
-        addressing_generation: device.transport_binding.unsigned.addressing_generation,
+        endpoint_id: device.iroh_endpoint_id,
     }
 }
 
@@ -482,20 +510,8 @@ fn build_manifest(
     manifest_generation: u32,
     device: &DeviceKeyBundle,
     endpoint_marker: u8,
-    addressing_generation: u32,
+    _route_generation: u32,
 ) -> DeviceManifest {
-    let transport_binding = device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-            addressing_generation,
-            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -506,7 +522,7 @@ fn build_manifest(
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            transport_binding,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
         }])
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([9; 32]),

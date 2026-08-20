@@ -5,7 +5,7 @@ use hub_core::{
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBindingUnsigned, derive_manifest_id,
+        ManifestProofBytes, derive_manifest_id,
     },
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
@@ -139,18 +139,6 @@ impl Fixture {
         let approver = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let account_id = AccountId::from_bytes([30; 32]);
         let approver_endpoint_id = IrohEndpointId::from_bytes([31; 32]);
-        let transport_binding = approver
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: approver.device_id(),
-                device_generation: approver.generation(),
-                iroh_endpoint_id: approver_endpoint_id,
-                addressing_generation: 1,
-                direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-                relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let id_body = ManifestIdBody {
             version: WireVersion::new(),
             account_id,
@@ -161,7 +149,7 @@ impl Fixture {
                 device_generation: approver.generation(),
                 signing_public_key: approver.signing_key().public_key(),
                 encryption_public_key: approver.encryption_key().public_key(),
-                transport_binding: transport_binding.clone(),
+                iroh_endpoint_id: approver_endpoint_id,
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
@@ -208,7 +196,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: manifest_id,
             approver_encryption_public_key: approver.encryption_key().public_key(),
-            approver_transport_binding: transport_binding,
+            approver_route: None,
             approver_nonce: PairingNonce::from_bytes([43; 32]),
             manifest_authority:
                 hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(

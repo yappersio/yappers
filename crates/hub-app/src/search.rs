@@ -326,7 +326,7 @@ mod tests {
         governance::GovernanceRefs,
         hub_card::HubCardUnsigned,
         ids::{IrohEndpointId, MailboxInboxId},
-        manifest::{DirectAddresses, ManifestProofBytes, RelayUrls, TransportBindingUnsigned},
+        manifest::{DirectAddresses, ManifestProofBytes, RelayUrls},
         wire::FriendSubmissionSecret,
     };
     use hub_crypto::{
@@ -729,9 +729,9 @@ mod tests {
                 signer_device_id: device.device_id(),
                 signer_device_generation: device.generation(),
                 signer_public_key: device.signing_key().public_key(),
-                transport_binding: authority.manifest().id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .clone(),
+                iroh_endpoint_id: authority.manifest().id_body.active_devices.as_slice()[0]
+                    .iroh_endpoint_id,
+                route: None,
                 manifest_id: authority.manifest().manifest_id,
                 manifest_generation: authority.manifest().id_body.generation,
                 inline_manifest_proof: Some(proof),
@@ -762,22 +762,10 @@ mod tests {
                     .public()
                     .as_bytes(),
             );
-            let binding = device
-                .sign_transport_binding(TransportBindingUnsigned {
-                    version: WireVersion::new(),
-                    account_id: root.account_id(),
-                    device_id: device.device_id(),
-                    device_generation: device.generation(),
-                    iroh_endpoint_id: endpoint_id,
-                    addressing_generation: 1,
-                    direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                })
-                .unwrap();
             let authorization = root
                 .authorize_device(
                     &device,
-                    binding,
+                    endpoint_id,
                     MailboxInboxId::from_bytes([marker; 32]),
                     GovernanceRefs::new(Vec::new()).unwrap(),
                     0,

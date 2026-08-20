@@ -18,7 +18,7 @@ use hub_core::{
     limits::{ABSOLUTE_FRAME_BODY_BYTES, FRIEND_DECISION_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ManifestProofBytes, derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
@@ -72,27 +72,13 @@ fn authority(packet: &PacketEnvelope) -> ManifestAuthorityCarrier {
     }
 }
 
-fn binding(account_id: AccountId, device_id: DeviceId) -> TransportBinding {
-    TransportBinding {
-        version: WireVersion::new(),
-        unsigned: TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id,
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(3)),
-            addressing_generation: 1,
-            direct_addresses: BoundedVec::new(vec![string("127.0.0.1:1000")]).unwrap(),
-            relay_urls: BoundedVec::new(vec![string("https://relay.example")]).unwrap(),
-        },
-        device_signature: Ed25519Signature::from_bytes([4; 64]),
-    }
+fn endpoint() -> IrohEndpointId {
+    IrohEndpointId::from_bytes(bytes32(3))
 }
 
 fn proof(
     account_id: AccountId,
     device_id: DeviceId,
-    transport_binding: &TransportBinding,
     mailbox_inbox_id: MailboxInboxId,
 ) -> ManifestGovernanceProof {
     let id_body = ManifestIdBody {
@@ -105,7 +91,7 @@ fn proof(
             device_generation: 1,
             signing_public_key: Ed25519PublicKey::from_bytes(bytes32(5)),
             encryption_public_key: X25519PublicKey::from_bytes(bytes32(6)),
-            transport_binding: transport_binding.clone(),
+            iroh_endpoint_id: endpoint(),
         }])
         .unwrap(),
         mailbox_inbox_id,
@@ -126,8 +112,7 @@ fn hub_card() -> HubCard {
     let account_id = AccountId::from_bytes(bytes32(1));
     let device_id = DeviceId::from_bytes(bytes32(2));
     let mailbox_inbox_id = MailboxInboxId::from_bytes(bytes32(7));
-    let transport_binding = binding(account_id, device_id);
-    let proof = proof(account_id, device_id, &transport_binding, mailbox_inbox_id);
+    let proof = proof(account_id, device_id, mailbox_inbox_id);
     let manifest_id = proof.manifest.manifest_id;
     let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
 
@@ -140,7 +125,8 @@ fn hub_card() -> HubCard {
             signer_device_id: device_id,
             signer_device_generation: 1,
             signer_public_key: Ed25519PublicKey::from_bytes(bytes32(5)),
-            transport_binding,
+            iroh_endpoint_id: endpoint(),
+            route: None,
             manifest_id,
             manifest_generation: 1,
             inline_manifest_proof: Some(proof_bytes),
@@ -290,37 +276,29 @@ fn hub_card_rejects_duplicate_mailbox_hints() {
 }
 
 #[test]
-fn hub_card_rejects_fresh_binding_that_aliases_another_active_device() {
+fn hub_card_rejects_endpoint_substitution_from_another_active_device() {
     let mut card = hub_card();
     let proof_bytes = card.unsigned.inline_manifest_proof.clone().unwrap();
     let mut proof =
         decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice()).unwrap();
     let mut devices = proof.manifest.id_body.active_devices.into_inner();
-    let mut other_binding = devices[0].transport_binding.clone();
-    other_binding.unsigned.device_id = DeviceId::from_bytes(bytes32(22));
-    other_binding.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes(bytes32(23));
     devices.push(ActiveDeviceEntry {
         device_id: DeviceId::from_bytes(bytes32(22)),
         device_generation: 1,
         signing_public_key: Ed25519PublicKey::from_bytes(bytes32(24)),
         encryption_public_key: X25519PublicKey::from_bytes(bytes32(25)),
-        transport_binding: other_binding,
+        iroh_endpoint_id: IrohEndpointId::from_bytes(bytes32(23)),
     });
     proof.manifest.id_body.active_devices = BoundedVec::new(devices).unwrap();
     proof.manifest.manifest_id = derive_manifest_id(&proof.manifest.id_body).unwrap();
     card.unsigned.manifest_id = proof.manifest.manifest_id;
-    card.unsigned
-        .transport_binding
-        .unsigned
-        .addressing_generation = 2;
-    card.unsigned.transport_binding.unsigned.iroh_endpoint_id =
-        IrohEndpointId::from_bytes(bytes32(23));
+    card.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes(bytes32(23));
     card.unsigned.inline_manifest_proof =
         Some(ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap());
 
     assert_eq!(
         card.unsigned.validate_shape(),
-        Err(HubCardShapeError::TransportEndpointAlias)
+        Err(HubCardShapeError::SignerManifestMismatch)
     );
 }
 

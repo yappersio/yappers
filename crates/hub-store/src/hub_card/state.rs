@@ -1,9 +1,9 @@
-use std::collections::{BTreeMap, BTreeSet};
+﻿use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
     hub_card::HubCard,
     ids::{AccountId, DeviceId},
-    manifest::{DeviceManifest, ManifestGovernanceProof, TransportBinding},
+    manifest::{DeviceManifest, DeviceRouteEnvelope, ManifestGovernanceProof},
 };
 
 use super::{CardAuthority, HubCardSnapshot, HubCardStoreError, StoredCard};
@@ -69,17 +69,7 @@ pub(super) fn evaluate_proposed(
     if existing.iter().any(|stored| {
         !same_signer(&stored.card, proposed)
             && signer_active_in(stored, &proposed_authority.manifest)
-            && stored
-                .card
-                .unsigned
-                .transport_binding
-                .unsigned
-                .iroh_endpoint_id
-                == proposed
-                    .unsigned
-                    .transport_binding
-                    .unsigned
-                    .iroh_endpoint_id
+            && stored.card.unsigned.iroh_endpoint_id == proposed.unsigned.iroh_endpoint_id
     }) {
         return ProposedEvaluation::RecordConflict(HubCardStoreError::EndpointIdConflicted);
     }
@@ -87,39 +77,33 @@ pub(super) fn evaluate_proposed(
     let mut relevant = existing
         .iter()
         .filter(|stored| same_signer(&stored.card, proposed));
-    let max_addressing_generation = relevant
+    let max_route_generation = relevant
         .clone()
-        .map(|stored| {
+        .filter_map(|stored| {
             stored
                 .card
                 .unsigned
-                .transport_binding
-                .unsigned
-                .addressing_generation
+                .route
+                .as_ref()
+                .map(|route| route.unsigned.route_generation)
         })
         .max();
-    if let Some(installed) = max_addressing_generation {
-        let proposed_generation = proposed
-            .unsigned
-            .transport_binding
-            .unsigned
-            .addressing_generation;
-        match proposed_generation.cmp(&installed) {
+    if let (Some(installed), Some(proposed_route)) =
+        (max_route_generation, proposed.unsigned.route.as_ref())
+    {
+        match proposed_route.unsigned.route_generation.cmp(&installed) {
             std::cmp::Ordering::Less => {
-                return ProposedEvaluation::Reject(
-                    HubCardStoreError::AddressingGenerationRollback {
-                        installed,
-                        proposed: proposed_generation,
-                    },
-                );
+                return ProposedEvaluation::Reject(HubCardStoreError::RouteGenerationRollback {
+                    installed,
+                    proposed: proposed_route.unsigned.route_generation,
+                });
             }
             std::cmp::Ordering::Equal
-                if relevant.any(|stored| {
-                    stored.card.unsigned.transport_binding != proposed.unsigned.transport_binding
-                }) =>
+                if relevant
+                    .any(|stored| stored.card.unsigned.route.as_ref() != Some(proposed_route)) =>
             {
                 return ProposedEvaluation::RecordConflict(
-                    HubCardStoreError::AddressingGenerationConflicted {
+                    HubCardStoreError::RouteGenerationConflicted {
                         generation: installed,
                     },
                 );
@@ -212,41 +196,45 @@ pub(super) fn current_snapshot(
     for routes in by_signer.into_values() {
         let max_generation = routes
             .iter()
-            .map(|stored| {
+            .filter_map(|stored| {
                 stored
                     .card
                     .unsigned
-                    .transport_binding
-                    .unsigned
-                    .addressing_generation
+                    .route
+                    .as_ref()
+                    .map(|route| route.unsigned.route_generation)
             })
             .max()
-            .expect("signer routes are non-empty");
+            .unwrap_or(0);
         let current = routes
             .iter()
             .filter(|stored| {
-                stored
-                    .card
-                    .unsigned
-                    .transport_binding
-                    .unsigned
-                    .addressing_generation
-                    == max_generation
+                if max_generation == 0 {
+                    stored.card.unsigned.route.is_none()
+                } else {
+                    stored
+                        .card
+                        .unsigned
+                        .route
+                        .as_ref()
+                        .is_some_and(|route| route.unsigned.route_generation == max_generation)
+                }
             })
             .collect::<Vec<_>>();
-        let binding = &current[0].card.unsigned.transport_binding;
-        if current
-            .iter()
-            .any(|stored| stored.card.unsigned.transport_binding != *binding)
+        let selected = current[0];
+        if max_generation != 0
+            && current
+                .iter()
+                .any(|stored| stored.card.unsigned.route != selected.card.unsigned.route)
         {
-            return Err(HubCardStoreError::AddressingGenerationConflicted {
+            return Err(HubCardStoreError::RouteGenerationConflicted {
                 generation: max_generation,
             });
         }
-        cards.push(current[0].card.clone());
+        cards.push(selected.card.clone());
     }
     let manifest = &maximal[0].authority.manifest;
-    let mut transport_bindings = Vec::<TransportBinding>::new();
+    let mut device_routes = Vec::<DeviceRouteEnvelope>::new();
     for entry in manifest.id_body.active_devices.as_slice() {
         let routes = stored
             .iter()
@@ -257,46 +245,29 @@ pub(super) fn current_snapshot(
             .collect::<Vec<_>>();
         let max_generation = routes
             .iter()
-            .map(|stored| {
+            .filter_map(|stored| {
                 stored
                     .card
                     .unsigned
-                    .transport_binding
-                    .unsigned
-                    .addressing_generation
+                    .route
+                    .as_ref()
+                    .map(|route| route.unsigned.route_generation)
             })
-            .max()
-            .unwrap_or(entry.transport_binding.unsigned.addressing_generation);
+            .max();
         let current = routes
             .iter()
-            .filter(|stored| {
-                stored
-                    .card
-                    .unsigned
-                    .transport_binding
-                    .unsigned
-                    .addressing_generation
-                    == max_generation
-            })
-            .map(|stored| &stored.card.unsigned.transport_binding)
+            .filter_map(|stored| stored.card.unsigned.route.as_ref())
+            .filter(|route| Some(route.unsigned.route_generation) == max_generation)
             .collect::<Vec<_>>();
-        let selected = current.first().copied().unwrap_or(&entry.transport_binding);
+        let Some(selected) = current.first().copied() else {
+            continue;
+        };
         if current.iter().any(|binding| **binding != *selected) {
-            return Err(HubCardStoreError::AddressingGenerationConflicted {
-                generation: max_generation,
+            return Err(HubCardStoreError::RouteGenerationConflicted {
+                generation: max_generation.expect("current route has a generation"),
             });
         }
-        transport_bindings.push(selected.clone());
-    }
-    let mut endpoints = BTreeMap::new();
-    for binding in &transport_bindings {
-        let endpoint = binding.unsigned.iroh_endpoint_id;
-        if endpoints
-            .insert(endpoint, binding.unsigned.device_id)
-            .is_some_and(|device_id| device_id != binding.unsigned.device_id)
-        {
-            return Err(HubCardStoreError::EndpointIdConflicted);
-        }
+        device_routes.push(selected.clone());
     }
     Ok(HubCardSnapshot {
         account_id,
@@ -305,7 +276,7 @@ pub(super) fn current_snapshot(
         manifest: manifest.clone(),
         rotation_epoch: max_rotation_epoch,
         cards,
-        transport_bindings,
+        device_routes,
     })
 }
 

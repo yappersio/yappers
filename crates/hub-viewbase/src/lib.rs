@@ -9,6 +9,7 @@ pub mod domain;
 pub mod error;
 pub mod external_evidence;
 pub mod governance;
+pub mod governance_cas;
 pub mod hub_card_governance_bootstrap;
 pub mod manifest_catalog;
 pub mod profile;
@@ -20,16 +21,12 @@ pub mod relationship_pair;
 pub mod relationship_private;
 pub mod relationship_projection;
 pub mod room_membership;
-pub mod sender_authority;
 pub mod source;
 
 #[cfg(test)]
 mod relationship_private_tests;
 #[cfg(test)]
 mod relationship_projection_tests;
-#[cfg(test)]
-mod sender_authority_tests;
-
 pub use account::{
     AccountRelationshipView, AccountViewBuildError, BuiltAccountView,
     ValidatedAccountViewCheckpoint, build_account_view, prepare_account_view_checkpoint,
@@ -69,6 +66,7 @@ pub use governance::{
     DeviceGenerationState, DeviceGovernanceState, FreezeConstraint, GovernanceAuthoritySnapshot,
     GovernanceReduction, RejectedGovernanceNode, reduce_governance, validate_complete_governance,
 };
+pub use governance_cas::{GovernanceCas, GovernanceCasSnapshot};
 pub use hub_card_governance_bootstrap::{
     HubCardGovernanceBootstrapAuthorityError, ValidatedHubCardGovernanceBootstrap,
     validate_hub_card_governance_bootstrap,
@@ -128,14 +126,6 @@ pub use relationship_projection::{
 };
 pub use room_membership::{
     RoomMembershipReduceError, RoomMembershipReduction, reduce_room_memberships,
-};
-pub use sender_authority::{
-    DeviceSelector, EndpointOwner, GovernanceCas, GovernanceCasSnapshot, PacketAuthorityContext,
-    PersistedPeerAuthority, PersistedPeerTransport, PersistedPeerTransportRecord,
-    PreparedPacketAuthority, PreparedReceiptAuthority, PreparedTransportConflict,
-    ReceiptAuthorityContext, SelectedBindingCandidate, SelectedBindingMode, SenderAuthorityError,
-    SenderAuthorityEvaluation, TransportCasSnapshot, TransportEvidenceFingerprint,
-    evaluate_packet_sender_authority, evaluate_receipt_sender_authority,
 };
 pub use source::{
     AcceptedSourceOperation, BufferedSourceOperation, MAX_SOURCE_CANONICAL_BYTES,

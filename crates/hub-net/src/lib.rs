@@ -15,7 +15,6 @@ pub mod protocols;
 pub mod resources;
 mod room_branding;
 pub mod router;
-pub mod sender_authority_stream;
 mod space_blob_permit;
 mod space_blob_request;
 pub mod streams;
@@ -54,7 +53,10 @@ pub use blobs::{
 pub use diagnostics::{
     HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome,
 };
-pub use endpoint::{EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_hints};
+pub use endpoint::{
+    EndpointConfig, EndpointHintError, EndpointMode, endpoint_addr_from_device_route,
+    endpoint_addr_from_hints, endpoint_addr_from_id,
+};
 pub use frame_io::{
     AuthorityExchangeFrameBudget, FrameIoError, MailboxFetchResponseFrameBudget, OwnedFrame,
     read_frame, read_frame_or_eof, read_frame_with_authority_admission,
@@ -138,12 +140,6 @@ pub use resources::{
 };
 pub use room_branding::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 pub use router::{HubProtocol, HubProtocolHandler, HubRouterBuildError, HubRouterBuilder};
-pub use sender_authority_stream::{
-    ReceivedSenderAuthority, SenderAuthorityStreamError, SenderAuthorityStreamSubject,
-    SenderAuthorityWriteReport, read_sender_authority_stream,
-    read_sender_authority_stream_with_cap, write_sender_authority_stream,
-    write_sender_authority_stream_with_cap,
-};
 pub use space_blob_permit::{
     SPACE_BLOB_PERMIT_GLOBAL_LIMIT, SPACE_BLOB_PERMIT_TTL_MS, SpaceBlobPermitAuthority,
     SpaceBlobPermitBook, SpaceBlobPermitError,

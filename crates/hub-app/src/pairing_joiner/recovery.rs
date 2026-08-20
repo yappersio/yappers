@@ -8,15 +8,14 @@ use hub_core::{
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropyError, OsEntropy, VaultRecordKind,
     prepare_pairing_recovery_request, verify_account_governance_pages_for_bootstrap,
-    verify_transport_binding,
 };
 use hub_net::{
     EndpointBindError, EndpointHintError, EndpointMode, IrohEndpoint, PairingRecoveryClient,
-    PairingRecoveryClientError, endpoint_addr_from_hints,
+    PairingRecoveryClientError, endpoint_addr_from_device_route,
 };
 use hub_store::{
     PairingBootstrapInstallOutcome, PairingBootstrapStage, PairingBootstrapStoreError, StoreError,
-    TransportBindingSelector, TransportBindingStoreError, VaultAccessError, VaultKey,
+    VaultAccessError, VaultKey,
 };
 
 use super::{DevicePairingProgress, DevicePairingReport};
@@ -62,13 +61,7 @@ impl PendingPairingRecovery {
             .vault()
             .unlock_device_platform_user(VaultKey::new(account_id, VaultRecordKind::Device))
             .await?;
-        let staged_binding = paired.transport_binding();
-        if staged_binding.unsigned.account_id != account_id
-            || staged_binding.unsigned.device_id != paired.device_id()
-            || staged_binding.unsigned.device_generation != paired.device_generation()
-            || staged_binding.unsigned.iroh_endpoint_id != paired.iroh_endpoint_id()
-            || verify_transport_binding(paired.signing_public_key(), staged_binding).is_err()
-            || vault.device().device_id() != paired.device_id()
+        if vault.device().device_id() != paired.device_id()
             || vault.device().generation() != paired.device_generation()
             || vault.device().signing_key().public_key() != paired.signing_public_key()
             || vault.device().encryption_key().public_key() != paired.encryption_public_key()
@@ -155,50 +148,17 @@ impl PendingPairingRecovery {
             })
             .collect::<Vec<_>>();
         sources.sort_by_key(|source| {
-            source.device_id != bootstrap.bundle.source_transport_binding.unsigned.device_id
-                || source.device_generation
-                    != bootstrap
-                        .bundle
-                        .source_transport_binding
-                        .unsigned
-                        .device_generation
+            source.device_id != bootstrap.bundle.source_device_id
+                || source.device_generation != bootstrap.bundle.source_device_generation
         });
 
         for source in sources {
-            let selector = TransportBindingSelector {
-                account_id: self.account_id,
-                device_id: source.device_id,
-                device_generation: source.device_generation,
-            };
-            let latest = self.app.store().transport_bindings().get(selector)?;
-            let mut binding = source.transport_binding.clone();
-            if bootstrap.bundle.source_transport_binding.unsigned.device_id == source.device_id
-                && bootstrap
-                    .bundle
-                    .source_transport_binding
-                    .unsigned
-                    .device_generation
-                    == source.device_generation
-                && bootstrap
-                    .bundle
-                    .source_transport_binding
-                    .unsigned
-                    .addressing_generation
-                    >= binding.unsigned.addressing_generation
-            {
-                binding = bootstrap.bundle.source_transport_binding.clone();
-            }
-            if let Some(latest) = latest
-                && latest.unsigned.iroh_endpoint_id == binding.unsigned.iroh_endpoint_id
-                && latest.unsigned.addressing_generation >= binding.unsigned.addressing_generation
-            {
-                binding = latest;
-            }
-            let destination = endpoint_addr_from_hints(
-                binding.unsigned.iroh_endpoint_id,
-                &binding.unsigned.direct_addresses,
-                &binding.unsigned.relay_urls,
-            )?;
+            let source_route = (bootstrap.bundle.source_device_id == source.device_id
+                && bootstrap.bundle.source_device_generation == source.device_generation)
+                .then_some(bootstrap.bundle.source_route.as_ref())
+                .flatten();
+            let destination =
+                endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route)?;
             let fetched = match self
                 .app
                 .device_catalog()
@@ -266,18 +226,19 @@ impl PendingPairingRecovery {
         let client = PairingRecoveryClient::new();
         let mut unavailable = None;
         for source in sources {
-            let binding = &source.transport_binding.unsigned;
-            let destination = match endpoint_addr_from_hints(
-                binding.iroh_endpoint_id,
-                &binding.direct_addresses,
-                &binding.relay_urls,
-            ) {
-                Ok(destination) => destination,
-                Err(error) => {
-                    unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
-                    continue;
-                }
-            };
+            let source_route = (source.device_id == self.transcript.challenge.approver_device_id
+                && source.device_generation
+                    == self.transcript.challenge.approver_device_generation)
+                .then_some(self.transcript.challenge.approver_route.as_ref())
+                .flatten();
+            let destination =
+                match endpoint_addr_from_device_route(source.iroh_endpoint_id, source_route) {
+                    Ok(destination) => destination,
+                    Err(error) => {
+                        unavailable = Some(PairingRecoverySourceError::EndpointHint(error));
+                        continue;
+                    }
+                };
             let source_selector = PairingRecoveryDeviceSelector {
                 account_id: self.account_id,
                 device_id: source.device_id,
@@ -289,7 +250,7 @@ impl PendingPairingRecovery {
                 &self.transcript,
                 &self.proposal,
                 source_selector,
-                binding.iroh_endpoint_id,
+                source.iroh_endpoint_id,
                 &mut entropy,
             )?;
             let session = match client
@@ -397,8 +358,6 @@ pub enum PairingRecoveryError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Bootstrap(#[from] PairingBootstrapStoreError),
-    #[error(transparent)]
-    Binding(#[from] TransportBindingStoreError),
     #[error(transparent)]
     Runtime(#[from] PairingRuntimeError),
     #[error(transparent)]

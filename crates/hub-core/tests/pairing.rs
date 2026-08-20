@@ -19,8 +19,9 @@ use hub_core::{
         PAIRING_SESSION_CONTROL_TTL_MS, PAIRING_SESSION_OFFER_BYTES, RELAY_URL_BYTES, RELAY_URLS,
     },
     manifest::{
-        ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        ManifestProofBytes, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, DeviceManifest, DeviceRouteDirectAddresses, DeviceRouteEnvelope,
+        DeviceRouteHintMode, DeviceRouteUnsigned, DirectRouteAddress, ManifestGovernanceProof,
+        ManifestIdBody, ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBinding, ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier,
@@ -32,6 +33,7 @@ use hub_core::{
         PairingAuthorizationRequest, PairingCompletion, PairingConfirmation,
         PairingDirectAddresses, PairingPreAuthorizationTranscript, PairingQrPayload,
         PairingRelayUrls, PairingSessionOffer, PairingSessionSecret, PairingShapeError,
+        PairingStableDeviceProof, PairingStableDeviceProofUnsigned,
         derive_pairing_transcript_digest,
     },
     wire::{
@@ -100,54 +102,65 @@ fn approver_current_route_binding_is_exact_and_monotonic() {
     challenge().validate_shape().unwrap();
 
     let mut value = challenge();
-    value.approver_transport_binding.unsigned.device_id = DeviceId::from_bytes([15; 32]);
+    value.approver_route.as_mut().unwrap().unsigned.device_id = DeviceId::from_bytes([15; 32]);
     assert_eq!(
         value.validate_shape(),
-        Err(PairingShapeError::InvalidApproverTransportBinding)
+        Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope)
     );
 
     let mut value = challenge();
-    value.approver_transport_binding.unsigned.iroh_endpoint_id =
-        IrohEndpointId::from_bytes([15; 32]);
+    value.approver_endpoint_id = IrohEndpointId::from_bytes([15; 32]);
     assert_eq!(
         value.validate_shape(),
-        Err(PairingShapeError::InvalidApproverTransportBinding)
+        Err(PairingShapeError::ApproverDeviceBindingMismatch)
     );
 
     let mut value = challenge();
     value
-        .approver_transport_binding
+        .approver_route
+        .as_mut()
+        .unwrap()
         .unsigned
-        .addressing_generation = 1;
+        .route_generation = 0;
     assert_eq!(
         value.validate_shape(),
-        Err(PairingShapeError::InvalidApproverTransportBinding)
+        Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope)
     );
 }
 
 #[test]
 fn approver_current_route_binding_rejects_invalid_route_shape() {
     let mut value = challenge();
-    value.approver_transport_binding.unsigned.direct_addresses =
-        BoundedVec::new(vec![direct("")]).unwrap();
+    value.approver_route.as_mut().unwrap().unsigned.hint_mode = DeviceRouteHintMode::DIRECT_ONLY;
     assert_eq!(
         value.validate_shape(),
-        Err(PairingShapeError::InvalidApproverTransportBinding)
+        Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope)
     );
 
     let mut value = challenge();
-    value.approver_transport_binding.unsigned.direct_addresses =
-        BoundedVec::new(vec![direct("10.0.0.9:4040"), direct("10.0.0.8:4040")]).unwrap();
+    let route = value.approver_route.as_mut().unwrap();
+    route.unsigned.hint_mode = DeviceRouteHintMode::DIRECT_ONLY;
+    route.unsigned.direct_addresses = DeviceRouteDirectAddresses::new(vec![
+        DirectRouteAddress::Ipv4 {
+            octets: [10, 0, 0, 8],
+            port: 4040,
+        },
+        DirectRouteAddress::Ipv4 {
+            octets: [10, 0, 0, 8],
+            port: 4040,
+        },
+    ])
+    .unwrap();
     assert_eq!(
         value.validate_shape(),
-        Err(PairingShapeError::InvalidApproverTransportBinding)
+        Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope)
     );
 
     let mut value = challenge();
-    value.approver_transport_binding.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    value.approver_route.as_mut().unwrap().device_signature = Ed25519Signature::from_bytes([0; 64]);
     assert_eq!(
         value.validate_shape(),
-        Err(PairingShapeError::InvalidApproverTransportBinding)
+        Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope)
     );
 }
 
@@ -394,8 +407,7 @@ fn authorization_proposal_binds_exact_transcript_and_transport() {
     );
 
     let mut changed = proposal.clone();
-    changed.initial_transport_binding.unsigned.iroh_endpoint_id =
-        IrohEndpointId::from_bytes([90; 32]);
+    changed.stable_device_proof.unsigned.iroh_endpoint_id = IrohEndpointId::from_bytes([90; 32]);
     assert_eq!(
         changed.validate_for_transcript(&transcript),
         Err(PairingShapeError::AuthorizationTranscriptMismatch)
@@ -409,10 +421,10 @@ fn authorization_proposal_binds_exact_transcript_and_transport() {
     );
 
     let mut changed = proposal;
-    changed.initial_transport_binding.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    changed.stable_device_proof.device_signature = Ed25519Signature::from_bytes([0; 64]);
     assert_eq!(
         changed.validate_shape(),
-        Err(PairingShapeError::InvalidAuthorizationBinding)
+        Err(PairingShapeError::InvalidStableDeviceProof)
     );
 }
 
@@ -488,7 +500,6 @@ fn pairing_shapes_fail_closed() {
 
     let mut value = challenge();
     value.approver_endpoint_id = IrohEndpointId::from_bytes([15; 32]);
-    value.approver_transport_binding.unsigned.iroh_endpoint_id = value.approver_endpoint_id;
     assert_eq!(
         value.validate_shape(),
         Err(PairingShapeError::ApproverDeviceBindingMismatch)
@@ -586,18 +597,18 @@ fn maximum_canonical_route_shape_fits_qr_text_budget() {
 #[test]
 fn maximum_current_route_binding_fits_challenge_budget() {
     let mut value = challenge();
-    value.approver_transport_binding.unsigned.direct_addresses = BoundedVec::new(
+    let route = value.approver_route.as_mut().unwrap();
+    route.unsigned.hint_mode = DeviceRouteHintMode::DIRECT_AND_RELAY;
+    route.unsigned.direct_addresses = DeviceRouteDirectAddresses::new(
         (0..ENDPOINT_DIRECT_ADDRESSES)
-            .map(|index| {
-                direct(&format!(
-                    "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:{:04x}]:65535",
-                    0xfff0 + index
-                ))
+            .map(|index| DirectRouteAddress::Ipv6 {
+                octets: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, index as u8 + 1],
+                port: u16::MAX,
             })
             .collect(),
     )
     .unwrap();
-    value.approver_transport_binding.unsigned.relay_urls = BoundedVec::new(
+    route.unsigned.relay_urls = RelayUrls::new(
         (0..RELAY_URLS)
             .map(|index| {
                 let host = format!(
@@ -614,7 +625,7 @@ fn maximum_current_route_binding_fits_challenge_budget() {
     .unwrap();
     value.validate_shape().unwrap();
 
-    let binding_bytes = encode_canonical_body(&value.approver_transport_binding).unwrap();
+    let binding_bytes = encode_canonical_body(value.approver_route.as_ref().unwrap()).unwrap();
     assert!(MANIFEST_PROOF_BYTES + binding_bytes.len() + 256 <= PAIRING_APPROVER_CHALLENGE_BYTES);
     assert!(encode_canonical_body(&value).unwrap().len() <= PAIRING_APPROVER_CHALLENGE_BYTES);
 }
@@ -715,27 +726,13 @@ fn challenge() -> PairingApproverChallenge {
     let signing_public_key = Ed25519PublicKey::from_bytes([10; 32]);
     let encryption_public_key = X25519PublicKey::from_bytes([11; 32]);
     let mailbox_inbox_id = MailboxInboxId::from_bytes([13; 32]);
-    let transport_binding = TransportBinding {
-        version: WireVersion::new(),
-        unsigned: TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id,
-            device_generation: 1,
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation: 2,
-            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-        },
-        device_signature: Ed25519Signature::from_bytes([12; 64]),
-    };
     let authorization_payload = DeviceAuthorizedPayload {
         version: WireVersion::new(),
         device_id,
         device_generation: 1,
         signing_public_key,
         encryption_public_key,
-        initial_transport_binding: transport_binding.clone(),
+        iroh_endpoint_id: endpoint_id,
         mailbox_inbox_id,
     };
     let governance_id_body = GovernanceOpIdBody {
@@ -768,7 +765,7 @@ fn challenge() -> PairingApproverChallenge {
             device_generation: 1,
             signing_public_key,
             encryption_public_key,
-            transport_binding,
+            iroh_endpoint_id: endpoint_id,
         }])
         .unwrap(),
         mailbox_inbox_id,
@@ -795,20 +792,7 @@ fn challenge() -> PairingApproverChallenge {
         approver_device_generation: 1,
         approver_manifest_id: manifest_id,
         approver_encryption_public_key: encryption_public_key,
-        approver_transport_binding: TransportBinding {
-            version: WireVersion::new(),
-            unsigned: TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id,
-                device_generation: 1,
-                iroh_endpoint_id: endpoint_id,
-                addressing_generation: 3,
-                direct_addresses: BoundedVec::new(vec![direct("10.0.0.9:4040")]).unwrap(),
-                relay_urls: BoundedVec::new(vec![relay("https://current-relay.example/")]).unwrap(),
-            },
-            device_signature: Ed25519Signature::from_bytes([18; 64]),
-        },
+        approver_route: Some(device_route(account_id, device_id, 1, 3, 18)),
         approver_nonce: PairingNonce::from_bytes([14; 32]),
         manifest_authority: ManifestAuthorityCarrier::inline_for_pairing(
             ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
@@ -827,27 +811,13 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
     let signing_public_key = Ed25519PublicKey::from_bytes([42; 32]);
     let encryption_public_key = X25519PublicKey::from_bytes([43; 32]);
     let mailbox_inbox_id = MailboxInboxId::from_bytes([44; 32]);
-    let transport_binding = TransportBinding {
-        version: WireVersion::new(),
-        unsigned: TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id,
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes([45; 32]),
-            addressing_generation: 1,
-            direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-            relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-        },
-        device_signature: Ed25519Signature::from_bytes([46; 64]),
-    };
     let payload = DeviceAuthorizedPayload {
         version: WireVersion::new(),
         device_id,
         device_generation: 1,
         signing_public_key,
         encryption_public_key,
-        initial_transport_binding: transport_binding.clone(),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([45; 32]),
         mailbox_inbox_id,
     };
     let id_body = GovernanceOpIdBody {
@@ -878,7 +848,7 @@ fn unrelated_authority_page() -> ManifestAuthorityPage {
             device_generation: 1,
             signing_public_key,
             encryption_public_key,
-            transport_binding,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([45; 32]),
         }])
         .unwrap(),
         mailbox_inbox_id,
@@ -939,6 +909,31 @@ fn completion() -> PairingCompletion {
         .unwrap()
 }
 
+fn device_route(
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+    route_generation: u64,
+    signature_marker: u8,
+) -> DeviceRouteEnvelope {
+    DeviceRouteEnvelope {
+        version: WireVersion::new(),
+        unsigned: DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id,
+            device_id,
+            device_generation,
+            route_generation,
+            issued_at_ms: 1,
+            expires_at_ms: 2,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        },
+        device_signature: Ed25519Signature::from_bytes([signature_marker; 64]),
+    }
+}
+
 fn authorization_proposal() -> PairingAuthorizationProposal {
     let transcript = transcript();
     let offer = &transcript.offer;
@@ -951,21 +946,22 @@ fn authorization_proposal() -> PairingAuthorizationProposal {
         signing_public_key: offer.signing_public_key,
         encryption_public_key: offer.encryption_public_key,
         transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
-        initial_transport_binding: TransportBinding {
+        stable_device_proof: PairingStableDeviceProof {
             version: WireVersion::new(),
-            unsigned: TransportBindingUnsigned {
+            unsigned: PairingStableDeviceProofUnsigned {
                 version: WireVersion::new(),
-                account_id: transcript.challenge.requested_account_id,
+                session_id: offer.session_id,
+                requested_account_id: transcript.challenge.requested_account_id,
+                transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
                 device_id: offer.initiator_device_id,
                 device_generation: offer.proposed_device_generation,
+                signing_public_key: offer.signing_public_key,
+                encryption_public_key: offer.encryption_public_key,
                 iroh_endpoint_id: offer.initiator_endpoint_id,
-                addressing_generation: 1,
-                direct_addresses: BoundedVec::new(offer.direct_addresses.clone().into_inner())
-                    .unwrap(),
-                relay_urls: BoundedVec::new(offer.relay_urls.clone().into_inner()).unwrap(),
             },
             device_signature: Ed25519Signature::from_bytes([17; 64]),
         },
+        initial_route: None,
     }
 }
 

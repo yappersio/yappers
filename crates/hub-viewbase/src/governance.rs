@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -894,7 +894,7 @@ fn derive_manifest(
             device_generation: generation_state.device_generation,
             signing_public_key: authorization.signing_public_key,
             encryption_public_key: authorization.encryption_public_key,
-            transport_binding: authorization.initial_transport_binding.clone(),
+            iroh_endpoint_id: authorization.iroh_endpoint_id,
         });
     }
     if active_devices.is_empty() {
@@ -914,9 +914,7 @@ fn derive_manifest(
             if entry.encryption_public_key == other.encryption_public_key {
                 return Err(ManifestError::EncryptionKeyReuse);
             }
-            if entry.transport_binding.unsigned.iroh_endpoint_id
-                == other.transport_binding.unsigned.iroh_endpoint_id
-            {
+            if entry.iroh_endpoint_id == other.iroh_endpoint_id {
                 return Err(ManifestError::IrohEndpointIdReuse);
             }
         }

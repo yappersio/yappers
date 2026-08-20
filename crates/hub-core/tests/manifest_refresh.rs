@@ -6,7 +6,10 @@ use hub_core::{
     },
     hub_card::{HubCard, HubCardUnsigned},
     ids::{AccountId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId},
-    manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
+        DirectAddresses, RelayUrls,
+    },
     manifest_refresh::{
         ManifestRefreshBody, ManifestRefreshClosureIdBody, ManifestRefreshEvidenceEntry,
         ManifestRefreshEvidenceSetHashBody, ManifestRefreshPage, ManifestRefreshPageEnvelopes,
@@ -59,20 +62,6 @@ fn route_card(
     endpoint_id: IrohEndpointId,
     manifest_id: ManifestId,
 ) -> HubCard {
-    let binding = TransportBinding {
-        version: WireVersion::new(),
-        unsigned: TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: account,
-            device_id,
-            device_generation: 1,
-            iroh_endpoint_id: endpoint_id,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        },
-        device_signature: Ed25519Signature::from_bytes([31; 64]),
-    };
     HubCard {
         version: WireVersion::new(),
         unsigned: HubCardUnsigned {
@@ -82,7 +71,23 @@ fn route_card(
             signer_device_id: device_id,
             signer_device_generation: 1,
             signer_public_key: Ed25519PublicKey::from_bytes([32; 32]),
-            transport_binding: binding,
+            iroh_endpoint_id: endpoint_id,
+            route: Some(DeviceRouteEnvelope {
+                version: WireVersion::new(),
+                unsigned: DeviceRouteUnsigned {
+                    version: WireVersion::new(),
+                    account_id: account,
+                    device_id,
+                    device_generation: 1,
+                    route_generation: 1,
+                    issued_at_ms: 1,
+                    expires_at_ms: 2,
+                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+                    relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                },
+                device_signature: Ed25519Signature::from_bytes([31; 64]),
+            }),
             manifest_id,
             manifest_generation: 2,
             inline_manifest_proof: None,
@@ -212,25 +217,25 @@ fn request_and_pages_round_trip_and_assemble_exact_closure() {
     assert_eq!(
         pages[0].unsigned.closure_id.as_bytes(),
         &[
-            0x33, 0x3e, 0x5b, 0x24, 0xfc, 0x41, 0x91, 0xdb, 0x9e, 0x55, 0x58, 0x39, 0xf5, 0xde,
-            0x82, 0xcf, 0xb5, 0x74, 0x38, 0x84, 0xbc, 0x8a, 0xdb, 0x17, 0x92, 0xf2, 0x56, 0x94,
-            0xee, 0xb3, 0xa5, 0x41,
+            0xe9, 0x1f, 0xba, 0xe2, 0xe4, 0xe5, 0x46, 0x28, 0xe4, 0xd1, 0xb7, 0xd2, 0x26, 0x6c,
+            0x91, 0x27, 0xc3, 0xea, 0x38, 0x25, 0x57, 0x9d, 0x55, 0xf3, 0x75, 0xbf, 0x78, 0x5c,
+            0x2f, 0x71, 0x81, 0x0d,
         ]
     );
     assert_eq!(
         pages[0].page_id.as_bytes(),
         &[
-            0x58, 0x6c, 0x63, 0xaf, 0x50, 0x30, 0xa3, 0x6d, 0x30, 0x64, 0xcd, 0x1b, 0x74, 0x64,
-            0xf4, 0xde, 0xf9, 0x76, 0x18, 0x9a, 0x8d, 0x60, 0xad, 0x3a, 0x82, 0x47, 0x8e, 0x24,
-            0xf3, 0xa5, 0x08, 0x5f,
+            0xae, 0xb8, 0xed, 0xa1, 0x1a, 0xb3, 0x7d, 0x79, 0x4d, 0x07, 0x19, 0xa0, 0xe6, 0x24,
+            0xbf, 0xd0, 0x99, 0x9c, 0x19, 0xb8, 0x5c, 0x82, 0x51, 0x5c, 0x0c, 0xfb, 0xa6, 0x8f,
+            0xe8, 0x4f, 0x50, 0x8d,
         ]
     );
     assert_eq!(
         pages[1].page_id.as_bytes(),
         &[
-            0xf8, 0xa0, 0xb7, 0x77, 0x84, 0xb4, 0xeb, 0x7a, 0x61, 0xfd, 0xcb, 0x36, 0xc5, 0x4c,
-            0x41, 0x5c, 0xbb, 0x2e, 0x1d, 0x33, 0x75, 0x6c, 0x4f, 0x50, 0x9f, 0x9b, 0x4b, 0x13,
-            0xd6, 0x13, 0xc9, 0xa9,
+            0x18, 0x08, 0x97, 0xee, 0x95, 0xf5, 0xdf, 0x38, 0x7d, 0xa7, 0x48, 0x74, 0x3c, 0x08,
+            0x60, 0xc7, 0xab, 0x84, 0x5e, 0x1f, 0x5e, 0xe9, 0xce, 0xb7, 0xf5, 0xed, 0xed, 0xcd,
+            0xf1, 0x02, 0x3f, 0x1c,
         ]
     );
     let request_body = ManifestRefreshBody::from_request(&request).unwrap();
@@ -267,9 +272,9 @@ fn request_and_pages_round_trip_and_assemble_exact_closure() {
     assert_eq!(
         assembled.closure.route_hash.as_bytes(),
         &[
-            0x49, 0xf4, 0x18, 0xb4, 0x90, 0x35, 0xaf, 0xa2, 0xd3, 0x10, 0x72, 0x62, 0x48, 0x66,
-            0x40, 0x31, 0xd7, 0x53, 0xe0, 0x9f, 0x13, 0x7d, 0xd8, 0xe2, 0x04, 0xd8, 0x4f, 0x94,
-            0x25, 0x45, 0xf1, 0x97,
+            0xc9, 0x31, 0x7c, 0xf6, 0xaf, 0x6b, 0xb8, 0x36, 0xd9, 0x3a, 0xa5, 0xdd, 0x7e, 0x62,
+            0x37, 0x4c, 0xf6, 0x78, 0x78, 0x73, 0xf9, 0xb0, 0x5f, 0x52, 0x09, 0x0f, 0x6d, 0x30,
+            0xf0, 0x31, 0x73, 0x12,
         ]
     );
     assert_eq!(assembled.envelopes.len(), 2);
@@ -278,6 +283,47 @@ fn request_and_pages_round_trip_and_assemble_exact_closure() {
         assembled.route_card,
         pages[1].unsigned.route_card.clone().unwrap()
     );
+}
+
+/// Emits deterministic refresh-closure KATs after intentional HubCard route changes.
+#[test]
+#[ignore]
+fn emit_manifest_refresh_vectors() {
+    let (request, pages) = fixture();
+    let assembled = assemble_manifest_refresh_pages(&request, &pages).unwrap();
+    let output = [
+        format!(
+            "REQUEST_ID={}",
+            data_encoding::HEXLOWER.encode(request.request_id.as_bytes())
+        ),
+        format!(
+            "CLOSURE_ID={}",
+            data_encoding::HEXLOWER.encode(pages[0].unsigned.closure_id.as_bytes())
+        ),
+        format!(
+            "FIRST_PAGE_ID={}",
+            data_encoding::HEXLOWER.encode(pages[0].page_id.as_bytes())
+        ),
+        format!(
+            "SECOND_PAGE_ID={}",
+            data_encoding::HEXLOWER.encode(pages[1].page_id.as_bytes())
+        ),
+        format!(
+            "EVIDENCE_SET_HASH={}",
+            data_encoding::HEXLOWER.encode(assembled.closure.evidence_set_hash.as_bytes())
+        ),
+        format!(
+            "ROUTE_HASH={}",
+            data_encoding::HEXLOWER.encode(assembled.closure.route_hash.as_bytes())
+        ),
+    ]
+    .join("\n");
+
+    if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, format!("{output}\n")).unwrap();
+    } else {
+        println!("{output}");
+    }
 }
 
 #[test]

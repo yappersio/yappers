@@ -218,10 +218,9 @@ struct FriendControlDeliveryState {
 
 impl FriendControlRoutes {
     fn from_card(card: &HubCard) -> Result<Self, hub_net::EndpointHintError> {
-        let direct = endpoint_addr_from_hints(
-            card.unsigned.transport_binding.unsigned.iroh_endpoint_id,
-            &card.unsigned.transport_binding.unsigned.direct_addresses,
-            &card.unsigned.transport_binding.unsigned.relay_urls,
+        let direct = hub_net::endpoint_addr_from_device_route(
+            card.unsigned.iroh_endpoint_id,
+            card.unsigned.route.as_ref(),
         )
         .ok();
         let mailbox = endpoint_addr_from_hints(

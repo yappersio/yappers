@@ -1,4 +1,4 @@
-use std::{
+﻿use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
@@ -11,7 +11,7 @@ use hub_core::{
         DEVICE_MANIFEST_BODY_BYTES, PAIRING_AUTHORIZATION_PROPOSAL_BYTES,
         PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES,
     },
-    manifest::{DeviceManifest, TransportBinding},
+    manifest::{DeviceManifest, DeviceRouteEnvelope},
     pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
     wire::{Ed25519PublicKey, PairingTranscriptDigest, X25519PublicKey},
 };
@@ -110,10 +110,7 @@ impl PairedIdentity {
 
     #[must_use]
     pub const fn iroh_endpoint_id(&self) -> IrohEndpointId {
-        self.proposal
-            .initial_transport_binding
-            .unsigned
-            .iroh_endpoint_id
+        self.proposal.stable_device_proof.unsigned.iroh_endpoint_id
     }
 
     #[must_use]
@@ -132,8 +129,8 @@ impl PairedIdentity {
     }
 
     #[must_use]
-    pub const fn transport_binding(&self) -> &TransportBinding {
-        &self.proposal.initial_transport_binding
+    pub const fn initial_route(&self) -> Option<&DeviceRouteEnvelope> {
+        self.proposal.initial_route.as_ref()
     }
 
     #[must_use]

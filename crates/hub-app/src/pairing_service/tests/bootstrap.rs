@@ -8,10 +8,7 @@ use hub_core::{
     },
     codec::decode_canonical_body,
     governance::{GovernanceRefs, RootGovernanceEnvelope},
-    manifest::{
-        DeviceManifest, DirectAddresses, ManifestGovernanceProof, RelayUrls,
-        TransportBindingUnsigned,
-    },
+    manifest::{DeviceManifest, ManifestGovernanceProof},
     pairing::derive_pairing_transcript_digest,
     pairing_bootstrap::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
@@ -169,8 +166,12 @@ async fn production_bootstrap_retries_before_and_after_install_then_survives_res
         .find(|entry| entry.device_id == fixture.initiator.device_id())
         .unwrap();
     assert_eq!(
-        proposal.proposal().initial_transport_binding,
-        target.transport_binding
+        proposal
+            .proposal()
+            .stable_device_proof
+            .unsigned
+            .iroh_endpoint_id,
+        target.iroh_endpoint_id
     );
     clock.set(PairingNow::new(
         fixture.transcript.offer.expires_at_ms + 1,
@@ -328,33 +329,11 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<RootGover
     )
     .unwrap();
     let authorize_approver = proof.governance_operations.as_slice()[0].clone();
-    let binding = fixture
-        .initiator
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.root.account_id(),
-            device_id: fixture.initiator.device_id(),
-            device_generation: fixture.initiator.generation(),
-            iroh_endpoint_id: fixture.transcript.offer.initiator_endpoint_id,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(
-                fixture
-                    .transcript
-                    .offer
-                    .direct_addresses
-                    .clone()
-                    .into_inner(),
-            )
-            .unwrap(),
-            relay_urls: RelayUrls::new(fixture.transcript.offer.relay_urls.clone().into_inner())
-                .unwrap(),
-        })
-        .unwrap();
     let authorization = fixture
         .root
         .authorize_device(
             &fixture.initiator,
-            binding,
+            fixture.transcript.offer.initiator_endpoint_id,
             proof.manifest.id_body.mailbox_inbox_id,
             GovernanceRefs::new(vec![authorize_approver.unsigned.governance_op_id]).unwrap(),
             1,
@@ -374,16 +353,11 @@ fn bootstrap_bundle(fixture: &Fixture) -> (PairingBootstrapBundle, Vec<RootGover
         transcript_digest: derive_pairing_transcript_digest(&fixture.transcript).unwrap(),
         authorization_operation_id: authorization.unsigned.governance_op_id,
         authorization_operation: authorization,
-        source_transport_binding: manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| entry.device_id == fixture.transcript.challenge.approver_device_id)
-            .unwrap()
-            .transport_binding
-            .clone(),
         manifest: manifest.clone(),
+        source_device_id: fixture.transcript.challenge.approver_device_id,
+        source_device_generation: fixture.transcript.challenge.approver_device_generation,
+        source_endpoint_id: fixture.transcript.challenge.approver_endpoint_id,
+        source_route: None,
         account_route: None,
         catch_up: PairingBootstrapCatchUpPlan {
             governance_heads: manifest.id_body.governance_heads.clone(),

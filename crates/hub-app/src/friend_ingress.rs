@@ -577,10 +577,8 @@ pub(crate) fn require_current_peer_manifest_authority(
             }
         },
     };
-    if authenticated_peer.is_some_and(|endpoint_id| {
-        current_entry.transport_binding.unsigned.iroh_endpoint_id != endpoint_id
-    }) {
-        return Err(FriendIngressError::TransportBindingMismatch);
+    if authenticated_peer.is_some_and(|endpoint_id| current_entry.iroh_endpoint_id != endpoint_id) {
+        return Err(FriendIngressError::DeviceRouteMismatch);
     }
     Ok(authority_guard)
 }
@@ -863,8 +861,8 @@ pub enum FriendIngressError {
     CurrentPeerDeviceInactive,
     #[error("proved peer device entry does not match locally trusted current authority")]
     PeerDeviceAuthorityMismatch,
-    #[error("authenticated Iroh peer does not match sender transport binding")]
-    TransportBindingMismatch,
+    #[error("authenticated Iroh peer does not match sender device route")]
+    DeviceRouteMismatch,
     #[error("relationship proof has no valid selected lane")]
     InvalidRelationshipProof,
     #[error("relationship proof target was not accepted")]

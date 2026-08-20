@@ -6,10 +6,7 @@ use hub_core::{
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     pairing::{
         PairingApproverChallenge, PairingDirectAddresses, PairingPreAuthorizationTranscript,
         PairingRelayUrls, PairingSessionOffer,
@@ -128,7 +125,7 @@ fn current_active_identity_reuse_is_rejected() {
     let mut transcript = fixture.transcript.clone();
     transcript.offer.initiator_endpoint_id = IrohEndpointId::from_bytes([21; 32]);
     let proposal =
-        create_pairing_authorization_proposal(&fixture.new_device, &transcript, 1).unwrap();
+        create_pairing_authorization_proposal(&fixture.new_device, &transcript, None).unwrap();
     let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
 
     let ceremony = prepare_pairing_authorization(&verified, &store).unwrap();
@@ -182,11 +179,7 @@ fn durable_frontier_race_rejects_prepared_authorization() {
         .root
         .authorize_device(
             &concurrent,
-            binding(
-                &fixture.root,
-                &concurrent,
-                IrohEndpointId::from_bytes([61; 32]),
-            ),
+            IrohEndpointId::from_bytes([61; 32]),
             fixture.mailbox_inbox_id,
             GovernanceRefs::new(frontier.clone()).unwrap(),
             3,
@@ -312,11 +305,10 @@ impl Fixture {
         let mailbox_inbox_id = MailboxInboxId::from_bytes([30; 32]);
         let approver = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap());
         let approver_endpoint = IrohEndpointId::from_bytes([11; 32]);
-        let approver_binding = binding(&root, &approver, approver_endpoint);
         let authorize_approver = root
             .authorize_device(
                 &approver,
-                approver_binding,
+                approver_endpoint,
                 mailbox_inbox_id,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -339,11 +331,10 @@ impl Fixture {
 
         let current_source =
             Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap());
-        let current_binding = binding(&root, &current_source, IrohEndpointId::from_bytes([21; 32]));
         let authorize_current = root
             .authorize_device(
                 &current_source,
-                current_binding,
+                IrohEndpointId::from_bytes([21; 32]),
                 mailbox_inbox_id,
                 GovernanceRefs::new(vec![stale_head]).unwrap(),
                 1,
@@ -381,7 +372,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: stale_manifest.manifest_id,
             approver_encryption_public_key: approver_entry.encryption_public_key,
-            approver_transport_binding: approver_entry.transport_binding,
+            approver_route: None,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
             manifest_authority:
                 hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
@@ -398,7 +389,8 @@ impl Fixture {
             offer,
             challenge,
         };
-        let proposal = create_pairing_authorization_proposal(&new_device, &transcript, 1).unwrap();
+        let proposal =
+            create_pairing_authorization_proposal(&new_device, &transcript, None).unwrap();
         let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
 
         Self {
@@ -423,17 +415,6 @@ impl Fixture {
             frontier = store.governance().append(operation, &frontier).unwrap();
         }
         assert_eq!(frontier, vec![self.current_head]);
-        let authority =
-            validate_complete_governance(self.root.account_id(), &self.current_operations)
-                .unwrap()
-                .authority_snapshot()
-                .unwrap();
-        for entry in authority.manifest().id_body.active_devices.as_slice() {
-            store
-                .transport_bindings()
-                .reconcile_baseline(&authority, entry.device_id, entry.device_generation)
-                .unwrap();
-        }
         (directory, store)
     }
 
@@ -468,25 +449,6 @@ impl Fixture {
     pub(crate) const fn current_head(&self) -> hub_core::ids::GovernanceOpId {
         self.current_head
     }
-}
-
-pub(crate) fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }
 
 pub(crate) fn unlock_root_session() -> hub_crypto::RootVaultSession {

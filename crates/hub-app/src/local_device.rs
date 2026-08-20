@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    net::{Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU16,
     sync::Arc,
 };
@@ -8,7 +8,10 @@ use std::{
 use hub_core::{
     bounded::{BoundedString, LimitError},
     ids::IrohEndpointId,
-    manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
+        DirectRouteAddress, RelayUrls,
+    },
     wire::WireVersion,
 };
 use hub_crypto::{
@@ -16,9 +19,11 @@ use hub_crypto::{
     VaultError, VaultPassword, VaultRecord, VaultRecordKind,
 };
 use hub_net::{EndpointConfig, EndpointMode, IrohEndpoint, IrohSecretKey};
-use hub_store::{LocalIdentity, StoreError, TransportBindingSelector, VaultAccessError, VaultKey};
+use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError, VaultKey};
 
-use crate::{HubApp, LocalAccountActivationError, SyncAuthorityStateError};
+use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError};
+
+const DEVICE_ROUTE_LIFETIME_MS: u64 = 600_000;
 
 pub struct UnlockedLocalDevice {
     identity: LocalIdentity,
@@ -49,7 +54,7 @@ impl UnlockedLocalDevice {
         app: &HubApp,
         mode: EndpointMode,
     ) -> Result<LocalDeviceNode, LocalDeviceBindError> {
-        let local_port = app.local_restart_port(self.identity, self.signing_device(), mode)?;
+        let local_port = app.local_restart_port(self.identity, mode)?;
         self.bind_with_local_port(mode, local_port).await
     }
 
@@ -136,11 +141,12 @@ impl LocalDeviceNode {
         (self.identity, self.device, self.endpoint)
     }
 
-    pub fn refresh_transport_binding(
+    pub fn refresh_device_route(
         &self,
         app: &HubApp,
-    ) -> Result<TransportBinding, LocalTransportBindingError> {
-        app.refresh_local_transport_binding(self.identity, &self.endpoint, &self.device)
+        observed_now_ms: u64,
+    ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
+        app.refresh_local_device_route(self.identity, &self.endpoint, &self.device, observed_now_ms)
     }
 
     pub async fn shutdown(self) {
@@ -152,98 +158,119 @@ impl HubApp {
     fn local_restart_port(
         &self,
         identity: LocalIdentity,
-        device: &hub_crypto::DeviceKeyBundle,
         mode: EndpointMode,
     ) -> Result<Option<NonZeroU16>, LocalDeviceBindError> {
         if mode != EndpointMode::LocalOnly {
             return Ok(None);
         }
-        let binding = self
-            .store()
-            .transport_bindings()
-            .get(TransportBindingSelector {
-                account_id: identity.account_id(),
-                device_id: identity.device_id(),
-                device_generation: identity.device_generation(),
-            })?
-            .ok_or(LocalDeviceBindError::MissingTransportBinding)?;
-        hub_crypto::verify_transport_binding(device.signing_key().public_key(), &binding)?;
-        if binding.unsigned.account_id != identity.account_id()
-            || binding.unsigned.device_id != identity.device_id()
-            || binding.unsigned.device_generation != identity.device_generation()
-            || binding.unsigned.iroh_endpoint_id != identity.iroh_endpoint_id()
-        {
-            return Err(LocalDeviceBindError::TransportBindingIdentityMismatch);
-        }
-        local_ipv4_loopback_port(
-            &binding.unsigned.direct_addresses,
-            &binding.unsigned.relay_urls,
-        )
-    }
-
-    pub(crate) fn refresh_local_transport_binding(
-        &self,
-        identity: LocalIdentity,
-        endpoint: &IrohEndpoint,
-        device: &hub_crypto::DeviceKeyBundle,
-    ) -> Result<TransportBinding, LocalTransportBindingError> {
-        let binding = self.prepare_local_transport_binding(identity, endpoint, device)?;
-        self.install_transport_binding(identity.account_id(), &binding)?;
-        Ok(binding)
-    }
-
-    pub(crate) fn prepare_local_transport_binding(
-        &self,
-        identity: LocalIdentity,
-        endpoint: &IrohEndpoint,
-        device: &hub_crypto::DeviceKeyBundle,
-    ) -> Result<TransportBinding, LocalTransportBindingError> {
-        if self.store().local_identity()? != Some(identity) {
-            return Err(LocalTransportBindingError::LocalIdentityMismatch);
-        }
-        let selector = TransportBindingSelector {
+        let selector = DeviceRouteSelector {
             account_id: identity.account_id(),
             device_id: identity.device_id(),
             device_generation: identity.device_generation(),
         };
-        let current = self
-            .store()
-            .transport_bindings()
-            .get(selector)?
-            .ok_or(LocalTransportBindingError::MissingBaseline)?;
+        let current = self.current_manifest_authority(identity.account_id())?;
+        let authority = current.governance().authority_snapshot()?;
+        let selected = match self.store().device_routes().selected_for_dial(
+            &authority,
+            selector,
+            unix_time_ms()?,
+        ) {
+            Ok(selected) => selected,
+            Err(
+                hub_store::DeviceRouteStoreError::RouteUnavailable
+                | hub_store::DeviceRouteStoreError::RouteExpired { .. }
+                | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
+            ) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        if selected.endpoint_id() != identity.iroh_endpoint_id() {
+            return Err(LocalDeviceBindError::DeviceRouteEnvelopeIdentityMismatch);
+        }
+        local_ipv4_loopback_port(
+            &selected.route().unsigned.direct_addresses,
+            &selected.route().unsigned.relay_urls,
+        )
+    }
+
+    pub(crate) fn refresh_local_device_route(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &hub_crypto::DeviceKeyBundle,
+        observed_now_ms: u64,
+    ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
+        let route = self.prepare_local_device_route(identity, endpoint, device, observed_now_ms)?;
+        let current = self.current_manifest_authority(identity.account_id())?;
+        let authority = current.governance().authority_snapshot()?;
+        self.store()
+            .device_routes()
+            .admit(&authority, &route, observed_now_ms)?;
+        Ok(route)
+    }
+
+    pub(crate) fn prepare_local_device_route(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &hub_crypto::DeviceKeyBundle,
+        observed_now_ms: u64,
+    ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
+        if self.store().local_identity()? != Some(identity) {
+            return Err(LocalDeviceRouteEnvelopeError::LocalIdentityMismatch);
+        }
+        if observed_now_ms == 0 {
+            return Err(LocalDeviceRouteEnvelopeError::InvalidObservedTime);
+        }
+        let selector = DeviceRouteSelector {
+            account_id: identity.account_id(),
+            device_id: identity.device_id(),
+            device_generation: identity.device_generation(),
+        };
+        let current = self.store().device_routes().state(selector)?;
         let endpoint_addr = endpoint.addr();
         if endpoint_addr.id.as_bytes() != identity.iroh_endpoint_id().as_bytes() {
-            return Err(LocalTransportBindingError::EndpointIdentityMismatch);
+            return Err(LocalDeviceRouteEnvelopeError::EndpointIdentityMismatch);
         }
-        let direct_addresses =
-            bounded_addresses(endpoint_addr.ip_addrs().map(|address| address.to_string()))?;
+        let direct_addresses = bounded_addresses(endpoint_addr.ip_addrs().copied())?;
         let relay_urls = bounded_relays(endpoint_addr.relay_urls().map(|relay| relay.to_string()))?;
-        if current.unsigned.direct_addresses == direct_addresses
-            && current.unsigned.relay_urls == relay_urls
+        if let Some(current) = current.as_ref()
+            && !current.expired()
+            && current.conflict_digests().is_empty()
+            && current
+                .selection_expires_at_ms()
+                .is_some_and(|expires_at_ms| observed_now_ms < expires_at_ms)
+            && let Some(route) = current.selected_envelope()
+            && route.unsigned.direct_addresses == direct_addresses
+            && route.unsigned.relay_urls == relay_urls
         {
-            return Ok(current);
+            return Ok(route.clone());
         }
-        let addressing_generation = current
-            .unsigned
-            .addressing_generation
+        let route_generation = current
+            .as_ref()
+            .map_or(0, hub_store::DeviceRouteState::maximum_generation)
             .checked_add(1)
-            .ok_or(LocalTransportBindingError::GenerationExhausted)?;
-        let binding = device.sign_transport_binding(TransportBindingUnsigned {
+            .ok_or(LocalDeviceRouteEnvelopeError::GenerationExhausted)?;
+        let expires_at_ms = observed_now_ms
+            .checked_add(DEVICE_ROUTE_LIFETIME_MS)
+            .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
+        let route = device.sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
             device_id: identity.device_id(),
             device_generation: identity.device_generation(),
-            iroh_endpoint_id: identity.iroh_endpoint_id(),
-            addressing_generation,
+            route_generation,
+            issued_at_ms: observed_now_ms,
+            expires_at_ms,
+            hint_mode: route_hint_mode(&direct_addresses, &relay_urls),
             direct_addresses,
             relay_urls,
         })?;
-        Ok(binding)
+        Ok(route)
     }
 }
 
 fn local_ipv4_loopback_port(
-    addresses: &DirectAddresses,
+    addresses: &DeviceRouteDirectAddresses,
     relays: &RelayUrls,
 ) -> Result<Option<NonZeroU16>, LocalDeviceBindError> {
     if !relays.is_empty() {
@@ -251,17 +278,11 @@ fn local_ipv4_loopback_port(
     }
     let mut local_port = None;
     for address in addresses.as_slice() {
-        let parsed = address
-            .as_str()
-            .parse::<SocketAddr>()
-            .map_err(|_| LocalDeviceBindError::InvalidLocalTransportRoute)?;
-        if address.as_str() != parsed.to_string() || parsed.port() == 0 {
-            return Err(LocalDeviceBindError::InvalidLocalTransportRoute);
-        }
-        if let SocketAddr::V4(parsed) = parsed
-            && parsed.ip() == &Ipv4Addr::LOCALHOST
+        if let DirectRouteAddress::Ipv4 { octets, port } = address
+            && Ipv4Addr::from(*octets) == Ipv4Addr::LOCALHOST
         {
-            let port = NonZeroU16::new(parsed.port()).expect("nonzero port was checked");
+            let port =
+                NonZeroU16::new(*port).ok_or(LocalDeviceBindError::InvalidLocalTransportRoute)?;
             if local_port.replace(port).is_some() {
                 return Err(LocalDeviceBindError::InvalidLocalTransportRoute);
             }
@@ -482,13 +503,24 @@ pub(crate) fn iroh_secret(secret: &hub_crypto::IrohEndpointSecret) -> IrohSecret
     IrohSecretKey::from_bytes(&bytes)
 }
 
-fn bounded_addresses(values: impl Iterator<Item = String>) -> Result<DirectAddresses, LimitError> {
+fn bounded_addresses(
+    values: impl Iterator<Item = SocketAddr>,
+) -> Result<DeviceRouteDirectAddresses, LimitError> {
     let mut values = values
-        .map(BoundedString::new)
-        .collect::<Result<Vec<_>, _>>()?;
-    values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    values.dedup_by(|left, right| left.as_str() == right.as_str());
-    DirectAddresses::new(values)
+        .map(|address| match address.ip() {
+            IpAddr::V4(ip) => DirectRouteAddress::Ipv4 {
+                octets: ip.octets(),
+                port: address.port(),
+            },
+            IpAddr::V6(ip) => DirectRouteAddress::Ipv6 {
+                octets: ip.octets(),
+                port: address.port(),
+            },
+        })
+        .collect::<Vec<_>>();
+    values.sort_unstable();
+    values.dedup();
+    DeviceRouteDirectAddresses::new(values)
 }
 
 fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, LimitError> {
@@ -498,6 +530,25 @@ fn bounded_relays(values: impl Iterator<Item = String>) -> Result<RelayUrls, Lim
     values.sort_by(|left, right| left.as_str().cmp(right.as_str()));
     values.dedup_by(|left, right| left.as_str() == right.as_str());
     RelayUrls::new(values)
+}
+
+fn route_hint_mode(
+    direct_addresses: &DeviceRouteDirectAddresses,
+    relay_urls: &RelayUrls,
+) -> DeviceRouteHintMode {
+    match (direct_addresses.is_empty(), relay_urls.is_empty()) {
+        (true, true) => DeviceRouteHintMode::ENDPOINT_ONLY,
+        (false, true) => DeviceRouteHintMode::DIRECT_ONLY,
+        (true, false) => DeviceRouteHintMode::RELAY_ONLY,
+        (false, false) => DeviceRouteHintMode::DIRECT_AND_RELAY,
+    }
+}
+
+fn unix_time_ms() -> Result<u64, LocalDeviceBindError> {
+    let elapsed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| LocalDeviceBindError::SystemClockBeforeEpoch)?;
+    u64::try_from(elapsed.as_millis()).map_err(|_| LocalDeviceBindError::SystemTimeOverflow)
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -550,30 +601,38 @@ pub enum LocalDeviceUnlockError {
 pub enum LocalDeviceBindError {
     #[error("bound Iroh endpoint does not match the unlocked local identity")]
     EndpointIdentityMismatch,
-    #[error("durable local transport binding is missing")]
-    MissingTransportBinding,
-    #[error("durable local transport binding does not match the unlocked local identity")]
-    TransportBindingIdentityMismatch,
+    #[error("durable local device route does not match the unlocked local identity")]
+    DeviceRouteEnvelopeIdentityMismatch,
     #[error("durable local transport route is not canonical IPv4 loopback")]
     InvalidLocalTransportRoute,
+    #[error("system clock is before the Unix epoch")]
+    SystemClockBeforeEpoch,
+    #[error("system time does not fit protocol milliseconds")]
+    SystemTimeOverflow,
     #[error(transparent)]
     Bind(#[from] hub_net::EndpointBindError),
     #[error(transparent)]
     Crypto(#[from] hub_crypto::CryptoError),
     #[error(transparent)]
-    TransportStore(#[from] hub_store::TransportBindingStoreError),
+    TransportStore(#[from] hub_store::DeviceRouteStoreError),
+    #[error(transparent)]
+    Authority(#[from] ManifestAuthorityError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::ManifestError),
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum LocalTransportBindingError {
+pub enum LocalDeviceRouteEnvelopeError {
     #[error("local node and application identity differ")]
     LocalIdentityMismatch,
     #[error("bound Iroh endpoint does not match the durable local identity")]
     EndpointIdentityMismatch,
-    #[error("local transport binding baseline is missing")]
-    MissingBaseline,
-    #[error("local transport binding generation is exhausted")]
+    #[error("route observation time must be nonzero")]
+    InvalidObservedTime,
+    #[error("local device route generation is exhausted")]
     GenerationExhausted,
+    #[error("local route expiry overflowed")]
+    ExpiryOverflow,
     #[error(transparent)]
     Limit(#[from] LimitError),
     #[error(transparent)]
@@ -581,9 +640,11 @@ pub enum LocalTransportBindingError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
-    TransportStore(#[from] hub_store::TransportBindingStoreError),
+    TransportStore(#[from] hub_store::DeviceRouteStoreError),
     #[error(transparent)]
-    Authority(#[from] SyncAuthorityStateError),
+    Authority(#[from] ManifestAuthorityError),
+    #[error(transparent)]
+    Governance(#[from] hub_viewbase::ManifestError),
 }
 
 #[cfg(test)]

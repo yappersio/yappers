@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use crate::{
     CryptoError, DeviceEncryptionKey, EntropySource, PairingExporterSecret,
     provider::{open_pairing_psk_payload, seal_pairing_psk_payload, validate_hpke_public_key},
-    signing::{verify_root_governance, verify_transport_binding},
+    signing::{verify_device_route_signature, verify_root_governance},
 };
 
 const BOOTSTRAP_INFO_DOMAIN: &[u8] = b"hub.pairing-bootstrap-hpke-info.v1";
@@ -221,7 +221,6 @@ fn verify_bundle_crypto(bundle: &PairingBootstrapBundle) -> Result<(), CryptoErr
     let account_id = bundle.manifest.id_body.account_id;
     verify_root_governance(account_id, &bundle.authorization_operation)?;
     for entry in bundle.manifest.id_body.active_devices.as_slice() {
-        verify_transport_binding(entry.signing_public_key, &entry.transport_binding)?;
         validate_hpke_public_key(entry.encryption_public_key)?;
     }
     let source = bundle
@@ -231,12 +230,19 @@ fn verify_bundle_crypto(bundle: &PairingBootstrapBundle) -> Result<(), CryptoErr
         .as_slice()
         .iter()
         .find(|entry| {
-            entry.device_id == bundle.source_transport_binding.unsigned.device_id
-                && entry.device_generation
-                    == bundle.source_transport_binding.unsigned.device_generation
+            entry.device_id == bundle.source_device_id
+                && entry.device_generation == bundle.source_device_generation
         })
         .ok_or(CryptoError::PairingConfirmationFailed)?;
-    verify_transport_binding(source.signing_public_key, &bundle.source_transport_binding)?;
+    if source.iroh_endpoint_id != bundle.source_endpoint_id {
+        return Err(CryptoError::SelectorMismatch);
+    }
+    bundle
+        .validate_source_route_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    if let Some(route) = &bundle.source_route {
+        verify_device_route_signature(source.signing_public_key, route)?;
+    }
     Ok(())
 }
 

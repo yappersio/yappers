@@ -1,4 +1,4 @@
-use crate::{
+﻿use crate::{
     AudioControl, AudioSessionState, InboxReceiveContext, InboxReceiveKind, InboxStoreError,
     OutboxAllocation, OutboxStoreError, SenderSelector, Store, StreamControl, StreamSessionState,
     StreamSessionStoreError,
@@ -24,8 +24,7 @@ use hub_core::{
         ManifestId, RelationshipEventId, StreamSessionId,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
-        RelayUrls, TransportBinding, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
     receipt::ReceiptUnsigned,
     relationship_store::RelationshipQuarantineFrontier,
@@ -89,7 +88,7 @@ impl Fixture {
         let authorization = offerer_root
             .authorize_device(
                 &offerer,
-                transport_binding(offerer_account, &offerer, 1),
+                IrohEndpointId::from_bytes([1; 32]),
                 MailboxInboxId::from_bytes([1; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -121,7 +120,7 @@ impl Fixture {
             .offerer_root
             .authorize_device(
                 &replacement,
-                transport_binding(self.offerer_account, &replacement, 3),
+                IrohEndpointId::from_bytes([3; 32]),
                 self.offerer_manifest.id_body.mailbox_inbox_id,
                 GovernanceRefs::new(vec![self.offerer_governance[0].unsigned.governance_op_id])
                     .unwrap(),
@@ -851,7 +850,6 @@ fn provenance(
 }
 
 fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> DeviceManifest {
-    let transport_binding = transport_binding(account_id, device, marker);
     let id_body = ManifestIdBody {
         version: WireVersion::new(),
         account_id,
@@ -862,7 +860,7 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> Devi
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            transport_binding,
+            iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
         }])
         .unwrap(),
         mailbox_inbox_id: MailboxInboxId::from_bytes([marker; 32]),
@@ -872,23 +870,4 @@ fn manifest(account_id: AccountId, device: &DeviceKeyBundle, marker: u8) -> Devi
         manifest_id: derive_manifest_id(&id_body).unwrap(),
         id_body,
     }
-}
-
-fn transport_binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    marker: u8,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([marker; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }

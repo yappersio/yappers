@@ -1,4 +1,4 @@
-#![cfg(windows)]
+﻿#![cfg(windows)]
 
 use hub_core::{
     bounded::BoundedString,
@@ -6,10 +6,7 @@ use hub_core::{
     governance::{DeviceAuthorizedPayload, GovernanceRefs, RootGovernanceEnvelope},
     ids::{AccountId, IrohEndpointId, MailboxInboxId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBinding, TransportBindingUnsigned,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes},
     pairing::{
         PairingApproverChallenge, PairingAuthorizationProposal, PairingDirectAddresses,
         PairingPreAuthorizationTranscript, PairingRelayUrls, PairingSessionOffer,
@@ -19,7 +16,7 @@ use hub_core::{
         PairingBootstrapBundle, PairingBootstrapCatchUpPlan, PairingBootstrapDocuments,
     },
     pairing_recovery::PairingRecoveryDeviceSelector,
-    wire::{Ed25519Signature, PairingMode, PairingNonce, WireVersion},
+    wire::{PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
@@ -31,7 +28,6 @@ use hub_crypto::{
 };
 use hub_store::{
     PairedIdentity, PairingBootstrapInstallOutcome, PairingBootstrapStoreError, Store,
-    TransportBindingSelector,
 };
 use hub_viewbase::validate_complete_governance;
 
@@ -74,7 +70,7 @@ impl Fixture {
         let approver_authorization = root
             .authorize_device(
                 &approver,
-                binding(&root, &approver, IrohEndpointId::from_bytes([31; 32])),
+                IrohEndpointId::from_bytes([31; 32]),
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -120,17 +116,12 @@ impl Fixture {
                 mode: PairingMode::QR,
                 session_id,
                 requested_account_id: root.account_id(),
-                approver_endpoint_id: approver_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .unsigned
-                    .iroh_endpoint_id,
+                approver_endpoint_id: IrohEndpointId::from_bytes([31; 32]),
                 approver_device_id: approver.device_id(),
                 approver_device_generation: approver.generation(),
                 approver_manifest_id: approver_manifest.manifest_id,
                 approver_encryption_public_key: approver.encryption_key().public_key(),
-                approver_transport_binding: approver_manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .clone(),
+                approver_route: None,
                 approver_nonce: PairingNonce::from_bytes([42; 32]),
                 manifest_authority:
                     hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_pairing(
@@ -143,14 +134,14 @@ impl Fixture {
                     .unwrap(),
             },
         };
-        let proposal = create_pairing_authorization_proposal(&target, &transcript, 1).unwrap();
+        let proposal = create_pairing_authorization_proposal(&target, &transcript, None).unwrap();
 
         let parent =
             GovernanceRefs::new(vec![approver_authorization.unsigned.governance_op_id]).unwrap();
         let source_authorization = root
             .authorize_device(
                 &source,
-                binding(&root, &source, IrohEndpointId::from_bytes([32; 32])),
+                IrohEndpointId::from_bytes([32; 32]),
                 mailbox,
                 parent.clone(),
                 1,
@@ -159,7 +150,7 @@ impl Fixture {
         let target_authorization = root
             .authorize_device(
                 &target,
-                proposal.initial_transport_binding.clone(),
+                proposal.stable_device_proof.unsigned.iroh_endpoint_id,
                 mailbox,
                 parent,
                 1,
@@ -176,15 +167,6 @@ impl Fixture {
             .unwrap()
             .manifest()
             .clone();
-        let source_transport_binding = manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| entry.device_id == approver.device_id())
-            .unwrap()
-            .transport_binding
-            .clone();
         let bundle = PairingBootstrapBundle {
             version: WireVersion::new(),
             session_id,
@@ -192,7 +174,10 @@ impl Fixture {
             authorization_operation_id: target_authorization.unsigned.governance_op_id,
             authorization_operation: target_authorization,
             manifest: manifest.clone(),
-            source_transport_binding,
+            source_device_id: approver.device_id(),
+            source_device_generation: approver.generation(),
+            source_endpoint_id: IrohEndpointId::from_bytes([31; 32]),
+            source_route: None,
             account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads: manifest.id_body.governance_heads.clone(),
@@ -268,18 +253,14 @@ impl Fixture {
             &self.transcript,
             &self.proposal,
             source,
-            bundle.source_transport_binding.unsigned.iroh_endpoint_id,
+            bundle.source_endpoint_id,
             &mut PatternEntropy(74),
         )
         .unwrap();
         let request = create_pairing_recovery_request(&self.target, prepared, &exporter).unwrap();
-        let verified = verify_pairing_recovery_request(
-            &request,
-            source,
-            bundle.source_transport_binding.unsigned.iroh_endpoint_id,
-            &exporter,
-        )
-        .unwrap();
+        let verified =
+            verify_pairing_recovery_request(&request, source, bundle.source_endpoint_id, &exporter)
+                .unwrap();
         let bootstrap = seal_pairing_recovery_bootstrap(
             &self.approver,
             &verified,
@@ -343,23 +324,7 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
     );
 
     let mut conflicting = fixture.bundle.clone();
-    conflicting.source_transport_binding = fixture
-        .approver
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.account_id(),
-            device_id: fixture.approver.device_id(),
-            device_generation: fixture.approver.generation(),
-            iroh_endpoint_id: fixture
-                .bundle
-                .source_transport_binding
-                .unsigned
-                .iroh_endpoint_id,
-            addressing_generation: 2,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
+    conflicting.catch_up.document_catalog_page_records -= 1;
     assert!(matches!(
         reopened
             .pairing_bootstraps()
@@ -411,23 +376,7 @@ fn recovery_opened_token_installs_only_its_exact_bundle() {
     );
 
     let mut conflicting = fixture.bundle.clone();
-    conflicting.source_transport_binding = fixture
-        .approver
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: fixture.account_id(),
-            device_id: fixture.approver.device_id(),
-            device_generation: fixture.approver.generation(),
-            iroh_endpoint_id: fixture
-                .bundle
-                .source_transport_binding
-                .unsigned
-                .iroh_endpoint_id,
-            addressing_generation: 2,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
+    conflicting.catch_up.document_catalog_page_records -= 1;
     assert!(matches!(
         store
             .pairing_bootstraps()
@@ -502,7 +451,7 @@ fn mismatched_vault_or_proposal_writes_nothing_and_preserves_journal() {
 }
 
 #[test]
-fn mismatched_authorization_or_source_binding_writes_nothing() {
+fn mismatched_authorization_or_source_identity_writes_nothing() {
     let fixture = Fixture::new(54, 64);
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -525,10 +474,9 @@ fn mismatched_authorization_or_source_binding_writes_nothing() {
     assert!(fixture.opened_initial_result(&wrong_authorization).is_err());
     assert_no_bootstrap_rows(&store, &fixture);
 
-    let mut wrong_binding = fixture.bundle.clone();
-    wrong_binding.source_transport_binding.device_signature =
-        Ed25519Signature::from_bytes([0x99; 64]);
-    assert!(fixture.opened_initial_result(&wrong_binding).is_err());
+    let mut wrong_source = fixture.bundle.clone();
+    wrong_source.source_endpoint_id = IrohEndpointId::from_bytes([0x99; 32]);
+    assert!(fixture.opened_initial_result(&wrong_source).is_err());
     assert_no_bootstrap_rows(&store, &fixture);
 }
 
@@ -651,36 +599,4 @@ fn assert_no_bootstrap_rows(store: &Store, fixture: &Fixture) {
             .unwrap()
             .is_none()
     );
-    for entry in fixture.bundle.manifest.id_body.active_devices.as_slice() {
-        assert!(
-            store
-                .transport_bindings()
-                .get(TransportBindingSelector {
-                    account_id: fixture.account_id(),
-                    device_id: entry.device_id,
-                    device_generation: entry.device_generation,
-                })
-                .unwrap()
-                .is_none()
-        );
-    }
-}
-
-fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: root.account_id(),
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: endpoint,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }

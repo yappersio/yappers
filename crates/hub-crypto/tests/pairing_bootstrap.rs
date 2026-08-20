@@ -20,9 +20,9 @@ use hub_core::{
         PAIRING_BOOTSTRAP_CONFIRMATION_BYTES, PAIRING_BOOTSTRAP_ENVELOPE_BYTES,
     },
     manifest::{
-        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses,
-        GovernanceProofOperations, ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned, derive_manifest_id,
+        ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
+        DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned, GovernanceProofOperations,
+        ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, RelayUrls, derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
@@ -71,14 +71,7 @@ fn bootstrap_and_open_confirmation_are_bound_and_root_free() {
     let fixture = Fixture::new();
     let secret = PairingSessionSecret::from_bytes([70; 32]);
     let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
-    let envelope = seal_pairing_bootstrap(
-        &secret,
-        &exporter,
-        &fixture.transcript,
-        &fixture.bundle,
-        &mut PatternEntropy(80),
-    )
-    .unwrap();
+    let (envelope, confirmation) = bootstrap_vector_fixture(&fixture, &secret, &exporter);
     let opened = open_pairing_bootstrap(
         fixture.initiator.encryption_key(),
         &secret,
@@ -89,14 +82,6 @@ fn bootstrap_and_open_confirmation_are_bound_and_root_free() {
     .unwrap();
     assert_eq!(opened.bundle(), &fixture.bundle);
 
-    let confirmation = seal_pairing_bootstrap_confirmation(
-        &secret,
-        &exporter,
-        &fixture.transcript,
-        &opened,
-        &mut PatternEntropy(90),
-    )
-    .unwrap();
     assert_eq!(
         PairingBody::from_bootstrap_envelope(&fixture.transcript, &envelope)
             .unwrap()
@@ -390,7 +375,7 @@ fn bootstrap_rejects_secret_exporter_binding_and_ciphertext_swaps() {
 fn bootstrap_rejects_forged_recovery_source_binding() {
     let fixture = Fixture::new();
     let mut forged = fixture.bundle.clone();
-    forged.source_transport_binding.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    forged.source_route.as_mut().unwrap().device_signature = Ed25519Signature::from_bytes([0; 64]);
 
     assert!(
         seal_pairing_bootstrap(
@@ -676,16 +661,18 @@ fn opened_bootstrap_binds_verified_governance_closure_and_device_selectors() {
     );
 
     let mut wrong_source_bundle = fixture.bundle.clone();
-    wrong_source_bundle.source_transport_binding = wrong_source_bundle
+    let wrong_source = wrong_source_bundle
         .manifest
         .id_body
         .active_devices
         .as_slice()
         .iter()
         .find(|entry| entry.device_id == fixture.initiator.device_id())
-        .unwrap()
-        .transport_binding
-        .clone();
+        .unwrap();
+    wrong_source_bundle.source_device_id = wrong_source.device_id;
+    wrong_source_bundle.source_device_generation = wrong_source.device_generation;
+    wrong_source_bundle.source_endpoint_id = wrong_source.iroh_endpoint_id;
+    wrong_source_bundle.source_route = None;
     let wrong_source_hash = derive_pairing_bootstrap_hash(&wrong_source_bundle).unwrap();
     assert!(
         verify_account_governance_pages_for_bootstrap(
@@ -767,9 +754,32 @@ fn print_pairing_bootstrap_vectors() {
     let fixture = Fixture::new();
     let secret = PairingSessionSecret::from_bytes([70; 32]);
     let exporter = PairingExporterSecret::try_from_bytes([71; 32]).unwrap();
+    let (envelope, confirmation) = bootstrap_vector_fixture(&fixture, &secret, &exporter);
+    let output = format!(
+        "bootstrap-hash={}\nbootstrap-encapsulation={}\nbootstrap-ciphertext-hash={}\nbootstrap-envelope-hash={}\nconfirmation-encapsulation={}\nconfirmation-ciphertext={}\nconfirmation-body-hash={}",
+        hex(envelope.bootstrap_hash.as_bytes()),
+        hex(envelope.encapsulation.as_bytes()),
+        hex(blake3::hash(envelope.ciphertext.as_slice()).as_bytes()),
+        hex(blake3::hash(&encode_canonical_body(&envelope).unwrap()).as_bytes()),
+        hex(confirmation.encapsulation.as_bytes()),
+        hex(confirmation.ciphertext.as_bytes()),
+        hex(blake3::hash(&encode_canonical_body(&confirmation).unwrap()).as_bytes()),
+    );
+    if let Ok(path) = std::env::var("HUB_GOLDEN_OUTPUT") {
+        std::fs::write(path, format!("{output}\n")).unwrap();
+    } else {
+        println!("{output}");
+    }
+}
+
+fn bootstrap_vector_fixture(
+    fixture: &Fixture,
+    secret: &PairingSessionSecret,
+    exporter: &PairingExporterSecret,
+) -> (PairingBootstrapEnvelope, PairingBootstrapConfirmation) {
     let envelope = seal_pairing_bootstrap(
-        &secret,
-        &exporter,
+        secret,
+        exporter,
         &fixture.transcript,
         &fixture.bundle,
         &mut PatternEntropy(80),
@@ -777,45 +787,21 @@ fn print_pairing_bootstrap_vectors() {
     .unwrap();
     let opened = open_pairing_bootstrap(
         fixture.initiator.encryption_key(),
-        &secret,
-        &exporter,
+        secret,
+        exporter,
         &fixture.transcript,
         &envelope,
     )
     .unwrap();
     let confirmation = seal_pairing_bootstrap_confirmation(
-        &secret,
-        &exporter,
+        secret,
+        exporter,
         &fixture.transcript,
         &opened,
         &mut PatternEntropy(90),
     )
     .unwrap();
-    println!("bootstrap-hash={}", hex(envelope.bootstrap_hash.as_bytes()));
-    println!(
-        "bootstrap-encapsulation={}",
-        hex(envelope.encapsulation.as_bytes())
-    );
-    println!(
-        "bootstrap-ciphertext-hash={}",
-        hex(blake3::hash(envelope.ciphertext.as_slice()).as_bytes())
-    );
-    println!(
-        "bootstrap-envelope-hash={}",
-        hex(blake3::hash(&encode_canonical_body(&envelope).unwrap()).as_bytes())
-    );
-    println!(
-        "confirmation-encapsulation={}",
-        hex(confirmation.encapsulation.as_bytes())
-    );
-    println!(
-        "confirmation-ciphertext={}",
-        hex(confirmation.ciphertext.as_bytes())
-    );
-    println!(
-        "confirmation-body-hash={}",
-        hex(blake3::hash(&encode_canonical_body(&confirmation).unwrap()).as_bytes())
-    );
+    (envelope, confirmation)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -856,11 +842,11 @@ impl Fixture {
         let initiator = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
         let approver_endpoint = IrohEndpointId::from_bytes([31; 32]);
         let initiator_endpoint = IrohEndpointId::from_bytes([32; 32]);
-        let approver_binding = binding(&root, &approver, approver_endpoint);
+        let approver_route = route(&root, &approver);
         let authorize_approver = root
             .authorize_device(
                 &approver,
-                approver_binding.clone(),
+                approver_endpoint,
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -871,7 +857,7 @@ impl Fixture {
             mailbox,
             1,
             authorize_approver.unsigned.governance_op_id,
-            vec![entry(&approver, approver_binding.clone())],
+            vec![entry(&approver, approver_endpoint)],
         );
         let stale_proof = ManifestGovernanceProof {
             version: WireVersion::new(),
@@ -909,7 +895,7 @@ impl Fixture {
                 approver_device_generation: approver.generation(),
                 approver_manifest_id: stale_manifest.manifest_id,
                 approver_encryption_public_key: approver.encryption_key().public_key(),
-                approver_transport_binding: approver_binding.clone(),
+                approver_route: Some(approver_route.clone()),
                 approver_nonce: PairingNonce::from_bytes([35; 32]),
                 manifest_authority: pairing_manifest_authority(
                     &stale_proof,
@@ -919,26 +905,10 @@ impl Fixture {
             },
             offer,
         };
-        let initiator_binding = initiator
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: initiator.device_id(),
-                device_generation: initiator.generation(),
-                iroh_endpoint_id: initiator_endpoint,
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(
-                    transcript.offer.direct_addresses.clone().into_inner(),
-                )
-                .unwrap(),
-                relay_urls: RelayUrls::new(transcript.offer.relay_urls.clone().into_inner())
-                    .unwrap(),
-            })
-            .unwrap();
         let authorization = root
             .authorize_device(
                 &initiator,
-                initiator_binding.clone(),
+                initiator_endpoint,
                 mailbox,
                 GovernanceRefs::new(vec![authorize_approver.unsigned.governance_op_id]).unwrap(),
                 1,
@@ -950,13 +920,8 @@ impl Fixture {
             2,
             authorization.unsigned.governance_op_id,
             vec![
-                entry(
-                    &approver,
-                    stale_manifest.id_body.active_devices.as_slice()[0]
-                        .transport_binding
-                        .clone(),
-                ),
-                entry(&initiator, initiator_binding),
+                entry(&approver, approver_endpoint),
+                entry(&initiator, initiator_endpoint),
             ],
         );
         let governance_heads = current_manifest.id_body.governance_heads.clone();
@@ -967,16 +932,11 @@ impl Fixture {
             transcript_digest: derive_pairing_transcript_digest(&transcript).unwrap(),
             authorization_operation_id: authorization.unsigned.governance_op_id,
             authorization_operation: authorization,
-            source_transport_binding: current_manifest
-                .id_body
-                .active_devices
-                .as_slice()
-                .iter()
-                .find(|entry| entry.device_id == transcript.challenge.approver_device_id)
-                .unwrap()
-                .transport_binding
-                .clone(),
             manifest: current_manifest,
+            source_device_id: approver.device_id(),
+            source_device_generation: approver.generation(),
+            source_endpoint_id: approver_endpoint,
+            source_route: Some(approver_route),
             account_route: None,
             catch_up: PairingBootstrapCatchUpPlan {
                 governance_heads,
@@ -1025,35 +985,32 @@ fn pairing_manifest_authority(
     }
 }
 
-fn binding(
-    root: &RootSigningKey,
-    device: &DeviceKeyBundle,
-    endpoint: IrohEndpointId,
-) -> hub_core::manifest::TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
+fn route(root: &RootSigningKey, device: &DeviceKeyBundle) -> DeviceRouteEnvelope {
+    let route = device
+        .sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
-            iroh_endpoint_id: endpoint,
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            route_generation: 1,
+            issued_at_ms: 1_000,
+            expires_at_ms: 2_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
             relay_urls: RelayUrls::new(Vec::new()).unwrap(),
         })
-        .unwrap()
+        .unwrap();
+    hub_crypto::verify_device_route_signature(device.signing_key().public_key(), &route).unwrap();
+    route
 }
 
-fn entry(
-    device: &DeviceKeyBundle,
-    transport_binding: hub_core::manifest::TransportBinding,
-) -> ActiveDeviceEntry {
+fn entry(device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId) -> ActiveDeviceEntry {
     ActiveDeviceEntry {
         device_id: device.device_id(),
         device_generation: device.generation(),
         signing_public_key: device.signing_key().public_key(),
         encryption_public_key: device.encryption_key().public_key(),
-        transport_binding,
+        iroh_endpoint_id,
     }
 }
 

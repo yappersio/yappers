@@ -14,22 +14,22 @@ use hub_core::{
         GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
         RootGovernanceUnsigned, derive_governance_op_id,
     },
-    ids::{DeviceId, MailboxInboxId, OperationId},
-    manifest::{ManifestGovernanceProof, TransportBinding},
+    ids::{DeviceId, IrohEndpointId, MailboxInboxId, OperationId},
+    manifest::ManifestGovernanceProof,
     wire::{GovernanceActionKind, SparseMerkleRoot, WireVersion},
 };
 
 use crate::{
     CryptoError, DeviceKeyBundle, RootSigningKey,
     provider::validate_hpke_public_key,
-    signing::{verify_manifest_checkpoint, verify_root_governance, verify_transport_binding},
+    signing::{verify_manifest_checkpoint, verify_root_governance},
 };
 
 impl RootSigningKey {
     pub fn authorize_device(
         &self,
         device: &DeviceKeyBundle,
-        initial_transport_binding: TransportBinding,
+        iroh_endpoint_id: IrohEndpointId,
         mailbox_inbox_id: MailboxInboxId,
         parents: GovernanceRefs,
         logical_height: u64,
@@ -40,7 +40,7 @@ impl RootSigningKey {
             device_generation: device.generation(),
             signing_public_key: device.signing_key().public_key(),
             encryption_public_key: device.encryption_key().public_key(),
-            initial_transport_binding,
+            iroh_endpoint_id,
             mailbox_inbox_id,
         };
         self.authorize_device_payload(payload, parents, logical_height)
@@ -53,12 +53,8 @@ impl RootSigningKey {
         logical_height: u64,
     ) -> Result<RootGovernanceEnvelope, CryptoError> {
         payload
-            .validate_for_account(self.account_id())
+            .validate_shape_without_account()
             .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        verify_transport_binding(
-            payload.signing_public_key,
-            &payload.initial_transport_binding,
-        )?;
         validate_hpke_public_key(payload.encryption_public_key)?;
         self.sign_action(
             GovernanceActionKind::AUTHORIZE,
@@ -202,7 +198,6 @@ pub fn verify_manifest_governance_proof(
         verify_governance_operation_crypto(account_id, operation)?;
     }
     for entry in proof.manifest.id_body.active_devices.as_slice() {
-        verify_transport_binding(entry.signing_public_key, &entry.transport_binding)?;
         validate_hpke_public_key(entry.encryption_public_key)?;
     }
     if let Some(checkpoint) = &proof.checkpoint {
@@ -228,10 +223,6 @@ fn verify_governance_action_crypto(operation: &RootGovernanceEnvelope) -> Result
             operation.unsigned.id_body.action_payload.as_slice(),
         )
         .map_err(|_| CryptoError::InvalidProtocolBody)?;
-        verify_transport_binding(
-            payload.signing_public_key,
-            &payload.initial_transport_binding,
-        )?;
         validate_hpke_public_key(payload.encryption_public_key)
     } else if operation.unsigned.id_body.action_kind == GovernanceActionKind::REVOKE {
         decode_canonical_body::<DeviceRevokedPayload>(

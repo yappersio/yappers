@@ -14,7 +14,7 @@ use hub_core::{
     limits::{DIRECT_ADDRESS_STRING_BYTES, RELAY_URL_BYTES},
     manifest::{
         ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
-        TransportBindingUnsigned, derive_manifest_id,
+        derive_manifest_id,
     },
     manifest_authority::{
         ManifestAuthorityBindingUnsigned, ManifestAuthorityCarrier, ManifestAuthorityCommitment,
@@ -161,16 +161,12 @@ impl PairingService for ConfirmService {
             return Err(PairingServiceError::Rejected);
         }
         let mut proposal =
-            create_pairing_authorization_proposal(&self.initiator, &self.transcript, 1)
+            create_pairing_authorization_proposal(&self.initiator, &self.transcript, None)
                 .map_err(|_| PairingServiceError::Rejected)?;
         if self.tamper_response {
-            let mut signature = *proposal
-                .initial_transport_binding
-                .device_signature
-                .as_bytes();
+            let mut signature = *proposal.stable_device_proof.device_signature.as_bytes();
             signature[0] ^= 1;
-            proposal.initial_transport_binding.device_signature =
-                Ed25519Signature::from_bytes(signature);
+            proposal.stable_device_proof.device_signature = Ed25519Signature::from_bytes(signature);
         }
         Ok(proposal)
     }
@@ -398,10 +394,10 @@ async fn pairing_reconnect_returns_verified_authorization_proposal() {
     assert_eq!(
         verified
             .proposal()
-            .initial_transport_binding
+            .stable_device_proof
             .unsigned
-            .addressing_generation,
-        1
+            .iroh_endpoint_id,
+        fixture.transcript.offer.initiator_endpoint_id
     );
 
     client.close().await;
@@ -463,22 +459,10 @@ impl Fixture {
         let account_id = root.account_id();
         let approver_endpoint_id =
             IrohEndpointId::from_bytes(*approver_transport.public().as_bytes());
-        let transport_binding = approver
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id,
-                device_id: approver.device_id(),
-                device_generation: approver.generation(),
-                iroh_endpoint_id: approver_endpoint_id,
-                addressing_generation: 1,
-                direct_addresses: BoundedVec::new(Vec::new()).unwrap(),
-                relay_urls: BoundedVec::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorize_approver = root
             .authorize_device(
                 &approver,
-                transport_binding.clone(),
+                approver_endpoint_id,
                 MailboxInboxId::from_bytes([33; 32]),
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -495,7 +479,7 @@ impl Fixture {
                 device_generation: approver.generation(),
                 signing_public_key: approver.signing_key().public_key(),
                 encryption_public_key: approver.encryption_key().public_key(),
-                transport_binding: transport_binding.clone(),
+                iroh_endpoint_id: approver_endpoint_id,
             }])
             .unwrap(),
             mailbox_inbox_id: MailboxInboxId::from_bytes([33; 32]),
@@ -570,7 +554,7 @@ impl Fixture {
             approver_device_generation: approver.generation(),
             approver_manifest_id: manifest_id,
             approver_encryption_public_key: approver.encryption_key().public_key(),
-            approver_transport_binding: transport_binding,
+            approver_route: None,
             approver_nonce: PairingNonce::from_bytes([44; 32]),
             manifest_authority: ManifestAuthorityCarrier {
                 version: WireVersion::new(),

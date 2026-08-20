@@ -1,10 +1,7 @@
-use hub_core::{
+﻿use hub_core::{
     governance::GovernanceRefs,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{
-        DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, RelayUrls,
-        TransportBindingUnsigned,
-    },
+    manifest::{GovernanceProofOperations, ManifestGovernanceProof},
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource};
@@ -41,22 +38,10 @@ fn verified_peer_closure_round_trips_across_restart() {
         },
     )
     .unwrap();
-    let binding = peer_device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: peer_root.account_id(),
-            device_id: peer_device.device_id(),
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes([4; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorize = peer_root
         .authorize_device(
             &peer_device,
-            binding,
+            IrohEndpointId::from_bytes([4; 32]),
             MailboxInboxId::from_bytes([5; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,
@@ -130,22 +115,10 @@ fn manifest_proof_import_commits_governance_and_manifest_atomically() {
         },
     )
     .unwrap();
-    let binding = peer_device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id: peer_root.account_id(),
-            device_id: peer_device.device_id(),
-            device_generation: 1,
-            iroh_endpoint_id: IrohEndpointId::from_bytes([14; 32]),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap();
     let authorize = peer_root
         .authorize_device(
             &peer_device,
-            binding,
+            IrohEndpointId::from_bytes([14; 32]),
             MailboxInboxId::from_bytes([15; 32]),
             GovernanceRefs::new(Vec::new()).unwrap(),
             0,

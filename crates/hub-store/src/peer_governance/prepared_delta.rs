@@ -4,7 +4,7 @@ use hub_core::{
     codec::encode_canonical_body,
     governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, PeerGovernanceEnvelopeDigest},
-    manifest::{DeviceManifest, TransportBinding},
+    manifest::DeviceManifest,
     manifest_authority::ManifestAuthorityCommitment,
     peer_governance::{
         MAX_PEER_GOVERNANCE_RECORDS, PeerGovernanceEvidenceEntry,
@@ -38,7 +38,6 @@ struct PeerGovernancePreparationInput<'a> {
     expected_cas: &'a GovernanceCasSnapshot,
     proposed_cas: &'a GovernanceCasSnapshot,
     allow_refresh: bool,
-    advertised_responder: Option<&'a TransportBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,7 +83,6 @@ pub struct PreparedPeerGovernanceDelta {
     proposed_frontier_bytes: Vec<u8>,
     proposed_manifest: ValidatedManifest,
     prepared_manifest: crate::manifest::PreparedTrustedManifestInsert,
-    prepared_transport: crate::peer_transport::PreparedPeerTransportReconcile,
     operations: Vec<PreparedPeerGovernanceOperation>,
     operation_bytes: u64,
     account_usage: RawGuard,
@@ -166,10 +164,6 @@ impl PreparedPeerGovernanceDelta {
     pub const fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
-
-    pub(crate) fn transport_reconcile_is_noop(&self) -> bool {
-        self.prepared_transport.is_noop()
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,22 +179,7 @@ impl PeerGovernanceRepository<'_> {
         peer_account: AccountId,
         incoming: &[RootGovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        self.prepare_merge_inner(local_account, peer_account, incoming, None)
-    }
-
-    pub(crate) fn prepare_merge_with_responder(
-        &self,
-        local_account: AccountId,
-        peer_account: AccountId,
-        incoming: &[RootGovernanceEnvelope],
-        advertised_responder: &TransportBinding,
-    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        self.prepare_merge_inner(
-            local_account,
-            peer_account,
-            incoming,
-            Some(advertised_responder),
-        )
+        self.prepare_merge_inner(local_account, peer_account, incoming)
     }
 
     fn prepare_merge_inner(
@@ -208,7 +187,6 @@ impl PeerGovernanceRepository<'_> {
         local_account: AccountId,
         peer_account: AccountId,
         incoming: &[RootGovernanceEnvelope],
-        advertised_responder: Option<&TransportBinding>,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
         if local_account == peer_account || incoming.is_empty() {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -282,7 +260,6 @@ impl PeerGovernanceRepository<'_> {
             expected_cas: &expected_cas,
             proposed_cas: &proposed_cas,
             allow_refresh: false,
-            advertised_responder,
         })
     }
 
@@ -379,7 +356,6 @@ impl PeerGovernanceRepository<'_> {
             expected_cas,
             proposed_cas,
             allow_refresh,
-            advertised_responder: None,
         })
     }
 
@@ -394,7 +370,6 @@ impl PeerGovernanceRepository<'_> {
             expected_cas,
             proposed_cas,
             allow_refresh,
-            advertised_responder,
         } = input;
         if local_account == peer_account {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
@@ -586,26 +561,6 @@ impl PeerGovernanceRepository<'_> {
             .ok_or(PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
         let prepared_manifest = crate::manifest::prepare_trusted_in_read(&read, &proposed_manifest)
             .map_err(map_manifest_prepare_error)?;
-        let prepared_transport = match advertised_responder {
-            Some(responder) => {
-                crate::peer_transport::prepare_governance_reconcile_with_responder_in_read(
-                    &read,
-                    local_account,
-                    peer_account,
-                    expected_anchor.as_ref(),
-                    &proposed_anchor,
-                    responder,
-                )
-            }
-            None => crate::peer_transport::prepare_governance_reconcile_in_read(
-                &read,
-                local_account,
-                peer_account,
-                expected_anchor.as_ref(),
-                &proposed_anchor,
-            ),
-        }
-        .map_err(map_transport_prepare_error)?;
         let (account_usage, directory_usage) = prepare_usage_guards(
             &read,
             local_account,
@@ -625,7 +580,6 @@ impl PeerGovernanceRepository<'_> {
             proposed_frontier_bytes,
             proposed_manifest,
             prepared_manifest,
-            prepared_transport,
             operations,
             operation_bytes,
             account_usage,
@@ -715,30 +669,16 @@ pub(crate) fn apply_prepared_in_write(
         schema::PEER_GOVERNANCE_DIRECTORY_USAGE,
         &prepared.directory_usage,
     )?;
-    let checked_transport = crate::peer_transport::check_governance_reconcile_in_write(
-        write,
-        &prepared.prepared_transport,
-    )
-    .map_err(map_transport_apply_error)?;
     let checked_manifest =
         crate::manifest::check_prepared_trusted_in_write(write, &prepared.prepared_manifest)?;
-    let (outcome, applied) =
-        persist_prepared_governance_in_write(write, prepared, checked_manifest)?;
-    persist_transport_after_governance(applied, checked_transport)?;
-    Ok(outcome)
+    persist_prepared_governance_in_write(write, prepared, checked_manifest)
 }
 
 fn persist_prepared_governance_in_write<'prepared, 'write>(
     write: &'write WriteTransaction,
     prepared: &'prepared PreparedPeerGovernanceDelta,
     checked_manifest: crate::manifest::CheckedTrustedManifestInsert<'_, 'write>,
-) -> Result<
-    (
-        PeerGovernanceDeltaApplyOutcome,
-        AppliedPeerGovernance<'prepared, 'write>,
-    ),
-    PeerGovernanceDeltaApplyError,
-> {
+) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
     if !prepared.operations.is_empty() {
         let mut evidence = write
             .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
@@ -779,7 +719,6 @@ fn persist_prepared_governance_in_write<'prepared, 'write>(
     let outcome = if !prepared.refresh
         && prepared.operations.is_empty()
         && manifest_outcome == crate::ManifestPutOutcome::AlreadyPresent
-        && prepared.prepared_transport.is_noop()
     {
         PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
     } else {
@@ -789,21 +728,7 @@ fn persist_prepared_governance_in_write<'prepared, 'write>(
         crate::account_view::invalidate_in_write(write, prepared.local_account)
             .map_err(PeerGovernanceDeltaApplyError::Store)?;
     }
-    Ok((outcome, AppliedPeerGovernance { prepared, write }))
-}
-
-fn persist_transport_after_governance(
-    applied: AppliedPeerGovernance<'_, '_>,
-    checked: crate::peer_transport::CheckedPeerTransportReconcile<'_, '_>,
-) -> Result<(), PeerGovernanceDeltaApplyError> {
-    if applied.local_account() == applied.peer_account()
-        || applied.proposed_manifest().id_body.account_id != applied.peer_account()
-    {
-        return Err(PeerGovernanceDeltaApplyError::InvalidPrepared);
-    }
-    crate::peer_transport::persist_governance_reconcile_in_write(applied.write, checked)
-        .map(|_| ())
-        .map_err(map_transport_apply_error)
+    Ok(outcome)
 }
 
 fn assert_prepared_operation_keys_absent(
@@ -1096,7 +1021,6 @@ fn prepared_digest(prepared: &PreparedPeerGovernanceDelta) -> Result<[u8; 32], (
         &encode_canonical_body(prepared.proposed_manifest.manifest()).map_err(|_| ())?,
     )?;
     digest_part(&mut hasher, prepared.prepared_manifest.digest())?;
-    digest_part(&mut hasher, prepared.prepared_transport.digest())?;
     digest_part(&mut hasher, &prepared.operation_bytes.to_le_bytes())?;
     digest_raw_guard(&mut hasher, &prepared.account_usage)?;
     digest_raw_guard(&mut hasher, &prepared.directory_usage)?;
@@ -1188,52 +1112,6 @@ fn map_manifest_prepare_error(error: ManifestStoreError) -> PeerGovernanceDeltaP
             PeerGovernanceDeltaPrepareError::CurrentConflict
         }
         _ => PeerGovernanceDeltaPrepareError::Corrupt,
-    }
-}
-
-fn map_transport_prepare_error(
-    error: crate::PeerTransportPrepareError,
-) -> PeerGovernanceDeltaPrepareError {
-    match error {
-        crate::PeerTransportPrepareError::Store(error) => {
-            PeerGovernanceDeltaPrepareError::Store(error)
-        }
-        crate::PeerTransportPrepareError::QuotaExceeded => {
-            PeerGovernanceDeltaPrepareError::QuotaExceeded
-        }
-        crate::PeerTransportPrepareError::CurrentConflict => {
-            PeerGovernanceDeltaPrepareError::CurrentConflict
-        }
-        crate::PeerTransportPrepareError::Corrupt => PeerGovernanceDeltaPrepareError::Corrupt,
-        crate::PeerTransportPrepareError::InvalidScope
-        | crate::PeerTransportPrepareError::InvalidAuthority
-        | crate::PeerTransportPrepareError::InvalidCurrentCard
-        | crate::PeerTransportPrepareError::CurrentCardConflict
-        | crate::PeerTransportPrepareError::GovernanceRequired => {
-            PeerGovernanceDeltaPrepareError::InvalidEvidence
-        }
-    }
-}
-
-fn map_transport_apply_error(
-    error: crate::PeerTransportApplyError,
-) -> PeerGovernanceDeltaApplyError {
-    match error {
-        crate::PeerTransportApplyError::Store(error) => PeerGovernanceDeltaApplyError::Store(error),
-        crate::PeerTransportApplyError::QuotaExceeded => {
-            PeerGovernanceDeltaApplyError::QuotaExceeded
-        }
-        crate::PeerTransportApplyError::CasChanged => PeerGovernanceDeltaApplyError::CasChanged,
-        crate::PeerTransportApplyError::InvalidPrepared
-        | crate::PeerTransportApplyError::WrongTransaction
-        | crate::PeerTransportApplyError::RequiresCompositeGovernance
-        | crate::PeerTransportApplyError::GovernanceMismatch => {
-            PeerGovernanceDeltaApplyError::InvalidPrepared
-        }
-        #[cfg(test)]
-        crate::PeerTransportApplyError::InjectedWriteFault => {
-            PeerGovernanceDeltaApplyError::InvalidPrepared
-        }
     }
 }
 

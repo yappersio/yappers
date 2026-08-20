@@ -1,4 +1,4 @@
-use hub_core::{
+﻿use hub_core::{
     bounded::BoundedBytes,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
@@ -6,7 +6,6 @@ use hub_core::{
         AccountId, FriendRequestId, GovernanceOpId, IrohEndpointId, MailboxInboxId, ManifestId,
         OperationId, RelationshipEventId,
     },
-    manifest::{DirectAddresses, RelayUrls, TransportBindingUnsigned},
     relationship::{
         RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
         RelationshipEventUnsigned, SignedRelationshipEvent, derive_relationship_event_id,
@@ -509,22 +508,10 @@ impl Fixture {
         .derive_root_signing_key()
         .unwrap();
         let device = DeviceKeyBundle::generate(1, &mut ScriptEntropy::new()).unwrap();
-        let binding = device
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: root.account_id(),
-                device_id: device.device_id(),
-                device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([8; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let authorize = root
             .authorize_device(
                 &device,
-                binding,
+                IrohEndpointId::from_bytes([8; 32]),
                 MailboxInboxId::from_bytes([9; 32]),
                 refs([]),
                 0,
@@ -677,23 +664,11 @@ impl Fixture {
             },
         )
         .unwrap();
-        let binding = alternate
-            .sign_transport_binding(TransportBindingUnsigned {
-                version: WireVersion::new(),
-                account_id: self.root.account_id(),
-                device_id: alternate.device_id(),
-                device_generation: 1,
-                iroh_endpoint_id: IrohEndpointId::from_bytes([18; 32]),
-                addressing_generation: 1,
-                direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-            })
-            .unwrap();
         let alternate_authorize = self
             .root
             .authorize_device(
                 &alternate,
-                binding,
+                IrohEndpointId::from_bytes([18; 32]),
                 MailboxInboxId::from_bytes([9; 32]),
                 refs([]),
                 0,

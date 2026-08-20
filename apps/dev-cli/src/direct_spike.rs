@@ -26,8 +26,9 @@ use hub_core::{
         derive_mailbox_payload_hash,
     },
     manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
-        RelayUrls, TransportBindingUnsigned,
+        RelayUrls,
     },
     wire::{
         ContactState, ContentType, FriendSubmissionSecret, MailboxOperation, MailboxOutcome,
@@ -51,11 +52,12 @@ type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 struct AccountFixture {
     root: RootSigningKey,
     device: DeviceKeyBundle,
+    route: DeviceRouteEnvelope,
     proof: ManifestGovernanceProof,
 }
 
 impl AccountFixture {
-    fn generate(entropy: &mut OsEntropy) -> Result<(Self, IrohSecretKey)> {
+    fn generate(entropy: &mut OsEntropy, route_issued_at_ms: u64) -> Result<(Self, IrohSecretKey)> {
         let mnemonic = AccountMnemonic::generate(entropy)?;
         let root = mnemonic.derive_root_signing_key()?;
         let device = DeviceKeyBundle::generate(1, entropy)?;
@@ -63,21 +65,27 @@ impl AccountFixture {
         entropy.fill(&mut endpoint_secret)?;
         let endpoint_secret = IrohSecretKey::from_bytes(&endpoint_secret);
         let endpoint_id = endpoint_secret.public();
-        let binding = device.sign_transport_binding(TransportBindingUnsigned {
+        let iroh_endpoint_id = IrohEndpointId::from_bytes(*endpoint_id.as_bytes());
+        let route_expires_at_ms = route_issued_at_ms
+            .checked_add(600_000)
+            .ok_or_else(|| io::Error::other("device route expiry overflow"))?;
+        let route = device.sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: root.account_id(),
             device_id: device.device_id(),
             device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes(*endpoint_id.as_bytes()),
-            addressing_generation: 1,
-            direct_addresses: DirectAddresses::new(Vec::new())?,
+            route_generation: 1,
+            issued_at_ms: route_issued_at_ms,
+            expires_at_ms: route_expires_at_ms,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new())?,
             relay_urls: RelayUrls::new(Vec::new())?,
         })?;
         let mut mailbox_id = [0_u8; 32];
         entropy.fill(&mut mailbox_id)?;
         let authorize = root.authorize_device(
             &device,
-            binding,
+            iroh_endpoint_id,
             MailboxInboxId::from_bytes(mailbox_id),
             GovernanceRefs::new(Vec::new())?,
             0,
@@ -94,6 +102,7 @@ impl AccountFixture {
             Self {
                 root,
                 device,
+                route,
                 proof,
             },
             endpoint_secret,
@@ -121,7 +130,8 @@ impl AccountFixture {
             signer_device_id: self.device.device_id(),
             signer_device_generation: self.device.generation(),
             signer_public_key: self.device.signing_key().public_key(),
-            transport_binding: entry.transport_binding.clone(),
+            iroh_endpoint_id: entry.iroh_endpoint_id,
+            route: Some(self.route.clone()),
             manifest_id: self.proof.manifest.manifest_id,
             manifest_generation: self.proof.manifest.id_body.generation,
             inline_manifest_proof: Some(self.proof_bytes()?),
@@ -156,7 +166,7 @@ impl AccountFixture {
                 device_id: self.device.device_id(),
                 device_generation: self.device.generation(),
                 manifest_id: self.proof.manifest.manifest_id,
-                client_endpoint_id: entry.transport_binding.unsigned.iroh_endpoint_id,
+                client_endpoint_id: entry.iroh_endpoint_id,
                 mailbox_inbox_id: self.proof.manifest.id_body.mailbox_inbox_id,
                 issued_at_ms,
                 expires_at_ms: issued_at_ms.saturating_add(60_000),
@@ -185,8 +195,9 @@ pub async fn run(data_root: &Path) -> Result<()> {
     let mailbox_addr = mailbox_service.endpoint_addr();
 
     let mut entropy = OsEntropy;
-    let (node_a, node_a_secret) = AccountFixture::generate(&mut entropy)?;
-    let (node_b, node_b_secret) = AccountFixture::generate(&mut entropy)?;
+    let route_issued_at_ms = now_ms();
+    let (node_a, node_a_secret) = AccountFixture::generate(&mut entropy, route_issued_at_ms)?;
+    let (node_b, node_b_secret) = AccountFixture::generate(&mut entropy, route_issued_at_ms)?;
     let node_a_account = node_a.root.account_id();
     let node_b_account = node_b.root.account_id();
     let node_a_proof = node_a.proof_bytes()?;
@@ -281,10 +292,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         .accept_handler(
             HubProtocol::ByteStream,
             stream::receiver_handler(
-                node_b.proof.manifest.id_body.active_devices.as_slice()[0]
-                    .transport_binding
-                    .unsigned
-                    .iroh_endpoint_id,
+                node_b.proof.manifest.id_body.active_devices.as_slice()[0].iroh_endpoint_id,
                 Arc::clone(&node_b_app),
                 node_b_account,
                 Arc::clone(&node_b_device),
@@ -392,7 +400,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         Arc::clone(&node_a_device),
         node_a_account,
         node_b_account,
-        node_b_router.endpoint().addr(),
+        now_ms(),
     )?;
     let mut retry = DeliveryRetryRuntime::spawn_generic_only(
         Arc::clone(&node_a_app),

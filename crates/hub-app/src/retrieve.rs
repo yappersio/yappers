@@ -151,7 +151,7 @@ fn select_candidate(
             .any(|device| {
                 device.device_id == head.device_id
                     && device.device_generation == head.device_generation
-                    && device.transport_binding.unsigned.iroh_endpoint_id == destination_id
+                    && device.iroh_endpoint_id == destination_id
             });
         if matches_endpoint {
             candidates.insert(

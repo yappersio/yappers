@@ -1,4 +1,4 @@
-//! Focused coverage for `HubCardRepository::put_bootstrap_contact`, the
+﻿//! Focused coverage for `HubCardRepository::put_bootstrap_contact`, the
 //! crate-public persistence primitive for proofless peer HubCards whose
 //! authority was derived from a bounded governance bootstrap closure
 //! (ADR 0032). Authority is verified before persistence; the closure is stored
@@ -8,7 +8,7 @@ use hub_core::{
     governance::{GovernanceRefs, RootGovernanceEnvelope},
     hub_card::HubCardUnsigned,
     ids::{AccountId, IrohEndpointId, MailboxInboxId},
-    manifest::{DirectAddresses, RelayUrls, TransportBinding, TransportBindingUnsigned},
+    manifest::{DirectAddresses, RelayUrls},
     wire::{FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
@@ -16,7 +16,7 @@ use hub_crypto::{
     EntropySource, RootSigningKey, verify_hub_card,
 };
 use hub_store::{HubCardPutOutcome, HubCardStoreError, Store};
-use hub_viewbase::{DeviceSelector, ManifestCatalog, ValidatedManifest, reduce_governance};
+use hub_viewbase::{ManifestCatalog, ValidatedManifest, reduce_governance};
 
 const PEER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
@@ -52,7 +52,7 @@ impl PeerFixture {
         let authorize = root
             .authorize_device(
                 &device,
-                binding(root.account_id(), &device, 40, 1),
+                IrohEndpointId::from_bytes([40; 32]),
                 mailbox,
                 GovernanceRefs::new(Vec::new()).unwrap(),
                 0,
@@ -72,7 +72,8 @@ impl PeerFixture {
                 signer_device_id: device.device_id(),
                 signer_device_generation: device.generation(),
                 signer_public_key: device.signing_key().public_key(),
-                transport_binding: binding(root.account_id(), &device, 41, 2),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([40; 32]),
+                route: None,
                 manifest_id: manifest.manifest_id,
                 manifest_generation: manifest.id_body.generation,
                 inline_manifest_proof: None,
@@ -130,23 +131,6 @@ fn put_bootstrap_contact_persists_proofless_peer_card_idempotently() {
     assert_eq!(stored_card.unsigned.account_id, fixture.peer_account());
     assert!(stored_card.unsigned.inline_manifest_proof.is_none());
 
-    let advertised = &fixture.verified_card.card().unsigned.transport_binding;
-    let selector = DeviceSelector {
-        device_id: advertised.unsigned.device_id,
-        device_generation: advertised.unsigned.device_generation,
-    };
-    let (selected, token) = store
-        .peer_transports()
-        .selected_current_card_with_token(
-            local_account,
-            fixture.peer_account(),
-            selector,
-            advertised.unsigned.iroh_endpoint_id,
-        )
-        .expect("bootstrap import installs the verified current-card route");
-    assert_eq!(&selected, advertised);
-    assert_eq!(token.selected_binding(), advertised);
-
     let repeated = store
         .hub_cards()
         .put_bootstrap_contact(
@@ -160,16 +144,16 @@ fn put_bootstrap_contact_persists_proofless_peer_card_idempotently() {
 
     drop(store);
     let reopened = Store::open(Some(directory.path())).unwrap();
-    let (selected_after_restart, _) = reopened
-        .peer_transports()
-        .selected_current_card_with_token(
-            local_account,
-            fixture.peer_account(),
-            selector,
-            advertised.unsigned.iroh_endpoint_id,
-        )
-        .expect("bootstrap route survives restart");
-    assert_eq!(&selected_after_restart, advertised);
+    assert_eq!(
+        reopened
+            .hub_cards()
+            .current(fixture.peer_account())
+            .unwrap()
+            .unwrap()
+            .cards()
+            .first(),
+        Some(fixture.verified_card.card())
+    );
 }
 
 #[test]
@@ -199,24 +183,4 @@ fn device(marker: u8) -> DeviceKeyBundle {
         },
     )
     .unwrap()
-}
-
-fn binding(
-    account_id: AccountId,
-    device: &DeviceKeyBundle,
-    endpoint_marker: u8,
-    addressing_generation: u32,
-) -> TransportBinding {
-    device
-        .sign_transport_binding(TransportBindingUnsigned {
-            version: WireVersion::new(),
-            account_id,
-            device_id: device.device_id(),
-            device_generation: device.generation(),
-            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
-            addressing_generation,
-            direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-        })
-        .unwrap()
 }
