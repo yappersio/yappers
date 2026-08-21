@@ -21,6 +21,11 @@ pub struct GovernanceCas {
 
 impl GovernanceCas {
     #[must_use]
+    pub const fn new(expected: GovernanceCasSnapshot, proposed: GovernanceCasSnapshot) -> Self {
+        Self { expected, proposed }
+    }
+
+    #[must_use]
     pub const fn expected(&self) -> &GovernanceCasSnapshot {
         &self.expected
     }

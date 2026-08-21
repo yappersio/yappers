@@ -177,6 +177,17 @@ pub struct PreparedArtifactAuthority {
     page_plan: ArtifactAuthorityPagePlan,
 }
 
+/// Opaque, carrier-bound authority closures safe for deterministic evaluation.
+///
+/// Values originate only from canonical inline proofs or a completed page
+/// sequence. Callers cannot provide arbitrary closure sources to evaluators.
+#[derive(Clone, Debug)]
+pub struct FinalizedArtifactAuthorityEvidence {
+    carrier_digest: [u8; 32],
+    subject: ArtifactSubject,
+    closures: Vec<ManifestAuthorityClosureSource>,
+}
+
 impl CurrentCarriageProofUnsigned {
     pub fn validate_shape(&self) -> Result<(), ArtifactAuthorityShapeError> {
         self.subject.validate_shape()?;
@@ -383,6 +394,46 @@ impl ArtifactAuthorityEvidenceSource {
     pub const fn closure(&self) -> &ManifestAuthorityClosureSource {
         &self.closure
     }
+}
+
+impl FinalizedArtifactAuthorityEvidence {
+    /// Returns only closure evidence bound to this exact carrier and slot.
+    pub fn closure_for(
+        &self,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence_ref: u8,
+    ) -> Result<&ManifestAuthorityClosureSource, ArtifactAuthorityShapeError> {
+        carrier.validate_shape()?;
+        if self.subject != carrier.subject
+            || self.carrier_digest != paging::carrier_digest(carrier)?
+        {
+            return Err(ArtifactAuthorityShapeError::CommitmentMismatch);
+        }
+        self.closures
+            .get(evidence_ref as usize)
+            .ok_or(ArtifactAuthorityShapeError::DanglingEvidenceRef)
+    }
+}
+
+pub(super) fn inline_closure_for(
+    evidence: &ArtifactAuthorityEvidence,
+) -> Result<ManifestAuthorityClosureSource, ArtifactAuthorityShapeError> {
+    let bytes = evidence
+        .inline_manifest_proof
+        .as_ref()
+        .ok_or(ArtifactAuthorityShapeError::EvidenceNotFinalized)?;
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(bytes.as_slice())
+        .map_err(|_| ArtifactAuthorityShapeError::InvalidInlineProof)?;
+    let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+        &proof.manifest,
+        proof.governance_operations.as_slice(),
+    )?;
+    if commitment != evidence.commitment {
+        return Err(ArtifactAuthorityShapeError::CommitmentMismatch);
+    }
+    Ok(ManifestAuthorityClosureSource::from_arc(Arc::from(
+        proof.governance_operations.as_slice().to_vec(),
+    )))
 }
 
 impl PreparedArtifactAuthority {
@@ -650,6 +701,8 @@ pub enum ArtifactAuthorityShapeError {
     PagePlanMismatch,
     #[error("artifact authority EOF state is invalid")]
     InvalidEof,
+    #[error("artifact authority evidence is not finalized")]
+    EvidenceNotFinalized,
     #[error("artifact authority arithmetic overflow")]
     ArithmeticOverflow,
     #[error(transparent)]

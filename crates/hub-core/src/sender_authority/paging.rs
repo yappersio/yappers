@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use crate::{
     codec::encode_canonical_body, frame::FRAME_HEADER_LEN, governance::RootGovernanceEnvelope,
@@ -9,6 +9,7 @@ use crate::{
 use super::{
     ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPage,
     ArtifactAuthorityPageEnvelopes, ArtifactAuthorityShapeError, ArtifactSubject,
+    FinalizedArtifactAuthorityEvidence, inline_closure_for,
 };
 use crate::limits::{ARTIFACT_AUTHORITY_PAGE_BODY_BYTES, ARTIFACT_AUTHORITY_PAGE_OPERATIONS};
 
@@ -36,6 +37,8 @@ struct PlannedEvidence {
 #[derive(Clone, Debug)]
 pub struct ArtifactAuthorityPageSequence {
     subject: super::ArtifactSubject,
+    carrier_digest: [u8; 32],
+    closures: Vec<Option<ManifestAuthorityClosureSource>>,
     expected: Vec<ExpectedEvidence>,
     position: usize,
     eof: bool,
@@ -225,6 +228,17 @@ impl ArtifactAuthorityPageCursor<'_> {
 impl ArtifactAuthorityPageSequence {
     pub fn new(carrier: &ArtifactAuthorityCarrier) -> Result<Self, ArtifactAuthorityShapeError> {
         carrier.validate_shape()?;
+        let closures = carrier
+            .evidence
+            .as_slice()
+            .iter()
+            .map(|item| {
+                item.inline_manifest_proof
+                    .is_some()
+                    .then(|| inline_closure_for(item))
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let expected = carrier
             .evidence
             .as_slice()
@@ -246,6 +260,8 @@ impl ArtifactAuthorityPageSequence {
             .collect::<Result<Vec<_>, ArtifactAuthorityShapeError>>()?;
         Ok(Self {
             subject: carrier.subject,
+            carrier_digest: carrier_digest(carrier)?,
+            closures,
             expected,
             position: 0,
             eof: false,
@@ -362,6 +378,34 @@ impl ArtifactAuthorityPageSequence {
     pub const fn is_complete(&self) -> bool {
         self.eof
     }
+
+    /// Consumes only an EOF-complete sequence into carrier-bound evidence.
+    pub fn finalize(
+        self,
+    ) -> Result<FinalizedArtifactAuthorityEvidence, ArtifactAuthorityShapeError> {
+        if !self.eof || self.position != self.expected.len() {
+            return Err(ArtifactAuthorityShapeError::EvidenceNotFinalized);
+        }
+        let mut closures = self.closures;
+        for expected in self.expected {
+            let closure = ManifestAuthorityClosureSource::from_arc(Arc::from(expected.closure));
+            let slot = closures
+                .get_mut(expected.evidence_ref as usize)
+                .ok_or(ArtifactAuthorityShapeError::InvalidEvidenceRef)?;
+            if slot.replace(closure).is_some() {
+                return Err(ArtifactAuthorityShapeError::InvalidPageSequence);
+            }
+        }
+        let closures = closures
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(ArtifactAuthorityShapeError::EvidenceNotFinalized)?;
+        Ok(FinalizedArtifactAuthorityEvidence {
+            carrier_digest: self.carrier_digest,
+            subject: self.subject,
+            closures,
+        })
+    }
 }
 
 fn page_ranges(
@@ -422,7 +466,7 @@ fn page_ranges(
     Ok(ranges)
 }
 
-fn carrier_digest(
+pub(super) fn carrier_digest(
     carrier: &ArtifactAuthorityCarrier,
 ) -> Result<[u8; 32], ArtifactAuthorityShapeError> {
     let bytes = encode_canonical_body(carrier)

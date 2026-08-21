@@ -11,7 +11,10 @@ use hub_core::{
         AccountId, ArtifactSubjectId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId,
         IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
     },
-    manifest::{ActiveDeviceEntry, DeviceManifest, ManifestIdBody, derive_manifest_id},
+    manifest::{
+        ActiveDeviceEntry, DeviceManifest, ManifestGovernanceProof, ManifestIdBody,
+        ManifestProofBytes, derive_manifest_id,
+    },
     manifest_authority::{
         ManifestAuthorityCommitment, derive_manifest_authority_aggregate_closure_byte_count,
         derive_manifest_authority_evidence_set_hash,
@@ -248,6 +251,30 @@ fn page_sequence_requires_exact_ancestor_closure_and_ordered_terminal_eof() {
             .accept_page(&wrong_terminal)
             .unwrap_err(),
         ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+}
+
+#[test]
+fn all_inline_evidence_requires_eof_and_binds_finalized_carrier() {
+    let operation = operation(21);
+    let (source, manifest) = inline_authority_source(ACCOUNT, &[operation]);
+    let prepared =
+        prepare_packet_authority(&packet(ACCOUNT, manifest.manifest_id), source, None).unwrap();
+    let carrier = prepared.carrier();
+    let sequence = ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    assert_eq!(
+        sequence.finalize().unwrap_err(),
+        ArtifactAuthorityShapeError::EvidenceNotFinalized
+    );
+
+    let mut sequence = ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    sequence.accept_eof().unwrap();
+    let finalized = sequence.finalize().unwrap();
+    let mut modified = carrier.clone();
+    modified.subject.id = ArtifactSubjectId::from_bytes([22; 32]);
+    assert_eq!(
+        finalized.closure_for(&modified, 0).unwrap_err(),
+        ArtifactAuthorityShapeError::CommitmentMismatch
     );
 }
 
@@ -506,6 +533,27 @@ fn authority_source(
         manifest.clone(),
         Arc::from(operations.to_vec()),
         None,
+    )
+    .unwrap();
+    (source, manifest)
+}
+
+fn inline_authority_source(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelope],
+) -> (ArtifactAuthorityEvidenceSource, DeviceManifest) {
+    let (_, manifest) = authority_source(account_id, operations);
+    let proof = ManifestGovernanceProof {
+        version: WireVersion::new(),
+        manifest: manifest.clone(),
+        governance_operations: BoundedVec::new(operations.to_vec()).unwrap(),
+        checkpoint: None,
+    };
+    let proof = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
+    let source = ArtifactAuthorityEvidenceSource::new(
+        manifest.clone(),
+        Arc::from(operations.to_vec()),
+        Some(proof),
     )
     .unwrap();
     (source, manifest)
