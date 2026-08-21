@@ -181,17 +181,15 @@ impl DeviceAuthorizedPayload {
             self.iroh_endpoint_id,
         )
         .map_err(|issue| match issue {
-            StableDeviceAuthorityIssue::ZeroDeviceId => GovernanceShapeError::ZeroDeviceId,
-            StableDeviceAuthorityIssue::ZeroDeviceGeneration => {
+            StableDeviceAuthorityIssue::DeviceId => GovernanceShapeError::ZeroDeviceId,
+            StableDeviceAuthorityIssue::DeviceGeneration => {
                 GovernanceShapeError::InvalidDeviceGeneration
             }
-            StableDeviceAuthorityIssue::ZeroSigningPublicKey => {
-                GovernanceShapeError::ZeroSigningKey
-            }
-            StableDeviceAuthorityIssue::ZeroEncryptionPublicKey => {
+            StableDeviceAuthorityIssue::SigningPublicKey => GovernanceShapeError::ZeroSigningKey,
+            StableDeviceAuthorityIssue::EncryptionPublicKey => {
                 GovernanceShapeError::ZeroEncryptionKey
             }
-            StableDeviceAuthorityIssue::ZeroIrohEndpointId => GovernanceShapeError::ZeroEndpointId,
+            StableDeviceAuthorityIssue::IrohEndpointId => GovernanceShapeError::ZeroEndpointId,
         })?;
         if !require_nonzero(self.mailbox_inbox_id.as_bytes()) {
             return Err(GovernanceShapeError::ZeroMailboxInboxId);

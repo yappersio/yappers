@@ -265,16 +265,27 @@ fn root(phrase: &str) -> RootSigningKey {
         .unwrap()
 }
 
+struct RouteFixture {
+    route_generation: u64,
+    issued_at_ms: u64,
+    expires_at_ms: u64,
+    hint_mode: DeviceRouteHintMode,
+    direct_addresses: Vec<DirectRouteAddress>,
+    relay_urls: Vec<BoundedString<RELAY_URL_BYTES>>,
+}
+
 fn route(root: &RootSigningKey, device: &DeviceKeyBundle) -> DeviceRouteEnvelope {
     sign_route(
         root.account_id(),
         device,
-        1,
-        1_000,
-        2_000,
-        DeviceRouteHintMode::ENDPOINT_ONLY,
-        Vec::new(),
-        Vec::new(),
+        RouteFixture {
+            route_generation: 1,
+            issued_at_ms: 1_000,
+            expires_at_ms: 2_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: Vec::new(),
+            relay_urls: Vec::new(),
+        },
     )
 }
 
@@ -301,12 +312,14 @@ fn build_device_route_vectors() -> (
             sign_route(
                 account_id,
                 &device,
-                1,
-                1_700_000_000_000,
-                1_700_000_600_000,
-                DeviceRouteHintMode::ENDPOINT_ONLY,
-                Vec::new(),
-                Vec::new(),
+                RouteFixture {
+                    route_generation: 1,
+                    issued_at_ms: 1_700_000_000_000,
+                    expires_at_ms: 1_700_000_600_000,
+                    hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+                    direct_addresses: Vec::new(),
+                    relay_urls: Vec::new(),
+                },
             ),
             DeviceRouteHintMode::ENDPOINT_ONLY,
         ),
@@ -315,12 +328,14 @@ fn build_device_route_vectors() -> (
             sign_route(
                 account_id,
                 &device,
-                1,
-                1_700_000_000_000,
-                1_700_000_600_000,
-                DeviceRouteHintMode::DIRECT_ONLY,
-                direct.clone(),
-                Vec::new(),
+                RouteFixture {
+                    route_generation: 1,
+                    issued_at_ms: 1_700_000_000_000,
+                    expires_at_ms: 1_700_000_600_000,
+                    hint_mode: DeviceRouteHintMode::DIRECT_ONLY,
+                    direct_addresses: direct.clone(),
+                    relay_urls: Vec::new(),
+                },
             ),
             DeviceRouteHintMode::DIRECT_ONLY,
         ),
@@ -329,12 +344,14 @@ fn build_device_route_vectors() -> (
             sign_route(
                 account_id,
                 &device,
-                1,
-                1_700_000_000_000,
-                1_700_000_600_000,
-                DeviceRouteHintMode::RELAY_ONLY,
-                Vec::new(),
-                vec![relay_a, relay_b],
+                RouteFixture {
+                    route_generation: 1,
+                    issued_at_ms: 1_700_000_000_000,
+                    expires_at_ms: 1_700_000_600_000,
+                    hint_mode: DeviceRouteHintMode::RELAY_ONLY,
+                    direct_addresses: Vec::new(),
+                    relay_urls: vec![relay_a, relay_b],
+                },
             ),
             DeviceRouteHintMode::RELAY_ONLY,
         ),
@@ -343,12 +360,14 @@ fn build_device_route_vectors() -> (
             sign_route(
                 account_id,
                 &device,
-                1,
-                1_700_000_000_000,
-                1_700_000_600_000,
-                DeviceRouteHintMode::DIRECT_AND_RELAY,
-                direct,
-                vec![relay_combined],
+                RouteFixture {
+                    route_generation: 1,
+                    issued_at_ms: 1_700_000_000_000,
+                    expires_at_ms: 1_700_000_600_000,
+                    hint_mode: DeviceRouteHintMode::DIRECT_AND_RELAY,
+                    direct_addresses: direct,
+                    relay_urls: vec![relay_combined],
+                },
             ),
             DeviceRouteHintMode::DIRECT_AND_RELAY,
         ),
@@ -359,12 +378,7 @@ fn build_device_route_vectors() -> (
 fn sign_route(
     account_id: AccountId,
     device: &DeviceKeyBundle,
-    route_generation: u64,
-    issued_at_ms: u64,
-    expires_at_ms: u64,
-    hint_mode: DeviceRouteHintMode,
-    direct_addresses: Vec<DirectRouteAddress>,
-    relay_urls: Vec<BoundedString<RELAY_URL_BYTES>>,
+    fixture: RouteFixture,
 ) -> DeviceRouteEnvelope {
     let route = device
         .sign_device_route(DeviceRouteUnsigned {
@@ -372,12 +386,12 @@ fn sign_route(
             account_id,
             device_id: device.device_id(),
             device_generation: device.generation(),
-            route_generation,
-            issued_at_ms,
-            expires_at_ms,
-            hint_mode,
-            direct_addresses: DeviceRouteDirectAddresses::new(direct_addresses).unwrap(),
-            relay_urls: RelayUrls::new(relay_urls).unwrap(),
+            route_generation: fixture.route_generation,
+            issued_at_ms: fixture.issued_at_ms,
+            expires_at_ms: fixture.expires_at_ms,
+            hint_mode: fixture.hint_mode,
+            direct_addresses: DeviceRouteDirectAddresses::new(fixture.direct_addresses).unwrap(),
+            relay_urls: RelayUrls::new(fixture.relay_urls).unwrap(),
         })
         .unwrap();
     verify_device_route_signature(device.signing_key().public_key(), &route).unwrap();

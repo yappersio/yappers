@@ -312,14 +312,13 @@ impl PairingApproverChallenge {
         {
             return Err(PairingShapeError::ApproverDeviceBindingMismatch);
         }
-        if let Some(route) = &self.approver_route {
-            if route.unsigned.account_id != self.requested_account_id
+        if self.approver_route.as_ref().is_some_and(|route| {
+            route.unsigned.account_id != self.requested_account_id
                 || route.unsigned.device_id != self.approver_device_id
                 || route.unsigned.device_generation != self.approver_device_generation
                 || route.validate_shape().is_err()
-            {
-                return Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope);
-            }
+        }) {
+            return Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope);
         }
         Ok(())
     }
@@ -365,14 +364,13 @@ impl PairingApproverChallenge {
         {
             return Err(PairingShapeError::ApproverManifestMismatch);
         }
-        if let Some(route) = &self.approver_route {
-            if route.unsigned.account_id != self.requested_account_id
+        if self.approver_route.as_ref().is_some_and(|route| {
+            route.unsigned.account_id != self.requested_account_id
                 || route.unsigned.device_id != self.approver_device_id
                 || route.unsigned.device_generation != self.approver_device_generation
                 || route.validate_shape().is_err()
-            {
-                return Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope);
-            }
+        }) {
+            return Err(PairingShapeError::InvalidApproverDeviceRouteEnvelope);
         }
         Ok(())
     }
@@ -566,14 +564,13 @@ impl PairingAuthorizationProposal {
         {
             return Err(PairingShapeError::InvalidStableDeviceProof);
         }
-        if let Some(route) = &self.initial_route {
-            if route.unsigned.account_id != self.requested_account_id
+        if self.initial_route.as_ref().is_some_and(|route| {
+            route.unsigned.account_id != self.requested_account_id
                 || route.unsigned.device_id != self.initiator_device_id
                 || route.unsigned.device_generation != self.proposed_device_generation
                 || route.validate_shape().is_err()
-            {
-                return Err(PairingShapeError::InvalidInitialRoute);
-            }
+        }) {
+            return Err(PairingShapeError::InvalidInitialRoute);
         }
         Ok(())
     }

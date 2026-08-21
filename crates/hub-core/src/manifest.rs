@@ -115,7 +115,7 @@ impl DirectRouteAddress {
 }
 impl PartialOrd for DirectRouteAddress {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.canonical_cmp(other))
+        Some(self.cmp(other))
     }
 }
 impl Ord for DirectRouteAddress {
@@ -263,13 +263,11 @@ impl DeviceRouteUnsigned {
             self.device_generation,
         )
         .map_err(|issue| match issue {
-            crate::validation::DeviceSelectorIssue::ZeroAccountId => {
+            crate::validation::DeviceSelectorIssue::AccountId => {
                 DeviceRouteShapeError::ZeroAccountId
             }
-            crate::validation::DeviceSelectorIssue::ZeroDeviceId => {
-                DeviceRouteShapeError::ZeroDeviceId
-            }
-            crate::validation::DeviceSelectorIssue::ZeroDeviceGeneration => {
+            crate::validation::DeviceSelectorIssue::DeviceId => DeviceRouteShapeError::ZeroDeviceId,
+            crate::validation::DeviceSelectorIssue::DeviceGeneration => {
                 DeviceRouteShapeError::ZeroDeviceGeneration
             }
         })?;

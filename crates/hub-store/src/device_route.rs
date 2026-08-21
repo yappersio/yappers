@@ -1,4 +1,4 @@
-﻿//! Durable admission state for signed, expiring device routes.
+//! Durable admission state for signed, expiring device routes.
 
 use std::{cmp::Ordering, collections::BTreeMap};
 
@@ -549,17 +549,17 @@ fn resolve_peer_route_in_write(
         proposed = proposed.expire(observed_now_ms);
     }
 
+    let proposed_record = encode_record(&proposed, selector)?;
     let selection = if proposed.conflict_digests.is_empty() && !proposed.expired {
         let route = proposed
             .selected_envelope
-            .as_ref()
             .ok_or(DeviceRouteStoreError::Corrupt(
                 "fresh peer route selection is missing",
             ))?;
-        validate_stored_selection(authority.authority(), selector, route)?;
+        validate_stored_selection(authority.authority(), selector, &route)?;
         PeerDialSelection::Selected {
             endpoint: authority.stable_endpoint(),
-            route: route.clone(),
+            route: Box::new(route),
         }
     } else {
         PeerDialSelection::EndpointOnly {
@@ -567,24 +567,26 @@ fn resolve_peer_route_in_write(
         }
     };
 
-    let proposed = encode_record(&proposed, selector)?;
-    if expected.as_deref() == Some(proposed.as_slice()) {
+    if expected.as_deref() == Some(proposed_record.as_slice()) {
         state::enforce_state(&table, &expected_table_state)?;
         return Ok(selection);
     }
     match expected.as_ref() {
-        None => validate_insert_usage(&usage, selector.account_id, proposed.len())?,
-        Some(previous) => {
-            validate_replace_usage(&usage, selector.account_id, previous.len(), proposed.len())?
-        }
+        None => validate_insert_usage(&usage, selector.account_id, proposed_record.len())?,
+        Some(previous) => validate_replace_usage(
+            &usage,
+            selector.account_id,
+            previous.len(),
+            proposed_record.len(),
+        )?,
     }
     let proposed_table_state = state::state_after_row_change(
         &expected_table_state,
         key.as_slice(),
-        Some(proposed.as_slice()),
+        Some(proposed_record.as_slice()),
     )?;
     table
-        .insert(key.as_slice(), proposed.as_slice())
+        .insert(key.as_slice(), proposed_record.as_slice())
         .map_err(StoreError::from)?;
     state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
     Ok(selection)

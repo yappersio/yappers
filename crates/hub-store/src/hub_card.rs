@@ -92,8 +92,8 @@ pub struct LocalTransportRouteInstallReport {
 
 #[derive(Clone, Debug)]
 enum PreparedLocalRouteInstall {
-    Install(local_route::PreparedLocalRouteMutation),
-    RemoveConflict(local_route::PreparedConflictedLocalRouteRemoval),
+    Install(Box<local_route::PreparedLocalRouteMutation>),
+    RemoveConflict(Box<local_route::PreparedConflictedLocalRouteRemoval>),
 }
 
 #[derive(Clone, Debug)]
@@ -602,16 +602,16 @@ fn prepare_local_transport_route_install(
         &[],
         now_ms,
     ) {
-        Ok(route) => PreparedLocalRouteInstall::Install(route),
+        Ok(route) => PreparedLocalRouteInstall::Install(Box::new(route)),
         Err(error) if is_nonfatal_local_route_conflict(&error) => {
-            PreparedLocalRouteInstall::RemoveConflict(
+            PreparedLocalRouteInstall::RemoveConflict(Box::new(
                 local_route::prepare_conflicted_removal_in_read(
                     &read,
                     validated_manifest,
                     card,
                     &[],
                 )?,
-            )
+            ))
         }
         Err(error) => return Err(error),
     };

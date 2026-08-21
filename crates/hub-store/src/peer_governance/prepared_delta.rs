@@ -91,25 +91,6 @@ pub struct PreparedPeerGovernanceDelta {
     digest: [u8; 32],
 }
 
-pub(crate) struct AppliedPeerGovernance<'prepared, 'write> {
-    prepared: &'prepared PreparedPeerGovernanceDelta,
-    write: &'write WriteTransaction,
-}
-
-impl AppliedPeerGovernance<'_, '_> {
-    pub(crate) const fn local_account(&self) -> AccountId {
-        self.prepared.local_account
-    }
-
-    pub(crate) const fn peer_account(&self) -> AccountId {
-        self.prepared.peer_account
-    }
-
-    pub(crate) fn proposed_manifest(&self) -> &DeviceManifest {
-        self.prepared.proposed_manifest()
-    }
-}
-
 impl PreparedPeerGovernanceDelta {
     #[must_use]
     pub const fn local_account(&self) -> AccountId {
@@ -154,10 +135,6 @@ impl PreparedPeerGovernanceDelta {
     #[must_use]
     pub fn operations(&self) -> &[PreparedPeerGovernanceOperation] {
         &self.operations
-    }
-
-    pub(crate) fn proposed_frontier_bytes(&self) -> &[u8] {
-        &self.proposed_frontier_bytes
     }
 
     #[must_use]
@@ -420,7 +397,7 @@ impl PeerGovernanceRepository<'_> {
         if commitment_snapshot(&proposed_commitment)? != *proposed_cas {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
         }
-        let expected_anchor = snapshot
+        let _ = snapshot
             .as_ref()
             .map(|snapshot| {
                 let current = validate_complete_governance(peer_account, &snapshot.operations)
@@ -553,7 +530,7 @@ impl PeerGovernanceRepository<'_> {
         manifests
             .validate_and_insert(&proposed_manifest, &proposed)
             .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let proposed_anchor = manifests
+        let _ = manifests
             .trusted_manifest_anchor(proposed_manifest.manifest_id)
             .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
         let proposed_manifest = manifests
@@ -674,9 +651,9 @@ pub(crate) fn apply_prepared_in_write(
     persist_prepared_governance_in_write(write, prepared, checked_manifest)
 }
 
-fn persist_prepared_governance_in_write<'prepared, 'write>(
+fn persist_prepared_governance_in_write<'write>(
     write: &'write WriteTransaction,
-    prepared: &'prepared PreparedPeerGovernanceDelta,
+    prepared: &PreparedPeerGovernanceDelta,
     checked_manifest: crate::manifest::CheckedTrustedManifestInsert<'_, 'write>,
 ) -> Result<PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaApplyError> {
     if !prepared.operations.is_empty() {

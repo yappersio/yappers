@@ -130,7 +130,7 @@ impl std::fmt::Debug for PreparedPeerDestinationAuthority {
 pub enum PeerDialSelection {
     Selected {
         endpoint: IrohEndpointId,
-        route: DeviceRouteEnvelope,
+        route: Box<DeviceRouteEnvelope>,
     },
     EndpointOnly {
         endpoint: IrohEndpointId,
