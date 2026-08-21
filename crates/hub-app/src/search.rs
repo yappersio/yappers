@@ -545,6 +545,18 @@ mod tests {
         revision: u64,
     }
 
+    fn finalized_authority(
+        carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
+        plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
+    ) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
+        let mut sequence =
+            hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
+        plan.for_each_page(|page| sequence.accept_page(page).unwrap())
+            .unwrap();
+        sequence.accept_eof().unwrap();
+        sequence.finalize().unwrap()
+    }
+
     async fn pending_friendship() -> PendingFriendship {
         let sender = local_account(ALICE_WORDS, "sender-profile-privacy", 11).await;
         let receiver = local_account(BOB_WORDS, "receiver-profile-privacy", 41).await;
@@ -569,10 +581,11 @@ mod tests {
             receiver.authority.clone(),
         )
         .unwrap();
+        let authority = finalized_authority(&authored.request.authority, &authored.authority_plan);
         ingress
-            .receive_from_mailbox_with_authority_pages(
+            .receive_from_mailbox_with_finalized_authority(
                 FriendControlBody::Request(authored.request),
-                authored.authority_pages,
+                &authority,
             )
             .unwrap();
 

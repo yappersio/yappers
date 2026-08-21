@@ -1,3 +1,4 @@
+mod artifact_authority;
 mod device_catalog;
 mod friend_packet;
 mod friend_request;
@@ -39,15 +40,16 @@ pub use friend_packet::{
 };
 pub use friend_request::{
     FriendControlBody, FriendReceipt, FriendRequestClient, FriendRequestClientError,
-    FriendRequestHandler, FriendRequestService, FriendRequestServiceError,
+    FriendRequestHandler, FriendRequestService, FriendRequestServiceError, PreparedFriendReceipt,
 };
 pub use mailbox::{
     MAX_MAILBOX_FETCH_RESPONSE_BYTES, MailboxClient, MailboxClientError, MailboxFetchFrame,
-    MailboxFetchFrames, MailboxFetchItemBody, MailboxItemFrame, MailboxPeer,
-    MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
-    MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchResult,
-    UnverifiedMailboxResolveResult, reserve_fetch_complete_response_bytes,
-    reserve_fetch_response_bytes, reserve_fetch_response_components,
+    MailboxFetchFrames, MailboxFetchItemBody, MailboxFetchResponseFrames, MailboxItemFrame,
+    MailboxPeer, MailboxProtocolHandler, MailboxProtocolRequest, MailboxProtocolResponse,
+    MailboxProtocolService, MailboxProtocolServiceError, UnverifiedMailboxFetchFrame,
+    UnverifiedMailboxFetchResult, UnverifiedMailboxResolveResult,
+    reserve_fetch_complete_response_bytes, reserve_fetch_response_bytes,
+    reserve_fetch_response_components,
 };
 pub use manifest_refresh::{
     HubCardGovernanceBootstrapResponse, HubCardGovernanceBootstrapResponseBuildError,

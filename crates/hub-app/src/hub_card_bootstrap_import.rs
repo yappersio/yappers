@@ -13,7 +13,8 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    EntropySource, OsEntropy, verify_hub_card, verify_hub_card_governance_bootstrap_evidence,
+    CryptographicallyVerifiedHubCard, EntropySource, OsEntropy, verify_hub_card,
+    verify_hub_card_governance_bootstrap_evidence,
 };
 use hub_net::{IrohEndpoint, ManifestRefreshClient, endpoint_addr_from_device_route};
 use hub_viewbase::{
@@ -116,6 +117,39 @@ impl HubApp {
         }
         persist_verified_bootstrap(self, local_account, card, manifest, governance)
     }
+
+    pub(crate) fn prepare_hub_card_with_governance(
+        &self,
+        local_account: AccountId,
+        card: &HubCard,
+        manifest: &DeviceManifest,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<
+        (
+            CryptographicallyVerifiedHubCard,
+            hub_store::PreparedHubCardContact,
+        ),
+        HubCardBootstrapImportError,
+    > {
+        if card.unsigned.inline_manifest_proof.is_some() {
+            return Err(HubCardBootstrapImportError::InlineProofPresent);
+        }
+        let complete = validate_complete_governance(card.unsigned.account_id, governance)
+            .map_err(HubCardBootstrapImportError::complete_governance)?;
+        let authority = complete
+            .authority_snapshot()
+            .map_err(HubCardBootstrapImportError::manifest)?;
+        if authority.manifest() != manifest {
+            return Err(HubCardBootstrapImportError::AuthorityMismatch);
+        }
+        let (verified, validated) = validate_verified_bootstrap(card, manifest, governance)?;
+        let prepared = self
+            .store()
+            .hub_cards()
+            .prepare_bootstrap_contact_card(local_account, &validated, &verified, governance)
+            .map_err(HubCardBootstrapImportError::hub_card_store)?;
+        Ok((verified, prepared))
+    }
 }
 
 fn persist_verified_bootstrap(
@@ -125,7 +159,24 @@ fn persist_verified_bootstrap(
     manifest: &DeviceManifest,
     governance: &[RootGovernanceEnvelope],
 ) -> Result<ImportedHubCard, HubCardBootstrapImportError> {
-    if local_account == card.unsigned.account_id
+    if local_account == card.unsigned.account_id {
+        return Err(HubCardBootstrapImportError::AuthorityMismatch);
+    }
+    let (verified, validated) = validate_verified_bootstrap(card, manifest, governance)?;
+    let put_outcome = app
+        .store()
+        .hub_cards()
+        .put_bootstrap_contact(local_account, &validated, &verified, governance)
+        .map_err(HubCardBootstrapImportError::hub_card_store)?;
+    Ok(ImportedHubCard::new(verified, put_outcome))
+}
+
+fn validate_verified_bootstrap(
+    card: &HubCard,
+    manifest: &DeviceManifest,
+    governance: &[RootGovernanceEnvelope],
+) -> Result<(CryptographicallyVerifiedHubCard, ValidatedManifest), HubCardBootstrapImportError> {
+    if card.unsigned.inline_manifest_proof.is_some()
         || card.unsigned.account_id != manifest.id_body.account_id
         || card.unsigned.manifest_id != manifest.manifest_id
         || card.unsigned.manifest_generation != manifest.id_body.generation
@@ -140,12 +191,7 @@ fn persist_verified_bootstrap(
     let validated: ValidatedManifest = catalog
         .validated_manifest(manifest.manifest_id)
         .ok_or(HubCardBootstrapImportError::AuthorityMismatch)?;
-    let put_outcome = app
-        .store()
-        .hub_cards()
-        .put_bootstrap_contact(local_account, &validated, &verified, governance)
-        .map_err(HubCardBootstrapImportError::hub_card_store)?;
-    Ok(ImportedHubCard::new(verified, put_outcome))
+    Ok((verified, validated))
 }
 
 #[derive(Debug, thiserror::Error)]

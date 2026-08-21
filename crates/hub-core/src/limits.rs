@@ -370,12 +370,11 @@ pub const ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES: usize = 262_144;
 pub const ARTIFACT_AUTHORITY_PAGE_OPERATIONS: usize = 512;
 pub const ARTIFACT_AUTHORITY_PAGE_BODY_BYTES: usize = 262_000;
 pub const ARTIFACT_AUTHORITY_SESSION_BYTES: usize = 256 * 1024 * 1024;
-// version, submission secret, inbox id, item kind, item id, expiry, authority carrier
-pub const MAILBOX_SUBMIT_BODY_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 92;
-// version, lease id, lease expiry, item kind, item id, authority carrier
-pub const MAILBOX_FETCH_ITEM_BODY_BYTES: usize = MANIFEST_AUTHORITY_CARRIER_BODY_BYTES + 60;
+pub const MAILBOX_SUBMIT_BODY_BYTES: usize = 262_144;
+pub const MAILBOX_FETCH_ITEM_BODY_BYTES: usize = 262_144;
+pub const MAILBOX_RECORD_BODY_BYTES: usize = 262_167;
+pub const MAILBOX_COMMAND_BODY_BYTES: usize = 262_173;
 pub const CONTROL_PAYLOAD_BYTES: usize = 262_096;
-pub const MAILBOX_RECORD_BODY_BYTES: usize = CONTROL_PAYLOAD_BYTES;
 pub const DEVICE_SYNC_RECORD_PAYLOAD_BYTES: usize = 262_000;
 pub const AUTOMERGE_SYNC_MESSAGE_BYTES: usize = 261_900;
 pub const CONTENT_TYPE_ASCII_BYTES: usize = 127;
@@ -462,7 +461,7 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::ByteStream => STREAM_SESSION_RECORD_BODY_BYTES,
         MessageType::LiveAudio => AUDIO_SESSION_BODY_BYTES,
         MessageType::FriendDecision => FRIEND_DECISION_BODY_BYTES,
-        MessageType::MailboxCommand => MAILBOX_RECORD_BODY_BYTES,
+        MessageType::MailboxCommand => MAILBOX_COMMAND_BODY_BYTES,
         MessageType::DeviceRoute => DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
         MessageType::DeviceSync | MessageType::Pairing => DEVICE_SYNC_CONTROL_BODY_BYTES,
         MessageType::AccountRecovery => crate::recovery::ACCOUNT_RECOVERY_BODY_BYTES,

@@ -150,6 +150,63 @@ pub enum PeerGovernanceDeltaApplyOutcome {
 }
 
 impl PeerGovernanceRepository<'_> {
+    pub(crate) fn governance_cas_in_write(
+        &self,
+        write: &WriteTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaApplyError> {
+        let frontier = frontier_in_write(write, local_account, peer_account)
+            .map_err(map_apply_repository_error)?;
+        let operations = super::load_pair_in_write(write, local_account, peer_account)
+            .map_err(map_apply_repository_error)?
+            .into_values()
+            .collect::<Vec<_>>();
+        match (frontier, operations.is_empty()) {
+            (None, true) => Ok(GovernanceCasSnapshot::Absent),
+            (Some(_), false) => {
+                let complete = validate_complete_governance(peer_account, &operations)
+                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
+                let manifest = complete
+                    .authority_snapshot()
+                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
+                manifest_snapshot(manifest.manifest())
+                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)
+            }
+            _ => Err(PeerGovernanceDeltaApplyError::Corrupt),
+        }
+    }
+
+    pub(crate) fn governance_commitment_cas_in_write(
+        &self,
+        write: &WriteTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaApplyError> {
+        let frontier = frontier_in_write(write, local_account, peer_account)
+            .map_err(map_apply_repository_error)?;
+        let operations = super::load_pair_in_write(write, local_account, peer_account)
+            .map_err(map_apply_repository_error)?
+            .into_values()
+            .collect::<Vec<_>>();
+        match (frontier, operations.is_empty()) {
+            (None, true) => Ok(GovernanceCasSnapshot::Absent),
+            (Some(_), false) => {
+                let complete = validate_complete_governance(peer_account, &operations)
+                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
+                let authority = complete
+                    .authority_snapshot()
+                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
+                let manifest = authority.manifest();
+                let commitment =
+                    ManifestAuthorityCommitment::from_manifest_and_envelopes(manifest, &operations)
+                        .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
+                commitment_snapshot(&commitment).map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)
+            }
+            _ => Err(PeerGovernanceDeltaApplyError::Corrupt),
+        }
+    }
+
     pub fn prepare_merge(
         &self,
         local_account: AccountId,
@@ -946,7 +1003,7 @@ fn verify_prepared(
     Ok(())
 }
 
-fn manifest_snapshot(
+pub(crate) fn manifest_snapshot(
     manifest: &DeviceManifest,
 ) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaPrepareError> {
     let bytes = encode_canonical_body(manifest)

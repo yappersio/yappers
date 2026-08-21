@@ -10,8 +10,9 @@ use crate::{
         CanonicalBody, CanonicalShapeError, WireBody, decode_canonical_body, encode_canonical_body,
         private,
     },
+    frame::FRAME_HEADER_LEN,
     governance::RootGovernanceEnvelope,
-    ids::{ArtifactSubjectId, DeviceId, PacketId, ReceiptAuthoritySubjectId},
+    ids::{ArtifactSubjectId, DeviceId, GovernanceOpId, PacketId, ReceiptAuthoritySubjectId},
     limits::{
         ARTIFACT_AUTHORITY_CARRIER_BODY_BYTES, ARTIFACT_AUTHORITY_COMBINED_CLOSURE_BYTES,
         ARTIFACT_AUTHORITY_COMBINED_OPERATIONS, ARTIFACT_AUTHORITY_EVIDENCE_SLOTS,
@@ -315,6 +316,127 @@ impl ArtifactAuthorityCarrier {
             .get(reference as usize)
             .ok_or(ArtifactAuthorityShapeError::DanglingEvidenceRef)
     }
+}
+
+/// Upper bound for all framed proofless artifact-authority pages committed by
+/// `carrier`.
+pub fn proofless_artifact_authority_page_wire_allowance(
+    carrier: &ArtifactAuthorityCarrier,
+) -> Result<u64, ArtifactAuthorityShapeError> {
+    carrier.validate_shape()?;
+
+    carrier
+        .evidence
+        .as_slice()
+        .iter()
+        .enumerate()
+        .filter(|(_, evidence)| evidence.requires_pages())
+        .try_fold(0_u64, |total, (index, evidence)| {
+            let evidence_ref =
+                u8::try_from(index).map_err(|_| ArtifactAuthorityShapeError::ArithmeticOverflow)?;
+            checked_artifact_authority_wire_add(
+                total,
+                proofless_artifact_authority_slot_wire_allowance(
+                    carrier.subject,
+                    evidence_ref,
+                    &evidence.commitment,
+                )?,
+            )
+        })
+}
+
+fn proofless_artifact_authority_slot_wire_allowance(
+    subject: ArtifactSubject,
+    evidence_ref: u8,
+    commitment: &ManifestAuthorityCommitment,
+) -> Result<u64, ArtifactAuthorityShapeError> {
+    let operation_count = u64::from(commitment.operation_count);
+    let closure_bytes = u64::from(commitment.aggregate_closure_byte_count);
+    let metadata = maximum_nonterminal_artifact_authority_page_body_metadata(
+        subject,
+        evidence_ref,
+        commitment,
+    )?;
+    let effective_capacity = u64::try_from(ARTIFACT_AUTHORITY_PAGE_BODY_BYTES)
+        .map_err(|_| ArtifactAuthorityShapeError::ArithmeticOverflow)?
+        .checked_sub(metadata)
+        .filter(|capacity| *capacity > 0)
+        .ok_or(ArtifactAuthorityShapeError::ArithmeticOverflow)?;
+    let count_limited_page_count = operation_count.div_ceil(
+        u64::try_from(ARTIFACT_AUTHORITY_PAGE_OPERATIONS)
+            .map_err(|_| ArtifactAuthorityShapeError::ArithmeticOverflow)?,
+    );
+    let byte_limited_page_count = closure_bytes
+        .checked_mul(2)
+        .ok_or(ArtifactAuthorityShapeError::ArithmeticOverflow)?
+        .div_ceil(effective_capacity);
+    let page_count = operation_count.min(
+        count_limited_page_count
+            .checked_add(byte_limited_page_count)
+            .and_then(|count| count.checked_sub(1))
+            .ok_or(ArtifactAuthorityShapeError::ArithmeticOverflow)?,
+    );
+    let per_page = checked_artifact_authority_wire_add(
+        metadata,
+        u64::try_from(FRAME_HEADER_LEN)
+            .map_err(|_| ArtifactAuthorityShapeError::ArithmeticOverflow)?,
+    )?;
+
+    checked_artifact_authority_wire_add(
+        closure_bytes,
+        page_count
+            .checked_mul(per_page)
+            .ok_or(ArtifactAuthorityShapeError::ArithmeticOverflow)?,
+    )
+}
+
+fn maximum_nonterminal_artifact_authority_page_body_metadata(
+    subject: ArtifactSubject,
+    evidence_ref: u8,
+    commitment: &ManifestAuthorityCommitment,
+) -> Result<u64, ArtifactAuthorityShapeError> {
+    let prefix = ArtifactAuthorityPageWirePrefix {
+        version: WireVersion::new(),
+        subject,
+        evidence_ref,
+        commitment,
+        page_index: u32::MAX,
+    };
+    let metadata = postcard_metadata_size(&prefix)?;
+    let metadata = checked_artifact_authority_wire_add(
+        metadata,
+        postcard_metadata_size(&vec![(); ARTIFACT_AUTHORITY_PAGE_OPERATIONS])?,
+    )?;
+    let metadata = checked_artifact_authority_wire_add(
+        metadata,
+        postcard_metadata_size(&Some(GovernanceOpId::from_bytes([0_u8; 32])))?,
+    )?;
+    checked_artifact_authority_wire_add(metadata, postcard_metadata_size(&false)?)
+}
+
+#[derive(Serialize)]
+struct ArtifactAuthorityPageWirePrefix<'a> {
+    version: WireVersion,
+    subject: ArtifactSubject,
+    evidence_ref: u8,
+    commitment: &'a ManifestAuthorityCommitment,
+    page_index: u32,
+}
+
+fn postcard_metadata_size<T: Serialize>(value: &T) -> Result<u64, ArtifactAuthorityShapeError> {
+    postcard::experimental::serialized_size(value)
+        .map_err(|_| ArtifactAuthorityShapeError::ArithmeticOverflow)
+        .and_then(|size| {
+            u64::try_from(size).map_err(|_| ArtifactAuthorityShapeError::ArithmeticOverflow)
+        })
+}
+
+fn checked_artifact_authority_wire_add(
+    left: u64,
+    right: u64,
+) -> Result<u64, ArtifactAuthorityShapeError> {
+    left.checked_add(right)
+        .ok_or(ArtifactAuthorityShapeError::ArithmeticOverflow)
 }
 
 impl ArtifactAuthorityPage {

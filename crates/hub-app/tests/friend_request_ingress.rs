@@ -57,6 +57,11 @@ use hub_core::{
         ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomJoinGranted,
         RoomJoinRequest,
     },
+    sender_authority::{
+        ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
+        ArtifactAuthorityPageSequence, ArtifactSubject, CurrentCarriageProofUnsigned,
+        FinalizedArtifactAuthorityEvidence, prepare_packet_authority,
+    },
     wire::{
         ActivityDirection, ContentType, DeviceOperationKind, DocumentKind, FriendSubmissionSecret,
         PacketKind, PayloadClass, RelationshipEventKind, WireVersion,
@@ -75,7 +80,7 @@ use hub_net::{
     FriendControlBody, FriendPacketClient, FriendPacketHandler, FriendPacketService,
     FriendPacketServiceError, FriendReceipt, FriendRequestClient, FriendRequestHandler, HubDialer,
     HubProtocol, HubRouterBuilder, HubTransportDiagnosticEvents, ManifestRefreshHandler,
-    ProtocolLimits, read_frame, write_wire_body,
+    PreparedFriendReceipt, ProtocolLimits, read_frame, write_wire_body,
 };
 use hub_store::{
     AcceptedContactManifestAdoptionError, ContentPinOwnerId, ContentPinReason, ContentPinReference,
@@ -168,35 +173,27 @@ impl AccountFixture {
         ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
 
-    fn authority(
-        &self,
-        packet: &hub_core::packet::PacketEnvelope,
-    ) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
-        let commitment =
-            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
-                &self.proof.manifest,
-                self.proof.governance_operations.as_slice(),
-            )
-            .unwrap();
-        let binding = self
+    fn authority(&self, packet: &hub_core::packet::PacketEnvelope) -> ArtifactAuthorityCarrier {
+        let source = ArtifactAuthorityEvidenceSource::new(
+            self.proof.manifest.clone(),
+            Arc::from(self.proof.governance_operations.as_slice().to_vec()),
+            Some(self.proof_bytes()),
+        )
+        .unwrap();
+        let proof = self
             .device
-            .sign_manifest_authority_binding(
-                hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
-                    version: WireVersion::new(),
-                    subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
-                        packet.packet_id,
-                    ),
-                    signer_device_id: packet.from_device,
-                    signer_device_generation: packet.from_device_generation,
-                    commitment,
-                },
-            )
+            .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+                version: WireVersion::new(),
+                subject: ArtifactSubject::packet(packet.packet_id),
+                signer_device_id: self.device.device_id(),
+                signer_device_generation: self.device.generation(),
+                current_authority: source.commitment().clone(),
+            })
             .unwrap();
-        hub_core::manifest_authority::ManifestAuthorityCarrier {
-            version: WireVersion::new(),
-            binding,
-            inline_manifest_proof: Some(self.proof_bytes()),
-        }
+        prepare_packet_authority(packet, source.clone(), Some((proof, source)))
+            .unwrap()
+            .into_parts()
+            .0
     }
 
     fn card(&self) -> hub_core::hub_card::HubCard {
@@ -281,7 +278,7 @@ fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendReq
     .unwrap();
     FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.authority(&packet),
+        authority: sender.authority(&packet),
         packet,
     }
 }
@@ -366,7 +363,7 @@ async fn pending_request_fixture(
         fixed_time,
     )
     .unwrap()
-    .receive(live.peer(), FriendControlBody::Request(body))
+    .receive_test(live.peer(), FriendControlBody::Request(body))
     .unwrap();
     (
         directory,
@@ -433,7 +430,7 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
     .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.authority(&packet),
+        authority: sender.authority(&packet),
         packet,
     }
 }
@@ -489,7 +486,7 @@ fn content_offer_body(
     (
         FriendPacketBody {
             version: WireVersion::new(),
-            sender_manifest_governance_proof: sender.authority(&packet),
+            authority: sender.authority(&packet),
             packet,
         },
         offer,
@@ -524,7 +521,7 @@ fn room_join_body(
     .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.authority(&packet),
+        authority: sender.authority(&packet),
         packet,
     }
 }
@@ -556,7 +553,7 @@ fn room_join_grant_body(
     .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.authority(&packet),
+        authority: sender.authority(&packet),
         packet,
     }
 }
@@ -598,17 +595,210 @@ impl FriendPacketService for DropFirstPacketReceipt {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-        authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendPacketServiceError> {
+        authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendPacketServiceError> {
         let receipt = self
             .inner
-            .receive_with_authority_pages(peer, body, authority_pages)
+            .receive_with_finalized_authority(peer, body, &authority)
             .map_err(|_| FriendPacketServiceError::Rejected("invalid friend packet"))?;
         if self.drop_next.swap(false, Ordering::SeqCst) {
             Err(FriendPacketServiceError::Rejected("simulated lost receipt"))
         } else {
             Ok(receipt)
         }
+    }
+}
+
+#[derive(Debug)]
+struct TestFriendReceipt {
+    receipt: hub_core::receipt::Receipt,
+    exchange: FriendReceipt,
+}
+
+impl PartialEq for TestFriendReceipt {
+    fn eq(&self, other: &Self) -> bool {
+        if self.receipt != other.receipt || self.exchange.body != other.exchange.body {
+            return false;
+        }
+
+        self.exchange
+            .body
+            .authority
+            .evidence
+            .as_slice()
+            .iter()
+            .enumerate()
+            .all(|(index, _)| {
+                let Ok(evidence_ref) = u8::try_from(index) else {
+                    return false;
+                };
+                let Ok(left) = self
+                    .exchange
+                    .authority
+                    .closure_for(&self.exchange.body.authority, evidence_ref)
+                else {
+                    return false;
+                };
+                let Ok(right) = other
+                    .exchange
+                    .authority
+                    .closure_for(&other.exchange.body.authority, evidence_ref)
+                else {
+                    return false;
+                };
+                left.iter().eq(right.iter())
+            })
+    }
+}
+
+impl Eq for TestFriendReceipt {}
+
+fn finalized_inline_authority(
+    carrier: &ArtifactAuthorityCarrier,
+) -> Result<
+    FinalizedArtifactAuthorityEvidence,
+    hub_core::sender_authority::ArtifactAuthorityShapeError,
+> {
+    let mut sequence = ArtifactAuthorityPageSequence::new(carrier)?;
+    sequence.accept_eof()?;
+    sequence.finalize()
+}
+
+fn finalized_authority(
+    carrier: &ArtifactAuthorityCarrier,
+    page_plan: &ArtifactAuthorityPagePlan,
+) -> Result<
+    FinalizedArtifactAuthorityEvidence,
+    hub_core::sender_authority::ArtifactAuthorityShapeError,
+> {
+    let mut sequence = ArtifactAuthorityPageSequence::new(carrier)?;
+    let mut cursor = page_plan.cursor();
+    while let Some(page) = cursor.next_page()? {
+        sequence.accept_page(&page)?;
+    }
+    sequence.accept_eof()?;
+    sequence.finalize()
+}
+
+fn artifact_page_count(page_plan: &ArtifactAuthorityPagePlan) -> usize {
+    let mut cursor = page_plan.cursor();
+    let mut count = 0;
+    while cursor.next_page().unwrap().is_some() {
+        count += 1;
+    }
+    count
+}
+
+fn completed_test_receipt(
+    prepared: PreparedFriendReceipt,
+) -> Result<TestFriendReceipt, hub_core::sender_authority::ArtifactAuthorityShapeError> {
+    let authority = finalized_authority(&prepared.body.authority, &prepared.authority_plan)?;
+    Ok(TestFriendReceipt {
+        receipt: prepared.body.receipt.clone(),
+        exchange: FriendReceipt {
+            body: prepared.body,
+            authority,
+        },
+    })
+}
+
+trait FriendRequestIngressTestExt {
+    fn receive_test(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendControlBody,
+    ) -> Result<TestFriendReceipt, FriendIngressError>;
+    fn receive_from_mailbox_test(
+        &self,
+        body: FriendControlBody,
+    ) -> Result<TestFriendReceipt, FriendIngressError>;
+}
+
+impl FriendRequestIngressTestExt for FriendRequestIngress {
+    fn receive_test(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendControlBody,
+    ) -> Result<TestFriendReceipt, FriendIngressError> {
+        let authority = finalized_inline_authority(body.authority())
+            .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
+        self.receive_with_finalized_authority(peer, body, &authority)
+            .and_then(|prepared| {
+                completed_test_receipt(prepared)
+                    .map_err(|_| FriendIngressError::InvalidReceiptCarrier)
+            })
+    }
+
+    fn receive_from_mailbox_test(
+        &self,
+        body: FriendControlBody,
+    ) -> Result<TestFriendReceipt, FriendIngressError> {
+        let authority = finalized_inline_authority(body.authority())
+            .map_err(|_| FriendIngressError::InvalidReceiptCarrier)?;
+        self.receive_from_mailbox_with_finalized_authority(body, &authority)
+            .and_then(|prepared| {
+                completed_test_receipt(prepared)
+                    .map_err(|_| FriendIngressError::InvalidReceiptCarrier)
+            })
+    }
+}
+
+trait FriendPacketIngressTestExt {
+    fn receive_test(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendPacketBody,
+    ) -> Result<TestFriendReceipt, FriendPacketIngressError>;
+    fn receive_from_mailbox_test(
+        &self,
+        body: FriendPacketBody,
+    ) -> Result<TestFriendReceipt, FriendPacketIngressError>;
+}
+
+impl FriendPacketIngressTestExt for FriendPacketIngress {
+    fn receive_test(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendPacketBody,
+    ) -> Result<TestFriendReceipt, FriendPacketIngressError> {
+        let authority = finalized_inline_authority(&body.authority)
+            .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)?;
+        self.receive_with_finalized_authority(peer, body, &authority)
+            .and_then(|prepared| {
+                completed_test_receipt(prepared)
+                    .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)
+            })
+    }
+
+    fn receive_from_mailbox_test(
+        &self,
+        body: FriendPacketBody,
+    ) -> Result<TestFriendReceipt, FriendPacketIngressError> {
+        let authority = finalized_inline_authority(&body.authority)
+            .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)?;
+        self.receive_from_mailbox_with_finalized_authority(body, &authority)
+            .and_then(|prepared| {
+                completed_test_receipt(prepared)
+                    .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)
+            })
+    }
+}
+
+trait DeliveryTestExt {
+    fn apply_test_receipt_exchange(
+        &self,
+        receipt: &TestFriendReceipt,
+        observed_at_ms: u64,
+    ) -> Result<hub_store::OutboxStatus, hub_app::ApplyReceiptError>;
+}
+
+impl DeliveryTestExt for hub_app::DeliveryUseCases<'_> {
+    fn apply_test_receipt_exchange(
+        &self,
+        receipt: &TestFriendReceipt,
+        observed_at_ms: u64,
+    ) -> Result<hub_store::OutboxStatus, hub_app::ApplyReceiptError> {
+        self.apply_receipt_exchange(&receipt.exchange, observed_at_ms)
     }
 }
 
@@ -691,6 +881,7 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let receiver_account = receiver.root.account_id();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_local_account(&app, &receiver);
     let mut account_changes = app.subscribe_account_state_changes();
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
@@ -702,14 +893,14 @@ async fn friend_request_ingress_persists_receipt_and_replays_it() {
     let peer = live.peer();
 
     let first = ingress
-        .receive(peer, FriendControlBody::Request(body.clone()))
+        .receive_test(peer, FriendControlBody::Request(body.clone()))
         .unwrap();
     assert_eq!(
         account_changes.recv().await.unwrap().account_id(),
         receiver_account
     );
     let second = ingress
-        .receive(peer, FriendControlBody::Request(body))
+        .receive_test(peer, FriendControlBody::Request(body))
         .unwrap();
 
     assert_eq!(first.receipt, second.receipt);
@@ -769,6 +960,7 @@ fn mailbox_friend_request_ingress_verifies_and_persists_without_direct_peer() {
     let receiver_proof = receiver.proof_bytes();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_local_account(&app, &receiver);
     let mut account_changes = app.subscribe_account_state_changes();
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
@@ -779,7 +971,7 @@ fn mailbox_friend_request_ingress_verifies_and_persists_without_direct_peer() {
     .unwrap();
 
     let receipt = ingress
-        .receive_from_mailbox(FriendControlBody::Request(body))
+        .receive_from_mailbox_test(FriendControlBody::Request(body))
         .unwrap();
     assert_eq!(
         account_changes.try_recv().unwrap().account_id(),
@@ -803,6 +995,7 @@ async fn friend_request_ingress_runs_over_two_local_iroh_nodes() {
     let receiver_manifest = receiver.proof.manifest.clone();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_local_account(&app, &receiver);
     let ingress = FriendRequestIngress::with_clock(
         Arc::clone(&app),
         Arc::new(receiver.device),
@@ -876,7 +1069,7 @@ async fn friend_request_ingress_rejects_wrong_transport_peer_before_store() {
     let wrong = support::live_authenticated_peer(SecretKey::from_bytes(&[99; 32])).await;
 
     let error = ingress
-        .receive(wrong.peer(), FriendControlBody::Request(body))
+        .receive_test(wrong.peer(), FriendControlBody::Request(body))
         .unwrap_err();
 
     assert!(matches!(error, FriendIngressError::DeviceRouteMismatch));
@@ -996,7 +1189,7 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     )
     .unwrap();
 
-    let error = ingress.receive(live.peer(), body).unwrap_err();
+    let error = ingress.receive_test(live.peer(), body).unwrap_err();
 
     assert!(matches!(
         error,
@@ -1047,7 +1240,7 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
         fixed_time,
     )
     .unwrap()
-    .receive(live.peer(), FriendControlBody::Request(request))
+    .receive_test(live.peer(), FriendControlBody::Request(request))
     .unwrap();
     app.friend_authoring()
         .accept(
@@ -1068,8 +1261,8 @@ async fn content_offer_ingress_commits_with_receipt_and_survives_restart() {
         later_time,
     )
     .unwrap();
-    let first = ingress.receive(live.peer(), body.clone()).unwrap();
-    let duplicate = ingress.receive(live.peer(), body).unwrap();
+    let first = ingress.receive_test(live.peer(), body.clone()).unwrap();
+    let duplicate = ingress.receive_test(live.peer(), body).unwrap();
     assert_eq!(first, duplicate);
     assert!(
         app.store()
@@ -1192,7 +1385,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
         fixed_time,
     )
     .unwrap()
-    .receive(live.peer(), FriendControlBody::Request(request))
+    .receive_test(live.peer(), FriendControlBody::Request(request))
     .unwrap();
     app.friend_authoring()
         .accept(
@@ -1308,7 +1501,7 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     .unwrap();
     let verified_body = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: receiver.authority(&verified_packet),
+        authority: receiver.authority(&verified_packet),
         packet: verified_packet,
     };
     let ingress = FriendPacketIngress::with_clock(
@@ -1318,14 +1511,16 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
         || 3_100,
     )
     .unwrap();
-    let first = ingress.receive(live.peer(), verified_body.clone()).unwrap();
+    let first = ingress
+        .receive_test(live.peer(), verified_body.clone())
+        .unwrap();
     let after_first = app
         .store()
         .content_transfers()
         .get(binding.content_id)
         .unwrap()
         .unwrap();
-    let second = ingress.receive(live.peer(), verified_body).unwrap();
+    let second = ingress.receive_test(live.peer(), verified_body).unwrap();
     let after_duplicate = app
         .store()
         .content_transfers()
@@ -1365,11 +1560,11 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     )
     .unwrap();
     ingress
-        .receive(
+        .receive_test(
             live.peer(),
             FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: receiver.authority(&replay_packet),
+                authority: receiver.authority(&replay_packet),
                 packet: replay_packet,
             },
         )
@@ -1444,11 +1639,11 @@ async fn outgoing_file_preparation_encrypts_imports_and_persists_pin() {
     )
     .unwrap();
     ingress
-        .receive(
+        .receive_test(
             live.peer(),
             FriendPacketBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: receiver.authority(&cancelled_replay_packet),
+                authority: receiver.authority(&cancelled_replay_packet),
                 packet: cancelled_replay_packet,
             },
         )
@@ -1517,7 +1712,7 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
     )
     .unwrap();
     request_ingress
-        .receive(live.peer(), FriendControlBody::Request(friend_request))
+        .receive_test(live.peer(), FriendControlBody::Request(friend_request))
         .unwrap();
     app.friend_authoring()
         .accept(
@@ -1579,15 +1774,17 @@ async fn room_join_packet_persists_with_receipt_and_survives_restart() {
         later_time,
     )
     .unwrap();
-    let first_receipt = packet_ingress.receive(live.peer(), body.clone()).unwrap();
-    let replayed_receipt = packet_ingress.receive(live.peer(), body).unwrap();
+    let first_receipt = packet_ingress
+        .receive_test(live.peer(), body.clone())
+        .unwrap();
+    let replayed_receipt = packet_ingress.receive_test(live.peer(), body).unwrap();
     assert_eq!(first_receipt, replayed_receipt);
     let replacement = RoomJoinRequest {
         request_nonce: [74; 32],
         ..request.clone()
     };
     packet_ingress
-        .receive(
+        .receive_test(
             live.peer(),
             room_join_body(&sender, &receiver.proof.manifest, &replacement, 74),
         )
@@ -1808,7 +2005,7 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
     )
     .unwrap();
     request_ingress
-        .receive(live.peer(), FriendControlBody::Request(friend_request))
+        .receive_test(live.peer(), FriendControlBody::Request(friend_request))
         .unwrap();
     app.friend_authoring()
         .accept(
@@ -1848,8 +2045,10 @@ async fn room_join_grant_uses_typed_ingress_without_installing_membership() {
     )
     .unwrap();
     let mut invalidations = app.subscribe_state_invalidations();
-    let first_receipt = packet_ingress.receive(live.peer(), body.clone()).unwrap();
-    let replayed_receipt = packet_ingress.receive(live.peer(), body).unwrap();
+    let first_receipt = packet_ingress
+        .receive_test(live.peer(), body.clone())
+        .unwrap();
+    let replayed_receipt = packet_ingress.receive_test(live.peer(), body).unwrap();
     assert_eq!(first_receipt, replayed_receipt);
     let invalidation = invalidations.try_recv().unwrap();
     assert_eq!(invalidation.account_id, member_account);
@@ -2014,7 +2213,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     let mut receiver_relationship_invalidations = receiver_app.subscribe_state_invalidations();
     let request_body = request.request.clone();
     let request_receipt = receiver_request_ingress
-        .receive_from_mailbox(FriendControlBody::Request(request.request))
+        .receive_from_mailbox_test(FriendControlBody::Request(request.request))
         .unwrap();
     let relationship_invalidation = receiver_relationship_invalidations.try_recv().unwrap();
     assert_eq!(relationship_invalidation.account_id, receiver_account);
@@ -2026,7 +2225,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         ]
     );
     let replay_receipt = receiver_request_ingress
-        .receive_from_mailbox(FriendControlBody::Request(request_body))
+        .receive_from_mailbox_test(FriendControlBody::Request(request_body))
         .unwrap();
     assert_eq!(replay_receipt, request_receipt);
     assert!(matches!(
@@ -2035,7 +2234,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     ));
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, 2_100)
+        .apply_test_receipt_exchange(&request_receipt, 2_100)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -2058,7 +2257,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     .unwrap();
     let mut sender_relationship_invalidations = sender_app.subscribe_state_invalidations();
     let decision_receipt = sender_request_ingress
-        .receive(
+        .receive_test(
             receiver_live.peer(),
             FriendControlBody::Decision(accepted.decision),
         )
@@ -2074,7 +2273,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     );
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, 2_700)
+        .apply_test_receipt_exchange(&decision_receipt, 2_700)
         .unwrap();
 
     let plaintext = b"durable exact text";
@@ -2120,7 +2319,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     .unwrap();
     let mut receiver_invalidations = receiver_app.subscribe_state_invalidations();
     let text_receipt = receiver_packet_ingress
-        .receive(sender_live.peer(), text.packet)
+        .receive_test(sender_live.peer(), text.packet)
         .unwrap();
     let received_invalidation = receiver_invalidations.try_recv().unwrap();
     assert_eq!(received_invalidation.account_id, receiver_account);
@@ -2141,7 +2340,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     let mut sender_invalidations = sender_app.subscribe_state_invalidations();
     sender_app
         .deliveries()
-        .apply_receipt_body(&text_receipt, 2_850)
+        .apply_test_receipt_exchange(&text_receipt, 2_850)
         .unwrap();
     let receipt_invalidation = sender_invalidations.try_recv().unwrap();
     assert_eq!(receipt_invalidation.account_id, sender_account);
@@ -2160,7 +2359,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     );
     sender_app
         .deliveries()
-        .apply_receipt_body(&text_receipt, 2_851)
+        .apply_test_receipt_exchange(&text_receipt, 2_851)
         .unwrap();
     assert!(matches!(
         sender_invalidations.try_recv(),
@@ -2185,7 +2384,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         [StateInvalidationScope::Activity]
     );
     let mailbox_text_receipt = receiver_packet_ingress
-        .receive_from_mailbox(mailbox_text.packet)
+        .receive_from_mailbox_test(mailbox_text.packet)
         .unwrap();
     let mailbox_message_invalidation = receiver_invalidations.try_recv().unwrap();
     assert_eq!(mailbox_message_invalidation.account_id, receiver_account);
@@ -2197,7 +2396,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     );
     sender_app
         .deliveries()
-        .apply_receipt_body(&mailbox_text_receipt, ACTIVITY_BASE_MS + 2_950)
+        .apply_test_receipt_exchange(&mailbox_text_receipt, ACTIVITY_BASE_MS + 2_950)
         .unwrap();
     let mailbox_receipt_invalidation = sender_invalidations.try_recv().unwrap();
     assert_eq!(mailbox_receipt_invalidation.account_id, sender_account);
@@ -2216,7 +2415,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
     );
     sender_app
         .deliveries()
-        .apply_receipt_body(&mailbox_text_receipt, ACTIVITY_BASE_MS + 2_951)
+        .apply_test_receipt_exchange(&mailbox_text_receipt, ACTIVITY_BASE_MS + 2_951)
         .unwrap();
     assert!(matches!(
         sender_invalidations.try_recv(),
@@ -2266,7 +2465,7 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
         )
         .unwrap();
     receiver_packet_ingress
-        .receive(sender_live.peer(), octets.packet)
+        .receive_test(sender_live.peer(), octets.packet)
         .unwrap();
     assert_eq!(
         sender_app
@@ -2400,14 +2599,14 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     )
     .unwrap();
     let request_receipt = receiver_ingress
-        .receive(
+        .receive_test(
             sender_live.peer(),
             FriendControlBody::Request(authored_request.request),
         )
         .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, 2_100)
+        .apply_test_receipt_exchange(&request_receipt, 2_100)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -2429,14 +2628,14 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
     )
     .unwrap();
     let decision_receipt = sender_ingress
-        .receive(
+        .receive_test(
             receiver_live.peer(),
             FriendControlBody::Decision(accepted.decision),
         )
         .unwrap();
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, 3_100)
+        .apply_test_receipt_exchange(&decision_receipt, 3_100)
         .unwrap();
     assert_eq!(
         sender_app
@@ -3064,7 +3263,7 @@ async fn accept_publishes_relationship_and_decision_outbox_atomically() {
     )
     .unwrap();
     ingress
-        .receive(live.peer(), FriendControlBody::Request(body))
+        .receive_test(live.peer(), FriendControlBody::Request(body))
         .unwrap();
     let pending = app
         .store()
@@ -3204,14 +3403,14 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
     )
     .unwrap();
     let request_receipt = receiver_ingress
-        .receive(
+        .receive_test(
             sender_live.peer(),
             FriendControlBody::Request(authored.request),
         )
         .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, 2_100)
+        .apply_test_receipt_exchange(&request_receipt, 2_100)
         .unwrap();
     assert!(
         sender_app
@@ -3241,14 +3440,14 @@ async fn authored_request_accept_then_outbound_origin_block_converges() {
     )
     .unwrap();
     let decision_receipt = sender_ingress
-        .receive(
+        .receive_test(
             receiver_live.peer(),
             FriendControlBody::Decision(accepted.decision),
         )
         .unwrap();
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, 3_100)
+        .apply_test_receipt_exchange(&decision_receipt, 3_100)
         .unwrap();
 
     for (app, account, peer) in [
@@ -3349,14 +3548,14 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
     )
     .unwrap();
     let request_receipt = receiver_ingress
-        .receive(
+        .receive_test(
             sender_live.peer(),
             FriendControlBody::Request(authored.request),
         )
         .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, 2_100)
+        .apply_test_receipt_exchange(&request_receipt, 2_100)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -3378,14 +3577,14 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
     )
     .unwrap();
     let decision_receipt = sender_ingress
-        .receive(
+        .receive_test(
             receiver_live.peer(),
             FriendControlBody::Decision(accepted.decision),
         )
         .unwrap();
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, 3_100)
+        .apply_test_receipt_exchange(&decision_receipt, 3_100)
         .unwrap();
 
     let checkpoint = sender_app
@@ -3593,11 +3792,11 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
     let request_body = FriendControlBody::Request(authored.request.clone());
     let client = FriendRequestClient::new();
     let request_receipt = client
-        .send_with_authority_pages(
+        .send(
             sender_router.endpoint(),
             receiver_router.endpoint().addr(),
             &request_body,
-            &authored.authority_pages,
+            &authored.authority_plan,
         )
         .await
         .unwrap();
@@ -3618,11 +3817,11 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
         )
         .unwrap();
     let decision_receipt = client
-        .send_with_authority_pages(
+        .send(
             receiver_router.endpoint(),
             sender_router.endpoint().addr(),
             &FriendControlBody::Decision(accepted.decision),
-            &accepted.authority_pages,
+            &accepted.authority_plan,
         )
         .await
         .unwrap();
@@ -3709,6 +3908,7 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             sender_router.endpoint(),
             receiver_router.endpoint().addr(),
             &authored_packet.packet,
+            &authored_packet.authority_plan,
         )
         .await
         .unwrap();

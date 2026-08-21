@@ -7,7 +7,6 @@ use hub_core::{
         derive_account_view_id,
     },
     bounded::BoundedVec,
-    codec::encode_canonical_body,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
@@ -32,10 +31,6 @@ use hub_crypto::{
     encrypt_packet, open_local_message, verify_receipt_for_manifest,
 };
 use hub_viewbase::validate_complete_governance;
-use redb::TableDefinition;
-
-const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_checkpoints");
 const MESSAGE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 const SENDER_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -915,16 +910,7 @@ fn install_checkpoint(store: &Store, fixture: &Fixture, state: Option<ContactSta
         },
     };
     checkpoint.validate_integrity().unwrap();
-    let write = store.database().begin_write().unwrap();
-    write
-        .open_table(ACCOUNT_VIEW_CHECKPOINTS)
-        .unwrap()
-        .insert(
-            fixture.receiver_account.as_bytes().as_slice(),
-            encode_canonical_body(&checkpoint).unwrap().as_slice(),
-        )
-        .unwrap();
-    write.commit().unwrap();
+    crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
 }
 
 fn provenance(

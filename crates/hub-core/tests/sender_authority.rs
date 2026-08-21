@@ -24,9 +24,10 @@ use hub_core::{
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactAuthorityEvidenceSlots,
         ArtifactAuthorityEvidenceSource, ArtifactAuthorityPage, ArtifactAuthorityPageEnvelopes,
-        ArtifactAuthorityPageSequence, ArtifactAuthorityShapeError, ArtifactKind, ArtifactSubject,
-        CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageSlot,
-        prepare_packet_authority, prepare_receipt_authority,
+        ArtifactAuthorityPagePlan, ArtifactAuthorityPageSequence, ArtifactAuthorityShapeError,
+        ArtifactKind, ArtifactSubject, CurrentCarriageProof, CurrentCarriageProofUnsigned,
+        CurrentCarriageSlot, prepare_packet_authority, prepare_receipt_authority,
+        proofless_artifact_authority_page_wire_allowance,
     },
     wire::{
         ContentType, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation,
@@ -101,6 +102,12 @@ fn artifact_subject_kind_and_page_sequence_reject_substitution_cursor_count_and_
     page.validate_shape().unwrap();
     let mut sequence = ArtifactAuthorityPageSequence::new(&authority_carrier).unwrap();
     sequence.accept_page(&page).unwrap();
+    assert!(sequence.pages_complete());
+    assert!(!sequence.is_complete());
+    assert_eq!(
+        sequence.clone().finalize().unwrap_err(),
+        ArtifactAuthorityShapeError::EvidenceNotFinalized
+    );
     sequence.accept_eof().unwrap();
     assert!(sequence.is_complete());
 
@@ -255,6 +262,76 @@ fn page_sequence_requires_exact_ancestor_closure_and_ordered_terminal_eof() {
 }
 
 #[test]
+fn page_sequence_rejects_count_exhausted_nonterminal_without_retaining_progress() {
+    let operation = operation(45);
+    let commitment = exact_commitment(&operation);
+    let authority_carrier = carrier(commitment.clone(), 0, None);
+    let nonterminal = ArtifactAuthorityPage {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        evidence_ref: 0,
+        commitment: commitment.clone(),
+        page_index: 0,
+        envelopes: ArtifactAuthorityPageEnvelopes::new(vec![operation.clone()]).unwrap(),
+        next_cursor: Some(operation.unsigned.governance_op_id),
+        complete: false,
+    };
+    let terminal = ArtifactAuthorityPage {
+        next_cursor: None,
+        complete: true,
+        ..nonterminal.clone()
+    };
+    let mut sequence = ArtifactAuthorityPageSequence::new(&authority_carrier).unwrap();
+    assert_eq!(
+        sequence.accept_page(&nonterminal).unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+    assert!(!sequence.pages_complete());
+    sequence.accept_page(&terminal).unwrap();
+    sequence.accept_eof().unwrap();
+    assert!(sequence.is_complete());
+}
+
+#[test]
+fn page_sequence_rejects_byte_exhausted_nonterminal_without_retaining_progress() {
+    let mut operations = vec![operation(46), operation(47)];
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let commitment = exact_commitment_many(&operations);
+    let authority_carrier = carrier(commitment.clone(), 0, None);
+    let nonterminal = ArtifactAuthorityPage {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        evidence_ref: 0,
+        commitment: commitment.clone(),
+        page_index: 0,
+        envelopes: ArtifactAuthorityPageEnvelopes::new(operations).unwrap(),
+        next_cursor: Some(
+            commitment
+                .target_governance_heads
+                .as_slice()
+                .last()
+                .copied()
+                .unwrap(),
+        ),
+        complete: false,
+    };
+    let terminal = ArtifactAuthorityPage {
+        next_cursor: None,
+        complete: true,
+        ..nonterminal.clone()
+    };
+    let mut sequence = ArtifactAuthorityPageSequence::new(&authority_carrier).unwrap();
+    assert_eq!(
+        sequence.accept_page(&nonterminal).unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+    assert!(!sequence.pages_complete());
+    sequence.accept_page(&terminal).unwrap();
+    sequence.accept_eof().unwrap();
+    assert!(sequence.is_complete());
+}
+
+#[test]
 fn all_inline_evidence_requires_eof_and_binds_finalized_carrier() {
     let operation = operation(21);
     let (source, manifest) = inline_authority_source(ACCOUNT, &[operation]);
@@ -262,6 +339,8 @@ fn all_inline_evidence_requires_eof_and_binds_finalized_carrier() {
         prepare_packet_authority(&packet(ACCOUNT, manifest.manifest_id), source, None).unwrap();
     let carrier = prepared.carrier();
     let sequence = ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    assert!(sequence.pages_complete());
+    assert!(!sequence.is_complete());
     assert_eq!(
         sequence.finalize().unwrap_err(),
         ArtifactAuthorityShapeError::EvidenceNotFinalized
@@ -274,6 +353,139 @@ fn all_inline_evidence_requires_eof_and_binds_finalized_carrier() {
     modified.subject.id = ArtifactSubjectId::from_bytes([22; 32]);
     assert_eq!(
         finalized.closure_for(&modified, 0).unwrap_err(),
+        ArtifactAuthorityShapeError::CommitmentMismatch
+    );
+}
+
+#[test]
+fn artifact_authority_page_wire_allowance_covers_generated_shared_and_distinct_plans() {
+    let shared_operation = operation(41);
+    let (shared_source, shared_manifest) = authority_source(ACCOUNT, &[shared_operation]);
+    let shared_packet = packet(ACCOUNT, shared_manifest.manifest_id);
+    let mut shared_proof = proof(shared_source.commitment().clone());
+    shared_proof.unsigned.subject = ArtifactSubject::packet(shared_packet.packet_id);
+    let shared = prepare_packet_authority(
+        &shared_packet,
+        shared_source.clone(),
+        Some((shared_proof, shared_source)),
+    )
+    .unwrap();
+    assert!(
+        u64::try_from(shared.page_plan().exact_framed_bytes().unwrap()).unwrap()
+            <= proofless_artifact_authority_page_wire_allowance(shared.carrier()).unwrap()
+    );
+
+    let historical_operation = operation(42);
+    let current_operation = operation(43);
+    let (historical_source, historical_manifest) =
+        authority_source(ACCOUNT, &[historical_operation]);
+    let (current_source, _) = authority_source(ACCOUNT, &[current_operation]);
+    let distinct_packet = packet(ACCOUNT, historical_manifest.manifest_id);
+    let mut current_proof = proof(current_source.commitment().clone());
+    current_proof.unsigned.subject = ArtifactSubject::packet(distinct_packet.packet_id);
+    let distinct = prepare_packet_authority(
+        &distinct_packet,
+        historical_source,
+        Some((current_proof, current_source)),
+    )
+    .unwrap();
+    assert!(
+        u64::try_from(distinct.page_plan().exact_framed_bytes().unwrap()).unwrap()
+            <= proofless_artifact_authority_page_wire_allowance(distinct.carrier()).unwrap()
+    );
+}
+
+#[test]
+fn artifact_authority_page_wire_allowance_rejects_invalid_carriers() {
+    let mut invalid = carrier(commitment([44; 32], 1, 1, 1), 0, None);
+    invalid.evidence = ArtifactAuthorityEvidenceSlots::new(Vec::new()).unwrap();
+    assert_eq!(
+        proofless_artifact_authority_page_wire_allowance(&invalid).unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidEvidenceCount
+    );
+}
+
+#[test]
+fn finalized_proofless_evidence_rebuilds_exact_artifact_authority_page_plan() {
+    let operation = operation(48);
+    let (source, manifest) = authority_source(ACCOUNT, &[operation]);
+    let prepared =
+        prepare_packet_authority(&packet(ACCOUNT, manifest.manifest_id), source, None).unwrap();
+    let mut inbound = ArtifactAuthorityPageSequence::new(prepared.carrier()).unwrap();
+    prepared
+        .page_plan()
+        .for_each_page(|page| inbound.accept_page(page).unwrap())
+        .unwrap();
+    inbound.accept_eof().unwrap();
+    let finalized = inbound.finalize().unwrap();
+    let rebuilt =
+        ArtifactAuthorityPagePlan::from_finalized_evidence(prepared.carrier(), &finalized).unwrap();
+    let mut original_pages = Vec::new();
+    prepared
+        .page_plan()
+        .for_each_page(|page| original_pages.push(page.clone()))
+        .unwrap();
+    let mut rebuilt_pages = Vec::new();
+    rebuilt
+        .for_each_page(|page| rebuilt_pages.push(page.clone()))
+        .unwrap();
+    assert_eq!(rebuilt_pages, original_pages);
+    assert_eq!(
+        rebuilt.exact_framed_bytes().unwrap(),
+        prepared.page_plan().exact_framed_bytes().unwrap()
+    );
+
+    let mut modified = prepared.carrier().clone();
+    modified.subject.id = ArtifactSubjectId::from_bytes([49; 32]);
+    assert_eq!(
+        ArtifactAuthorityPagePlan::from_finalized_evidence(&modified, &finalized).unwrap_err(),
+        ArtifactAuthorityShapeError::CommitmentMismatch
+    );
+}
+
+#[test]
+fn finalized_inline_evidence_rebuilds_empty_artifact_authority_page_plan() {
+    let operation = operation(50);
+    let (source, manifest) = inline_authority_source(ACCOUNT, &[operation]);
+    let prepared =
+        prepare_packet_authority(&packet(ACCOUNT, manifest.manifest_id), source, None).unwrap();
+    let mut inbound = ArtifactAuthorityPageSequence::new(prepared.carrier()).unwrap();
+    inbound.accept_eof().unwrap();
+    let finalized = inbound.finalize().unwrap();
+    let rebuilt =
+        ArtifactAuthorityPagePlan::from_finalized_evidence(prepared.carrier(), &finalized).unwrap();
+    assert_eq!(rebuilt.page_count(), 0);
+    assert_eq!(rebuilt.exact_framed_bytes().unwrap(), 0);
+}
+
+#[test]
+fn evidence_sources_rebuild_exact_proofless_artifact_authority_page_plan() {
+    let governance_operation = operation(51);
+    let (source, manifest) = authority_source(ACCOUNT, &[governance_operation]);
+    let prepared =
+        prepare_packet_authority(&packet(ACCOUNT, manifest.manifest_id), source.clone(), None)
+            .unwrap();
+    let rebuilt =
+        ArtifactAuthorityPagePlan::from_evidence_sources(prepared.carrier(), vec![source]).unwrap();
+    let mut original_pages = Vec::new();
+    prepared
+        .page_plan()
+        .for_each_page(|page| original_pages.push(page.clone()))
+        .unwrap();
+    let mut rebuilt_pages = Vec::new();
+    rebuilt
+        .for_each_page(|page| rebuilt_pages.push(page.clone()))
+        .unwrap();
+    assert_eq!(rebuilt_pages, original_pages);
+    assert_eq!(
+        rebuilt.exact_framed_bytes().unwrap(),
+        prepared.page_plan().exact_framed_bytes().unwrap()
+    );
+
+    let (mismatched, _) = authority_source(ACCOUNT, &[operation(53)]);
+    assert_eq!(
+        ArtifactAuthorityPagePlan::from_evidence_sources(prepared.carrier(), vec![mismatched],)
+            .unwrap_err(),
         ArtifactAuthorityShapeError::CommitmentMismatch
     );
 }

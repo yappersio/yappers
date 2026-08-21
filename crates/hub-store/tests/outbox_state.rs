@@ -674,23 +674,22 @@ fn receipt_state_binding() {
             .unwrap(),
         delivered
     );
-    let semantic_replay = device
+    let altered_receipt_bytes = device
         .sign_receipt(ReceiptUnsigned {
             receipt_seq: 2,
             received_at_ms: 2_500,
             ..receipt.unsigned.clone()
         })
         .unwrap();
-    assert_ne!(semantic_replay, receipt);
+    assert_ne!(altered_receipt_bytes, receipt);
     let semantic_replay =
-        verify_receipt_for_manifest(&semantic_replay, &recipient_manifest).unwrap();
-    assert_eq!(
+        verify_receipt_for_manifest(&altered_receipt_bytes, &recipient_manifest).unwrap();
+    assert!(matches!(
         store
             .outbox()
-            .apply_receipt(semantic_replay, &authority_guard, 5_100)
-            .unwrap(),
-        delivered
-    );
+            .apply_receipt(semantic_replay, &authority_guard, 5_100),
+        Err(OutboxStoreError::ReceiptMismatch)
+    ));
     assert_eq!(
         store.outbox().get(queued.envelope.delivery_id).unwrap(),
         None
@@ -715,6 +714,85 @@ fn receipt_state_binding() {
         OutboxState::Delivered
     );
     reopened.outbox().audit(sender()).unwrap();
+}
+
+#[test]
+fn historical_manifest_receipt_settles_without_current_peer_authority() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut key_entropy = TwoFillEntropy::new(229, 230);
+    let device = DeviceKeyBundle::generate(1, &mut key_entropy).unwrap();
+    let recipient_manifest = manifest(recipient(), &device, 1);
+    let mut enqueue_entropy = TwoFillEntropy::new(231, 232);
+    let queued = store
+        .outbox()
+        .enqueue_new_with_payload_source(
+            sender(),
+            recipient(),
+            &mut enqueue_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.recipient_manifest_id = recipient_manifest.manifest_id;
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                Ok((envelope, b"sealed-source".to_vec()))
+            },
+        )
+        .unwrap();
+
+    let mismatched = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::Packet,
+    );
+    let mismatched = verify_receipt_for_manifest(&mismatched, &recipient_manifest).unwrap();
+    assert!(matches!(
+        store.outbox().apply_receipt_with_historical_authority(
+            mismatched,
+            &recipient_manifest,
+            4_000,
+        ),
+        Err(OutboxStoreError::ReceiptMismatch)
+    ));
+    assert_eq!(
+        store.outbox().get(queued.envelope.delivery_id).unwrap(),
+        Some(queued.clone())
+    );
+    assert_eq!(
+        store
+            .outbox()
+            .payload_source(queued.envelope.delivery_id)
+            .unwrap(),
+        Some(b"sealed-source".to_vec())
+    );
+
+    let receipt = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::None,
+    );
+    let delivered = store
+        .outbox()
+        .apply_receipt_with_historical_authority(
+            verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap(),
+            &recipient_manifest,
+            4_100,
+        )
+        .unwrap();
+    assert_eq!(delivered.state, OutboxState::Delivered);
+    assert_eq!(delivered.terminal_at_ms, Some(4_100));
+    assert_eq!(
+        store
+            .outbox()
+            .apply_receipt_with_historical_authority(
+                verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap(),
+                &recipient_manifest,
+                4_200,
+            )
+            .unwrap(),
+        delivered
+    );
 }
 
 #[test]

@@ -97,46 +97,6 @@ impl LocalAccount {
             .unwrap();
         app.rebuild_account_view(self.root.account_id()).unwrap();
     }
-
-    fn authority(
-        &self,
-        packet: &hub_core::packet::PacketEnvelope,
-    ) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
-        let proof = ManifestGovernanceProof {
-            version: WireVersion::new(),
-            manifest: self.manifest.clone(),
-            governance_operations: GovernanceProofOperations::new(vec![self.authorization.clone()])
-                .unwrap(),
-            checkpoint: None,
-        };
-        let commitment =
-            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
-                &proof.manifest,
-                proof.governance_operations.as_slice(),
-            )
-            .unwrap();
-        let binding = self
-            .device
-            .sign_manifest_authority_binding(
-                hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
-                    version: WireVersion::new(),
-                    subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
-                        packet.packet_id,
-                    ),
-                    signer_device_id: packet.from_device,
-                    signer_device_generation: packet.from_device_generation,
-                    commitment,
-                },
-            )
-            .unwrap();
-        hub_core::manifest_authority::ManifestAuthorityCarrier {
-            version: WireVersion::new(),
-            binding,
-            inline_manifest_proof: Some(
-                ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap(),
-            ),
-        }
-    }
 }
 
 struct Fixture {
@@ -204,6 +164,13 @@ impl Fixture {
             &mut PatternEntropy(marker.wrapping_add(40)),
         )
         .unwrap();
+        let (authority, authority_plan) = content_friend::packet_authority(&self.peer, &packet);
+        let body = FriendPacketBody {
+            version: WireVersion::new(),
+            authority,
+            packet,
+        };
+        let evidence = content_friend::finalize_authority(&body.authority, &authority_plan);
         let live = support::live_authenticated_peer(self.peer.endpoint_secret.clone()).await;
         FriendPacketIngress::with_clock(
             Arc::clone(&self.app),
@@ -212,14 +179,7 @@ impl Fixture {
             receive_time,
         )
         .unwrap()
-        .receive(
-            live.peer(),
-            FriendPacketBody {
-                version: WireVersion::new(),
-                sender_manifest_governance_proof: self.peer.authority(&packet),
-                packet,
-            },
-        )
+        .receive_with_finalized_authority(live.peer(), body, &evidence)
         .unwrap();
     }
 }

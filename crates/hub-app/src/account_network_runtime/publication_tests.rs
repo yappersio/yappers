@@ -92,11 +92,11 @@ async fn send_request(
     authored: &crate::AuthoredFriendRequest,
 ) -> hub_net::FriendReceipt {
     FriendRequestClient::new()
-        .send_with_authority_pages(
+        .send(
             sender_server.endpoint(),
             destination,
             &FriendControlBody::Request(authored.request.clone()),
-            &authored.authority_pages,
+            &authored.authority_plan,
         )
         .await
         .unwrap()

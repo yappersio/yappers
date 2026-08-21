@@ -15,7 +15,7 @@ use hub_core::{
         AudioScopeKind, AudioSessionContext,
     },
     bounded::BoundedVec,
-    codec::{encode_canonical_body, encode_canonical_body as encode},
+    codec::encode_canonical_body as encode,
     device_sync::SyncHeads,
     document::{RelationshipDocumentIdBody, SyncDocumentDescriptor},
     governance::{GovernanceRefs, RootGovernanceEnvelope},
@@ -47,10 +47,6 @@ use hub_crypto::{
     encrypt_packet_with_nonce, verify_receipt_for_manifest,
 };
 use hub_viewbase::validate_complete_governance;
-use redb::{TableDefinition, WriteTransaction};
-
-const ACCOUNT_VIEW_CHECKPOINTS: TableDefinition<&[u8], &[u8]> =
-    TableDefinition::new("account_view_checkpoints");
 const OFFERER_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
@@ -814,24 +810,7 @@ fn install_accepted_checkpoint(store: &Store, fixture: &Fixture) {
         },
     };
     checkpoint.validate_integrity().unwrap();
-    let write = store.database().begin_write().unwrap();
-    insert_checkpoint(&write, local, &checkpoint);
-    write.commit().unwrap();
-}
-
-fn insert_checkpoint(
-    write: &WriteTransaction,
-    account: AccountId,
-    checkpoint: &AccountViewCheckpoint,
-) {
-    write
-        .open_table(ACCOUNT_VIEW_CHECKPOINTS)
-        .unwrap()
-        .insert(
-            account.as_bytes().as_slice(),
-            encode_canonical_body(checkpoint).unwrap().as_slice(),
-        )
-        .unwrap();
+    crate::account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
 }
 
 fn provenance(

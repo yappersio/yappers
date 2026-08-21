@@ -322,7 +322,8 @@ pub use mailbox_poll_runtime::{
 pub use manifest_authority::{
     CurrentManifestAuthority, LocalManifestAuthority, ManifestAuthorityError,
     ManifestAuthorityExchange, PacketRetryAuthority, PacketRetryAuthorityError,
-    PacketRetryAuthorship, PacketRetryCurrentAdmission,
+    PacketRetryAuthorship, PacketRetryCurrentAdmission, PreparedMailboxMutationAuthority,
+    PreparedPacketAuthority, PreparedReceiptAuthority, PreparedReceiptAuthorityError,
 };
 pub use manifest_refresh::{
     AcceptedContactDeliveryRefreshReport, AcceptedContactManifestRefreshError,
@@ -866,6 +867,68 @@ struct AccountAuthorityState {
     authority: Arc<CurrentManifestAuthority>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ReceiptApplySideEffectPlan {
+    lifecycle_delivery: Option<(hub_core::ids::RoomId, hub_core::ids::RoomOperationId)>,
+}
+
+fn receipt_apply_side_effect_plan(
+    owner: hub_store::AppliedOutboxDeliveryOwner,
+) -> ReceiptApplySideEffectPlan {
+    let lifecycle_delivery = match owner {
+        hub_store::AppliedOutboxDeliveryOwner::RoomInvite {
+            room_id,
+            operation_id,
+        }
+        | hub_store::AppliedOutboxDeliveryOwner::RoomJoinRequest {
+            room_id,
+            operation_id,
+        }
+        | hub_store::AppliedOutboxDeliveryOwner::RoomJoinGrant {
+            room_id,
+            operation_id,
+        } => Some((room_id, operation_id)),
+        hub_store::AppliedOutboxDeliveryOwner::Generic => None,
+    };
+    ReceiptApplySideEffectPlan { lifecycle_delivery }
+}
+
+#[cfg(test)]
+mod receipt_apply_side_effect_plan_tests {
+    use super::receipt_apply_side_effect_plan;
+    use hub_core::ids::{RoomId, RoomOperationId};
+    use hub_store::AppliedOutboxDeliveryOwner;
+
+    #[test]
+    fn typed_room_receipt_owners_plan_lifecycle_delivery() {
+        let room_id = RoomId::from_bytes([3; 32]);
+        let operation_id = RoomOperationId::from_bytes([4; 32]);
+        for owner in [
+            AppliedOutboxDeliveryOwner::RoomInvite {
+                room_id,
+                operation_id,
+            },
+            AppliedOutboxDeliveryOwner::RoomJoinRequest {
+                room_id,
+                operation_id,
+            },
+            AppliedOutboxDeliveryOwner::RoomJoinGrant {
+                room_id,
+                operation_id,
+            },
+        ] {
+            assert_eq!(
+                receipt_apply_side_effect_plan(owner).lifecycle_delivery,
+                Some((room_id, operation_id))
+            );
+        }
+        assert_eq!(
+            receipt_apply_side_effect_plan(AppliedOutboxDeliveryOwner::Generic).lifecycle_delivery,
+            None
+        );
+    }
+}
+
 impl HubApp {
     pub fn open(data_dir: Option<&Path>) -> StoreResult<Self> {
         Store::open(data_dir).map(|store| Self::from_shared_store(Arc::new(store)))
@@ -1030,6 +1093,31 @@ impl HubApp {
         scopes: impl IntoIterator<Item = StateInvalidationScope>,
     ) -> Result<StateInvalidation, StateInvalidationPublishError> {
         self.state_invalidations.publish(account_id, scopes)
+    }
+
+    pub(crate) fn consume_outbox_receipt_apply_outcome(
+        &self,
+        outcome: &hub_store::OutboxReceiptApplyOutcome,
+    ) {
+        let hub_store::OutboxReceiptApplyOutcome::Applied { delivery, .. } = outcome else {
+            return;
+        };
+        let plan = receipt_apply_side_effect_plan(delivery.owner);
+        let _ = self.publish_state_invalidation(
+            delivery.local_account_id,
+            [StateInvalidationScope::Delivery {
+                peer_account_id: delivery.peer_account_id,
+                delivery_id: delivery.delivery_id,
+            }],
+        );
+        if let Some((room_id, operation_id)) = plan.lifecycle_delivery {
+            self.publish_room_invalidation(
+                delivery.local_account_id,
+                RoomInvalidation::LifecycleDelivery { room_id },
+            );
+            let _ =
+                self.clear_room_delivery_runtime(delivery.local_account_id, room_id, operation_id);
+        }
     }
 
     pub(crate) fn current_room_authority_generation(

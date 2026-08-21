@@ -223,6 +223,17 @@ pub struct HubCardRepository<'store> {
     store: &'store Store,
 }
 
+/// Read-validated cross-account HubCard mutation for one bootstrap contact.
+///
+/// This token is intentionally opaque. It can only be checked and applied by
+/// a store-owned composite write transaction.
+#[derive(Clone, Debug)]
+pub struct PreparedHubCardContact {
+    local_account: AccountId,
+    peer_account: AccountId,
+    mutation: PreparedHubCardMutation,
+}
+
 impl<'store> HubCardRepository<'store> {
     #[must_use]
     pub const fn new(store: &'store Store) -> Self {
@@ -346,6 +357,38 @@ impl<'store> HubCardRepository<'store> {
         let outcome = apply_checked_hub_card_in_write(checked_card)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
+    }
+
+    /// Prepares a bootstrap-contact HubCard mutation without merging peer
+    /// governance or writing durable state. Composite transactions must apply
+    /// the returned token with the packet authority that validated it.
+    pub fn prepare_bootstrap_contact_card(
+        &self,
+        local_account: AccountId,
+        validated_manifest: &ValidatedManifest,
+        verified_card: &CryptographicallyVerifiedHubCard,
+        governance: &[RootGovernanceEnvelope],
+    ) -> Result<PreparedHubCardContact, HubCardStoreError> {
+        let peer_account = verified_card.card().unsigned.account_id;
+        crate::peer_governance::validate_closure(local_account, peer_account, governance)
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let mutation = prepare_pairing_contact_in_read(
+            &read,
+            local_account,
+            validated_manifest,
+            verified_card,
+            governance,
+        )?;
+        Ok(PreparedHubCardContact {
+            local_account,
+            peer_account,
+            mutation,
+        })
     }
 
     fn put_inner(
@@ -1278,6 +1321,28 @@ pub(crate) fn apply_checked_hub_card_in_write(
     apply_hub_card_guard(write, schema::HUB_CARD_CURRENT, &prepared.descriptor)?;
     apply_hub_card_guard(write, schema::HUB_CARD_CURRENT, &prepared.revision)?;
     Ok(prepared.outcome)
+}
+
+pub(crate) fn check_prepared_bootstrap_contact_card_in_write<'prepared, 'write>(
+    write: &'write redb::WriteTransaction,
+    prepared: &'prepared PreparedHubCardContact,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<CheckedHubCardMutation<'prepared, 'write>, HubCardStoreError> {
+    if local_account == peer_account
+        || prepared.local_account != local_account
+        || prepared.peer_account != peer_account
+        || prepared.mutation.account_id != peer_account
+    {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    check_prepared_hub_card_in_write(write, &prepared.mutation)
+}
+
+pub(crate) fn apply_checked_bootstrap_contact_card_in_write(
+    checked: CheckedHubCardMutation<'_, '_>,
+) -> Result<HubCardPutOutcome, HubCardStoreError> {
+    apply_checked_hub_card_in_write(checked)
 }
 
 fn bounded_descriptor_value<T>(table: &T, key: &[u8]) -> Result<Option<Vec<u8>>, HubCardStoreError>

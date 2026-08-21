@@ -4,37 +4,41 @@ use hub_core::{
     codec::{WireBody, encode_canonical_body},
     frame::FRAME_HEADER_LEN,
     friend::{FriendPacketBody, ReceiptBody},
-    limits::{PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES},
-    manifest_authority::{
-        ManifestAuthorityCarrier, ManifestAuthorityPage,
-        proofless_manifest_authority_page_wire_allowance,
-    },
+    limits::{ARTIFACT_AUTHORITY_SESSION_BYTES, PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES},
     message::MessageType,
+    sender_authority::{
+        ArtifactAuthorityCarrier, ArtifactAuthorityPage, ArtifactAuthorityPagePlan,
+        FinalizedArtifactAuthorityEvidence, proofless_artifact_authority_page_wire_allowance,
+    },
 };
 use iroh::protocol::AcceptError;
 use tokio::time::{Instant, timeout, timeout_at};
 
+use crate::resources::ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 use crate::{
-    AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AuthenticatedTransportPeer, AuthorityExchangeDeadline,
-    AuthorityExchangeFrameBudget, AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError,
-    HubConnectError, HubConnection, HubConnectionEvents, HubDialer, HubProtocol,
-    HubProtocolHandler, HubStreamError, HubTransportDiagnosticEvent, HubTransportDiagnosticEvents,
-    IrohEndpoint, IrohEndpointAddr, ProtocolLimits, ProtocolResourceError,
-    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
-    write_frame_until,
+    AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
+    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubConnectError, HubConnection,
+    HubConnectionEvents, HubDialer, HubProtocol, HubProtocolHandler, HubStreamError,
+    HubTransportDiagnosticEvent, HubTransportDiagnosticEvents, IrohEndpoint, IrohEndpointAddr,
+    ProtocolLimits, ProtocolResourceError, read_frame_with_authority_exchange_admission,
+    read_frame_with_authority_exchange_budget, write_frame_until,
 };
 
-use super::friend_request::{FriendReceipt, ManifestAuthorityPageReader};
+use super::{
+    artifact_authority::{
+        InboundArtifactAuthority, OutboundArtifactAuthority, invalid_artifact_authority,
+    },
+    friend_request::{FriendReceipt, PreparedFriendReceipt},
+};
 
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_PACKET_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + PACKET_BODY_BYTES as u64;
 const MAX_RECEIPT_FRAME_BYTES: u64 = FRAME_HEADER_LEN as u64 + RECEIPT_CARRIER_BODY_BYTES as u64;
 const MAX_FRIEND_PACKET_REQUEST_BYTES: u64 =
-    MAX_PACKET_FRAME_BYTES + AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
+    MAX_PACKET_FRAME_BYTES + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
 const MAX_FRIEND_PACKET_RESPONSE_BYTES: u64 =
-    MAX_RECEIPT_FRAME_BYTES + AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT;
-const MAX_FRIEND_PACKET_EXCHANGE_BYTES: u64 =
-    MAX_FRIEND_PACKET_REQUEST_BYTES + MAX_FRIEND_PACKET_RESPONSE_BYTES;
+    MAX_RECEIPT_FRAME_BYTES + ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT;
+const MAX_FRIEND_PACKET_EXCHANGE_BYTES: u64 = ARTIFACT_AUTHORITY_SESSION_BYTES as u64;
 
 #[derive(Clone, Debug)]
 pub struct FriendPacketClient {
@@ -47,7 +51,7 @@ impl FriendPacketClient {
     pub fn new() -> Self {
         Self {
             dialer: HubDialer::new(HubProtocol::FriendPacket),
-            deadline_policy: AuthorityExchangePolicy::default(),
+            deadline_policy: crate::resources::artifact_authority_exchange_policy(),
         }
     }
 
@@ -64,7 +68,7 @@ impl FriendPacketClient {
         Self {
             dialer: HubDialer::new(HubProtocol::FriendPacket)
                 .with_connection_events(connection_events),
-            deadline_policy: AuthorityExchangePolicy::default(),
+            deadline_policy: crate::resources::artifact_authority_exchange_policy(),
         }
     }
 
@@ -73,19 +77,10 @@ impl FriendPacketClient {
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         body: &FriendPacketBody,
+        authority_plan: &ArtifactAuthorityPagePlan,
     ) -> Result<FriendReceipt, FriendPacketClientError> {
-        self.send_with_authority_pages(endpoint, destination, body, &[])
-            .await
-    }
-
-    pub async fn send_with_authority_pages(
-        &self,
-        endpoint: &IrohEndpoint,
-        destination: IrohEndpointAddr,
-        body: &FriendPacketBody,
-        authority_pages: &[ManifestAuthorityPage],
-    ) -> Result<FriendReceipt, FriendPacketClientError> {
-        let request_wire_bytes = encoded_packet_request_bytes(body, authority_pages)?;
+        let outbound = OutboundArtifactAuthority::new(&body.authority, authority_plan)?;
+        let request_wire_bytes = encoded_packet_request_bytes(body, outbound.exact_framed_bytes())?;
         let (connection, stream) = timeout(self.dialer.limits().post_alpn_accept_timeout, async {
             let connection = self.dialer.connect(endpoint, destination).await?;
             let stream = connection.open_bi().await?;
@@ -93,10 +88,18 @@ impl FriendPacketClient {
         })
         .await
         .map_err(|_| FriendPacketClientError::Timeout)??;
+        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
         let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)?;
-        let result =
-            exchange_friend_packet(stream, body, authority_pages, request_wire_bytes, deadline)
-                .await;
+        let result = exchange_friend_packet(
+            stream,
+            body,
+            outbound,
+            request_wire_bytes,
+            deadline,
+            &mut authority_admission,
+        )
+        .await;
+        drop(authority_admission);
         connection.close(0u8.into(), b"friend packet complete");
         result
     }
@@ -111,21 +114,16 @@ impl Default for FriendPacketClient {
 async fn exchange_friend_packet(
     mut stream: crate::HubBiStream,
     body: &FriendPacketBody,
-    authority_pages: &[ManifestAuthorityPage],
+    mut outbound: OutboundArtifactAuthority<'_>,
     request_wire_bytes: u64,
     deadline: AuthorityExchangeDeadline,
+    authority_admission: &mut AuthorityTransferPermit,
 ) -> Result<FriendReceipt, FriendPacketClientError> {
     let request_deadline =
         deadline.cumulative_deadline(request_wire_bytes, MAX_FRIEND_PACKET_EXCHANGE_BYTES)?;
     write_wire_value_until(&mut stream, body, deadline, request_deadline).await?;
-    write_authority_pages_until(
-        &mut stream,
-        &body.sender_manifest_governance_proof,
-        authority_pages,
-        deadline,
-        request_deadline,
-    )
-    .await?;
+    write_artifact_authority_pages_until(&mut stream, &mut outbound, deadline, request_deadline)
+        .await?;
     stream.finish_request()?;
 
     let receipt_body_deadline = deadline.cumulative_deadline(
@@ -148,8 +146,7 @@ async fn exchange_friend_packet(
     .decode()?;
     let receipt_frame_bytes = u64::try_from(response_budget.used_bytes())
         .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-    let response_authority_allowance =
-        committed_authority_wire_allowance(&body.receiver_manifest_governance_proof)?;
+    let response_authority_allowance = committed_authority_wire_allowance(&body.authority)?;
     let response_wire_allowance =
         checked_add_wire_bytes(receipt_frame_bytes, response_authority_allowance)?;
     if response_wire_allowance > MAX_FRIEND_PACKET_RESPONSE_BYTES {
@@ -158,12 +155,13 @@ async fn exchange_friend_packet(
     let total_wire_allowance = checked_add_wire_bytes(request_wire_bytes, response_wire_allowance)?;
     let response_deadline =
         deadline.cumulative_deadline(total_wire_allowance, MAX_FRIEND_PACKET_EXCHANGE_BYTES)?;
-    let authority_pages = read_receipt_authority_pages(
+    let inbound = read_receipt_artifact_authority_pages(
         &mut stream,
-        &body.receiver_manifest_governance_proof,
+        &body.authority,
         deadline,
         response_deadline,
         &mut response_budget,
+        authority_admission,
     )
     .await?;
     timeout_at(
@@ -172,10 +170,8 @@ async fn exchange_friend_packet(
     )
     .await
     .map_err(|_| FriendPacketClientError::Timeout)??;
-    Ok(FriendReceipt {
-        body,
-        authority_pages,
-    })
+    let authority = inbound.accept_eof_and_finalize()?;
+    Ok(FriendReceipt { body, authority })
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -197,8 +193,8 @@ pub trait FriendPacketService: Send + Sync + std::fmt::Debug + 'static {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-        authority_pages: Vec<ManifestAuthorityPage>,
-    ) -> impl Future<Output = Result<FriendReceipt, FriendPacketServiceError>> + Send;
+        authority: FinalizedArtifactAuthorityEvidence,
+    ) -> impl Future<Output = Result<PreparedFriendReceipt, FriendPacketServiceError>> + Send;
 }
 
 #[derive(Debug)]
@@ -213,7 +209,7 @@ impl<S> FriendPacketHandler<S> {
     pub fn new(service: S) -> Self {
         Self {
             service,
-            deadline_policy: AuthorityExchangePolicy::default(),
+            deadline_policy: crate::resources::artifact_authority_exchange_policy(),
             diagnostics: None,
         }
     }
@@ -304,8 +300,7 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             }
         };
         let request_authority_allowance =
-            committed_authority_wire_allowance(&body.sender_manifest_governance_proof)
-                .map_err(AcceptError::from_err)?;
+            committed_authority_wire_allowance(&body.authority).map_err(AcceptError::from_err)?;
         let request_wire_allowance = checked_add_wire_bytes(
             u64::try_from(request_budget.used_bytes()).map_err(AcceptError::from_err)?,
             request_authority_allowance,
@@ -315,11 +310,11 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             .cumulative_deadline(request_wire_allowance, MAX_FRIEND_PACKET_EXCHANGE_BYTES)
             .map_err(AcceptError::from_err)?;
         let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
-        let authority_pages = timeout_at(
+        let inbound = timeout_at(
             request_deadline,
-            read_request_authority_pages(
+            read_request_artifact_authority_pages(
                 &mut stream,
-                &body.sender_manifest_governance_proof,
+                &body.authority,
                 deadline,
                 request_deadline,
                 &mut request_budget,
@@ -333,6 +328,9 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             .await
             .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
             .map_err(AcceptError::from_err)?;
+        let authority = inbound
+            .accept_eof_and_finalize()
+            .map_err(AcceptError::from_err)?;
 
         let request_wire_bytes =
             u64::try_from(request_budget.used_bytes()).map_err(AcceptError::from_err)?;
@@ -343,15 +341,18 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
             service_deadline,
             timeout(
                 self.deadline_policy.service_allowance(),
-                self.service.handle(peer, body, authority_pages),
+                self.service.handle(peer, body, authority),
             ),
         )
         .await
         .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
         .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
         .map_err(AcceptError::from_err)?;
+        let mut outbound =
+            OutboundArtifactAuthority::new(&receipt.body.authority, &receipt.authority_plan)
+                .map_err(AcceptError::from_err)?;
         let response_wire_bytes =
-            encoded_receipt_response_bytes(&receipt.body, &receipt.authority_pages)
+            encoded_receipt_response_bytes(&receipt.body, outbound.exact_framed_bytes())
                 .map_err(AcceptError::from_err)?;
         let total_wire_bytes = checked_add_wire_bytes(request_wire_bytes, response_wire_bytes)
             .map_err(AcceptError::from_err)?;
@@ -362,16 +363,16 @@ impl<S: FriendPacketService> HubProtocolHandler for FriendPacketHandler<S> {
         write_wire_value_until(&mut stream, &receipt.body, deadline, response_deadline)
             .await
             .map_err(AcceptError::from_err)?;
-        write_authority_pages_until(
+        write_artifact_authority_pages_until(
             &mut stream,
-            &receipt.body.receiver_manifest_governance_proof,
-            &receipt.authority_pages,
+            &mut outbound,
             deadline,
             response_deadline,
         )
         .await
         .map_err(AcceptError::from_err)?;
-        timeout_at(response_deadline, stream.finish_response(FINISH_TIMEOUT))
+        let finish_timeout = response_deadline.saturating_duration_since(Instant::now());
+        timeout_at(response_deadline, stream.finish_response(finish_timeout))
             .await
             .map_err(|_| AcceptError::from_err(FriendPacketServiceError::Timeout))?
             .map_err(AcceptError::from_err)
@@ -388,11 +389,10 @@ pub enum FriendPacketServiceError {
 
 fn encoded_packet_request_bytes(
     body: &FriendPacketBody,
-    authority_pages: &[ManifestAuthorityPage],
+    authority_bytes: u64,
 ) -> Result<u64, FrameIoError> {
-    validate_authority_pages(&body.sender_manifest_governance_proof, authority_pages)?;
+    validate_outbound_authority_bytes(authority_bytes)?;
     let body_bytes = encoded_wire_frame_bytes(body)?;
-    let authority_bytes = encoded_authority_pages_bytes(authority_pages)?;
     let total = checked_add_wire_bytes(body_bytes, authority_bytes)?;
     if total > MAX_FRIEND_PACKET_REQUEST_BYTES {
         return Err(ProtocolResourceError::AuthorityExchangeByteLimit.into());
@@ -402,24 +402,13 @@ fn encoded_packet_request_bytes(
 
 fn encoded_receipt_response_bytes(
     body: &ReceiptBody,
-    authority_pages: &[ManifestAuthorityPage],
+    authority_bytes: u64,
 ) -> Result<u64, FrameIoError> {
-    validate_authority_pages(&body.receiver_manifest_governance_proof, authority_pages)?;
+    validate_outbound_authority_bytes(authority_bytes)?;
     let body_bytes = encoded_wire_frame_bytes(body)?;
-    let authority_bytes = encoded_authority_pages_bytes(authority_pages)?;
     let total = checked_add_wire_bytes(body_bytes, authority_bytes)?;
     if total > MAX_FRIEND_PACKET_RESPONSE_BYTES {
         return Err(ProtocolResourceError::AuthorityExchangeByteLimit.into());
-    }
-    Ok(total)
-}
-
-fn encoded_authority_pages_bytes(
-    authority_pages: &[ManifestAuthorityPage],
-) -> Result<u64, FrameIoError> {
-    let mut total = 0_u64;
-    for page in authority_pages {
-        total = checked_add_wire_bytes(total, encoded_wire_frame_bytes(page)?)?;
     }
     Ok(total)
 }
@@ -434,17 +423,14 @@ fn encoded_wire_frame_bytes<T: WireBody>(value: &T) -> Result<u64, FrameIoError>
 }
 
 fn committed_authority_wire_allowance(
-    authority: &ManifestAuthorityCarrier,
+    authority: &ArtifactAuthorityCarrier,
 ) -> Result<u64, FrameIoError> {
     authority
         .validate_shape()
-        .map_err(|_| invalid_authority_pages())?;
-    if !authority.requires_pages() {
-        return Ok(0);
-    }
-    let allowance = proofless_manifest_authority_page_wire_allowance(authority)
-        .map_err(|_| invalid_authority_pages())?;
-    if allowance > AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT {
+        .map_err(|_| invalid_artifact_authority())?;
+    let allowance = proofless_artifact_authority_page_wire_allowance(authority)
+        .map_err(|_| invalid_artifact_authority())?;
+    if allowance > ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT {
         return Err(ProtocolResourceError::AuthorityExchangeByteLimit.into());
     }
     Ok(allowance)
@@ -455,27 +441,95 @@ fn checked_add_wire_bytes(left: u64, right: u64) -> Result<u64, ProtocolResource
         .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)
 }
 
-fn validate_authority_pages(
-    authority: &ManifestAuthorityCarrier,
-    pages: &[ManifestAuthorityPage],
-) -> Result<(), FrameIoError> {
-    if authority.requires_pages() == pages.is_empty() {
-        return Err(invalid_authority_pages());
+fn validate_outbound_authority_bytes(authority_bytes: u64) -> Result<(), FrameIoError> {
+    if authority_bytes > ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT {
+        return Err(ProtocolResourceError::AuthorityExchangeByteLimit.into());
     }
-    if pages.is_empty() {
-        return Ok(());
-    }
-    let mut reader = ManifestAuthorityPageReader::new(authority)?;
-    let mut complete = false;
-    for page in pages {
-        complete = reader.accept(page)?;
-    }
-    if !complete {
-        return Err(invalid_authority_pages());
-    }
-    hub_core::manifest_authority::assemble_manifest_authority_pages(authority, pages)
-        .map_err(|_| invalid_authority_pages())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod outbound_authority_byte_tests {
+    use hub_core::{
+        bounded::BoundedVec,
+        governance::GovernanceRefs,
+        ids::{AccountId, DeviceId, GovernanceOpId, ManifestId, PacketId},
+        manifest_authority::ManifestAuthorityCommitment,
+        sender_authority::{
+            ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactSubject,
+            CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageSlot,
+            proofless_artifact_authority_page_wire_allowance,
+        },
+        wire::{Ed25519Signature, WireVersion},
+    };
+
+    use super::{ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, validate_outbound_authority_bytes};
+
+    fn commitment(manifest: u8) -> ManifestAuthorityCommitment {
+        ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([1; 32]),
+            target_manifest_id: ManifestId::from_bytes([manifest; 32]),
+            target_manifest_generation: 1,
+            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([4; 32])])
+                .unwrap(),
+            evidence_set_hash: hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([5; 32]),
+            operation_count: 100_000,
+            aggregate_closure_byte_count: 64 * 1024 * 1024,
+        }
+    }
+
+    #[test]
+    fn outbound_authority_bytes_have_no_body_slack() {
+        assert!(validate_outbound_authority_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT).is_ok());
+        assert!(
+            validate_outbound_authority_bytes(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT + 1).is_err()
+        );
+    }
+
+    #[test]
+    fn maximum_artifact_carrier_allowance_fits_artifact_direction_limit() {
+        let historical = commitment(2);
+        let current = commitment(3);
+        let subject = ArtifactSubject::packet(PacketId::from_bytes([6; 32]));
+        let carrier = ArtifactAuthorityCarrier {
+            version: WireVersion::new(),
+            subject,
+            historical_evidence_ref: 0,
+            current: Some(CurrentCarriageSlot {
+                version: WireVersion::new(),
+                proof: CurrentCarriageProof {
+                    version: WireVersion::new(),
+                    unsigned: CurrentCarriageProofUnsigned {
+                        version: WireVersion::new(),
+                        subject,
+                        signer_device_id: DeviceId::from_bytes([7; 32]),
+                        signer_device_generation: 1,
+                        current_authority: current.clone(),
+                    },
+                    device_signature: Ed25519Signature::from_bytes([8; 64]),
+                },
+                evidence_ref: 1,
+            }),
+            evidence: BoundedVec::new(vec![
+                ArtifactAuthorityEvidence {
+                    version: WireVersion::new(),
+                    commitment: historical,
+                    inline_manifest_proof: None,
+                },
+                ArtifactAuthorityEvidence {
+                    version: WireVersion::new(),
+                    commitment: current,
+                    inline_manifest_proof: None,
+                },
+            ])
+            .unwrap(),
+        };
+        let allowance = proofless_artifact_authority_page_wire_allowance(&carrier).unwrap();
+
+        assert!(allowance > crate::AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT);
+        assert!(allowance <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT);
+    }
 }
 
 async fn write_wire_value_until<T: WireBody>(
@@ -499,82 +553,37 @@ async fn write_wire_value_until<T: WireBody>(
     write_frame_until(stream.send_mut(), T::MESSAGE_TYPE, &body, frame_deadline).await
 }
 
-async fn write_authority_pages_until(
+async fn write_artifact_authority_pages_until(
     stream: &mut crate::HubBiStream,
-    authority: &ManifestAuthorityCarrier,
-    pages: &[ManifestAuthorityPage],
+    outbound: &mut OutboundArtifactAuthority<'_>,
     deadline: AuthorityExchangeDeadline,
     phase_deadline: Instant,
 ) -> Result<(), FrameIoError> {
-    validate_authority_pages(authority, pages)?;
-    for page in pages {
-        write_wire_value_until(stream, page, deadline, phase_deadline).await?;
+    while let Some(page) = outbound.next_page()? {
+        write_wire_value_until(stream, &page, deadline, phase_deadline).await?;
     }
     Ok(())
 }
 
-async fn read_receipt_authority_pages(
+async fn read_receipt_artifact_authority_pages(
     stream: &mut crate::HubBiStream,
-    authority: &ManifestAuthorityCarrier,
+    authority: &ArtifactAuthorityCarrier,
     deadline: AuthorityExchangeDeadline,
     phase_deadline: Instant,
     budget: &mut AuthorityExchangeFrameBudget,
-) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
-    if !authority.requires_pages() {
-        return Ok(Vec::new());
-    }
-    let mut reader = ManifestAuthorityPageReader::new(authority)?;
-    let mut pages = Vec::new();
-    loop {
+    admission: &mut AuthorityTransferPermit,
+) -> Result<InboundArtifactAuthority, FrameIoError> {
+    let mut inbound = InboundArtifactAuthority::new(authority)?;
+    while !inbound.pages_complete() {
         let header_deadline = deadline.frame_deadline(
             Instant::now(),
             FRAME_HEADER_LEN as u64,
             MAX_FRIEND_PACKET_RESPONSE_BYTES,
             phase_deadline,
         )?;
-        let page: ManifestAuthorityPage = read_frame_with_authority_exchange_budget(
+        let page: ArtifactAuthorityPage = read_frame_with_authority_exchange_admission(
             stream.recv_mut(),
-            &[MessageType::ManifestAuthority],
-            header_deadline,
-            phase_deadline,
-            deadline,
-            budget,
-        )
-        .await?
-        .decode()?;
-        let complete = reader.accept(&page)?;
-        pages.push(page);
-        if complete {
-            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
-                .map_err(|_| invalid_authority_pages())?;
-            return Ok(pages);
-        }
-    }
-}
-
-async fn read_request_authority_pages(
-    stream: &mut crate::HubBiStream,
-    authority: &ManifestAuthorityCarrier,
-    deadline: AuthorityExchangeDeadline,
-    phase_deadline: Instant,
-    budget: &mut AuthorityExchangeFrameBudget,
-    admission: &mut AuthorityTransferPermit,
-) -> Result<Vec<ManifestAuthorityPage>, FrameIoError> {
-    if !authority.requires_pages() {
-        return Ok(Vec::new());
-    }
-    let mut reader = ManifestAuthorityPageReader::new(authority)?;
-    let mut pages = Vec::new();
-    loop {
-        let header_deadline = deadline.frame_deadline(
-            Instant::now(),
-            FRAME_HEADER_LEN as u64,
-            MAX_FRIEND_PACKET_REQUEST_BYTES,
-            phase_deadline,
-        )?;
-        let page: ManifestAuthorityPage = read_frame_with_authority_exchange_admission(
-            stream.recv_mut(),
-            &[MessageType::ManifestAuthority],
+            &[MessageType::ArtifactAuthority],
             header_deadline,
             phase_deadline,
             deadline,
@@ -583,21 +592,39 @@ async fn read_request_authority_pages(
         )
         .await?
         .decode()?;
-        let complete = reader.accept(&page)?;
-        pages.push(page);
-        if complete {
-            hub_core::manifest_authority::assemble_manifest_authority_pages(authority, &pages)
-                .map_err(|_| invalid_authority_pages())?;
-            return Ok(pages);
-        }
+        inbound.accept_page(&page)?;
     }
+    Ok(inbound)
 }
 
-fn invalid_authority_pages() -> FrameIoError {
-    FrameIoError::Canonical(hub_core::codec::CanonicalWireError::InvalidShape {
-        body_name: "friend-packet-manifest-authority-pages-v1",
-        error: hub_core::codec::CanonicalShapeError::new(
-            "manifest authority pages do not match carrier",
-        ),
-    })
+async fn read_request_artifact_authority_pages(
+    stream: &mut crate::HubBiStream,
+    authority: &ArtifactAuthorityCarrier,
+    deadline: AuthorityExchangeDeadline,
+    phase_deadline: Instant,
+    budget: &mut AuthorityExchangeFrameBudget,
+    admission: &mut AuthorityTransferPermit,
+) -> Result<InboundArtifactAuthority, FrameIoError> {
+    let mut inbound = InboundArtifactAuthority::new(authority)?;
+    while !inbound.pages_complete() {
+        let header_deadline = deadline.frame_deadline(
+            Instant::now(),
+            FRAME_HEADER_LEN as u64,
+            MAX_FRIEND_PACKET_REQUEST_BYTES,
+            phase_deadline,
+        )?;
+        let page: ArtifactAuthorityPage = read_frame_with_authority_exchange_admission(
+            stream.recv_mut(),
+            &[MessageType::ArtifactAuthority],
+            header_deadline,
+            phase_deadline,
+            deadline,
+            budget,
+            admission,
+        )
+        .await?
+        .decode()?;
+        inbound.accept_page(&page)?;
+    }
+    Ok(inbound)
 }

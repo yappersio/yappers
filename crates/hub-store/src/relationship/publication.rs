@@ -31,9 +31,9 @@ use hub_viewbase::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
 
 use crate::{
-    InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
-    PeerGovernanceSnapshot, RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, Store,
-    StoreError,
+    HubCardPutOutcome, InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
+    PeerGovernanceSnapshot, PreparedHubCardContact, RelationshipDocumentDescriptor,
+    RelationshipDocumentSnapshot, Store, StoreError,
     documents::{account_document_count, load_relationship_document_in_read},
     schema,
 };
@@ -110,6 +110,16 @@ pub struct RelationshipPublicationPage {
 pub struct AuthoredRelationshipPublication {
     pub target_event_id: RelationshipEventId,
     pub document: RelationshipDocumentSnapshot,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RelationshipHubCardReceiveError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Inbox(#[from] InboxStoreError),
+    #[error(transparent)]
+    HubCard(#[from] crate::HubCardStoreError),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -928,6 +938,235 @@ impl RelationshipRepository<'_> {
             },
         )
     }
+
+    /// Durably admits a verified relationship packet under prepared artifact authority,
+    /// applies its peer-governance transition, and stages relationship evidence in one
+    /// transaction.
+    pub fn receive_staged_relationship_with_prepared_authority<F>(
+        &self,
+        verified_packet: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        staging: &RelationshipStaging,
+        verified_lane: &RelationshipLaneReduction,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        validate_staging_packet_binding(verified_packet, plaintext, staging)
+            .map_err(InboxStoreError::from)?;
+        let event_account =
+            validate_staged_lane_binding(staging, verified_lane).map_err(InboxStoreError::from)?;
+        let envelope = verified_packet.envelope();
+        let inbox = InboxRepository::new(self.store);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
+        self.store
+            .peer_governance()
+            .apply_prepared_artifact_authority_in_write(
+                &write,
+                prepared_authority,
+                envelope.to_account,
+                envelope.from_account,
+            )
+            .map_err(map_prepared_authority_apply_error)?;
+        validate_prepared_relationship_admission(
+            prepared_authority,
+            envelope,
+            staging,
+            verified_lane,
+            event_account,
+        )
+        .map_err(InboxStoreError::from)?;
+        let outcome = inbox.receive_with_kind_hook_in_write(
+            &write,
+            verified_packet,
+            build_receipt,
+            |write, _| {
+                stage_in_write(write, staging)
+                    .map(|_| ())
+                    .map_err(Into::into)
+            },
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
+    }
+
+    /// Durably admits a verified relationship packet, its return HubCard, and
+    /// its prepared artifact authority in one transaction.
+    pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(
+        &self,
+        verified_packet: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        prepared_hub_card: &PreparedHubCardContact,
+        plaintext: &[u8],
+        staging: &RelationshipStaging,
+        verified_lane: &RelationshipLaneReduction,
+        build_receipt: F,
+    ) -> Result<(InboxReceiveOutcome, HubCardPutOutcome), RelationshipHubCardReceiveError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        validate_staging_packet_binding(verified_packet, plaintext, staging)
+            .map_err(InboxStoreError::from)?;
+        let event_account =
+            validate_staged_lane_binding(staging, verified_lane).map_err(InboxStoreError::from)?;
+        let envelope = verified_packet.envelope();
+        let inbox = InboxRepository::new(self.store);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
+        self.store
+            .peer_governance()
+            .apply_prepared_artifact_authority_in_write(
+                &write,
+                prepared_authority,
+                envelope.to_account,
+                envelope.from_account,
+            )
+            .map_err(map_prepared_authority_apply_error)?;
+        let checked_hub_card = crate::hub_card::check_prepared_bootstrap_contact_card_in_write(
+            &write,
+            prepared_hub_card,
+            envelope.to_account,
+            envelope.from_account,
+        )?;
+        validate_prepared_relationship_admission(
+            prepared_authority,
+            envelope,
+            staging,
+            verified_lane,
+            event_account,
+        )
+        .map_err(InboxStoreError::from)?;
+        let inbox_outcome = inbox.receive_with_kind_hook_in_write(
+            &write,
+            verified_packet,
+            build_receipt,
+            |write, _| {
+                stage_in_write(write, staging)
+                    .map(|_| ())
+                    .map_err(Into::into)
+            },
+        )?;
+        let hub_card_outcome =
+            crate::hub_card::apply_checked_bootstrap_contact_card_in_write(checked_hub_card)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok((inbox_outcome, hub_card_outcome))
+    }
+}
+
+fn map_prepared_authority_apply_error(
+    error: crate::PeerGovernanceDeltaApplyError,
+) -> InboxStoreError {
+    match error {
+        crate::PeerGovernanceDeltaApplyError::Store(error) => InboxStoreError::Store(error),
+        crate::PeerGovernanceDeltaApplyError::CasChanged => {
+            InboxStoreError::PreparedAuthorityCasChanged
+        }
+        error => InboxStoreError::PreparedAuthorityDelta(error),
+    }
+}
+
+fn validate_prepared_relationship_admission(
+    prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+    envelope: &hub_core::packet::PacketEnvelope,
+    staging: &RelationshipStaging,
+    verified_lane: &RelationshipLaneReduction,
+    event_account: AccountId,
+) -> Result<(), RelationshipStoreError> {
+    let evaluation = prepared_authority.evaluation();
+    let current = evaluation
+        .current()
+        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?
+        .manifest();
+    let historical = evaluation.historical().manifest();
+    if event_account != envelope.from_account
+        || current.id_body.account_id != envelope.from_account
+        || historical.id_body.account_id != envelope.from_account
+        || historical.manifest_id != envelope.sender_manifest_id
+        || current.id_body.governance_heads.as_slice() != verified_lane.governance_heads()
+    {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    let current_signer = current
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == envelope.from_device
+                && entry.device_generation == envelope.from_device_generation
+        })
+        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
+    let historical_signer = historical
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == envelope.from_device
+                && entry.device_generation == envelope.from_device_generation
+        })
+        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
+    if current_signer != historical_signer {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    validate_staged_governance_against_prepared_authority(
+        staging,
+        verified_lane,
+        event_account,
+        current,
+    )
+}
+
+fn validate_staged_governance_against_prepared_authority(
+    staging: &RelationshipStaging,
+    verified_lane: &RelationshipLaneReduction,
+    event_account: AccountId,
+    current_manifest: &hub_core::manifest::DeviceManifest,
+) -> Result<(), RelationshipStoreError> {
+    if staging.governance.is_empty() {
+        return Ok(());
+    }
+    let mut by_account = BTreeMap::new();
+    for envelope in staging.governance.as_slice() {
+        let account_id = envelope.unsigned.id_body.account_id;
+        verify_governance_operation_crypto(account_id, envelope)
+            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+        by_account
+            .entry(account_id)
+            .or_insert_with(Vec::new)
+            .push(envelope.clone());
+    }
+    let event_governance = by_account
+        .remove(&event_account)
+        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
+    let complete = validate_complete_governance(event_account, &event_governance)
+        .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    let manifest = complete
+        .reduction()
+        .manifest
+        .clone()
+        .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    if complete.reduction().governance_heads != verified_lane.governance_heads()
+        || manifest != *current_manifest
+    {
+        return Err(RelationshipStoreError::InvalidStagingAuthority);
+    }
+    for (account_id, operations) in by_account {
+        validate_complete_governance(account_id, &operations)
+            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
+    }
+    Ok(())
 }
 
 fn validate_admission(

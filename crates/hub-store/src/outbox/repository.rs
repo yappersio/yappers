@@ -1,4 +1,10 @@
 use super::*;
+use hub_core::manifest::DeviceManifest;
+
+enum ReceiptSettlementAuthority<'authority> {
+    Current(&'authority crate::PeerGovernanceFrontierGuard),
+    Historical(&'authority DeviceManifest),
+}
 
 impl<'store> OutboxRepository<'store> {
     pub(crate) const fn new(store: &'store Store) -> Self {
@@ -3074,7 +3080,35 @@ impl<'store> OutboxRepository<'store> {
     ) -> Result<OutboxStatus, OutboxStoreError> {
         Ok(self
             .apply_receipt_with_outcome(verified, authority_guard, observed_at_ms)?
-            .status)
+            .status())
+    }
+
+    pub fn apply_receipt_with_historical_authority(
+        &self,
+        verified: VerifiedReceipt,
+        historical_manifest: &DeviceManifest,
+        observed_at_ms: u64,
+    ) -> Result<OutboxStatus, OutboxStoreError> {
+        Ok(self
+            .apply_receipt_with_historical_authority_with_outcome(
+                verified,
+                historical_manifest,
+                observed_at_ms,
+            )?
+            .status())
+    }
+
+    pub fn apply_receipt_with_historical_authority_with_outcome(
+        &self,
+        verified: VerifiedReceipt,
+        historical_manifest: &DeviceManifest,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+        self.apply_receipt_in_write_transaction(
+            verified,
+            ReceiptSettlementAuthority::Historical(historical_manifest),
+            observed_at_ms,
+        )
     }
 
     pub fn apply_receipt_with_outcome(
@@ -3083,219 +3117,31 @@ impl<'store> OutboxRepository<'store> {
         authority_guard: &crate::PeerGovernanceFrontierGuard,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+        self.apply_receipt_in_write_transaction(
+            verified,
+            ReceiptSettlementAuthority::Current(authority_guard),
+            observed_at_ms,
+        )
+    }
+
+    fn apply_receipt_in_write_transaction(
+        &self,
+        verified: VerifiedReceipt,
+        authority: ReceiptSettlementAuthority<'_>,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
         let receipt = verified.receipt();
-        let unsigned = &receipt.unsigned;
         let canonical_receipt = encode_canonical_body(receipt)?;
         let write = durable_write(self.store.database())?;
-        let status;
-        {
-            let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-            let mut revisions = write
-                .open_table(schema::OUTBOX_REVISIONS)
-                .map_err(StoreError::from)?;
-            let mut receipts = write
-                .open_table(schema::OUTBOX_RECEIPTS)
-                .map_err(StoreError::from)?;
-            let mut attempts = write
-                .open_table(schema::OUTBOX_ATTEMPTS)
-                .map_err(StoreError::from)?;
-            let mut usage = write
-                .open_table(schema::OUTBOX_USAGE)
-                .map_err(StoreError::from)?;
-            let meta_bytes = outbox
-                .get(unsigned.delivery_id.as_bytes().as_slice())
-                .map_err(StoreError::from)?
-                .ok_or(OutboxStoreError::DeliveryNotFound)?
-                .value()
-                .to_vec();
-            let mut meta = decode_meta(&meta_bytes)?;
-            if meta.state != OutboxState::Pending {
-                if meta.state == OutboxState::Delivered {
-                    let archive_key = receipt_key(
-                        unsigned.delivery_id,
-                        unsigned.delivery_revision,
-                        unsigned.packet_id,
-                    );
-                    let archived = receipts
-                        .get(archive_key.as_slice())
-                        .map_err(StoreError::from)?
-                        .ok_or(OutboxStoreError::ReceiptMismatch)?;
-                    let archived_receipt: Receipt = decode_canonical_body(archived.value())
-                        .map_err(|_| {
-                            OutboxStoreError::Corrupt("archived receipt is not canonical")
-                        })?;
-                    if archived_receipt != *receipt {
-                        return Err(OutboxStoreError::ReceiptMismatch);
-                    }
-                    if unsigned.status != ReceiptStatus::RECEIVED
-                        || unsigned.delivery_revision > meta.active_revision
-                        || unsigned.sender_account != meta.sender.account_id
-                        || unsigned.receiver_account != meta.to_account
-                    {
-                        return Err(OutboxStoreError::ReceiptMismatch);
-                    }
-                    if authority_guard.local_account() != unsigned.sender_account
-                        || authority_guard.peer_account() != unsigned.receiver_account
-                    {
-                        return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
-                    }
-                    room_invite::assert_duplicate_receipt_in_write(&write, meta.owner, unsigned)?;
-                    room_join_request::assert_duplicate_receipt_in_write(
-                        &write, meta.owner, unsigned,
-                    )?;
-                    room_join_grant::assert_duplicate_receipt_in_write(
-                        &write, meta.owner, unsigned,
-                    )?;
-                    return Ok(OutboxReceiptApplyOutcome {
-                        status: OutboxStatus {
-                            state: meta.state,
-                            attempt_count: meta.attempt_count,
-                            next_retry_at_ms: meta.next_retry_at_ms,
-                            last_attempt_at_ms: meta.last_attempt_at_ms,
-                            terminal_at_ms: meta.terminal_at_ms,
-                        },
-                        kind: OutboxReceiptApplyKind::AlreadyDelivered,
-                    });
-                }
-                return Err(OutboxStoreError::NotPending);
-            }
-            if unsigned.status != ReceiptStatus::RECEIVED
-                || unsigned.delivery_revision > meta.active_revision
-                || unsigned.sender_account != meta.sender.account_id
-                || unsigned.receiver_account != meta.to_account
-            {
-                return Err(OutboxStoreError::ReceiptMismatch);
-            }
-            if authority_guard.local_account() != unsigned.sender_account
-                || authority_guard.peer_account() != unsigned.receiver_account
-            {
-                return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
-            }
-            let key = revision_key(unsigned.delivery_id, unsigned.delivery_revision);
-            let revision = revisions
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .ok_or(OutboxStoreError::Corrupt(
-                    "receipt references a missing outbox revision",
-                ))?;
-            let envelope = decode_revision(revision.value())?;
-            if unsigned.packet_id != envelope.packet_id
-                || unsigned.recipient_manifest_id != envelope.recipient_manifest_id
-            {
-                return Err(OutboxStoreError::ReceiptMismatch);
-            }
-            drop(revision);
-            match crate::peer_governance::assert_frontier_guard_in_write(&write, authority_guard) {
-                Ok(()) => {}
-                Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
-                    return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
-                }
-                Err(error) => return Err(error.into()),
-            }
-            if authority_guard.refresh_required()
-                || authority_guard
-                    .current_manifest()
-                    .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
-            {
-                return Err(OutboxStoreError::ReceiptAuthorityMismatch);
-            }
-            room_invite::settle_received_in_write(
-                &write,
-                meta.owner,
-                unsigned,
-                &envelope,
-                observed_at_ms,
-            )?;
-            room_join_request::settle_received_in_write(
-                &write,
-                meta.owner,
-                unsigned,
-                &envelope,
-                observed_at_ms,
-            )?;
-            room_join_grant::settle_received_in_write(
-                &write,
-                meta.owner,
-                unsigned,
-                &envelope,
-                observed_at_ms,
-            )?;
-            prune_terminal_history(
-                &write,
-                &mut outbox,
-                &mut receipts,
-                &mut attempts,
-                &revisions,
-            )?;
-            let usage_bytes = usage
-                .get(USAGE_KEY)
-                .map_err(StoreError::from)?
-                .ok_or(OutboxStoreError::Corrupt("outbox usage index is missing"))?
-                .value()
-                .to_vec();
-            let current_usage = decode_usage(&usage_bytes)?;
-            let next_usage = Usage {
-                count: current_usage
-                    .count
-                    .checked_sub(1)
-                    .ok_or(OutboxStoreError::Corrupt("outbox usage count underflow"))?,
-                bytes: current_usage
-                    .bytes
-                    .checked_sub(meta.envelope_bytes)
-                    .ok_or(OutboxStoreError::Corrupt("outbox usage bytes underflow"))?,
-            };
-            let archive_key = receipt_key(
-                unsigned.delivery_id,
-                unsigned.delivery_revision,
-                unsigned.packet_id,
-            );
-            if receipts
-                .get(archive_key.as_slice())
-                .map_err(StoreError::from)?
-                .is_some()
-            {
-                return Err(OutboxStoreError::Corrupt(
-                    "receipt archive key already exists for pending delivery",
-                ));
-            }
-            remove_revisions(
-                &mut revisions,
-                unsigned.delivery_id,
-                meta.active_revision,
-                meta.envelope_bytes,
-            )?;
-            receipts
-                .insert(archive_key.as_slice(), canonical_receipt.as_slice())
-                .map_err(StoreError::from)?;
-            let usage_value = encode_usage(next_usage);
-            usage
-                .insert(USAGE_KEY, usage_value.as_slice())
-                .map_err(StoreError::from)?;
-            meta.state = OutboxState::Delivered;
-            meta.next_retry_at_ms = 0;
-            meta.envelope_bytes = 0;
-            meta.terminal_at_ms = Some(observed_at_ms);
-            meta.mailbox_copy = None;
-            let encoded = encode_meta(meta);
-            outbox
-                .insert(
-                    unsigned.delivery_id.as_bytes().as_slice(),
-                    encoded.as_slice(),
-                )
-                .map_err(StoreError::from)?;
-            status = OutboxStatus {
-                state: OutboxState::Delivered,
-                attempt_count: meta.attempt_count,
-                next_retry_at_ms: 0,
-                last_attempt_at_ms: meta.last_attempt_at_ms,
-                terminal_at_ms: meta.terminal_at_ms,
-            };
-        }
+        let outcome = apply_receipt_in_write(
+            &write,
+            receipt,
+            &canonical_receipt,
+            authority,
+            observed_at_ms,
+        )?;
         write.commit().map_err(StoreError::from)?;
-        Ok(OutboxReceiptApplyOutcome {
-            status,
-            kind: OutboxReceiptApplyKind::Applied,
-        })
+        Ok(outcome)
     }
 
     fn transition_terminal(
@@ -3460,6 +3306,223 @@ impl<'store> OutboxRepository<'store> {
             persisted_allocator,
         )
     }
+}
+
+fn apply_receipt_in_write(
+    write: &redb::WriteTransaction,
+    receipt: &Receipt,
+    canonical_receipt: &[u8],
+    authority: ReceiptSettlementAuthority<'_>,
+    observed_at_ms: u64,
+) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+    let unsigned = &receipt.unsigned;
+    if let ReceiptSettlementAuthority::Historical(manifest) = &authority {
+        verify_receipt_for_manifest(receipt, manifest)
+            .map_err(|_| OutboxStoreError::ReceiptAuthorityMismatch)?;
+    }
+    let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+    let mut revisions = write
+        .open_table(schema::OUTBOX_REVISIONS)
+        .map_err(StoreError::from)?;
+    let mut receipts = write
+        .open_table(schema::OUTBOX_RECEIPTS)
+        .map_err(StoreError::from)?;
+    let mut attempts = write
+        .open_table(schema::OUTBOX_ATTEMPTS)
+        .map_err(StoreError::from)?;
+    let mut usage = write
+        .open_table(schema::OUTBOX_USAGE)
+        .map_err(StoreError::from)?;
+    let meta_bytes = outbox
+        .get(unsigned.delivery_id.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(OutboxStoreError::DeliveryNotFound)?
+        .value()
+        .to_vec();
+    let mut meta = decode_meta(&meta_bytes)?;
+    if meta.state != OutboxState::Pending {
+        if meta.state == OutboxState::Delivered {
+            let archive_key = receipt_key(
+                unsigned.delivery_id,
+                unsigned.delivery_revision,
+                unsigned.packet_id,
+            );
+            let archived = receipts
+                .get(archive_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::ReceiptMismatch)?;
+            let archived_receipt: Receipt = decode_canonical_body(archived.value())
+                .map_err(|_| OutboxStoreError::Corrupt("archived receipt is not canonical"))?;
+            if archived_receipt != *receipt {
+                return Err(OutboxStoreError::ReceiptMismatch);
+            }
+            if unsigned.status != ReceiptStatus::RECEIVED
+                || unsigned.delivery_revision > meta.active_revision
+                || unsigned.sender_account != meta.sender.account_id
+                || unsigned.receiver_account != meta.to_account
+            {
+                return Err(OutboxStoreError::ReceiptMismatch);
+            }
+            if let ReceiptSettlementAuthority::Current(authority_guard) = &authority {
+                if authority_guard.local_account() != unsigned.sender_account
+                    || authority_guard.peer_account() != unsigned.receiver_account
+                {
+                    return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+                }
+            }
+            room_invite::assert_duplicate_receipt_in_write(write, meta.owner, unsigned)?;
+            room_join_request::assert_duplicate_receipt_in_write(write, meta.owner, unsigned)?;
+            room_join_grant::assert_duplicate_receipt_in_write(write, meta.owner, unsigned)?;
+            return Ok(OutboxReceiptApplyOutcome::AlreadyDelivered {
+                status: OutboxStatus {
+                    state: meta.state,
+                    attempt_count: meta.attempt_count,
+                    next_retry_at_ms: meta.next_retry_at_ms,
+                    last_attempt_at_ms: meta.last_attempt_at_ms,
+                    terminal_at_ms: meta.terminal_at_ms,
+                },
+            });
+        }
+        return Err(OutboxStoreError::NotPending);
+    }
+    if unsigned.status != ReceiptStatus::RECEIVED
+        || unsigned.delivery_revision > meta.active_revision
+        || unsigned.sender_account != meta.sender.account_id
+        || unsigned.receiver_account != meta.to_account
+    {
+        return Err(OutboxStoreError::ReceiptMismatch);
+    }
+    if let ReceiptSettlementAuthority::Current(authority_guard) = &authority {
+        if authority_guard.local_account() != unsigned.sender_account
+            || authority_guard.peer_account() != unsigned.receiver_account
+        {
+            return Err(OutboxStoreError::PeerGovernanceGuardMismatch);
+        }
+    }
+    let key = revision_key(unsigned.delivery_id, unsigned.delivery_revision);
+    let revision = revisions
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(OutboxStoreError::Corrupt(
+            "receipt references a missing outbox revision",
+        ))?;
+    let envelope = decode_revision(revision.value())?;
+    if unsigned.packet_id != envelope.packet_id
+        || unsigned.recipient_manifest_id != envelope.recipient_manifest_id
+    {
+        return Err(OutboxStoreError::ReceiptMismatch);
+    }
+    drop(revision);
+    if let ReceiptSettlementAuthority::Current(authority_guard) = authority {
+        match crate::peer_governance::assert_frontier_guard_in_write(write, authority_guard) {
+            Ok(()) => {}
+            Err(crate::PeerGovernanceStoreError::FrontierChanged) => {
+                return Err(OutboxStoreError::PeerGovernanceFrontierChanged);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if authority_guard.refresh_required()
+            || authority_guard
+                .current_manifest()
+                .is_some_and(|manifest| verify_receipt_for_manifest(receipt, manifest).is_err())
+        {
+            return Err(OutboxStoreError::ReceiptAuthorityMismatch);
+        }
+    }
+    let owner = room_invite::settle_received_in_write(
+        write,
+        meta.owner,
+        unsigned,
+        &envelope,
+        observed_at_ms,
+    )?
+    .or(room_join_request::settle_received_in_write(
+        write,
+        meta.owner,
+        unsigned,
+        &envelope,
+        observed_at_ms,
+    )?)
+    .or(room_join_grant::settle_received_in_write(
+        write,
+        meta.owner,
+        unsigned,
+        &envelope,
+        observed_at_ms,
+    )?)
+    .unwrap_or(AppliedOutboxDeliveryOwner::Generic);
+    prune_terminal_history(write, &mut outbox, &mut receipts, &mut attempts, &revisions)?;
+    let usage_bytes = usage
+        .get(USAGE_KEY)
+        .map_err(StoreError::from)?
+        .ok_or(OutboxStoreError::Corrupt("outbox usage index is missing"))?
+        .value()
+        .to_vec();
+    let current_usage = decode_usage(&usage_bytes)?;
+    let next_usage = Usage {
+        count: current_usage
+            .count
+            .checked_sub(1)
+            .ok_or(OutboxStoreError::Corrupt("outbox usage count underflow"))?,
+        bytes: current_usage
+            .bytes
+            .checked_sub(meta.envelope_bytes)
+            .ok_or(OutboxStoreError::Corrupt("outbox usage bytes underflow"))?,
+    };
+    let archive_key = receipt_key(
+        unsigned.delivery_id,
+        unsigned.delivery_revision,
+        unsigned.packet_id,
+    );
+    if receipts
+        .get(archive_key.as_slice())
+        .map_err(StoreError::from)?
+        .is_some()
+    {
+        return Err(OutboxStoreError::Corrupt(
+            "receipt archive key already exists for pending delivery",
+        ));
+    }
+    remove_revisions(
+        &mut revisions,
+        unsigned.delivery_id,
+        meta.active_revision,
+        meta.envelope_bytes,
+    )?;
+    receipts
+        .insert(archive_key.as_slice(), canonical_receipt)
+        .map_err(StoreError::from)?;
+    let usage_value = encode_usage(next_usage);
+    usage
+        .insert(USAGE_KEY, usage_value.as_slice())
+        .map_err(StoreError::from)?;
+    meta.state = OutboxState::Delivered;
+    meta.next_retry_at_ms = 0;
+    meta.envelope_bytes = 0;
+    meta.terminal_at_ms = Some(observed_at_ms);
+    meta.mailbox_copy = None;
+    let encoded = encode_meta(meta);
+    outbox
+        .insert(
+            unsigned.delivery_id.as_bytes().as_slice(),
+            encoded.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    Ok(OutboxReceiptApplyOutcome::Applied {
+        status: OutboxStatus {
+            state: OutboxState::Delivered,
+            attempt_count: meta.attempt_count,
+            next_retry_at_ms: 0,
+            last_attempt_at_ms: meta.last_attempt_at_ms,
+            terminal_at_ms: meta.terminal_at_ms,
+        },
+        delivery: AppliedOutboxDelivery {
+            local_account_id: meta.sender.account_id,
+            peer_account_id: meta.to_account,
+            delivery_id: unsigned.delivery_id,
+            owner,
+        },
+    })
 }
 
 fn matches_owner_filter(owner: DeliveryOwner, owner_filter: Option<DeliveryOwner>) -> bool {

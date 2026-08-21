@@ -12,6 +12,10 @@ use hub_core::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, GovernanceProofOperations,
         ManifestGovernanceProof, ManifestIdBody, ManifestProofBytes, derive_manifest_id,
     },
+    sender_authority::{
+        ArtifactAuthorityEvidenceSource, FinalizedArtifactAuthorityEvidence,
+        prepare_packet_authority,
+    },
     wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
@@ -19,9 +23,9 @@ use hub_crypto::{
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, FriendControlBody,
-    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendReceipt,
-    FriendRequestHandler, FriendRequestService, FriendRequestServiceError, HubDialer, HubProtocol,
-    HubRouterBuilder, write_wire_body,
+    FriendPacketHandler, FriendPacketService, FriendPacketServiceError, FriendRequestHandler,
+    FriendRequestService, FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
+    PreparedFriendReceipt, write_wire_body,
 };
 use iroh::SecretKey;
 
@@ -88,6 +92,15 @@ impl AccountFixture {
     fn proof_bytes(&self) -> ManifestProofBytes {
         ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
+
+    fn authority_source(&self) -> ArtifactAuthorityEvidenceSource {
+        ArtifactAuthorityEvidenceSource::new(
+            self.proof.manifest.clone(),
+            Arc::from(self.proof.governance_operations.as_slice().to_vec()),
+            Some(self.proof_bytes()),
+        )
+        .unwrap()
+    }
 }
 
 fn device_entry(device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId) -> ActiveDeviceEntry {
@@ -102,30 +115,24 @@ fn device_entry(device: &DeviceKeyBundle, iroh_endpoint_id: IrohEndpointId) -> A
 
 fn request_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendRequestBody {
     let packet = packet(sender, receiver, PacketKind::FRIEND_REQUEST, 31);
+    let (authority, _) = prepare_packet_authority(&packet, sender.authority_source(), None)
+        .unwrap()
+        .into_parts();
     FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof:
-            hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
-                sender.proof_bytes(),
-                &packet,
-                hub_core::wire::Ed25519Signature::from_bytes([32; 64]),
-            )
-            .unwrap(),
+        authority,
         packet,
     }
 }
 
 fn friend_packet_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPacketBody {
     let packet = packet(sender, receiver, PacketKind::GENERIC, 41);
+    let (authority, _) = prepare_packet_authority(&packet, sender.authority_source(), None)
+        .unwrap()
+        .into_parts();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof:
-            hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
-                sender.proof_bytes(),
-                &packet,
-                hub_core::wire::Ed25519Signature::from_bytes([42; 64]),
-            )
-            .unwrap(),
+        authority,
         packet,
     }
 }
@@ -170,8 +177,8 @@ impl FriendRequestService for RequestMustNotRun {
         &self,
         _peer: AuthenticatedTransportPeer,
         _body: FriendControlBody,
-        _authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendRequestServiceError> {
+        _authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendRequestServiceError> {
         self.0.store(true, Ordering::SeqCst);
         Err(FriendRequestServiceError::Rejected("unexpected call"))
     }
@@ -185,8 +192,8 @@ impl FriendPacketService for PacketMustNotRun {
         &self,
         _peer: AuthenticatedTransportPeer,
         _body: FriendPacketBody,
-        _authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendPacketServiceError> {
+        _authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendPacketServiceError> {
         self.0.store(true, Ordering::SeqCst);
         Err(FriendPacketServiceError::Rejected("unexpected call"))
     }

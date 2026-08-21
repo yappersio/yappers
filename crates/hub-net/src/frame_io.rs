@@ -43,7 +43,30 @@ impl MailboxFetchResponseFrameBudget {
 
 /// Per-direction framed-byte admission for one authority exchange.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FrameBudgetKind {
+    AuthorityExchange,
+    MailboxFetchResponse,
+}
+
+impl FrameBudgetKind {
+    const fn arithmetic_error(self) -> ProtocolResourceError {
+        match self {
+            Self::AuthorityExchange => ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+            Self::MailboxFetchResponse => ProtocolResourceError::MailboxFetchResponseByteLimit,
+        }
+    }
+
+    const fn byte_limit_error(self) -> ProtocolResourceError {
+        match self {
+            Self::AuthorityExchange => ProtocolResourceError::AuthorityExchangeByteLimit,
+            Self::MailboxFetchResponse => ProtocolResourceError::MailboxFetchResponseByteLimit,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AuthorityExchangeFrameBudget {
+    kind: FrameBudgetKind,
     limit: usize,
     used: usize,
 }
@@ -51,7 +74,20 @@ pub struct AuthorityExchangeFrameBudget {
 impl AuthorityExchangeFrameBudget {
     #[must_use]
     pub const fn new(limit: usize) -> Self {
-        Self { limit, used: 0 }
+        Self {
+            kind: FrameBudgetKind::AuthorityExchange,
+            limit,
+            used: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn for_mailbox_fetch_response(limit: usize) -> Self {
+        Self {
+            kind: FrameBudgetKind::MailboxFetchResponse,
+            limit,
+            used: 0,
+        }
     }
 
     #[must_use]
@@ -63,9 +99,9 @@ impl AuthorityExchangeFrameBudget {
         let used = self
             .used
             .checked_add(bytes)
-            .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+            .ok_or(self.kind.arithmetic_error())?;
         if used > self.limit {
-            return Err(ProtocolResourceError::AuthorityExchangeByteLimit);
+            return Err(self.kind.byte_limit_error());
         }
         self.used = used;
         Ok(())
@@ -275,22 +311,19 @@ fn prepare_authority_frame(
     budget: &mut AuthorityExchangeFrameBudget,
     admission: Option<&mut AuthorityTransferPermit>,
 ) -> Result<(usize, Instant), ProtocolResourceError> {
-    let body_len = usize::try_from(header.body_len())
-        .map_err(|_| ProtocolResourceError::AuthorityExchangeByteLimit)?;
+    let body_len =
+        usize::try_from(header.body_len()).map_err(|_| budget.kind.byte_limit_error())?;
     let frame_bytes = FRAME_HEADER_LEN
         .checked_add(body_len)
-        .ok_or(ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+        .ok_or(budget.kind.arithmetic_error())?;
     budget.reserve_frame_bytes(frame_bytes)?;
     if let Some(admission) = admission {
         admission.reserve_frame_bytes(frame_bytes)?;
     }
-    let frame_bytes = u64::try_from(frame_bytes)
-        .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
-    let byte_limit = u64::try_from(budget.limit)
-        .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    let frame_bytes = u64::try_from(frame_bytes).map_err(|_| budget.kind.arithmetic_error())?;
+    let byte_limit = u64::try_from(budget.limit).map_err(|_| budget.kind.arithmetic_error())?;
     let admitted_phase_deadline = exchange_deadline.cumulative_deadline(
-        u64::try_from(budget.used_bytes())
-            .map_err(|_| ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?,
+        u64::try_from(budget.used_bytes()).map_err(|_| budget.kind.arithmetic_error())?,
         byte_limit,
     )?;
     let body_deadline = exchange_deadline.frame_deadline(

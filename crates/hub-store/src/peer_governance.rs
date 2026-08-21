@@ -23,7 +23,12 @@ use redb::{
 
 use crate::{Store, StoreError, repository_usage, schema};
 
+mod artifact_authority;
 pub(crate) mod prepared_delta;
+
+pub use artifact_authority::{
+    ArtifactAuthorityIngressPrepareError, PreparedArtifactAuthorityIngress,
+};
 
 pub use prepared_delta::{
     PeerGovernanceDeltaApplyError, PeerGovernanceDeltaApplyOutcome,

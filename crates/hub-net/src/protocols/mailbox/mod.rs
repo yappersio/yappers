@@ -2,11 +2,14 @@ use std::{collections::BTreeSet, fmt, future::Future, net::IpAddr, time::Duratio
 
 use hub_core::{
     bounded::BoundedVec,
-    codec::{decode_canonical_body, encode_canonical_body},
+    codec::{WireBody, decode_canonical_body, encode_canonical_body},
     control::MailboxCommand,
     frame::FRAME_HEADER_LEN,
     hub_card::HubCard,
     ids::{MailboxItemId, MailboxRequestId},
+    limits::{
+        ARTIFACT_AUTHORITY_SESSION_BYTES, MAILBOX_COMMAND_BODY_BYTES, MAILBOX_SUBMIT_BODY_BYTES,
+    },
     mailbox::{
         DecodedMailboxIntent, DecodedMailboxRecord, MAX_MAILBOX_FETCH_ITEMS,
         MailboxAuthorizedRequest, MailboxFetchComplete, MailboxFetchItem, MailboxOutcomeResponse,
@@ -15,9 +18,12 @@ use hub_core::{
         derive_mailbox_receipt_item_id, mailbox_packet_item_id,
     },
     manifest::ManifestGovernanceProof,
-    manifest_authority::{ManifestAuthorityPage, assemble_manifest_authority_pages},
     packet::PacketEnvelope,
     receipt::Receipt,
+    sender_authority::{
+        ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSlots, ArtifactAuthorityPagePlan,
+        ArtifactKind, ArtifactSubject, FinalizedArtifactAuthorityEvidence,
+    },
     wire::{
         FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome,
         MailboxRecordRole,
@@ -26,11 +32,14 @@ use hub_core::{
 use iroh::protocol::AcceptError;
 
 use crate::{
-    AuthenticatedTransportPeer, FrameIoError, HubConnection, HubProtocol, HubProtocolHandler,
-    HubStreamError, HubTransportPath, ProtocolLimits, read_wire_body, write_wire_body,
+    AuthenticatedTransportPeer, AuthorityExchangeDeadline, AuthorityExchangeFrameBudget,
+    AuthorityExchangePolicy, AuthorityTransferPermit, FrameIoError, HubConnection, HubProtocol,
+    HubProtocolHandler, HubStreamError, HubTransportPath, ProtocolLimits,
+    read_frame_with_authority_exchange_admission, read_frame_with_authority_exchange_budget,
+    write_wire_body,
 };
 
-use super::friend_request::{read_authority_pages, write_authority_pages};
+use super::artifact_authority::{InboundArtifactAuthority, OutboundArtifactAuthority};
 
 mod client;
 
@@ -41,7 +50,7 @@ pub use client::{
 const FINISH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const MAX_MAILBOX_RESOLVER_GOVERNANCE_SESSION_BYTES: usize = 128 * 1024 * 1024;
 /// Covers one maximum 64 MiB authority closure, its item frame, and fetch framing.
-pub const MAX_MAILBOX_FETCH_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_MAILBOX_FETCH_RESPONSE_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
 
 #[derive(Clone, PartialEq, Eq)]
 pub enum MailboxItemFrame {
@@ -82,7 +91,6 @@ impl MailboxItemFrame {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
 pub enum MailboxProtocolRequest {
     Resolve {
         request_id: MailboxRequestId,
@@ -98,12 +106,13 @@ pub enum MailboxProtocolRequest {
         request_id: MailboxRequestId,
         request: Box<MailboxSubmitRequest>,
         item: Box<MailboxItemFrame>,
-        authority_pages: Vec<ManifestAuthorityPage>,
+        authority: FinalizedArtifactAuthorityEvidence,
     },
     Authorized {
         request_id: MailboxRequestId,
         operation: MailboxOperation,
         request: Box<MailboxAuthorizedRequest>,
+        authority: Option<FinalizedArtifactAuthorityEvidence>,
     },
 }
 
@@ -138,11 +147,16 @@ impl MailboxProtocolRequest {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
 pub struct MailboxFetchFrame {
     pub header: MailboxFetchItem,
     pub item: MailboxItemFrame,
-    pub authority_pages: Vec<ManifestAuthorityPage>,
+    pub authority: ArtifactAuthorityPagePlan,
+}
+
+pub struct UnverifiedMailboxFetchFrame {
+    pub header: MailboxFetchItem,
+    pub item: MailboxItemFrame,
+    pub authority: FinalizedArtifactAuthorityEvidence,
 }
 
 impl fmt::Debug for MailboxFetchFrame {
@@ -154,9 +168,9 @@ impl fmt::Debug for MailboxFetchFrame {
     }
 }
 
-pub type MailboxFetchFrames = BoundedVec<MailboxFetchFrame, MAX_MAILBOX_FETCH_ITEMS>;
+pub type MailboxFetchResponseFrames = BoundedVec<MailboxFetchFrame, MAX_MAILBOX_FETCH_ITEMS>;
+pub type MailboxFetchFrames = BoundedVec<UnverifiedMailboxFetchFrame, MAX_MAILBOX_FETCH_ITEMS>;
 
-#[derive(Clone, PartialEq, Eq)]
 pub enum MailboxProtocolResponse {
     Resolve {
         request_id: MailboxRequestId,
@@ -170,7 +184,7 @@ pub enum MailboxProtocolResponse {
     },
     Fetch {
         request_id: MailboxRequestId,
-        items: MailboxFetchFrames,
+        items: MailboxFetchResponseFrames,
         complete: MailboxFetchComplete,
     },
 }
@@ -254,6 +268,7 @@ pub trait MailboxProtocolService: Send + Sync + std::fmt::Debug + 'static {
 pub struct MailboxProtocolHandler<S> {
     service: S,
     limits: ProtocolLimits,
+    deadline_policy: AuthorityExchangePolicy,
 }
 
 impl<S> MailboxProtocolHandler<S> {
@@ -262,62 +277,191 @@ impl<S> MailboxProtocolHandler<S> {
         Self {
             service,
             limits: ProtocolLimits::for_protocol(HubProtocol::Mailbox),
+            deadline_policy: mailbox_deadline_policy(),
         }
+    }
+
+    #[must_use]
+    pub fn with_deadline_policy(mut self, deadline_policy: AuthorityExchangePolicy) -> Self {
+        self.deadline_policy = deadline_policy;
+        self
     }
 }
 
 impl<S: MailboxProtocolService> HubProtocolHandler for MailboxProtocolHandler<S> {
     async fn accept(&self, connection: HubConnection) -> Result<(), AcceptError> {
-        let mut stream = connection
-            .accept_bi()
-            .await
+        let mut stream =
+            tokio::time::timeout(self.limits.post_alpn_accept_timeout, connection.accept_bi())
+                .await
+                .map_err(|_| AcceptError::from_err(FrameIoError::ReadTimeout))?
+                .map_err(AcceptError::from_err)?;
+        let deadline = AuthorityExchangeDeadline::start(self.deadline_policy)
             .map_err(AcceptError::from_err)?;
-        let request = read_request(&mut stream, self.limits).await?;
-        stream
-            .require_request_end(FINISH_TIMEOUT)
-            .await
+        let mut authority_admission = connection.authority_transfer_resources().begin_transfer();
+        let request = read_request(&mut stream, deadline, &mut authority_admission).await?;
+        tokio::time::timeout_at(
+            request.phase_deadline,
+            stream.require_request_end(FINISH_TIMEOUT),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(FrameIoError::ReadTimeout))?
+        .map_err(AcceptError::from_err)?;
+        let request_bytes = request.admitted_bytes;
+        let request_phase_deadline = request.phase_deadline;
+        let request = request
+            .pending
+            .finalize_after_request_end()
             .map_err(AcceptError::from_err)?;
         let peer = MailboxPeer::from_connection(&connection);
         let expectation =
             ResponseExpectation::from_request(&request).map_err(AcceptError::from_err)?;
-        let response = self
-            .service
-            .handle(peer, request)
-            .await
-            .map_err(AcceptError::from_err)?;
+        let response = tokio::time::timeout_at(
+            request_phase_deadline,
+            tokio::time::timeout(
+                self.deadline_policy.service_allowance(),
+                self.service.handle(peer, request),
+            ),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(FrameIoError::ReadTimeout))?
+        .map_err(|_| AcceptError::from_err(FrameIoError::ReadTimeout))?
+        .map_err(AcceptError::from_err)?;
+        drop(authority_admission);
         validate_response(expectation, &response).map_err(AcceptError::from_err)?;
-        write_response(&mut stream, &response, self.limits).await?;
-        stream
-            .finish_response(FINISH_TIMEOUT)
-            .await
-            .map_err(AcceptError::from_err)
+        let response_bytes = response_wire_bytes(&response).map_err(AcceptError::from_err)?;
+        let response_deadline = mailbox_phase_deadline(
+            deadline,
+            checked_mailbox_bytes(request_bytes, response_bytes).map_err(AcceptError::from_err)?,
+        )
+        .map_err(AcceptError::from_err)?;
+        tokio::time::timeout_at(
+            response_deadline,
+            write_response(&mut stream, &response, self.limits),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(FrameIoError::WriteTimeout))??;
+        let response_finish_timeout = response_deadline
+            .checked_duration_since(tokio::time::Instant::now())
+            .filter(|duration| !duration.is_zero())
+            .ok_or_else(|| AcceptError::from_err(FrameIoError::WriteTimeout))?;
+        tokio::time::timeout_at(
+            response_deadline,
+            stream.finish_response(response_finish_timeout),
+        )
+        .await
+        .map_err(|_| AcceptError::from_err(FrameIoError::WriteTimeout))?
+        .map_err(AcceptError::from_err)
     }
+}
+
+enum PendingMailboxProtocolRequest {
+    Ready(MailboxProtocolRequest),
+    Submit {
+        request_id: MailboxRequestId,
+        request: Box<MailboxSubmitRequest>,
+        item: Box<MailboxItemFrame>,
+        authority: InboundArtifactAuthority,
+    },
+    Mutation {
+        request_id: MailboxRequestId,
+        operation: MailboxOperation,
+        request: Box<MailboxAuthorizedRequest>,
+        authority: InboundArtifactAuthority,
+    },
+}
+
+impl PendingMailboxProtocolRequest {
+    fn finalize_after_request_end(
+        self,
+    ) -> Result<MailboxProtocolRequest, MailboxProtocolServiceError> {
+        match self {
+            Self::Ready(request) => Ok(request),
+            Self::Submit {
+                request_id,
+                request,
+                item,
+                authority,
+            } => Ok(MailboxProtocolRequest::Submit {
+                request_id,
+                request,
+                item,
+                authority: authority.accept_eof_and_finalize()?,
+            }),
+            Self::Mutation {
+                request_id,
+                operation,
+                request,
+                authority,
+            } => Ok(MailboxProtocolRequest::Authorized {
+                request_id,
+                operation,
+                request,
+                authority: Some(authority.accept_eof_and_finalize()?),
+            }),
+        }
+    }
+}
+
+struct MailboxInboundRequest {
+    pending: PendingMailboxProtocolRequest,
+    phase_deadline: tokio::time::Instant,
+    admitted_bytes: u64,
 }
 
 async fn read_request(
     stream: &mut crate::HubBiStream,
-    limits: ProtocolLimits,
-) -> Result<MailboxProtocolRequest, AcceptError> {
-    let carrier: MailboxCommand = read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
-        .await
-        .map_err(AcceptError::from_err)?;
+    deadline: AuthorityExchangeDeadline,
+    authority_admission: &mut AuthorityTransferPermit,
+) -> Result<MailboxInboundRequest, AcceptError> {
+    let initial_phase = mailbox_phase_deadline(
+        deadline,
+        u64::try_from(FRAME_HEADER_LEN + MAILBOX_COMMAND_BODY_BYTES)
+            .map_err(AcceptError::from_err)?,
+    )
+    .map_err(AcceptError::from_err)?;
+    let mut budget = AuthorityExchangeFrameBudget::new(ARTIFACT_AUTHORITY_SESSION_BYTES);
+    let carrier: MailboxCommand =
+        read_mailbox_session_body(stream, deadline, initial_phase, &mut budget)
+            .await
+            .map_err(AcceptError::from_err)?;
     let record = carrier.decode_record().map_err(AcceptError::from_err)?;
     let request_id = record.request_id;
     let operation = record.operation;
     match record.decode_payload().map_err(AcceptError::from_err)? {
-        DecodedMailboxRecord::ResolveRequest(request) => Ok(MailboxProtocolRequest::Resolve {
-            request_id,
-            request,
-        }),
+        DecodedMailboxRecord::ResolveRequest(request) => mailbox_inbound_request(
+            PendingMailboxProtocolRequest::Ready(MailboxProtocolRequest::Resolve {
+                request_id,
+                request,
+            }),
+            deadline,
+            &budget,
+        )
+        .map_err(AcceptError::from_err),
         DecodedMailboxRecord::SubmitRequest(request) => {
+            let allowance = artifact_authority_allowance(&request.authority.carrier)
+                .map_err(AcceptError::from_err)?;
+            let item_phase = mailbox_phase_deadline(
+                deadline,
+                checked_mailbox_bytes(
+                    u64::try_from(budget.used_bytes()).map_err(AcceptError::from_err)?,
+                    checked_mailbox_bytes(
+                        u64::try_from(FRAME_HEADER_LEN + MAILBOX_SUBMIT_BODY_BYTES)
+                            .map_err(AcceptError::from_err)?,
+                        allowance,
+                    )
+                    .map_err(AcceptError::from_err)?,
+                )
+                .map_err(AcceptError::from_err)?,
+            )
+            .map_err(AcceptError::from_err)?;
             let item = match request.item_kind {
                 MailboxItemKind::PACKET => MailboxItemFrame::Packet(
-                    read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
+                    read_mailbox_session_body(stream, deadline, item_phase, &mut budget)
                         .await
                         .map_err(AcceptError::from_err)?,
                 ),
                 MailboxItemKind::RECEIPT => MailboxItemFrame::Receipt(
-                    read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
+                    read_mailbox_session_body(stream, deadline, item_phase, &mut budget)
                         .await
                         .map_err(AcceptError::from_err)?,
                 ),
@@ -334,20 +478,48 @@ async fn read_request(
                     MailboxProtocolServiceError::InvalidRequest,
                 ));
             }
-            let authority_pages = read_authority_pages(stream, &request.sender_manifest_proof)
-                .await
-                .map_err(AcceptError::from_err)?;
-            Ok(MailboxProtocolRequest::Submit {
-                request_id,
-                request: Box::new(request),
-                item: Box::new(item),
-                authority_pages,
-            })
+            validate_item_authority(&request.authority, &item).map_err(AcceptError::from_err)?;
+            let phase = mailbox_phase_deadline(
+                deadline,
+                checked_mailbox_bytes(
+                    u64::try_from(budget.used_bytes()).map_err(AcceptError::from_err)?,
+                    allowance,
+                )
+                .map_err(AcceptError::from_err)?,
+            )
+            .map_err(AcceptError::from_err)?;
+            let authority = read_artifact_authority_pages(
+                stream,
+                &request.authority.carrier,
+                deadline,
+                phase,
+                &mut budget,
+                authority_admission,
+            )
+            .await
+            .map_err(AcceptError::from_err)?;
+            mailbox_inbound_request(
+                PendingMailboxProtocolRequest::Submit {
+                    request_id,
+                    request: Box::new(request),
+                    item: Box::new(item),
+                    authority,
+                },
+                deadline,
+                &budget,
+            )
+            .map_err(AcceptError::from_err)
         }
         DecodedMailboxRecord::AuthorizedRequest(request)
             if operation == MailboxOperation::RESOLVER_UPDATE =>
         {
-            let card = read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
+            let phase = mailbox_phase_deadline(
+                deadline,
+                u64::try_from(MAX_MAILBOX_RESOLVER_GOVERNANCE_SESSION_BYTES)
+                    .map_err(AcceptError::from_err)?,
+            )
+            .map_err(AcceptError::from_err)?;
+            let card = read_mailbox_session_body(stream, deadline, phase, &mut budget)
                 .await
                 .map_err(AcceptError::from_err)?;
             let DecodedMailboxIntent::ResolverUpdate(intent) =
@@ -363,22 +535,81 @@ async fn read_request(
                     MailboxProtocolServiceError::InvalidRequest,
                 ));
             }
-            let pages =
-                read_resolver_governance_pages(stream, limits, &request, &card, &intent.authority)
-                    .await?;
-            Ok(MailboxProtocolRequest::ResolverUpdate {
-                request_id,
-                request,
-                card: Box::new(card),
-                pages,
-            })
+            let pages = read_resolver_governance_pages(
+                stream,
+                deadline,
+                phase,
+                &mut budget,
+                authority_admission,
+                &request,
+                &card,
+                &intent.authority,
+            )
+            .await?;
+            mailbox_inbound_request(
+                PendingMailboxProtocolRequest::Ready(MailboxProtocolRequest::ResolverUpdate {
+                    request_id,
+                    request,
+                    card: Box::new(card),
+                    pages,
+                }),
+                deadline,
+                &budget,
+            )
+            .map_err(AcceptError::from_err)
         }
         DecodedMailboxRecord::AuthorizedRequest(request) => {
-            Ok(MailboxProtocolRequest::Authorized {
-                request_id,
+            if matches!(
                 operation,
-                request,
-            })
+                MailboxOperation::REFRESH | MailboxOperation::DELETE
+            ) {
+                let carrier =
+                    mutation_authority_carrier(&request).map_err(AcceptError::from_err)?;
+                let allowance =
+                    artifact_authority_allowance(&carrier).map_err(AcceptError::from_err)?;
+                let phase = mailbox_phase_deadline(
+                    deadline,
+                    checked_mailbox_bytes(
+                        u64::try_from(budget.used_bytes()).map_err(AcceptError::from_err)?,
+                        allowance,
+                    )
+                    .map_err(AcceptError::from_err)?,
+                )
+                .map_err(AcceptError::from_err)?;
+                let authority = read_artifact_authority_pages(
+                    stream,
+                    &carrier,
+                    deadline,
+                    phase,
+                    &mut budget,
+                    authority_admission,
+                )
+                .await
+                .map_err(AcceptError::from_err)?;
+                mailbox_inbound_request(
+                    PendingMailboxProtocolRequest::Mutation {
+                        request_id,
+                        operation,
+                        request,
+                        authority,
+                    },
+                    deadline,
+                    &budget,
+                )
+                .map_err(AcceptError::from_err)
+            } else {
+                mailbox_inbound_request(
+                    PendingMailboxProtocolRequest::Ready(MailboxProtocolRequest::Authorized {
+                        request_id,
+                        operation,
+                        request,
+                        authority: None,
+                    }),
+                    deadline,
+                    &budget,
+                )
+                .map_err(AcceptError::from_err)
+            }
         }
         _ => Err(AcceptError::from_err(
             MailboxProtocolServiceError::InvalidRequest,
@@ -386,9 +617,265 @@ async fn read_request(
     }
 }
 
+async fn read_artifact_authority_pages(
+    stream: &mut crate::HubBiStream,
+    carrier: &ArtifactAuthorityCarrier,
+    deadline: AuthorityExchangeDeadline,
+    phase_deadline: tokio::time::Instant,
+    budget: &mut AuthorityExchangeFrameBudget,
+    authority_admission: &mut AuthorityTransferPermit,
+) -> Result<InboundArtifactAuthority, FrameIoError> {
+    let mut authority = InboundArtifactAuthority::new(carrier)?;
+    while !authority.pages_complete() {
+        let header_deadline = deadline.frame_deadline(
+            tokio::time::Instant::now(),
+            FRAME_HEADER_LEN as u64,
+            ARTIFACT_AUTHORITY_SESSION_BYTES as u64,
+            phase_deadline,
+        )?;
+        let page = read_frame_with_authority_exchange_admission(
+            stream.recv_mut(),
+            &[hub_core::message::MessageType::ArtifactAuthority],
+            header_deadline,
+            phase_deadline,
+            deadline,
+            budget,
+            authority_admission,
+        )
+        .await?
+        .decode()?;
+        authority.accept_page(&page)?;
+    }
+    Ok(authority)
+}
+
+fn mailbox_inbound_request(
+    pending: PendingMailboxProtocolRequest,
+    deadline: AuthorityExchangeDeadline,
+    budget: &AuthorityExchangeFrameBudget,
+) -> Result<MailboxInboundRequest, FrameIoError> {
+    let admitted_bytes = u64::try_from(budget.used_bytes())
+        .map_err(|_| crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    Ok(MailboxInboundRequest {
+        pending,
+        phase_deadline: mailbox_phase_deadline(deadline, admitted_bytes)?,
+        admitted_bytes,
+    })
+}
+
+fn mailbox_phase_deadline(
+    deadline: AuthorityExchangeDeadline,
+    bytes: u64,
+) -> Result<tokio::time::Instant, FrameIoError> {
+    if bytes > ARTIFACT_AUTHORITY_SESSION_BYTES as u64 {
+        return Err(crate::ProtocolResourceError::AuthorityExchangeByteLimit.into());
+    }
+    deadline
+        .cumulative_deadline(bytes, ARTIFACT_AUTHORITY_SESSION_BYTES as u64)
+        .map_err(FrameIoError::from)
+}
+
+fn checked_mailbox_bytes(left: u64, right: u64) -> Result<u64, FrameIoError> {
+    let total = left
+        .checked_add(right)
+        .ok_or(crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?;
+    if total > ARTIFACT_AUTHORITY_SESSION_BYTES as u64 {
+        return Err(crate::ProtocolResourceError::AuthorityExchangeByteLimit.into());
+    }
+    Ok(total)
+}
+
+fn artifact_authority_allowance(carrier: &ArtifactAuthorityCarrier) -> Result<u64, FrameIoError> {
+    hub_core::sender_authority::proofless_artifact_authority_page_wire_allowance(carrier)
+        .map_err(|_| super::artifact_authority::invalid_artifact_authority())
+}
+
+async fn read_mailbox_session_body<T: WireBody>(
+    stream: &mut crate::HubBiStream,
+    deadline: AuthorityExchangeDeadline,
+    phase_deadline: tokio::time::Instant,
+    budget: &mut AuthorityExchangeFrameBudget,
+) -> Result<T, FrameIoError> {
+    let header_deadline = deadline.frame_deadline(
+        tokio::time::Instant::now(),
+        FRAME_HEADER_LEN as u64,
+        ARTIFACT_AUTHORITY_SESSION_BYTES as u64,
+        phase_deadline,
+    )?;
+    read_frame_with_authority_exchange_budget(
+        stream.recv_mut(),
+        &[T::MESSAGE_TYPE],
+        header_deadline,
+        phase_deadline,
+        deadline,
+        budget,
+    )
+    .await?
+    .decode()
+}
+
+fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameIoError> {
+    let bytes = match response {
+        MailboxProtocolResponse::Resolve {
+            request_id,
+            response,
+            card,
+        } => {
+            let record = MailboxRecord::from_selected(
+                MailboxRecordRole::RESPONSE,
+                MailboxOperation::RESOLVE,
+                *request_id,
+                response,
+            )
+            .map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?;
+            let command = MailboxCommand::from_record(&record).map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?;
+            let total = framed_mailbox_body_bytes(&command)?;
+            match card {
+                Some(card) => {
+                    checked_mailbox_bytes(total, framed_mailbox_body_bytes(card.as_ref())?)?
+                }
+                None => total,
+            }
+        }
+        MailboxProtocolResponse::Outcome {
+            operation,
+            request_id,
+            response,
+        } => {
+            let record = MailboxRecord::from_selected(
+                MailboxRecordRole::RESPONSE,
+                *operation,
+                *request_id,
+                response,
+            )
+            .map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?;
+            framed_mailbox_body_bytes(&MailboxCommand::from_record(&record).map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?)?
+        }
+        MailboxProtocolResponse::Fetch {
+            request_id,
+            items,
+            complete,
+        } => {
+            let current = items
+                .as_slice()
+                .iter()
+                .try_fold(0_usize, |current, item| {
+                    reserve_fetch_response_bytes(current, *request_id, item)
+                })
+                .map_err(|_| {
+                    FrameIoError::from(crate::ProtocolResourceError::AuthorityExchangeByteLimit)
+                })?;
+            u64::try_from(
+                reserve_fetch_complete_response_bytes(current, *request_id, complete).map_err(
+                    |_| {
+                        FrameIoError::from(crate::ProtocolResourceError::AuthorityExchangeByteLimit)
+                    },
+                )?,
+            )
+            .map_err(|_| {
+                FrameIoError::from(
+                    crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow,
+                )
+            })?
+        }
+    };
+    if bytes > ARTIFACT_AUTHORITY_SESSION_BYTES as u64 {
+        return Err(crate::ProtocolResourceError::AuthorityExchangeByteLimit.into());
+    }
+    Ok(bytes)
+}
+
+fn framed_mailbox_body_bytes<T: hub_core::codec::CanonicalBody>(
+    value: &T,
+) -> Result<u64, FrameIoError> {
+    let body = encode_canonical_body(value).map_err(FrameIoError::Canonical)?;
+    u64::try_from(
+        FRAME_HEADER_LEN
+            .checked_add(body.len())
+            .ok_or(crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow)?,
+    )
+    .map_err(|_| crate::ProtocolResourceError::AuthorityExchangeArithmeticOverflow.into())
+}
+
+pub(crate) fn mutation_authority_carrier(
+    request: &MailboxAuthorizedRequest,
+) -> Result<ArtifactAuthorityCarrier, MailboxProtocolServiceError> {
+    let authority = match request
+        .decode_intent()
+        .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?
+    {
+        DecodedMailboxIntent::Refresh(intent) => {
+            intent
+                .authority
+                .validate_for_item(intent.item_kind, intent.item_id)
+                .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
+            intent.authority
+        }
+        DecodedMailboxIntent::Delete(intent) => {
+            intent
+                .authority
+                .validate_for_item(intent.item_kind, intent.item_id)
+                .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
+            intent.authority
+        }
+        _ => return Err(MailboxProtocolServiceError::InvalidRequest),
+    };
+    Ok(ArtifactAuthorityCarrier {
+        version: authority.version,
+        subject: authority.subject,
+        historical_evidence_ref: 0,
+        current: Some(authority.current),
+        evidence: ArtifactAuthorityEvidenceSlots::new(vec![authority.evidence])
+            .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?,
+    })
+}
+
+pub(crate) fn validate_item_authority(
+    authority: &hub_core::mailbox::MailboxItemAuthority,
+    item: &MailboxItemFrame,
+) -> Result<(), MailboxProtocolServiceError> {
+    authority
+        .validate_for_item(item.kind(), item.item_id()?)
+        .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?;
+    let subject = match item {
+        MailboxItemFrame::Packet(packet) => ArtifactSubject::packet(packet.packet_id),
+        MailboxItemFrame::Receipt(receipt) => ArtifactSubject::receipt(
+            hub_core::manifest_authority::derive_receipt_authority_subject_id(receipt)
+                .map_err(|_| MailboxProtocolServiceError::InvalidRequest)?,
+        ),
+    };
+    let kind = match item {
+        MailboxItemFrame::Packet(_) => ArtifactKind::PACKET,
+        MailboxItemFrame::Receipt(_) => ArtifactKind::RECEIPT,
+    };
+    if authority.kind != kind || authority.carrier.subject != subject {
+        return Err(MailboxProtocolServiceError::InvalidRequest);
+    }
+    Ok(())
+}
+
 async fn read_resolver_governance_pages(
     stream: &mut crate::HubBiStream,
-    limits: ProtocolLimits,
+    deadline: AuthorityExchangeDeadline,
+    phase_deadline: tokio::time::Instant,
+    budget: &mut AuthorityExchangeFrameBudget,
+    authority_admission: &mut AuthorityTransferPermit,
     request: &MailboxAuthorizedRequest,
     card: &HubCard,
     authority: &MailboxResolverAuthority,
@@ -401,10 +888,27 @@ async fn read_resolver_governance_pages(
         .map_err(AcceptError::from_err)?;
     let mut pages = Vec::new();
     loop {
-        let page: MailboxResolverGovernancePage =
-            read_wire_body(stream.recv_mut(), limits.frame_read_timeout)
-                .await
-                .map_err(AcceptError::from_err)?;
+        let header_deadline = deadline
+            .frame_deadline(
+                tokio::time::Instant::now(),
+                FRAME_HEADER_LEN as u64,
+                ARTIFACT_AUTHORITY_SESSION_BYTES as u64,
+                phase_deadline,
+            )
+            .map_err(AcceptError::from_err)?;
+        let page: MailboxResolverGovernancePage = read_frame_with_authority_exchange_admission(
+            stream.recv_mut(),
+            &[hub_core::message::MessageType::MailboxResolverGovernance],
+            header_deadline,
+            phase_deadline,
+            deadline,
+            budget,
+            authority_admission,
+        )
+        .await
+        .map_err(AcceptError::from_err)?
+        .decode()
+        .map_err(AcceptError::from_err)?;
         let complete = reader.accept(&page).map_err(AcceptError::from_err)?;
         pages.push(page);
         if complete {
@@ -691,6 +1195,13 @@ async fn write_response(
             items,
             complete,
         } => {
+            let mut response_bytes = 0;
+            for item in items.as_slice() {
+                response_bytes = reserve_fetch_response_bytes(response_bytes, *request_id, item)
+                    .map_err(AcceptError::from_err)?;
+            }
+            let _ = reserve_fetch_complete_response_bytes(response_bytes, *request_id, complete)
+                .map_err(AcceptError::from_err)?;
             for item in items.as_slice() {
                 write_record(
                     stream,
@@ -716,9 +1227,14 @@ async fn write_response(
                             .map_err(AcceptError::from_err)?;
                     }
                 }
-                write_authority_pages(stream, &item.header.manifest_proof, &item.authority_pages)
-                    .await
-                    .map_err(AcceptError::from_err)?;
+                let mut authority =
+                    OutboundArtifactAuthority::new(&item.header.authority.carrier, &item.authority)
+                        .map_err(AcceptError::from_err)?;
+                while let Some(page) = authority.next_page().map_err(AcceptError::from_err)? {
+                    write_wire_body(stream.send_mut(), &page, limits.frame_write_timeout)
+                        .await
+                        .map_err(AcceptError::from_err)?;
+                }
             }
             write_record(
                 stream,
@@ -766,6 +1282,7 @@ impl ResponseExpectation {
                 request_id,
                 operation: MailboxOperation::FETCH,
                 request,
+                ..
             } => {
                 let DecodedMailboxIntent::Fetch(intent) = request
                     .decode_intent()
@@ -869,26 +1386,12 @@ fn validate_fetch(
     complete: &MailboxFetchComplete,
     max_items: u16,
 ) -> Result<(), MailboxProtocolServiceError> {
-    complete
-        .validate_shape()
-        .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
-    if usize::from(complete.item_count) != items.len() || complete.item_count > max_items {
-        return Err(MailboxProtocolServiceError::InvalidResponse);
-    }
-    let expected_expiry = items.first().map(|item| item.header.lease_expires_at_ms);
-    let mut item_ids = BTreeSet::new();
+    validate_fetch_metadata(items.iter().map(|item| &item.header), complete, max_items)?;
     let mut response_bytes = 0_usize;
     for item in items {
-        item.header
-            .validate_shape()
-            .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
         if item.header.item_kind != item.item.kind()
             || item.header.item_id != item.item.item_id()?
-            || assemble_manifest_authority_pages(&item.header.manifest_proof, &item.authority_pages)
-                .is_err()
-            || Some(item.header.lease_id) != complete.lease_id
-            || Some(item.header.lease_expires_at_ms) != expected_expiry
-            || !item_ids.insert(item.header.item_id)
+            || validate_item_authority(&item.header.authority, &item.item).is_err()
         {
             return Err(MailboxProtocolServiceError::InvalidResponse);
         }
@@ -906,6 +1409,34 @@ fn validate_fetch(
     Ok(())
 }
 
+fn validate_fetch_metadata<'a>(
+    items: impl ExactSizeIterator<Item = &'a MailboxFetchItem>,
+    complete: &MailboxFetchComplete,
+    max_items: u16,
+) -> Result<(), MailboxProtocolServiceError> {
+    complete
+        .validate_shape()
+        .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+    let item_count = items.len();
+    if usize::from(complete.item_count) != item_count || complete.item_count > max_items {
+        return Err(MailboxProtocolServiceError::InvalidResponse);
+    }
+    let mut items = items.peekable();
+    let expected_expiry = items.peek().map(|item| item.lease_expires_at_ms);
+    let mut item_ids = BTreeSet::new();
+    for item in items {
+        item.validate_shape()
+            .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
+        if Some(item.lease_id) != complete.lease_id
+            || Some(item.lease_expires_at_ms) != expected_expiry
+            || !item_ids.insert(item.item_id)
+        {
+            return Err(MailboxProtocolServiceError::InvalidResponse);
+        }
+    }
+    Ok(())
+}
+
 pub fn reserve_fetch_response_bytes(
     current: usize,
     request_id: MailboxRequestId,
@@ -915,13 +1446,7 @@ pub fn reserve_fetch_response_bytes(
         MailboxItemFrame::Packet(packet) => MailboxFetchItemBody::Packet(packet),
         MailboxItemFrame::Receipt(receipt) => MailboxFetchItemBody::Receipt(receipt),
     };
-    reserve_fetch_response_components(
-        current,
-        request_id,
-        &frame.header,
-        item,
-        &frame.authority_pages,
-    )
+    reserve_fetch_response_components(current, request_id, &frame.header, item, &frame.authority)
 }
 
 pub fn reserve_fetch_response_components(
@@ -929,7 +1454,7 @@ pub fn reserve_fetch_response_components(
     request_id: MailboxRequestId,
     header: &MailboxFetchItem,
     item: MailboxFetchItemBody<'_>,
-    authority_pages: &[ManifestAuthorityPage],
+    authority: &ArtifactAuthorityPagePlan,
 ) -> Result<usize, MailboxProtocolServiceError> {
     let record = MailboxRecord::from_selected(
         MailboxRecordRole::ITEM,
@@ -945,11 +1470,10 @@ pub fn reserve_fetch_response_components(
         MailboxFetchItemBody::Packet(packet) => wire_body_bytes(packet)?,
         MailboxFetchItemBody::Receipt(receipt) => wire_body_bytes(receipt)?,
     };
-    let page_bytes = authority_pages.iter().try_fold(0_usize, |total, page| {
-        total
-            .checked_add(wire_body_bytes(page)?)
-            .ok_or(MailboxProtocolServiceError::InvalidResponse)
-    })?;
+    let page_bytes = usize::try_from(
+        OutboundArtifactAuthority::new(&header.authority.carrier, authority)?.exact_framed_bytes(),
+    )
+    .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
     current
         .checked_add(header_bytes)
         .and_then(|total| total.checked_add(item_bytes))
@@ -988,6 +1512,10 @@ fn wire_body_bytes<T: hub_core::codec::CanonicalBody>(
                 .len(),
         )
         .ok_or(MailboxProtocolServiceError::InvalidResponse)
+}
+
+fn mailbox_deadline_policy() -> AuthorityExchangePolicy {
+    crate::resources::artifact_authority_exchange_policy()
 }
 
 #[derive(Debug, thiserror::Error)]

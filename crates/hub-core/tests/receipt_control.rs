@@ -4,7 +4,7 @@ use hub_core::{
         CanonicalWireError, decode_canonical_body, decode_wire_frame, encode_canonical_body,
         encode_wire_frame,
     },
-    control::{ControlPayload, MailboxCommand, PairingBody},
+    control::{ControlPayload, MailboxCommand, MailboxCommandPayload, PairingBody},
     ids::{AccountId, DeliveryId, DeviceId, ManifestId, PacketId, PairingSessionId},
     limits::CONTROL_PAYLOAD_BYTES,
     message::MessageType,
@@ -39,6 +39,10 @@ fn payload(bytes: Vec<u8>) -> ControlPayload {
     BoundedBytes::new(bytes).unwrap()
 }
 
+fn mailbox_payload(bytes: Vec<u8>) -> MailboxCommandPayload {
+    BoundedBytes::new(bytes).unwrap()
+}
+
 fn pairing(schema_version: u16, expires_at_ms: u64) -> PairingBody {
     PairingBody {
         version: WireVersion::new(),
@@ -55,7 +59,7 @@ fn mailbox(schema_version: u16) -> MailboxCommand {
         version: WireVersion::new(),
         command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
         schema_version,
-        payload: payload(vec![11, 12]),
+        payload: mailbox_payload(vec![11, 12]),
     }
 }
 

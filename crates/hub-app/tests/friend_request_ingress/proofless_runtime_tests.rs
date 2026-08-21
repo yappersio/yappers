@@ -48,14 +48,14 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
     let receiver_card = receiver.card();
     let receiver_proof = receiver.proof_bytes();
     install_local_account(&receiver_app, &receiver);
-    let (request_body, request_pages, request_id) = proofless_request_body(
+    let (request_body, request_plan, request_id) = proofless_request_body(
         &sender_root,
         &sender_device,
         &sender_authority,
         &sender_card,
         &receiver,
     );
-    let (packet_body, packet_pages) =
+    let (packet_body, packet_plan) =
         proofless_generic_body(&sender_device, &sender_authority, &receiver);
     let receiver_device = Arc::new(receiver.device);
 
@@ -95,19 +95,18 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
         .spawn()
         .unwrap();
 
-    assert_eq!(request_pages.len(), 2);
+    assert_eq!(artifact_page_count(&request_plan), 2);
     assert!(
-        request_body
-            .sender_manifest_governance_proof
+        request_body.authority.evidence.as_slice()[0]
             .inline_manifest_proof
             .is_none()
     );
     let _request_receipt = FriendRequestClient::new()
-        .send_with_authority_pages(
+        .send(
             sender_server.endpoint(),
             receiver_router.endpoint().addr(),
             &FriendControlBody::Request(request_body),
-            &request_pages,
+            &request_plan,
         )
         .await
         .unwrap();
@@ -136,21 +135,20 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
         .unwrap();
     receiver_app.rebuild_account_view(receiver_account).unwrap();
 
-    assert_eq!(packet_pages.len(), 2);
+    assert_eq!(artifact_page_count(&packet_plan), 2);
     assert!(
-        packet_body
-            .sender_manifest_governance_proof
+        packet_body.authority.evidence.as_slice()[0]
             .inline_manifest_proof
             .is_none()
     );
     let packet_id = packet_body.packet.packet_id;
     assert!(
         FriendPacketClient::new()
-            .send_with_authority_pages(
+            .send(
                 sender_server.endpoint(),
                 receiver_router.endpoint().addr(),
                 &packet_body,
-                &packet_pages,
+                &packet_plan,
             )
             .await
             .is_err()
@@ -163,11 +161,11 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
         .unwrap();
 
     let recovered_receipt = FriendPacketClient::new()
-        .send_with_authority_pages(
+        .send(
             sender_server.endpoint(),
             receiver_router.endpoint().addr(),
             &packet_body,
-            &packet_pages,
+            &packet_plan,
         )
         .await
         .unwrap();
@@ -206,7 +204,7 @@ fn proofless_request_body(
     receiver: &AccountFixture,
 ) -> (
     FriendRequestBody,
-    Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    ArtifactAuthorityPagePlan,
     FriendRequestId,
 ) {
     let request_id = FriendRequestId::from_bytes([41; 16]);
@@ -271,14 +269,14 @@ fn proofless_request_body(
         &mut PatternEntropy(130),
     )
     .unwrap();
-    let authority = authority.for_packet(device, &packet).unwrap();
+    let authority = proofless_packet_authority(device, authority, &packet);
     (
         FriendRequestBody {
             version: WireVersion::new(),
-            sender_manifest_governance_proof: authority.carrier,
+            authority: authority.carrier,
             packet,
         },
-        authority.pages,
+        authority.page_plan,
         request_id,
     )
 }
@@ -287,10 +285,7 @@ fn proofless_generic_body(
     device: &DeviceKeyBundle,
     authority: &hub_app::CurrentManifestAuthority,
     receiver: &AccountFixture,
-) -> (
-    FriendPacketBody,
-    Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
-) {
+) -> (FriendPacketBody, ArtifactAuthorityPagePlan) {
     let packet = encrypt_packet(
         device,
         authority.manifest(),
@@ -310,15 +305,53 @@ fn proofless_generic_body(
         &mut PatternEntropy(150),
     )
     .unwrap();
-    let authority = authority.for_packet(device, &packet).unwrap();
+    let authority = proofless_packet_authority(device, authority, &packet);
     (
         FriendPacketBody {
             version: WireVersion::new(),
-            sender_manifest_governance_proof: authority.carrier,
+            authority: authority.carrier,
             packet,
         },
-        authority.pages,
+        authority.page_plan,
     )
+}
+
+struct ProoflessPacketAuthority {
+    carrier: ArtifactAuthorityCarrier,
+    page_plan: ArtifactAuthorityPagePlan,
+    _finalized: FinalizedArtifactAuthorityEvidence,
+}
+
+fn proofless_packet_authority(
+    device: &DeviceKeyBundle,
+    authority: &hub_app::CurrentManifestAuthority,
+    packet: &hub_core::packet::PacketEnvelope,
+) -> ProoflessPacketAuthority {
+    let source = ArtifactAuthorityEvidenceSource::new(
+        authority.manifest().clone(),
+        Arc::from(authority.operations().to_vec()),
+        None,
+    )
+    .unwrap();
+    let proof = device
+        .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            version: WireVersion::new(),
+            subject: ArtifactSubject::packet(packet.packet_id),
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            current_authority: source.commitment().clone(),
+        })
+        .unwrap();
+    let (carrier, page_plan) =
+        prepare_packet_authority(packet, source.clone(), Some((proof, source)))
+            .unwrap()
+            .into_parts();
+    let finalized = finalized_authority(&carrier, &page_plan).unwrap();
+    ProoflessPacketAuthority {
+        carrier,
+        page_plan,
+        _finalized: finalized,
+    }
 }
 
 fn proofless_card(

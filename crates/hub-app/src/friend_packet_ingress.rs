@@ -3,6 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::{HubApp, StateInvalidationScope, friend_ingress::validate_manifest_proof};
 use hub_core::{
     audio::{
         AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
@@ -13,12 +14,11 @@ use hub_core::{
     content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
-    manifest_authority::ManifestAuthorityPage,
-    packet::PacketEnvelope,
     receipt::ReceiptUnsigned,
     room_join::{
         ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
     },
+    sender_authority::FinalizedArtifactAuthorityEvidence,
     stream::{
         STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
         STREAM_STOP_CONTENT_TYPE,
@@ -30,20 +30,13 @@ use hub_crypto::{
     verify_receipt_for_manifest,
 };
 use hub_net::{
-    AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError, FriendReceipt,
+    AuthenticatedTransportPeer, FriendPacketService, FriendPacketServiceError,
+    PreparedFriendReceipt,
 };
 use hub_store::{
     InboxReceiveKind, LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure,
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     MESSAGE_ARCHIVE_CONTENT_TYPE,
-};
-use hub_viewbase::validate_complete_governance;
-
-use crate::{
-    HubApp, StateInvalidationScope,
-    friend_ingress::{
-        ValidatedManifestAuthority, validate_manifest_authority, validate_manifest_proof,
-    },
 };
 
 type Clock = fn() -> u64;
@@ -51,7 +44,6 @@ type Clock = fn() -> u64;
 pub struct FriendPacketIngress {
     app: Arc<HubApp>,
     recipient: Arc<DeviceKeyBundle>,
-    recipient_authority: crate::CurrentManifestAuthority,
     recipient_manifest: DeviceManifest,
     clock: Clock,
     #[cfg(test)]
@@ -129,7 +121,6 @@ impl FriendPacketIngress {
         Ok(Self {
             app,
             recipient,
-            recipient_authority,
             recipient_manifest,
             clock,
             #[cfg(test)]
@@ -146,46 +137,27 @@ impl FriendPacketIngress {
         self
     }
 
-    pub fn receive(
+    pub fn receive_with_finalized_authority(
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-    ) -> Result<ReceiptBody, FriendPacketIngressError> {
-        Ok(self
-            .receive_with_authority_pages(peer, body, Vec::new())?
-            .body)
-    }
-
-    pub fn receive_with_authority_pages(
-        &self,
-        peer: AuthenticatedTransportPeer,
-        body: FriendPacketBody,
-        authority_pages: Vec<ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendPacketIngressError> {
+        authority: &FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
-        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority_pages, now_ms);
+        let result = self.receive_inner(Some(peer.endpoint_id()), body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
         result
     }
 
-    pub fn receive_from_mailbox(
+    pub fn receive_from_mailbox_with_finalized_authority(
         &self,
         body: FriendPacketBody,
-    ) -> Result<ReceiptBody, FriendPacketIngressError> {
-        Ok(self
-            .receive_from_mailbox_with_authority_pages(body, Vec::new())?
-            .body)
-    }
-
-    pub fn receive_from_mailbox_with_authority_pages(
-        &self,
-        body: FriendPacketBody,
-        authority_pages: Vec<ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendPacketIngressError> {
+        authority: &FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         let now_ms = (self.clock)();
         let byte_count = u64::try_from(body.packet.ciphertext.len()).unwrap_or(u64::MAX);
-        let result = self.receive_inner(None, body, authority_pages, now_ms);
+        let result = self.receive_inner(None, body, authority, now_ms);
         self.record_diagnostic(now_ms, byte_count, &result);
         result
     }
@@ -194,19 +166,38 @@ impl FriendPacketIngress {
         &self,
         authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
         body: FriendPacketBody,
-        authority_pages: Vec<ManifestAuthorityPage>,
+        authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
-    ) -> Result<FriendReceipt, FriendPacketIngressError> {
+    ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
-        let sender =
-            validate_manifest_authority(&body.sender_manifest_governance_proof, &authority_pages)?;
-        let authority_guard =
-            self.require_current_sender_authority(authenticated_sender, envelope, &sender)?;
+        let prepared_authority = match authenticated_sender {
+            Some(endpoint) => self
+                .app
+                .store()
+                .peer_governance()
+                .prepare_direct_packet_artifact_authority_ingress(
+                    envelope.to_account,
+                    envelope,
+                    &body.authority,
+                    authority,
+                    endpoint,
+                )?,
+            None => self
+                .app
+                .store()
+                .peer_governance()
+                .prepare_mailbox_packet_artifact_authority_ingress(
+                    envelope.to_account,
+                    envelope,
+                    &body.authority,
+                    authority,
+                )?,
+        };
         let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
-            &sender.manifest,
+            prepared_authority.evaluation().historical().manifest(),
             envelope,
             now_ms,
         )?;
@@ -246,140 +237,184 @@ impl FriendPacketIngress {
             verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
         };
         let outcome = match envelope.content_type.as_str() {
-            MESSAGE_ARCHIVE_CONTENT_TYPE => self.app.store().inbox().receive_text_message(
-                &verified_packet,
-                &authority_guard,
-                &self.recipient,
-                &plaintext,
-                now_ms,
-                &mut OsEntropy,
-                build_receipt,
-            )?,
-            ROOM_JOIN_REQUEST_CONTENT_TYPE => self.app.store().inbox().receive_room_join_request(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                build_receipt,
-            )?,
-            ROOM_JOIN_GRANTED_CONTENT_TYPE => self.app.store().inbox().receive_room_join_granted(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            ROOM_INVITE_CONTENT_TYPE => self.app.store().inbox().receive_room_invite(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
+            MESSAGE_ARCHIVE_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_text_message_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &self.recipient,
+                    &plaintext,
+                    now_ms,
+                    &mut OsEntropy,
+                    build_receipt,
+                )?,
+            ROOM_JOIN_REQUEST_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_room_join_request_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    build_receipt,
+                )?,
+            ROOM_JOIN_GRANTED_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_room_join_granted_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            ROOM_INVITE_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_room_invite_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
             CONTENT_OFFER_CONTENT_TYPE => {
                 let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
                 open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
-                self.app.store().inbox().receive_content_offer(
-                    &verified_packet,
-                    &authority_guard,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?
-            }
-            CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => {
-                let peer_authority = self
-                    .app
+                self.app
                     .store()
-                    .peer_governance()
-                    .snapshot(envelope.to_account, envelope.from_account)?
-                    .ok_or(FriendPacketIngressError::PeerGovernanceUnavailable)?;
-                let room_authority_guard =
-                    self.app.store().peer_governance().room_authority_guard(
-                        envelope.to_account,
-                        envelope.from_account,
-                        &sender.operations,
-                        &peer_authority.frontier,
-                    )?;
-                self.app.store().inbox().receive_content_provider_claim(
-                    &verified_packet,
-                    &authority_guard,
-                    &plaintext,
-                    &sender.governance,
-                    &room_authority_guard,
-                    now_ms,
-                    build_receipt,
-                )?
+                    .inbox()
+                    .receive_content_offer_with_prepared_authority(
+                        &verified_packet,
+                        &prepared_authority,
+                        &plaintext,
+                        now_ms,
+                        build_receipt,
+                    )?
             }
-            CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => {
-                self.app.store().inbox().receive_content_verified_receipt(
+            CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_content_provider_claim_with_prepared_authority(
                     &verified_packet,
-                    &authority_guard,
+                    &prepared_authority,
                     &plaintext,
                     now_ms,
                     build_receipt,
-                )?
-            }
-            STREAM_OFFER_CONTENT_TYPE => self.app.store().inbox().receive_stream_offer(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            STREAM_ACCEPT_CONTENT_TYPE => self.app.store().inbox().receive_stream_accept(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            STREAM_REJECT_CONTENT_TYPE => self.app.store().inbox().receive_stream_reject(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            STREAM_STOP_CONTENT_TYPE => self.app.store().inbox().receive_stream_stop(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            AUDIO_OFFER_CONTENT_TYPE => self.app.store().inbox().receive_audio_offer(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            AUDIO_ACCEPT_CONTENT_TYPE => self.app.store().inbox().receive_audio_accept(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            AUDIO_REJECT_CONTENT_TYPE => self.app.store().inbox().receive_audio_reject(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            AUDIO_STOP_CONTENT_TYPE => self.app.store().inbox().receive_audio_stop(
-                &verified_packet,
-                &authority_guard,
-                &plaintext,
-                now_ms,
-                build_receipt,
-            )?,
-            _ => self.app.store().inbox().receive_from_accepted_contact(
-                &verified_packet,
-                &authority_guard,
-                build_receipt,
-            )?,
+                )?,
+            CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_content_verified_receipt_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            STREAM_OFFER_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_stream_offer_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            STREAM_ACCEPT_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_stream_accept_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            STREAM_REJECT_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_stream_reject_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            STREAM_STOP_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_stream_stop_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            AUDIO_OFFER_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_audio_offer_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            AUDIO_ACCEPT_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_audio_accept_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            AUDIO_REJECT_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_audio_reject_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            AUDIO_STOP_CONTENT_TYPE => self
+                .app
+                .store()
+                .inbox()
+                .receive_audio_stop_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    &plaintext,
+                    now_ms,
+                    build_receipt,
+                )?,
+            _ => self
+                .app
+                .store()
+                .inbox()
+                .receive_from_accepted_contact_with_prepared_authority(
+                    &verified_packet,
+                    &prepared_authority,
+                    build_receipt,
+                )?,
         };
         // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
         let _ = self.app.activity().publish_received(
@@ -411,84 +446,27 @@ impl FriendPacketIngress {
             }
         }
         let receipt_authority = self
-            .recipient_authority
-            .for_receipt(&self.recipient, &outcome.receipt)?;
+            .app
+            .prepare_receipt_authority(&outcome.receipt, &self.recipient)?;
         let receipt = ReceiptBody {
             version: WireVersion::new(),
-            receiver_manifest_governance_proof: receipt_authority.carrier,
+            authority: receipt_authority.carrier,
             receipt: outcome.receipt,
         };
         receipt
             .validate_shape()
             .map_err(|_| FriendPacketIngressError::InvalidReceiptCarrier)?;
-        Ok(FriendReceipt {
+        Ok(PreparedFriendReceipt {
             body: receipt,
-            authority_pages: receipt_authority.pages,
+            authority_plan: receipt_authority.page_plan,
         })
-    }
-
-    fn require_current_sender_authority(
-        &self,
-        authenticated_sender: Option<hub_core::ids::IrohEndpointId>,
-        envelope: &PacketEnvelope,
-        sender: &ValidatedManifestAuthority,
-    ) -> Result<hub_store::PeerGovernanceFrontierGuard, FriendPacketIngressError> {
-        let (snapshot, authority_guard) = self
-            .app
-            .store()
-            .peer_governance()
-            .snapshot_with_guard(envelope.to_account, envelope.from_account)?;
-        let snapshot = snapshot.ok_or(FriendPacketIngressError::SenderAuthorityUnavailable)?;
-        if snapshot.frontier.refresh_required {
-            return Err(FriendPacketIngressError::SenderAuthorityRefreshRequired);
-        }
-        let current_governance =
-            validate_complete_governance(envelope.from_account, &snapshot.operations)
-                .map_err(|_| FriendPacketIngressError::SenderAuthorityInvalid)?;
-        let current_manifest = current_governance
-            .authority_snapshot()
-            .map_err(|_| FriendPacketIngressError::SenderAuthorityInvalid)?;
-        let current_manifest = current_manifest.manifest();
-        if current_manifest.manifest_id != envelope.sender_manifest_id {
-            return Err(FriendPacketIngressError::SenderManifestNotCurrent);
-        }
-        let proved_entry = sender
-            .manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-            .ok_or(FriendPacketIngressError::SenderDeviceInactive)?;
-        let current_entry = current_manifest
-            .id_body
-            .active_devices
-            .as_slice()
-            .iter()
-            .find(|entry| {
-                entry.device_id == envelope.from_device
-                    && entry.device_generation == envelope.from_device_generation
-            })
-            .ok_or(FriendPacketIngressError::CurrentSenderDeviceInactive)?;
-        if current_entry != proved_entry {
-            return Err(FriendPacketIngressError::SenderDeviceAuthorityMismatch);
-        }
-        if authenticated_sender
-            .is_some_and(|endpoint_id| current_entry.iroh_endpoint_id != endpoint_id)
-        {
-            return Err(FriendPacketIngressError::DeviceRouteMismatch);
-        }
-        Ok(authority_guard)
     }
 
     fn record_diagnostic(
         &self,
         occurred_at_ms: u64,
         byte_count: u64,
-        result: &Result<FriendReceipt, FriendPacketIngressError>,
+        result: &Result<PreparedFriendReceipt, FriendPacketIngressError>,
     ) {
         let observation = LocalDiagnosticObservation {
             direction: LocalDiagnosticDirection::Inbound,
@@ -522,9 +500,9 @@ impl FriendPacketService for FriendPacketIngress {
         &self,
         peer: AuthenticatedTransportPeer,
         body: FriendPacketBody,
-        authority_pages: Vec<ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendPacketServiceError> {
-        self.receive_with_authority_pages(peer, body, authority_pages)
+        authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendPacketServiceError> {
+        self.receive_with_finalized_authority(peer, body, &authority)
             .map_err(|_| {
                 FriendPacketServiceError::Rejected("invalid or unauthorized friend packet")
             })
@@ -555,6 +533,10 @@ pub enum FriendPacketIngressError {
     Inbox(#[from] hub_store::InboxStoreError),
     #[error(transparent)]
     PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    ArtifactAuthority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
+    #[error(transparent)]
+    PreparedReceiptAuthority(#[from] crate::PreparedReceiptAuthorityError),
     #[error("local recipient device is not active in proved manifest")]
     RecipientDeviceInactive,
     #[error("local recipient keys do not match proved manifest")]
@@ -590,6 +572,7 @@ impl FriendPacketIngressError {
             Self::LocalAuthority(_) => LocalDiagnosticFriendPacketFailure::LocalAuthority,
             Self::SenderDeviceInactive => LocalDiagnosticFriendPacketFailure::ManifestProof,
             Self::PeerGovernance(_)
+            | Self::ArtifactAuthority(_)
             | Self::SenderAuthorityUnavailable
             | Self::SenderAuthorityRefreshRequired
             | Self::SenderAuthorityInvalid
@@ -606,7 +589,9 @@ impl FriendPacketIngressError {
                 LocalDiagnosticFriendPacketFailure::Payload
             }
             Self::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
-            Self::RecipientDeviceInactive | Self::RecipientKeyMismatch => {
+            Self::RecipientDeviceInactive
+            | Self::RecipientKeyMismatch
+            | Self::PreparedReceiptAuthority(_) => {
                 LocalDiagnosticFriendPacketFailure::LocalAuthority
             }
             Self::InvalidReceiptCarrier => LocalDiagnosticFriendPacketFailure::Receipt,
@@ -627,10 +612,12 @@ const fn friend_ingress_diagnostic_failure(
         | crate::FriendIngressError::SenderDeviceInactive => {
             LocalDiagnosticFriendPacketFailure::ManifestProof
         }
-        crate::FriendIngressError::LocalAuthority(_) => {
+        crate::FriendIngressError::LocalAuthority(_)
+        | crate::FriendIngressError::PreparedReceiptAuthority(_) => {
             LocalDiagnosticFriendPacketFailure::LocalAuthority
         }
         crate::FriendIngressError::PeerGovernance(_)
+        | crate::FriendIngressError::ArtifactAuthority(_)
         | crate::FriendIngressError::PeerAuthorityUnavailable
         | crate::FriendIngressError::PeerAuthorityRefreshRequired
         | crate::FriendIngressError::PeerAuthorityInvalid
@@ -654,7 +641,10 @@ const fn friend_ingress_diagnostic_failure(
         | crate::FriendIngressError::RelationshipTargetRejected => {
             LocalDiagnosticFriendPacketFailure::Payload
         }
-        crate::FriendIngressError::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
+        crate::FriendIngressError::Inbox(_)
+        | crate::FriendIngressError::RelationshipHubCardReceive(_) => {
+            LocalDiagnosticFriendPacketFailure::DurableIngress
+        }
         crate::FriendIngressError::RecipientDeviceInactive
         | crate::FriendIngressError::RecipientKeyMismatch => {
             LocalDiagnosticFriendPacketFailure::LocalAuthority

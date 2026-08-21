@@ -152,6 +152,7 @@ pub use hub_card::{
     LocalRouteInstallOutcome, LocalTransportRouteInstallReport, MAILBOX_ROUTE_GRACE_MS,
     MAX_HUB_CARD_BYTES_PER_ACCOUNT, MAX_HUB_CARD_BYTES_TOTAL, MAX_HUB_CARDS_PER_ACCOUNT,
     MAX_HUB_CARDS_TOTAL, MailboxGraceRouteSnapshot, MailboxPollRoutesSnapshot,
+    PreparedHubCardContact,
 };
 pub use identity_init::{InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity};
 pub use inbox::{
@@ -175,9 +176,9 @@ pub use message_archive::{
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 pub use outbox::{
-    MAX_ROOM_INVITE_PACKET_REVISIONS, MAX_ROOM_JOIN_GRANT_PACKET_REVISIONS,
-    MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutboxAllocation, OutboxAttempt, OutboxDelivery,
-    OutboxMailboxCopyState, OutboxReceiptApplyKind, OutboxReceiptApplyOutcome,
+    AppliedOutboxDelivery, AppliedOutboxDeliveryOwner, MAX_ROOM_INVITE_PACKET_REVISIONS,
+    MAX_ROOM_JOIN_GRANT_PACKET_REVISIONS, MAX_ROOM_JOIN_REQUEST_PACKET_REVISIONS, OutboxAllocation,
+    OutboxAttempt, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyOutcome,
     OutboxReceivedReceiptIdentity, OutboxRepository, OutboxState, OutboxStatus, OutboxStoreError,
     OutgoingRoomInviteDispatch, OutgoingRoomInviteDispatchStatus, OutgoingRoomInviteReceipt,
     OutgoingRoomInviteRevisionBinding, OutgoingRoomJoinGrantDispatch,
@@ -204,10 +205,11 @@ pub use peer_destination::{
     PreparedPeerDestinationAuthority,
 };
 pub use peer_governance::{
-    PeerGovernanceDeltaApplyError, PeerGovernanceDeltaApplyOutcome,
-    PeerGovernanceDeltaPrepareError, PeerGovernanceFrontierGuard, PeerGovernanceRepository,
-    PeerGovernanceSnapshot, PeerGovernanceStoreError, PreparedPeerGovernanceDelta,
-    PreparedPeerGovernanceExpected, PreparedPeerGovernanceOperation,
+    ArtifactAuthorityIngressPrepareError, PeerGovernanceDeltaApplyError,
+    PeerGovernanceDeltaApplyOutcome, PeerGovernanceDeltaPrepareError, PeerGovernanceFrontierGuard,
+    PeerGovernanceRepository, PeerGovernanceSnapshot, PeerGovernanceStoreError,
+    PreparedArtifactAuthorityIngress, PreparedPeerGovernanceDelta, PreparedPeerGovernanceExpected,
+    PreparedPeerGovernanceOperation,
 };
 pub use peer_governance_refresh::{
     PeerGovernanceRefresh, PeerGovernanceRefreshRepository, PeerGovernanceRefreshState,
@@ -246,10 +248,10 @@ pub use relationship::{
     MAX_RELATIONSHIP_SAVED_BYTES_PER_ACCOUNT, MAX_RELATIONSHIP_SAVED_BYTES_PER_DIRECTORY,
     MAX_SELECTOR_QUARANTINE_PER_ACCOUNT, MAX_SELECTOR_QUARANTINE_PER_DIRECTORY,
     PublishedRelationshipPublication, PublishedRelationshipRecovery, RelationshipAppendOutcome,
-    RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot, RelationshipPublicationPage,
-    RelationshipPublicationPageRecord, RelationshipQuarantineOutcome, RelationshipRepository,
-    RelationshipSelectorQuarantineSnapshot, RelationshipStoreError, RelationshipUsageSnapshot,
-    StagedRelationshipPublication, SyncedRelationshipCommit,
+    RelationshipHubCardReceiveError, RelationshipLaneQuarantineSnapshot, RelationshipLaneSnapshot,
+    RelationshipPublicationPage, RelationshipPublicationPageRecord, RelationshipQuarantineOutcome,
+    RelationshipRepository, RelationshipSelectorQuarantineSnapshot, RelationshipStoreError,
+    RelationshipUsageSnapshot, StagedRelationshipPublication, SyncedRelationshipCommit,
 };
 pub use room_account_authority::{
     MAX_ROOM_ACCOUNT_AUTHORITIES_PER_ROOM, MAX_ROOM_ACCOUNT_AUTHORITY_GOVERNANCE_ROWS_TOTAL,

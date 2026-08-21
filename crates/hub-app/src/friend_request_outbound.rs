@@ -4,9 +4,11 @@ use hub_core::{
     ids::{DeliveryId, FriendRequestId, IrohEndpointId, MailboxRequestId, PacketId},
     limits::DEFAULT_MAILBOX_COPY_TTL_MS,
     mailbox::{
-        MailboxSubmitRequest, derive_friend_submission_capability_id, mailbox_packet_item_id,
+        MailboxItemAuthority, MailboxSubmitRequest, derive_friend_submission_capability_id,
+        mailbox_packet_item_id,
     },
     packet::PacketEnvelope,
+    sender_authority::{ArtifactAuthorityPagePlan, ArtifactKind},
     wire::{MailboxItemKind, MailboxOutcome, WireVersion},
 };
 use hub_crypto::{EntropyError, OsEntropy};
@@ -85,7 +87,7 @@ pub(crate) async fn send_friend_request_on_endpoint(
         peer_card,
         &envelope,
         &FriendControlBody::Request(authored.request),
-        &authored.authority_pages,
+        &authored.authority_plan,
         routes,
         now_ms,
         requested_copy_expires_at_ms,
@@ -160,7 +162,7 @@ pub(crate) async fn send_friend_accept_on_endpoint(
         peer_card,
         &envelope,
         &FriendControlBody::Decision(authored.decision),
-        &authored.authority_pages,
+        &authored.authority_plan,
         routes,
         now_ms,
         requested_copy_expires_at_ms,
@@ -239,18 +241,18 @@ async fn deliver_friend_control(
     peer_card: &HubCard,
     envelope: &PacketEnvelope,
     body: &FriendControlBody,
-    authority_pages: &[hub_core::manifest_authority::ManifestAuthorityPage],
+    authority_plan: &ArtifactAuthorityPagePlan,
     routes: FriendControlRoutes,
     now_ms: u64,
     requested_copy_expires_at_ms: u64,
 ) -> FriendControlDeliveryState {
     if let Some(direct) = routes.direct
         && let Ok(receipt) = FriendRequestClient::new()
-            .send_with_authority_pages(endpoint, direct, body, authority_pages)
+            .send(endpoint, direct, body, authority_plan)
             .await
         && app
             .deliveries()
-            .apply_receipt_exchange(&receipt, now_ms)
+            .apply_receipt_exchange_with_outcome(&receipt, now_ms)
             .is_ok()
     {
         return FriendControlDeliveryState {
@@ -269,17 +271,21 @@ async fn deliver_friend_control(
         target_inbox_id: peer_card.unsigned.mailbox_inbox_id,
         item_kind: MailboxItemKind::PACKET,
         item_id,
-        sender_manifest_proof: body.authority().clone(),
+        authority: MailboxItemAuthority {
+            version: WireVersion::new(),
+            kind: ArtifactKind::PACKET,
+            carrier: body.authority().clone(),
+        },
         requested_copy_expires_at_ms,
     };
     let mailbox_accepted = MailboxClient::new()
-        .submit_with_authority_pages(
+        .submit(
             endpoint,
             mailbox.clone(),
             MailboxRequestId::from_bytes(request_id),
             &request,
             &MailboxItemFrame::Packet(envelope.clone()),
-            authority_pages,
+            authority_plan,
         )
         .await
         .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED);

@@ -617,6 +617,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let local = AccountId::from_bytes([1; 32]);
         let peer = PeerFixture::new();
+        let mut canonical_governance = peer.governance.clone();
+        canonical_governance.sort_by_key(|operation| operation.unsigned.governance_op_id);
         {
             let store = Store::open(Some(temp.path())).unwrap();
             store
@@ -677,7 +679,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .operations,
-            peer.governance
+            canonical_governance
         );
         let advertised = &current.cards()[0].unsigned;
         assert_eq!(advertised.signer_device_id, peer.current_device.device_id());
@@ -1229,15 +1231,8 @@ mod tests {
             },
         };
         checkpoint.validate_integrity().unwrap();
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .unwrap()
-            .insert(
-                local.as_bytes().as_slice(),
-                encode_canonical_body(&checkpoint).unwrap().as_slice(),
-            )
-            .unwrap();
         write.commit().unwrap();
+        account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
     }
 
     fn relationship_fixture_event(peer: &PeerFixture, local: AccountId) -> SignedRelationshipEvent {

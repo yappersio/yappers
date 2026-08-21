@@ -86,6 +86,31 @@ impl HubApp {
         Ok(ImportedHubCard::new(verified, put_outcome))
     }
 
+    pub(crate) fn prepare_inline_contact_hub_card(
+        &self,
+        local_account: AccountId,
+        card: &HubCard,
+    ) -> Result<
+        (
+            CryptographicallyVerifiedHubCard,
+            hub_store::PreparedHubCardContact,
+        ),
+        ImportHubCardError,
+    > {
+        let (validated, verified, governance) = validate_import(card)?;
+        let local_frontier = self.store.governance().frontier(card.unsigned.account_id)?;
+        if !local_frontier.is_empty() {
+            return Err(ImportHubCardError::LocalRouteRequiresExplicitInstall);
+        }
+        let prepared = self.store.hub_cards().prepare_bootstrap_contact_card(
+            local_account,
+            &validated,
+            &verified,
+            &governance,
+        )?;
+        Ok((verified, prepared))
+    }
+
     pub fn install_local_hub_card(
         &self,
         card: &HubCard,

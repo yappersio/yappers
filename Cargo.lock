@@ -2961,6 +2961,7 @@ dependencies = [
  "iroh",
  "iroh-blobs",
  "n0-future",
+ "postcard",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",

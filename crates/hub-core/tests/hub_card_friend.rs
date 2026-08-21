@@ -27,6 +27,7 @@ use hub_core::{
     },
     message::MessageType,
     packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
+    sender_authority::{ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactSubject},
     wire::{
         ContentType, Ed25519PublicKey, Ed25519Signature, FriendSubmissionSecret, HpkeEncapsulation,
         KeyWrapSuite, PacketKind, PacketNonce, PayloadClass, WireVersion, WrappedKeyCiphertext,
@@ -42,7 +43,7 @@ fn string<const N: usize>(value: &str) -> BoundedString<N> {
     BoundedString::new(value.to_owned()).unwrap()
 }
 
-fn authority(packet: &PacketEnvelope) -> ManifestAuthorityCarrier {
+fn authority(packet: &PacketEnvelope) -> ArtifactAuthorityCarrier {
     let unsigned = ManifestAuthorityBindingUnsigned {
         version: WireVersion::new(),
         subject: ManifestAuthoritySubject::Packet(packet.packet_id),
@@ -60,7 +61,7 @@ fn authority(packet: &PacketEnvelope) -> ManifestAuthorityCarrier {
             aggregate_closure_byte_count: 1,
         },
     };
-    ManifestAuthorityCarrier {
+    let legacy = ManifestAuthorityCarrier {
         version: WireVersion::new(),
         binding: ManifestAuthorityBinding {
             version: WireVersion::new(),
@@ -69,6 +70,18 @@ fn authority(packet: &PacketEnvelope) -> ManifestAuthorityCarrier {
             device_signature: Ed25519Signature::from_bytes([31; 64]),
         },
         inline_manifest_proof: None,
+    };
+    ArtifactAuthorityCarrier {
+        version: WireVersion::new(),
+        subject: ArtifactSubject::packet(packet.packet_id),
+        historical_evidence_ref: 0,
+        current: None,
+        evidence: BoundedVec::new(vec![ArtifactAuthorityEvidence {
+            version: WireVersion::new(),
+            commitment: legacy.binding.unsigned.commitment,
+            inline_manifest_proof: legacy.inline_manifest_proof,
+        }])
+        .unwrap(),
     }
 }
 
@@ -308,13 +321,13 @@ fn friend_request_and_generic_packet_round_trip() {
     let request_packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
     let request = FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: authority(&request_packet),
+        authority: authority(&request_packet),
         packet: request_packet,
     };
     let generic_packet = friend_packet(&card, PacketKind::GENERIC);
     let generic = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: authority(&generic_packet),
+        authority: authority(&generic_packet),
         packet: generic_packet,
     };
 
@@ -329,12 +342,30 @@ fn friend_request_and_generic_packet_round_trip() {
 }
 
 #[test]
+fn friend_body_rejects_historical_authority_tuple_mismatch() {
+    let card = hub_card();
+    let packet = friend_packet(&card, PacketKind::FRIEND_REQUEST);
+    let mut body = FriendRequestBody {
+        version: WireVersion::new(),
+        authority: authority(&packet),
+        packet,
+    };
+    let mut evidence = body.authority.evidence.into_inner();
+    evidence[0].commitment.account_id = AccountId::from_bytes(bytes32(99));
+    body.authority.evidence = BoundedVec::new(evidence).unwrap();
+    assert_eq!(
+        body.validate_shape(),
+        Err(FriendCarrierError::ManifestMismatch)
+    );
+}
+
+#[test]
 fn friend_decision_outer_limit_matches_request_shape_and_frame_mapping() {
     let card = hub_card();
     let packet = friend_packet(&card, PacketKind::FRIEND_DECISION);
     let decision = FriendDecisionBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: authority(&packet),
+        authority: authority(&packet),
         packet,
     };
 
@@ -367,7 +398,7 @@ fn content_offer_friend_packet_requires_content_reference_class() {
     refresh_packet_id(&mut packet);
     let mut body = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: authority(&packet),
+        authority: authority(&packet),
         packet,
     };
     assert!(body.validate_shape().is_ok());
@@ -389,7 +420,7 @@ fn audio_control_friend_packet_requires_session_control_class() {
     refresh_packet_id(&mut packet);
     let mut body = FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: authority(&packet),
+        authority: authority(&packet),
         packet,
     };
     assert!(body.validate_shape().is_ok());
@@ -408,7 +439,7 @@ fn friend_request_rejects_wrong_packet_role() {
     let packet = packet(&card, PacketKind::FRIEND_REQUEST, PayloadClass::INLINE, 2);
     let request = FriendRequestBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: authority(&packet),
+        authority: authority(&packet),
         packet,
     };
     assert_eq!(

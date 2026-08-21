@@ -9,6 +9,10 @@ fn queued_receipt(
     receiver: &AccountFixture,
     marker: u8,
 ) -> (hub_store::OutboxDelivery, hub_core::receipt::Receipt) {
+    let payload = encode_canonical_body(&request_payload_with_preview(
+        sender, receiver, "Sender", "Sender",
+    ))
+    .unwrap();
     let selector = SenderSelector {
         account_id: sender.root.account_id(),
         device_id: sender.device.device_id(),
@@ -31,17 +35,17 @@ fn queued_receipt(
                         packet_seq: allocation.packet_seq,
                         created_at_ms: 1_000,
                         expires_at_ms: None,
-                        kind: PacketKind::GENERIC,
-                        content_type: ContentType::new("application/octet-stream".to_owned())
+                        kind: PacketKind::FRIEND_REQUEST,
+                        content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned())
                             .unwrap(),
                         schema_version: 1,
                         payload_class: PayloadClass::INLINE,
                     },
                     allocation.nonce,
-                    b"receipt frontier race",
+                    &payload,
                     entropy,
                 )?;
-                Ok((envelope, vec![marker; 32]))
+                Ok((envelope, payload.clone()))
             },
         )
         .unwrap();
@@ -125,7 +129,7 @@ async fn initial_friend_request_recaptures_guard_after_hub_card_authority_import
         fixed_time,
     )
     .unwrap()
-    .receive(sender_live.peer(), FriendControlBody::Request(body))
+    .receive_test(sender_live.peer(), FriendControlBody::Request(body))
     .unwrap();
 
     let current = app
@@ -194,7 +198,7 @@ async fn stale_friend_request_is_rejected_before_decrypt_or_durable_effects() {
         fixed_time,
     )
     .unwrap()
-    .receive(sender_live.peer(), FriendControlBody::Request(body))
+    .receive_test(sender_live.peer(), FriendControlBody::Request(body))
     .unwrap_err();
     assert!(matches!(error, FriendIngressError::PeerManifestNotCurrent));
     assert_eq!(app.store().inbox().lookup_packet(packet_id).unwrap(), None);
@@ -249,14 +253,14 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
         fixed_time,
     )
     .unwrap()
-    .receive(
+    .receive_test(
         sender_live.peer(),
         FriendControlBody::Request(authored.request),
     )
     .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&receipt, 2_000)
+        .apply_test_receipt_exchange(&receipt, 2_000)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -287,7 +291,7 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
         later_time,
     )
     .unwrap()
-    .receive(
+    .receive_test(
         receiver_live.peer(),
         FriendControlBody::Decision(accepted.decision),
     )
@@ -306,7 +310,7 @@ async fn stale_friend_decision_is_rejected_before_receipt_or_relationship_effect
 }
 
 #[tokio::test]
-async fn stale_receipt_cannot_complete_pending_outbox_delivery() {
+async fn historical_receipt_completes_pending_outbox_delivery_after_receiver_revoke() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 26);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 56);
     let sender_live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
@@ -344,7 +348,7 @@ async fn stale_receipt_cannot_complete_pending_outbox_delivery() {
         fixed_time,
     )
     .unwrap()
-    .receive(
+    .receive_test(
         sender_live.peer(),
         FriendControlBody::Request(authored.request),
     )
@@ -359,29 +363,56 @@ async fn stale_receipt_cannot_complete_pending_outbox_delivery() {
         )
         .unwrap();
 
-    let error = sender_app
-        .deliveries()
-        .apply_receipt_body(&receipt, 2_000)
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        hub_app::ApplyReceiptError::ManifestProof(error)
-            if matches!(*error, FriendIngressError::PeerManifestNotCurrent)
-    ));
+    assert_eq!(
+        sender_app
+            .deliveries()
+            .apply_test_receipt_exchange(&receipt, 2_000)
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    let delivery_id = authored.delivery.envelope.delivery_id;
     assert_eq!(
         sender_app
             .store()
             .outbox()
-            .status(authored.delivery.envelope.delivery_id)
+            .status(delivery_id)
             .unwrap()
             .unwrap()
             .state,
-        OutboxState::Pending
+        OutboxState::Delivered
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision: authored.delivery.envelope.delivery_revision,
+            packet_id: authored.delivery.envelope.packet_id,
+        })
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .payload_source(delivery_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        sender_app
+            .deliveries()
+            .apply_test_receipt_exchange(&receipt, 2_100)
+            .unwrap()
+            .state,
+        OutboxState::Delivered
     );
 }
 
 #[test]
-fn receipt_guard_rejects_revoke_committed_between_capture_and_apply() {
+fn historical_receipt_settles_after_revoke_committed_between_validation_and_apply() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 27);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 57);
     let sender_account = sender.root.account_id();
@@ -398,7 +429,10 @@ fn receipt_guard_rejects_revoke_committed_between_capture_and_apply() {
         )
         .unwrap();
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 212);
-    let payload = vec![212; 32];
+    let payload = encode_canonical_body(&request_payload_with_preview(
+        &sender, &receiver, "Sender", "Sender",
+    ))
+    .unwrap();
     assert_pending_receipt_state(&app, &delivery, &payload);
 
     let validated = Arc::new(Barrier::new(2));
@@ -407,19 +441,15 @@ fn receipt_guard_rejects_revoke_committed_between_capture_and_apply() {
     let apply_validated = Arc::clone(&validated);
     let apply_revoke_committed = Arc::clone(&revoke_committed);
     let receiver_manifest = receiver.proof.manifest.clone();
+    let receipt_for_apply = receipt.clone();
     let apply = std::thread::spawn(move || {
-        let (_, guard) = apply_app
-            .store()
-            .peer_governance()
-            .snapshot_with_guard(sender_account, receiver_account)
-            .unwrap();
-        let verified = verify_receipt_for_manifest(&receipt, &receiver_manifest).unwrap();
+        let verified = verify_receipt_for_manifest(&receipt_for_apply, &receiver_manifest).unwrap();
         apply_validated.wait();
         apply_revoke_committed.wait();
         apply_app
             .store()
             .outbox()
-            .apply_receipt(verified, &guard, 3_000)
+            .apply_receipt_with_historical_authority(verified, &receiver_manifest, 3_000)
     });
 
     validated.wait();
@@ -432,159 +462,6 @@ fn receipt_guard_rejects_revoke_committed_between_capture_and_apply() {
         )
         .unwrap();
     revoke_committed.wait();
-    assert!(matches!(
-        apply.join().unwrap(),
-        Err(OutboxStoreError::PeerGovernanceFrontierChanged)
-    ));
-    assert_pending_receipt_state(&app, &delivery, &payload);
-    app.store()
-        .outbox()
-        .audit(SenderSelector {
-            account_id: sender_account,
-            device_id: sender.device.device_id(),
-            device_generation: sender.device.generation(),
-        })
-        .unwrap();
-    drop(app);
-
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_pending_receipt_state(&reopened, &delivery, &payload);
-    reopened
-        .store()
-        .outbox()
-        .audit(SenderSelector {
-            account_id: sender_account,
-            device_id: sender.device.device_id(),
-            device_generation: sender.device.generation(),
-        })
-        .unwrap();
-}
-
-#[test]
-fn receipt_guard_rejects_frontier_inserted_after_absent_capture() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 28);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 58);
-    let sender_account = sender.root.account_id();
-    let receiver_account = receiver.root.account_id();
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &sender, SENDER_MNEMONIC, 28);
-    let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 213);
-    let payload = vec![213; 32];
-    assert_pending_receipt_state(&app, &delivery, &payload);
-
-    let validated = Arc::new(Barrier::new(2));
-    let frontier_inserted = Arc::new(Barrier::new(2));
-    let apply_app = Arc::clone(&app);
-    let apply_validated = Arc::clone(&validated);
-    let apply_frontier_inserted = Arc::clone(&frontier_inserted);
-    let receiver_manifest = receiver.proof.manifest.clone();
-    let apply = std::thread::spawn(move || {
-        let (snapshot, guard) = apply_app
-            .store()
-            .peer_governance()
-            .snapshot_with_guard(sender_account, receiver_account)
-            .unwrap();
-        assert!(snapshot.is_none());
-        let verified = verify_receipt_for_manifest(&receipt, &receiver_manifest).unwrap();
-        apply_validated.wait();
-        apply_frontier_inserted.wait();
-        apply_app
-            .store()
-            .outbox()
-            .apply_receipt(verified, &guard, 3_000)
-    });
-
-    validated.wait();
-    app.store()
-        .peer_governance()
-        .merge_verified_closure(
-            sender_account,
-            receiver_account,
-            receiver.proof.governance_operations.as_slice(),
-        )
-        .unwrap();
-    frontier_inserted.wait();
-    assert!(matches!(
-        apply.join().unwrap(),
-        Err(OutboxStoreError::PeerGovernanceFrontierChanged)
-    ));
-    assert_pending_receipt_state(&app, &delivery, &payload);
-    drop(app);
-
-    let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_pending_receipt_state(&reopened, &delivery, &payload);
-    reopened
-        .store()
-        .outbox()
-        .audit(SenderSelector {
-            account_id: sender_account,
-            device_id: sender.device.device_id(),
-            device_generation: sender.device.generation(),
-        })
-        .unwrap();
-}
-
-#[test]
-fn receipt_guard_allows_unchanged_frontier_after_barrier() {
-    let sender = AccountFixture::new(SENDER_MNEMONIC, 29);
-    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 59);
-    let sender_account = sender.root.account_id();
-    let receiver_account = receiver.root.account_id();
-    let directory = tempfile::tempdir().unwrap();
-    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
-    install_initial_account(&app, &sender, SENDER_MNEMONIC, 29);
-    let frontier = app
-        .store()
-        .peer_governance()
-        .merge_verified_closure(
-            sender_account,
-            receiver_account,
-            receiver.proof.governance_operations.as_slice(),
-        )
-        .unwrap();
-    let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 214);
-    let (_, replay_guard) = app
-        .store()
-        .peer_governance()
-        .snapshot_with_guard(sender_account, receiver_account)
-        .unwrap();
-    let replay_receipt = receipt.clone();
-
-    let validated = Arc::new(Barrier::new(2));
-    let unchanged_confirmed = Arc::new(Barrier::new(2));
-    let apply_app = Arc::clone(&app);
-    let apply_validated = Arc::clone(&validated);
-    let apply_unchanged_confirmed = Arc::clone(&unchanged_confirmed);
-    let receiver_manifest = receiver.proof.manifest.clone();
-    let expected_frontier = frontier.clone();
-    let apply = std::thread::spawn(move || {
-        let (snapshot, guard) = apply_app
-            .store()
-            .peer_governance()
-            .snapshot_with_guard(sender_account, receiver_account)
-            .unwrap();
-        assert_eq!(snapshot.unwrap().frontier, expected_frontier);
-        let verified = verify_receipt_for_manifest(&receipt, &receiver_manifest).unwrap();
-        apply_validated.wait();
-        apply_unchanged_confirmed.wait();
-        apply_app
-            .store()
-            .outbox()
-            .apply_receipt(verified, &guard, 3_000)
-    });
-
-    validated.wait();
-    assert_eq!(
-        app.store()
-            .peer_governance()
-            .snapshot(sender_account, receiver_account)
-            .unwrap()
-            .unwrap()
-            .frontier,
-        frontier
-    );
-    unchanged_confirmed.wait();
     assert_eq!(apply.join().unwrap().unwrap().state, OutboxState::Delivered);
     assert_eq!(
         app.store()
@@ -595,6 +472,115 @@ fn receipt_guard_allows_unchanged_frontier_after_barrier() {
             delivery_revision: delivery.envelope.delivery_revision,
             packet_id: delivery.envelope.packet_id,
         })
+    );
+    assert_eq!(
+        app.store()
+            .outbox()
+            .payload_source(delivery.envelope.delivery_id)
+            .unwrap(),
+        None
+    );
+    let replay = verify_receipt_for_manifest(&receipt, &receiver.proof.manifest).unwrap();
+    assert_eq!(
+        app.store()
+            .outbox()
+            .apply_receipt_with_historical_authority(replay, &receiver.proof.manifest, 4_000)
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    app.store()
+        .outbox()
+        .audit(SenderSelector {
+            account_id: sender_account,
+            device_id: sender.device.device_id(),
+            device_generation: sender.device.generation(),
+        })
+        .unwrap();
+    drop(app);
+
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(
+        reopened
+            .store()
+            .outbox()
+            .status(delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    reopened
+        .store()
+        .outbox()
+        .audit(SenderSelector {
+            account_id: sender_account,
+            device_id: sender.device.device_id(),
+            device_generation: sender.device.generation(),
+        })
+        .unwrap();
+}
+
+#[test]
+fn historical_receipt_settles_after_benign_frontier_advance() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 29);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 59);
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    install_initial_account(&app, &sender, SENDER_MNEMONIC, 29);
+    app.store()
+        .peer_governance()
+        .merge_verified_closure(
+            sender_account,
+            receiver_account,
+            receiver.proof.governance_operations.as_slice(),
+        )
+        .unwrap();
+    let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 214);
+    let replay_receipt = receipt.clone();
+
+    let validated = Arc::new(Barrier::new(2));
+    let advance_committed = Arc::new(Barrier::new(2));
+    let apply_app = Arc::clone(&app);
+    let apply_validated = Arc::clone(&validated);
+    let apply_advance_committed = Arc::clone(&advance_committed);
+    let receiver_manifest = receiver.proof.manifest.clone();
+    let apply = std::thread::spawn(move || {
+        let verified = verify_receipt_for_manifest(&receipt, &receiver_manifest).unwrap();
+        apply_validated.wait();
+        apply_advance_committed.wait();
+        apply_app
+            .store()
+            .outbox()
+            .apply_receipt_with_historical_authority(verified, &receiver_manifest, 3_000)
+    });
+
+    validated.wait();
+    let (new_governance, _) = governance_after_additional_device(&receiver);
+    app.store()
+        .peer_governance()
+        .merge_verified_closure(sender_account, receiver_account, &new_governance)
+        .unwrap();
+    advance_committed.wait();
+    assert_eq!(apply.join().unwrap().unwrap().state, OutboxState::Delivered);
+    assert_eq!(
+        app.store()
+            .outbox()
+            .archived_received_receipt_identity(delivery.envelope.delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision: delivery.envelope.delivery_revision,
+            packet_id: delivery.envelope.packet_id,
+        })
+    );
+    assert_eq!(
+        app.store()
+            .outbox()
+            .payload_source(delivery.envelope.delivery_id)
+            .unwrap(),
+        None
     );
     app.store()
         .peer_governance()
@@ -608,7 +594,7 @@ fn receipt_guard_allows_unchanged_frontier_after_barrier() {
     assert_eq!(
         app.store()
             .outbox()
-            .apply_receipt(replay, &replay_guard, 4_000)
+            .apply_receipt_with_historical_authority(replay, &receiver.proof.manifest, 4_000)
             .unwrap()
             .state,
         OutboxState::Delivered
@@ -629,13 +615,13 @@ fn receipt_guard_allows_unchanged_frontier_after_barrier() {
 }
 
 #[test]
-fn stale_receipt_guard_does_not_mask_packet_or_manifest_mismatch() {
+fn historical_receipt_authority_does_not_mask_packet_or_manifest_mismatch() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 30);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 60);
     let sender_account = sender.root.account_id();
     let receiver_account = receiver.root.account_id();
     let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     install_initial_account(&app, &sender, SENDER_MNEMONIC, 30);
     app.store()
         .peer_governance()
@@ -645,13 +631,11 @@ fn stale_receipt_guard_does_not_mask_packet_or_manifest_mismatch() {
             receiver.proof.governance_operations.as_slice(),
         )
         .unwrap();
-    let (_, stale_guard) = app
-        .store()
-        .peer_governance()
-        .snapshot_with_guard(sender_account, receiver_account)
-        .unwrap();
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 215);
-    let payload = vec![215; 32];
+    let payload = encode_canonical_body(&request_payload_with_preview(
+        &sender, &receiver, "Sender", "Sender",
+    ))
+    .unwrap();
     let (new_governance, new_manifest) = governance_after_additional_device(&receiver);
     app.store()
         .peer_governance()
@@ -670,7 +654,11 @@ fn stale_receipt_guard_does_not_mask_packet_or_manifest_mismatch() {
     assert!(matches!(
         app.store()
             .outbox()
-            .apply_receipt(wrong_packet, &stale_guard, 3_000),
+            .apply_receipt_with_historical_authority(
+                wrong_packet,
+                &receiver.proof.manifest,
+                3_000,
+            ),
         Err(OutboxStoreError::ReceiptMismatch)
     ));
     assert_pending_receipt_state(&app, &delivery, &payload);
@@ -686,7 +674,7 @@ fn stale_receipt_guard_does_not_mask_packet_or_manifest_mismatch() {
     assert!(matches!(
         app.store()
             .outbox()
-            .apply_receipt(wrong_manifest, &stale_guard, 3_100),
+            .apply_receipt_with_historical_authority(wrong_manifest, &new_manifest, 3_100),
         Err(OutboxStoreError::ReceiptMismatch)
     ));
     assert_pending_receipt_state(&app, &delivery, &payload);
@@ -697,13 +685,13 @@ fn stale_receipt_guard_does_not_mask_packet_or_manifest_mismatch() {
 }
 
 #[test]
-fn current_receipt_guard_rejects_receipt_verified_against_stale_manifest() {
+fn historical_receipt_settles_after_benign_manifest_advance() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 31);
     let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 61);
     let sender_account = sender.root.account_id();
     let receiver_account = receiver.root.account_id();
     let directory = tempfile::tempdir().unwrap();
-    let app = HubApp::open(Some(directory.path())).unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     install_initial_account(&app, &sender, SENDER_MNEMONIC, 31);
     app.store()
         .peer_governance()
@@ -714,30 +702,83 @@ fn current_receipt_guard_rejects_receipt_verified_against_stale_manifest() {
         )
         .unwrap();
     let (delivery, receipt) = queued_receipt(&app, &sender, &receiver, 216);
-    let payload = vec![216; 32];
     let (new_governance, _) = governance_after_additional_device(&receiver);
     app.store()
         .peer_governance()
         .merge_verified_closure(sender_account, receiver_account, &new_governance)
         .unwrap();
-    let (_, current_guard) = app
-        .store()
-        .peer_governance()
-        .snapshot_with_guard(sender_account, receiver_account)
-        .unwrap();
     let stale_verified = verify_receipt_for_manifest(&receipt, &receiver.proof.manifest).unwrap();
 
-    assert!(matches!(
+    assert_eq!(
         app.store()
             .outbox()
-            .apply_receipt(stale_verified, &current_guard, 3_000),
-        Err(OutboxStoreError::ReceiptAuthorityMismatch)
-    ));
-    assert_pending_receipt_state(&app, &delivery, &payload);
+            .apply_receipt_with_historical_authority(
+                stale_verified,
+                &receiver.proof.manifest,
+                3_000,
+            )
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    assert_eq!(
+        app.store()
+            .outbox()
+            .archived_received_receipt_identity(delivery.envelope.delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision: delivery.envelope.delivery_revision,
+            packet_id: delivery.envelope.packet_id,
+        })
+    );
+    assert_eq!(
+        app.store()
+            .outbox()
+            .payload_source(delivery.envelope.delivery_id)
+            .unwrap(),
+        None
+    );
+    let replay = verify_receipt_for_manifest(&receipt, &receiver.proof.manifest).unwrap();
+    assert_eq!(
+        app.store()
+            .outbox()
+            .apply_receipt_with_historical_authority(replay, &receiver.proof.manifest, 3_100)
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
     drop(app);
 
     let reopened = HubApp::open(Some(directory.path())).unwrap();
-    assert_pending_receipt_state(&reopened, &delivery, &payload);
+    assert_eq!(
+        reopened
+            .store()
+            .outbox()
+            .status(delivery.envelope.delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    assert_eq!(
+        reopened
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(delivery.envelope.delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision: delivery.envelope.delivery_revision,
+            packet_id: delivery.envelope.packet_id,
+        })
+    );
+    assert_eq!(
+        reopened
+            .store()
+            .outbox()
+            .payload_source(delivery.envelope.delivery_id)
+            .unwrap(),
+        None
+    );
 }
 
 #[tokio::test]
@@ -762,7 +803,7 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
         fixed_time,
     )
     .unwrap()
-    .receive(
+    .receive_test(
         sender_live.peer(),
         FriendControlBody::Request(friend_request),
     )
@@ -801,7 +842,7 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
     );
     let invalid_payload_id = invalid_payload.packet.packet_id;
     let error = ingress
-        .receive(sender_live.peer(), invalid_payload)
+        .receive_test(sender_live.peer(), invalid_payload)
         .unwrap_err();
     assert!(matches!(
         error,
@@ -818,7 +859,9 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
         b"would fail recipient-manifest validation",
     );
     let undecryptable_id = undecryptable.packet.packet_id;
-    let error = ingress.receive_from_mailbox(undecryptable).unwrap_err();
+    let error = ingress
+        .receive_from_mailbox_test(undecryptable)
+        .unwrap_err();
     assert!(matches!(
         error,
         FriendPacketIngressError::SenderManifestNotCurrent
@@ -929,36 +972,27 @@ fn packet_body(
         &mut PatternEntropy(marker),
     )
     .unwrap();
+    let source = ArtifactAuthorityEvidenceSource::new(
+        sender_proof.manifest.clone(),
+        Arc::from(sender_proof.governance_operations.as_slice().to_vec()),
+        Some(ManifestProofBytes::new(encode_canonical_body(sender_proof).unwrap()).unwrap()),
+    )
+    .unwrap();
+    let current = sender
+        .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            version: WireVersion::new(),
+            subject: ArtifactSubject::packet(packet.packet_id),
+            signer_device_id: sender.device_id(),
+            signer_device_generation: sender.generation(),
+            current_authority: source.commitment().clone(),
+        })
+        .unwrap();
     FriendPacketBody {
         version: WireVersion::new(),
-        sender_manifest_governance_proof: {
-            let commitment = hub_core::manifest_authority::ManifestAuthorityCommitment::
-                from_manifest_and_envelopes(
-                    &sender_proof.manifest,
-                    sender_proof.governance_operations.as_slice(),
-                )
-                .unwrap();
-            let binding = sender
-                .sign_manifest_authority_binding(
-                    hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
-                        version: WireVersion::new(),
-                        subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
-                            packet.packet_id,
-                        ),
-                        signer_device_id: packet.from_device,
-                        signer_device_generation: packet.from_device_generation,
-                        commitment,
-                    },
-                )
-                .unwrap();
-            hub_core::manifest_authority::ManifestAuthorityCarrier {
-                version: WireVersion::new(),
-                binding,
-                inline_manifest_proof: Some(
-                    ManifestProofBytes::new(encode_canonical_body(sender_proof).unwrap()).unwrap(),
-                ),
-            }
-        },
+        authority: prepare_packet_authority(&packet, source.clone(), Some((current, source)))
+            .unwrap()
+            .into_parts()
+            .0,
         packet,
     }
 }

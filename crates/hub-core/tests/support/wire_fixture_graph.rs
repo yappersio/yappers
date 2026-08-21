@@ -380,13 +380,19 @@ impl FixtureGraph {
         };
         let friend_request = FriendRequestBody {
             version,
-            sender_manifest_governance_proof:
-                hub_core::manifest_authority::ManifestAuthorityCarrier::inline_for_packet(
-                    proof_bytes,
-                    &friend_request_packet,
-                    signature_bytes(28),
+            authority: hub_core::sender_authority::prepare_packet_authority(
+                &friend_request_packet,
+                hub_core::sender_authority::ArtifactAuthorityEvidenceSource::new(
+                    manifest.clone(),
+                    std::sync::Arc::from(vec![root_governance.clone()]),
+                    Some(proof_bytes),
                 )
-                .expect("fixture friend authority carrier must build"),
+                .expect("fixture friend authority source must build"),
+                None,
+            )
+            .expect("fixture friend authority carrier must build")
+            .into_parts()
+            .0,
             packet: friend_request_packet,
         };
         let friend_request_payload = FriendRequestPayload {

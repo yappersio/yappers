@@ -88,14 +88,14 @@ async fn accepted_pair() -> AcceptedPair {
         fixed_time,
     )
     .unwrap()
-    .receive(
+    .receive_test(
         sender_live.peer(),
         FriendControlBody::Request(requested.request),
     )
     .unwrap();
     sender_app
         .deliveries()
-        .apply_receipt_body(&request_receipt, 2_100)
+        .apply_test_receipt_exchange(&request_receipt, 2_100)
         .unwrap();
     let accepted = receiver_app
         .friend_authoring()
@@ -116,14 +116,14 @@ async fn accepted_pair() -> AcceptedPair {
         later_time,
     )
     .unwrap()
-    .receive(
+    .receive_test(
         receiver_live.peer(),
         FriendControlBody::Decision(accepted.decision),
     )
     .unwrap();
     receiver_app
         .deliveries()
-        .apply_receipt_body(&decision_receipt, 3_100)
+        .apply_test_receipt_exchange(&decision_receipt, 3_100)
         .unwrap();
 
     AcceptedPair {
@@ -232,15 +232,15 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
     )
     .unwrap();
     let first_receipt = receiver_ingress
-        .receive(pair.sender_live.peer(), authored_offer.packet.clone())
+        .receive_test(pair.sender_live.peer(), authored_offer.packet.clone())
         .unwrap();
     let duplicate_receipt = receiver_ingress
-        .receive(pair.sender_live.peer(), authored_offer.packet)
+        .receive_test(pair.sender_live.peer(), authored_offer.packet)
         .unwrap();
     assert_eq!(first_receipt.receipt, duplicate_receipt.receipt);
     pair.sender_app
         .deliveries()
-        .apply_receipt_body(&first_receipt, 5_100)
+        .apply_test_receipt_exchange(&first_receipt, 5_100)
         .unwrap();
 
     let accept = AudioAccept {
@@ -277,7 +277,7 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
         accept_receive_time,
     )
     .unwrap()
-    .receive(pair.receiver_live.peer(), authored_accept.packet)
+    .receive_test(pair.receiver_live.peer(), authored_accept.packet)
     .unwrap();
 
     assert!(
@@ -328,7 +328,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
         pair.receiver_proof.clone(),
     )
     .unwrap()
-    .receive(pair.sender_live.peer(), authored_offer.packet)
+    .receive_test(pair.sender_live.peer(), authored_offer.packet)
     .unwrap();
 
     let accept = AudioAccept {
@@ -356,7 +356,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
         pair.sender_proof.clone(),
     )
     .unwrap()
-    .receive(pair.receiver_live.peer(), authored_accept.packet)
+    .receive_test(pair.receiver_live.peer(), authored_accept.packet)
     .unwrap();
 
     let prepared = prepare_audio_session(
@@ -435,7 +435,7 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
         pair.sender_proof.clone(),
     )
     .unwrap()
-    .receive(pair.receiver_live.peer(), authored_stop.packet)
+    .receive_test(pair.receiver_live.peer(), authored_stop.packet)
     .unwrap();
     assert_eq!(authority.revalidate(), Err(AudioAuthorityError::Changed));
 }
@@ -804,7 +804,7 @@ fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, n
         pair.receiver_proof.clone(),
     )
     .unwrap()
-    .receive(pair.sender_live.peer(), authored_offer.packet)
+    .receive_test(pair.sender_live.peer(), authored_offer.packet)
     .unwrap();
     let accept = AudioAccept {
         version: WireVersion::new(),
@@ -831,6 +831,6 @@ fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, n
         pair.sender_proof.clone(),
     )
     .unwrap()
-    .receive(pair.receiver_live.peer(), authored_accept.packet)
+    .receive_test(pair.receiver_live.peer(), authored_accept.packet)
     .unwrap();
 }

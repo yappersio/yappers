@@ -11,7 +11,10 @@ use hub_core::{
     frame::FRAME_HEADER_LEN,
     hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_PAGE_BODY_BYTES,
     ids::{AccountId, IrohEndpointId as CoreEndpointId},
-    limits::{ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT, ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT},
+    limits::{
+        ARTIFACT_AUTHORITY_SESSION_BYTES, ROOM_LIVE_INBOUND_SESSIONS_PER_ACCOUNT,
+        ROOM_LIVE_INBOUND_SESSIONS_PER_ENDPOINT,
+    },
     manifest_authority::{MAX_MANIFEST_AUTHORITY_PAGES, ManifestAuthorityCarrier},
 };
 use iroh::{Endpoint, EndpointAddr, EndpointId, Watcher};
@@ -25,7 +28,7 @@ const CONNECTION_EVENT_CAPACITY: usize = 64;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS: usize = 2;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_SESSIONS_PER_ENDPOINT: usize = 1;
 const DEFAULT_PAIRING_PRE_AUTHORIZED_BYTES: usize = 128 * 1024 * 1024;
-const DEFAULT_AUTHORITY_TRANSFER_BYTES: usize = 128 * 1024 * 1024;
+const DEFAULT_AUTHORITY_TRANSFER_BYTES: usize = ARTIFACT_AUTHORITY_SESSION_BYTES;
 pub const ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT: usize = 4;
 
 /// Slowest admitted authority-page transfer rate. This is deliberately below
@@ -35,8 +38,10 @@ pub const AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND: u64 = 128 * 1024;
 pub const AUTHORITY_TRANSFER_PAGE_ALLOWANCE: Duration = Duration::from_secs(1);
 /// Finite router ceiling for authority-bearing protocol handlers.
 pub const AUTHORITY_TRANSFER_HARD_MAX: Duration = Duration::from_secs(20 * 60);
+/// Full artifact-authority session at the admitted minimum transfer rate.
+pub const ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(36 * 60);
 /// Global ceiling for every finite authority exchange.
-pub const AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX: Duration = Duration::from_secs(32 * 60);
+pub const AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX: Duration = Duration::from_secs(40 * 60);
 /// DeviceCatalog maximum covers its full admitted request and response at the
 /// production minimum rate, service allowance, and one frame allowance.
 pub const DEVICE_CATALOG_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(32 * 60);
@@ -47,6 +52,11 @@ pub const PEER_GOVERNANCE_EXCHANGE_HARD_MAX: Duration = Duration::from_secs(28 *
 pub const AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE: Duration = Duration::from_secs(60);
 /// Maximum framed authority bytes retained in one direction of an exchange.
 pub const AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT: u64 = 128 * 1024 * 1024;
+/// Maximum framed artifact-authority bytes in one exchange direction.
+///
+/// This permits a 128 MiB canonical closure plus page framing; exact
+/// request-plus-response accounting remains bounded by the session limit.
+pub const ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT: u64 = ARTIFACT_AUTHORITY_SESSION_BYTES as u64;
 /// Per-frame deadline for admitted authority pages, including the wire header.
 pub const AUTHORITY_PAGE_FRAME_TIMEOUT: Duration = authority_page_frame_timeout_for_body_bytes(
     if MAX_ACCOUNT_GOVERNANCE_COMPACT_EVIDENCE_BODY_BYTES
@@ -196,6 +206,11 @@ impl Default for AuthorityExchangePolicy {
             hard_max: AUTHORITY_TRANSFER_HARD_MAX,
         }
     }
+}
+
+pub(crate) fn artifact_authority_exchange_policy() -> AuthorityExchangePolicy {
+    AuthorityExchangePolicy::production(ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX)
+        .expect("artifact authority policy constants satisfy production ceilings")
 }
 
 /// One fixed-start authority exchange deadline. Phase deadlines are always
@@ -367,11 +382,38 @@ impl ProtocolLimits {
     #[must_use]
     pub const fn for_protocol(protocol: HubProtocol) -> Self {
         match protocol {
-            HubProtocol::FriendRequest => Self::authority_transfer(8, 2, 1, 5, 125, 15, 15),
-            HubProtocol::FriendPacket => Self::authority_transfer(16, 4, 4, 10, 60, 15, 15),
+            HubProtocol::FriendRequest => Self::authority_transfer_with_hard_max(
+                8,
+                2,
+                1,
+                5,
+                125,
+                15,
+                15,
+                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            ),
+            HubProtocol::FriendPacket => Self::authority_transfer_with_hard_max(
+                16,
+                4,
+                4,
+                10,
+                60,
+                15,
+                15,
+                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            ),
             HubProtocol::DeviceSync => Self::new(8, 2, 2, 10, 65, 15, 15),
             HubProtocol::Pairing => Self::authority_transfer(8, 2, 2, 10, 120, 15, 15),
-            HubProtocol::Mailbox => Self::new(16, 4, 4, 10, 60, 15, 15),
+            HubProtocol::Mailbox => Self::authority_transfer_with_hard_max(
+                16,
+                4,
+                4,
+                10,
+                60,
+                15,
+                15,
+                ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX,
+            ),
             HubProtocol::DeviceCatalog => Self::authority_transfer_with_hard_max(
                 8,
                 2,
@@ -900,7 +942,7 @@ impl AuthorityTransferPermit {
             .ok_or(ProtocolResourceError::AuthorityTransferByteLimit)?;
         if u64::try_from(retained_bytes)
             .ok()
-            .filter(|total| *total <= AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT)
+            .filter(|total| *total <= ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT)
             .is_none()
         {
             return Err(ProtocolResourceError::AuthorityTransferByteLimit);
@@ -1027,7 +1069,18 @@ mod pairing_pre_authorization_tests {
 
 #[cfg(test)]
 mod authority_transfer_resource_tests {
-    use super::{AuthorityTransferResources, ProtocolResourceError};
+    use super::{
+        ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT, AuthorityTransferResources, ProtocolResourceError,
+    };
+
+    #[test]
+    fn default_shared_budget_admits_one_maximum_artifact_transfer() {
+        let resources = AuthorityTransferResources::default();
+        let mut transfer = resources.begin_transfer();
+        transfer
+            .reserve_frame_bytes(usize::try_from(ARTIFACT_AUTHORITY_DIRECTION_BYTE_LIMIT).unwrap())
+            .unwrap();
+    }
 
     #[test]
     fn shared_budget_covers_mixed_authority_protocol_transfers() {
@@ -1093,12 +1146,13 @@ mod authority_transfer_tests {
     use crate::HubProtocol;
 
     use super::{
-        AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT, AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX,
-        AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE, AUTHORITY_PAGE_FRAME_TIMEOUT,
-        AUTHORITY_TRANSFER_HARD_MAX, AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
-        AUTHORITY_TRANSFER_PAGE_ALLOWANCE, AuthorityExchangePolicy,
-        DEVICE_CATALOG_EXCHANGE_HARD_MAX, PEER_GOVERNANCE_EXCHANGE_HARD_MAX, ProtocolLimits,
-        ProtocolResourceError, ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT, RoomJoinAccountSessions,
+        ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX, AUTHORITY_EXCHANGE_DIRECTION_BYTE_LIMIT,
+        AUTHORITY_EXCHANGE_GLOBAL_HARD_MAX, AUTHORITY_EXCHANGE_SERVICE_ALLOWANCE,
+        AUTHORITY_PAGE_FRAME_TIMEOUT, AUTHORITY_TRANSFER_HARD_MAX,
+        AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AUTHORITY_TRANSFER_PAGE_ALLOWANCE,
+        AuthorityExchangePolicy, DEVICE_CATALOG_EXCHANGE_HARD_MAX,
+        PEER_GOVERNANCE_EXCHANGE_HARD_MAX, ProtocolLimits, ProtocolResourceError,
+        ROOM_JOIN_INBOUND_SESSIONS_PER_ACCOUNT, RoomJoinAccountSessions,
         authority_page_frame_timeout_for_body_bytes, manifest_authority_exchange_timeout,
     };
 
@@ -1318,11 +1372,11 @@ mod authority_transfer_tests {
     }
 
     #[test]
-    fn friend_request_and_public_refresh_select_authority_transfer_outer_limits() {
+    fn direct_artifact_protocols_select_artifact_authority_outer_limits() {
         let friend_request = ProtocolLimits::for_protocol(HubProtocol::FriendRequest);
         assert_eq!(
             friend_request.handler_timeout,
-            Some(AUTHORITY_TRANSFER_HARD_MAX)
+            Some(ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX)
         );
         assert_eq!(
             friend_request.connection_timeout,
@@ -1358,11 +1412,20 @@ mod authority_transfer_tests {
         let friend_packet = ProtocolLimits::for_protocol(HubProtocol::FriendPacket);
         assert_eq!(
             friend_packet.handler_timeout,
-            Some(AUTHORITY_TRANSFER_HARD_MAX)
+            Some(ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX)
         );
         assert_eq!(
             friend_packet.connection_timeout,
             std::time::Duration::from_secs(60)
+        );
+
+        assert_eq!(
+            ProtocolLimits::for_protocol(HubProtocol::Mailbox).handler_timeout,
+            Some(ARTIFACT_AUTHORITY_EXCHANGE_HARD_MAX)
+        );
+        assert_eq!(
+            ProtocolLimits::for_protocol(HubProtocol::Pairing).handler_timeout,
+            Some(AUTHORITY_TRANSFER_HARD_MAX)
         );
 
         assert_eq!(

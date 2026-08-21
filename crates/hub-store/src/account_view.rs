@@ -1,4 +1,4 @@
-﻿use std::collections::HashSet;
+use std::collections::HashSet;
 
 use hub_core::{
     account_view::AccountViewCheckpoint,
@@ -934,6 +934,30 @@ fn persist_validated_evidence_token_in_write(
         .insert(account_id.as_bytes().as_slice(), value.as_slice())
         .map_err(StoreError::from)?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) fn put_trusted_checkpoint_for_test(store: &Store, checkpoint: &AccountViewCheckpoint) {
+    let read = store.database().begin_read().unwrap();
+    let evidence = load_evidence_in_read(&read, checkpoint.account_id, None).unwrap();
+    drop(read);
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .unwrap()
+        .insert(
+            checkpoint.account_id.as_bytes().as_slice(),
+            encode_canonical_body(checkpoint).unwrap().as_slice(),
+        )
+        .unwrap();
+    persist_validated_evidence_token_in_write(
+        &write,
+        checkpoint.account_id,
+        evidence.evidence_token,
+        checkpoint,
+    )
+    .unwrap();
+    write.commit().unwrap();
 }
 
 fn derive_post_publish_evidence_token(
@@ -2505,7 +2529,7 @@ pub(crate) mod sibling_room_intent_tests {
             },
         };
         checkpoint.validate_integrity().unwrap();
-        put_trusted_checkpoint(store, &checkpoint);
+        put_trusted_checkpoint_for_test(store, &checkpoint);
         let governance = validate_complete_governance(account, &operations).unwrap();
         let mut manifests = ManifestCatalog::new();
         manifests
@@ -2548,7 +2572,7 @@ pub(crate) mod sibling_room_intent_tests {
             .unwrap();
         checkpoint.snapshot.view_id = derive_account_view_id(&checkpoint.snapshot.id_body).unwrap();
         checkpoint.validate_integrity().unwrap();
-        put_trusted_checkpoint(store, &checkpoint);
+        put_trusted_checkpoint_for_test(store, &checkpoint);
     }
 
     impl Fixture {
@@ -2647,7 +2671,7 @@ pub(crate) mod sibling_room_intent_tests {
                 },
             };
             checkpoint.validate_integrity().unwrap();
-            put_trusted_checkpoint(store, &checkpoint);
+            put_trusted_checkpoint_for_test(store, &checkpoint);
             Self {
                 root,
                 governance: operations,
@@ -2730,29 +2754,6 @@ pub(crate) mod sibling_room_intent_tests {
                 encode_canonical_body(checkpoint).unwrap().as_slice(),
             )
             .unwrap();
-        write.commit().unwrap();
-    }
-
-    fn put_trusted_checkpoint(store: &Store, checkpoint: &AccountViewCheckpoint) {
-        let read = store.database().begin_read().unwrap();
-        let evidence = load_evidence_in_read(&read, checkpoint.account_id, None).unwrap();
-        drop(read);
-        let write = store.database().begin_write().unwrap();
-        write
-            .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-            .unwrap()
-            .insert(
-                checkpoint.account_id.as_bytes().as_slice(),
-                encode_canonical_body(checkpoint).unwrap().as_slice(),
-            )
-            .unwrap();
-        persist_validated_evidence_token_in_write(
-            &write,
-            checkpoint.account_id,
-            evidence.evidence_token,
-            checkpoint,
-        )
-        .unwrap();
         write.commit().unwrap();
     }
 

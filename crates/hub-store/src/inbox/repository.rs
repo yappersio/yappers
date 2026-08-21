@@ -147,6 +147,14 @@ fn require_accepted_contact(
         sender_device_generation,
         false,
     )?;
+    require_accepted_contact_only(write, local_account, peer_account)
+}
+
+fn require_accepted_contact_only(
+    write: &WriteTransaction,
+    local_account: AccountId,
+    peer_account: AccountId,
+) -> Result<(), InboxStoreError> {
     let checkpoints = write
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?;
@@ -174,6 +182,65 @@ fn require_accepted_contact(
         });
     if !accepted {
         return Err(InboxStoreError::ContactNotAccepted);
+    }
+    Ok(())
+}
+
+fn require_prepared_sender_authority(
+    store: &Store,
+    write: &WriteTransaction,
+    prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+    envelope: &PacketEnvelope,
+) -> Result<(), InboxStoreError> {
+    let evaluation = prepared_authority.evaluation();
+    let current = evaluation
+        .current()
+        .ok_or(InboxStoreError::PreparedAuthorityUnavailable)?
+        .manifest();
+    let historical = evaluation.historical().manifest();
+    if current.id_body.account_id != envelope.from_account
+        || historical.id_body.account_id != envelope.from_account
+        || historical.manifest_id != envelope.sender_manifest_id
+    {
+        return Err(InboxStoreError::PreparedAuthorityMismatch);
+    }
+    let current_signer = current
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == envelope.from_device
+                && entry.device_generation == envelope.from_device_generation
+        })
+        .ok_or(InboxStoreError::PreparedAuthoritySignerChanged)?;
+    let historical_signer = historical
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == envelope.from_device
+                && entry.device_generation == envelope.from_device_generation
+        })
+        .ok_or(InboxStoreError::PreparedAuthoritySignerChanged)?;
+    if current_signer != historical_signer {
+        return Err(InboxStoreError::PreparedAuthoritySignerChanged);
+    }
+
+    match store
+        .peer_governance()
+        .apply_prepared_artifact_authority_in_write(
+            write,
+            prepared_authority,
+            envelope.to_account,
+            envelope.from_account,
+        ) {
+        Ok(_) => {}
+        Err(crate::PeerGovernanceDeltaApplyError::CasChanged) => {
+            return Err(InboxStoreError::PreparedAuthorityCasChanged);
+        }
+        Err(error) => return Err(InboxStoreError::PreparedAuthorityDelta(error)),
     }
     Ok(())
 }
@@ -278,6 +345,23 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_from_accepted_contact_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |_| Ok(()),
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn receive_text_message<F>(
         &self,
@@ -333,6 +417,51 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_text_message_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        local_device: &DeviceKeyBundle,
+        plaintext: &[u8],
+        admitted_at_ms: u64,
+        entropy: &mut impl EntropySource,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if local_device.device_id() != verified.receiving_device()
+            || local_device.generation() != verified.receiving_device_generation()
+        {
+            return Err(InboxStoreError::ReceiverMismatch);
+        }
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::TextMessagePlaintextMismatch);
+        }
+        let envelope = verified.envelope();
+        self.receive_with_prepared_authority_kind_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    crate::message_archive::insert_in_write(
+                        write,
+                        local_device,
+                        envelope.to_account,
+                        LocalMessageDirection::Incoming,
+                        envelope,
+                        plaintext,
+                        admitted_at_ms,
+                        entropy,
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     pub fn receive_room_join_request<F>(
         &self,
         verified: &VerifiedPacket,
@@ -368,6 +497,32 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_room_join_request_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::RoomJoinPlaintextMismatch);
+        }
+        let request = decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(plaintext)?;
+        let envelope = verified.envelope();
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write| {
+                crate::room_join_request::insert_in_write(write, envelope, &request)?;
+                Ok(())
+            },
+        )
+    }
+
     pub fn receive_room_join_granted<F>(
         &self,
         verified: &VerifiedPacket,
@@ -398,6 +553,45 @@ impl<'store> InboxRepository<'store> {
                     envelope.from_device_generation,
                 )
             },
+            |write, kind| {
+                match kind {
+                    InboxReceiveKind::NewDelivery => {
+                        crate::room_join_grant::insert_incoming_in_write(
+                            write,
+                            envelope,
+                            &grant,
+                            received_at_ms,
+                        )?;
+                    }
+                    InboxReceiveKind::DuplicateDelivery => {
+                        crate::room_join_grant::assert_duplicate_in_write(write, envelope, &grant)?;
+                    }
+                }
+                Ok(())
+            },
+        )
+    }
+
+    pub fn receive_room_join_granted_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        received_at_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::RoomJoinGrantPlaintextMismatch);
+        }
+        let grant = decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(plaintext)?;
+        let envelope = verified.envelope();
+        self.receive_with_prepared_authority_kind_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
             |write, kind| {
                 match kind {
                     InboxReceiveKind::NewDelivery => {
@@ -458,6 +652,37 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_room_invite_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::RoomInvitePlaintextMismatch);
+        }
+        let invite = decode_canonical_body::<hub_core::room_join::RoomInvite>(plaintext)?;
+        let envelope = verified.envelope();
+        self.receive_with_prepared_authority_kind_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    crate::room_invite_delivery::insert_incoming_in_write(
+                        write, envelope, &invite, now_ms,
+                    )?;
+                }
+                Ok(())
+            },
+        )
+    }
+
     pub fn receive_content_offer<F>(
         &self,
         verified: &VerifiedPacket,
@@ -505,6 +730,55 @@ impl<'store> InboxRepository<'store> {
                     envelope.from_device_generation,
                 )
             },
+            |write| {
+                crate::content_meta::insert_incoming_offer_in_write(
+                    write,
+                    &offer,
+                    envelope.from_account,
+                    now_ms,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
+    pub fn receive_content_offer_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ContentOfferPlaintextMismatch);
+        }
+        let offer = decode_canonical_body::<ContentOffer>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != CONTENT_OFFER_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::CONTENT_REF
+            || offer.recipient_account != envelope.to_account
+            || offer.recipient_manifest_id != envelope.recipient_manifest_id
+        {
+            return Err(InboxStoreError::InvalidContentOfferCarrier);
+        }
+        if offer
+            .descriptor
+            .binding
+            .expires_at_ms
+            .is_some_and(|expires_at_ms| expires_at_ms <= now_ms)
+        {
+            return Err(InboxStoreError::ContentOfferExpired);
+        }
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
             |write| {
                 crate::content_meta::insert_incoming_offer_in_write(
                     write,
@@ -576,6 +850,66 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn receive_content_provider_claim_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ContentProviderPlaintextMismatch);
+        }
+        let claim = decode_canonical_body::<ContentProviderClaim>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != CONTENT_PROVIDER_CLAIM_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+            || claim.unsigned.provider_account_id != envelope.from_account
+            || claim.unsigned.provider_device_id != envelope.from_device
+            || claim.unsigned.provider_device_generation != envelope.from_device_generation
+            || claim.unsigned.audience.contact_account_id != Some(envelope.to_account)
+            || claim.unsigned.audience.room_id.is_some()
+        {
+            return Err(InboxStoreError::InvalidContentProviderCarrier);
+        }
+        let content_authority = prepared_authority.content_authority();
+        let provider_authority_guard = content_authority
+            .room_authority_guard()
+            .ok_or(InboxStoreError::PreparedAuthorityMismatch)?;
+        let provider_governance = content_authority.historical_governance();
+        let write = durable_write(self.store.database())?;
+        require_prepared_sender_authority(self.store, &write, prepared_authority, envelope)?;
+        require_accepted_contact_only(&write, envelope.to_account, envelope.from_account)?;
+        crate::room_authority_guard::assert_peer_session_in_write(
+            &write,
+            envelope.to_account,
+            envelope.from_account,
+            &provider_authority_guard,
+        )
+        .map_err(crate::ContentProviderStoreError::from)?;
+        let outcome =
+            self.receive_with_kind_hook_in_write(&write, verified, build_receipt, |write, _| {
+                crate::content_provider_store::apply_contact_claim_in_write(
+                    write,
+                    envelope.to_account,
+                    provider_governance,
+                    &provider_authority_guard,
+                    claim,
+                    now_ms,
+                )?;
+                Ok(())
+            })?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
+    }
+
     pub fn receive_content_verified_receipt<F>(
         &self,
         verified: &VerifiedPacket,
@@ -625,6 +959,45 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_content_verified_receipt_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::ContentVerifiedPlaintextMismatch);
+        }
+        let receipt = decode_canonical_body::<ContentVerifiedReceipt>(plaintext)?;
+        let envelope = verified.envelope();
+        if envelope.kind != PacketKind::GENERIC
+            || envelope.content_type.as_str() != CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE
+            || envelope.schema_version != 1
+            || envelope.payload_class != PayloadClass::INLINE
+        {
+            return Err(InboxStoreError::InvalidContentVerifiedCarrier);
+        }
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write| {
+                crate::content_meta::record_peer_content_verified_in_write(
+                    write,
+                    &receipt,
+                    envelope.from_account,
+                    now_ms,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
     pub fn receive_stream_offer<F>(
         &self,
         verified: &VerifiedPacket,
@@ -643,6 +1016,30 @@ impl<'store> InboxRepository<'store> {
         self.receive_stream_control(
             verified,
             authority_guard,
+            now_ms,
+            crate::stream_session::StreamControl::Offer(&offer),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_stream_offer_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let offer = decode_canonical_body::<StreamOffer>(plaintext)?;
+        self.receive_stream_control_with_prepared_authority(
+            verified,
+            prepared_authority,
             now_ms,
             crate::stream_session::StreamControl::Offer(&offer),
             build_receipt,
@@ -673,6 +1070,30 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_audio_offer_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioOffer>(plaintext)?;
+        self.receive_audio_control_with_prepared_authority(
+            verified,
+            prepared_authority,
+            now_ms,
+            crate::AudioControl::Offer(&control),
+            build_receipt,
+        )
+    }
+
     pub fn receive_audio_accept<F>(
         &self,
         verified: &VerifiedPacket,
@@ -691,6 +1112,30 @@ impl<'store> InboxRepository<'store> {
         self.receive_audio_control(
             verified,
             authority_guard,
+            now_ms,
+            crate::AudioControl::Accept(&control),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_audio_accept_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioAccept>(plaintext)?;
+        self.receive_audio_control_with_prepared_authority(
+            verified,
+            prepared_authority,
             now_ms,
             crate::AudioControl::Accept(&control),
             build_receipt,
@@ -721,6 +1166,30 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_audio_reject_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioReject>(plaintext)?;
+        self.receive_audio_control_with_prepared_authority(
+            verified,
+            prepared_authority,
+            now_ms,
+            crate::AudioControl::Reject(&control),
+            build_receipt,
+        )
+    }
+
     pub fn receive_audio_stop<F>(
         &self,
         verified: &VerifiedPacket,
@@ -739,6 +1208,30 @@ impl<'store> InboxRepository<'store> {
         self.receive_audio_control(
             verified,
             authority_guard,
+            now_ms,
+            crate::AudioControl::Stop(&control),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_audio_stop_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::AudioControlPlaintextMismatch);
+        }
+        let control = decode_canonical_body::<AudioStop>(plaintext)?;
+        self.receive_audio_control_with_prepared_authority(
+            verified,
+            prepared_authority,
             now_ms,
             crate::AudioControl::Stop(&control),
             build_receipt,
@@ -786,6 +1279,37 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    fn receive_audio_control_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        now_ms: u64,
+        control: crate::AudioControl<'_>,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if control.expires_at_ms() <= now_ms {
+            return Err(InboxStoreError::AudioControlExpired);
+        }
+        let envelope = verified.envelope();
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write| {
+                crate::audio_session::record_control_in_write(
+                    write,
+                    envelope.to_account,
+                    envelope,
+                    control,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
     pub fn receive_stream_accept<F>(
         &self,
         verified: &VerifiedPacket,
@@ -804,6 +1328,30 @@ impl<'store> InboxRepository<'store> {
         self.receive_stream_control(
             verified,
             authority_guard,
+            now_ms,
+            crate::stream_session::StreamControl::Accept(&accept),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_stream_accept_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let accept = decode_canonical_body::<StreamAccept>(plaintext)?;
+        self.receive_stream_control_with_prepared_authority(
+            verified,
+            prepared_authority,
             now_ms,
             crate::stream_session::StreamControl::Accept(&accept),
             build_receipt,
@@ -834,6 +1382,30 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    pub fn receive_stream_reject_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let reject = decode_canonical_body::<StreamReject>(plaintext)?;
+        self.receive_stream_control_with_prepared_authority(
+            verified,
+            prepared_authority,
+            now_ms,
+            crate::stream_session::StreamControl::Reject(&reject),
+            build_receipt,
+        )
+    }
+
     pub fn receive_stream_stop<F>(
         &self,
         verified: &VerifiedPacket,
@@ -852,6 +1424,30 @@ impl<'store> InboxRepository<'store> {
         self.receive_stream_control(
             verified,
             authority_guard,
+            now_ms,
+            crate::stream_session::StreamControl::Stop(&stop),
+            build_receipt,
+        )
+    }
+
+    pub fn receive_stream_stop_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        plaintext: &[u8],
+        now_ms: u64,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if !verified.matches_plaintext(plaintext) {
+            return Err(InboxStoreError::StreamControlPlaintextMismatch);
+        }
+        let stop = decode_canonical_body::<StreamStop>(plaintext)?;
+        self.receive_stream_control_with_prepared_authority(
+            verified,
+            prepared_authority,
             now_ms,
             crate::stream_session::StreamControl::Stop(&stop),
             build_receipt,
@@ -899,6 +1495,37 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
+    fn receive_stream_control_with_prepared_authority<F>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        now_ms: u64,
+        control: crate::stream_session::StreamControl<'_>,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
+        if control.expires_at_ms() <= now_ms {
+            return Err(InboxStoreError::StreamControlExpired);
+        }
+        let envelope = verified.envelope();
+        self.receive_with_prepared_authority_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write| {
+                crate::stream_session::record_control_in_write(
+                    write,
+                    envelope.to_account,
+                    envelope,
+                    control,
+                )?;
+                Ok(())
+            },
+        )
+    }
+
     pub(crate) fn receive_with_hook<F, P, H>(
         &self,
         verified: &VerifiedPacket,
@@ -914,6 +1541,54 @@ impl<'store> InboxRepository<'store> {
         self.receive_with_kind_hook(verified, build_receipt, precondition, |write, _| {
             hook(write)
         })
+    }
+
+    fn receive_with_prepared_authority_hook<F, H>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        build_receipt: F,
+        hook: H,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        H: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
+    {
+        self.receive_with_prepared_authority_kind_hook(
+            verified,
+            prepared_authority,
+            build_receipt,
+            |write, _| hook(write),
+        )
+    }
+
+    fn receive_with_prepared_authority_kind_hook<F, H>(
+        &self,
+        verified: &VerifiedPacket,
+        prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+        build_receipt: F,
+        hook: H,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
+    {
+        let write = durable_write(self.store.database())?;
+        require_prepared_sender_authority(
+            self.store,
+            &write,
+            prepared_authority,
+            verified.envelope(),
+        )?;
+        require_accepted_contact_only(
+            &write,
+            verified.envelope().to_account,
+            verified.envelope().from_account,
+        )?;
+        let outcome =
+            self.receive_with_kind_hook_in_write(&write, verified, build_receipt, hook)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
     }
 
     pub(crate) fn receive_existing_with_precondition<P>(
@@ -969,6 +1644,25 @@ impl<'store> InboxRepository<'store> {
         P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
         H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
     {
+        let write = durable_write(self.store.database())?;
+        precondition(&write)?;
+        let outcome =
+            self.receive_with_kind_hook_in_write(&write, verified, build_receipt, hook)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
+    }
+
+    pub(crate) fn receive_with_kind_hook_in_write<F, H>(
+        &self,
+        write: &WriteTransaction,
+        verified: &VerifiedPacket,
+        build_receipt: F,
+        hook: H,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
+    {
         let receiver = InboxReceiverSelector {
             account_id: verified.receiver_account(),
             device_id: verified.receiving_device(),
@@ -978,9 +1672,6 @@ impl<'store> InboxRepository<'store> {
         validate_receiver(envelope, receiver)?;
         let canonical_envelope = encode_canonical_body(envelope)?;
         let packet_key = packet_key(envelope.packet_id);
-        let write = durable_write(self.store.database())?;
-        precondition(&write)?;
-
         let existing = {
             let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
             inbox
@@ -995,7 +1686,6 @@ impl<'store> InboxRepository<'store> {
             }
             validate_receipt(envelope, receiver, None, &record.receipt)?;
             repair_receipt_index(&write, envelope.packet_id, &record.receipt)?;
-            write.commit().map_err(StoreError::from)?;
             return Ok(InboxReceiveOutcome {
                 receipt: record.receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1021,7 +1711,6 @@ impl<'store> InboxRepository<'store> {
             }
             if let Some(receipt) = lookup_indexed_receipt(&write, envelope.packet_id)? {
                 validate_receipt(envelope, receiver, None, &receipt)?;
-                write.commit().map_err(StoreError::from)?;
                 return Ok(InboxReceiveOutcome {
                     receipt,
                     kind: InboxReceiveKind::DuplicateDelivery,
@@ -1035,7 +1724,6 @@ impl<'store> InboxRepository<'store> {
             let receipt = verified_receipt.into_inner();
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
             persist_receipt(&write, envelope.packet_id, &receipt)?;
-            write.commit().map_err(StoreError::from)?;
             return Ok(InboxReceiveOutcome {
                 receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1142,7 +1830,6 @@ impl<'store> InboxRepository<'store> {
             &receipt,
         )?;
         hook(&write, kind)?;
-        write.commit().map_err(StoreError::from)?;
         Ok(InboxReceiveOutcome { receipt, kind })
     }
 
@@ -1428,6 +2115,16 @@ pub enum InboxStoreError {
     SenderAuthorityChanged,
     #[error("friend packet sender manifest is older than locally trusted authority")]
     SenderManifestStale,
+    #[error("prepared artifact authority has no current sender manifest")]
+    PreparedAuthorityUnavailable,
+    #[error("prepared artifact authority does not match friend packet")]
+    PreparedAuthorityMismatch,
+    #[error("prepared artifact authority does not preserve sender stable-device authority")]
+    PreparedAuthoritySignerChanged,
+    #[error("prepared artifact authority changed before friend packet admission committed")]
+    PreparedAuthorityCasChanged,
+    #[error(transparent)]
+    PreparedAuthorityDelta(crate::PeerGovernanceDeltaApplyError),
     #[error("text message plaintext does not match verified packet")]
     TextMessagePlaintextMismatch,
     #[error("room join request plaintext does not match verified packet")]

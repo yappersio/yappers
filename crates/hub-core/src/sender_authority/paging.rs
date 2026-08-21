@@ -56,6 +56,24 @@ struct ExpectedEvidence {
 }
 
 impl ArtifactAuthorityPagePlan {
+    /// Builds proofless pages from trusted sender-side evidence sources.
+    pub fn from_evidence_sources(
+        carrier: &ArtifactAuthorityCarrier,
+        sources: Vec<ArtifactAuthorityEvidenceSource>,
+    ) -> Result<Self, ArtifactAuthorityShapeError> {
+        carrier.validate_shape()?;
+        if sources.iter().any(|source| {
+            !carrier
+                .evidence
+                .as_slice()
+                .iter()
+                .any(|evidence| evidence.commitment == *source.commitment())
+        }) {
+            return Err(ArtifactAuthorityShapeError::CommitmentMismatch);
+        }
+        Self::new(carrier, sources)
+    }
+
     pub(super) fn new(
         carrier: &ArtifactAuthorityCarrier,
         sources: Vec<ArtifactAuthorityEvidenceSource>,
@@ -89,6 +107,41 @@ impl ArtifactAuthorityPagePlan {
             carrier_digest,
             subject: carrier.subject,
             evidence,
+        })
+    }
+
+    /// Rebuilds proofless pages from carrier-bound finalized evidence.
+    pub fn from_finalized_evidence(
+        carrier: &ArtifactAuthorityCarrier,
+        evidence: &FinalizedArtifactAuthorityEvidence,
+    ) -> Result<Self, ArtifactAuthorityShapeError> {
+        carrier.validate_shape()?;
+        let carrier_digest = carrier_digest(carrier)?;
+        let mut planned_evidence = Vec::new();
+        for (index, wire_evidence) in carrier.evidence.as_slice().iter().enumerate() {
+            let evidence_ref = u8::try_from(index)
+                .map_err(|_| ArtifactAuthorityShapeError::InvalidEvidenceCount)?;
+            let closure = evidence.closure_for(carrier, evidence_ref)?.clone();
+            if !wire_evidence.requires_pages() {
+                continue;
+            }
+            let ranges = page_ranges(
+                carrier.subject,
+                evidence_ref,
+                &wire_evidence.commitment,
+                &closure,
+            )?;
+            planned_evidence.push(PlannedEvidence {
+                evidence_ref,
+                commitment: wire_evidence.commitment.clone(),
+                closure,
+                ranges,
+            });
+        }
+        Ok(Self {
+            carrier_digest,
+            subject: carrier.subject,
+            evidence: planned_evidence,
         })
     }
 
@@ -346,6 +399,17 @@ impl ArtifactAuthorityPageSequence {
             .last()
             .map(|value| value.unsigned.governance_op_id);
         expected.next_page_index = updated_next_page_index;
+        if !page.complete
+            && (expected.closure.len() == expected.commitment.operation_count as usize
+                || expected.closure_bytes
+                    == expected.commitment.aggregate_closure_byte_count as usize)
+        {
+            expected.closure.truncate(closure_len);
+            expected.closure_bytes = closure_bytes;
+            expected.previous_operation = previous_operation;
+            expected.next_page_index = next_page_index;
+            return Err(ArtifactAuthorityShapeError::InvalidPageSequence);
+        }
         if page.complete {
             if expected.closure.len() != expected.commitment.operation_count as usize
                 || expected.closure_bytes
@@ -377,6 +441,12 @@ impl ArtifactAuthorityPageSequence {
     #[must_use]
     pub const fn is_complete(&self) -> bool {
         self.eof
+    }
+
+    /// Whether every proofless evidence slot has accepted its terminal page.
+    #[must_use]
+    pub fn pages_complete(&self) -> bool {
+        self.position == self.expected.len()
     }
 
     /// Consumes only an EOF-complete sequence into carrier-bound evidence.

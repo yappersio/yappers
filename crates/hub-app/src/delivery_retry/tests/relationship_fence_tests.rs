@@ -95,37 +95,6 @@ impl RelationshipAccountFixture {
         ManifestProofBytes::new(encode_canonical_body(&self.proof).unwrap()).unwrap()
     }
 
-    fn authority(
-        &self,
-        packet: &hub_core::packet::PacketEnvelope,
-    ) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
-        let commitment =
-            hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
-                &self.proof.manifest,
-                self.proof.governance_operations.as_slice(),
-            )
-            .unwrap();
-        let binding = self
-            .device
-            .sign_manifest_authority_binding(
-                hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
-                    version: WireVersion::new(),
-                    subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
-                        packet.packet_id,
-                    ),
-                    signer_device_id: packet.from_device,
-                    signer_device_generation: packet.from_device_generation,
-                    commitment,
-                },
-            )
-            .unwrap();
-        hub_core::manifest_authority::ManifestAuthorityCarrier {
-            version: WireVersion::new(),
-            binding,
-            inline_manifest_proof: Some(self.proof_bytes()),
-        }
-    }
-
     fn card(&self) -> hub_core::hub_card::HubCard {
         let entry = self.proof.manifest.id_body.active_devices.as_slice()[0].clone();
         self.device
@@ -153,6 +122,18 @@ impl RelationshipAccountFixture {
     }
 }
 
+fn finalized_authority(
+    carrier: &hub_core::sender_authority::ArtifactAuthorityCarrier,
+    plan: &hub_core::sender_authority::ArtifactAuthorityPagePlan,
+) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
+    let mut sequence =
+        hub_core::sender_authority::ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    plan.for_each_page(|page| sequence.accept_page(page).unwrap())
+        .unwrap();
+    sequence.accept_eof().unwrap();
+    sequence.finalize().unwrap()
+}
+
 struct AcceptedDeliveryFixture {
     app: Arc<HubApp>,
     _directory: tempfile::TempDir,
@@ -171,7 +152,26 @@ impl AcceptedDeliveryFixture {
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
         install_local_account(&app, &local);
+        let peer_directory = tempfile::tempdir().unwrap();
+        let peer_app = Arc::new(HubApp::open(Some(peer_directory.path())).unwrap());
+        install_local_account(&peer_app, &peer);
         let local_device = Arc::clone(&local.device);
+        let requested = peer_app
+            .friend_authoring()
+            .request(
+                Arc::clone(&peer.device),
+                peer_app.current_manifest_authority(peer_account).unwrap(),
+                &peer.card(),
+                &local.card(),
+                FriendDisplayName::new("Peer".to_owned()).unwrap(),
+                None,
+                1_000,
+                &mut PatternEntropy(151),
+            )
+            .unwrap();
+        let request_id = requested.request_id;
+        let request_authority =
+            finalized_authority(&requested.request.authority, &requested.authority_plan);
         FriendRequestIngress::with_clock(
             Arc::clone(&app),
             Arc::clone(&local_device),
@@ -179,9 +179,10 @@ impl AcceptedDeliveryFixture {
             retry_test_time,
         )
         .unwrap()
-        .receive_from_mailbox(FriendControlBody::Request(friend_request_body(
-            &peer, &local,
-        )))
+        .receive_from_mailbox_with_finalized_authority(
+            FriendControlBody::Request(requested.request),
+            &request_authority,
+        )
         .unwrap();
         let authority = app.current_manifest_authority(local_account).unwrap();
         let accepted = app
@@ -191,7 +192,7 @@ impl AcceptedDeliveryFixture {
                 authority,
                 &local.card(),
                 peer_account,
-                FriendRequestId::from_bytes([41; 16]),
+                request_id,
                 2_500,
                 &mut PatternEntropy(131),
             )
@@ -344,78 +345,6 @@ fn install_local_account(app: &HubApp, account: &RelationshipAccountFixture) {
     app.persist_validated_manifest(&catalog, account.proof.manifest.manifest_id)
         .unwrap();
     app.rebuild_account_view(account.root.account_id()).unwrap();
-}
-
-fn friend_request_body(
-    sender: &RelationshipAccountFixture,
-    receiver: &RelationshipAccountFixture,
-) -> FriendRequestBody {
-    let request_id = FriendRequestId::from_bytes([41; 16]);
-    let requested = RelationshipContactRequested {
-        version: WireVersion::new(),
-        request_id,
-        peer_account: receiver.root.account_id(),
-        display_name: FriendDisplayName::new("Peer".to_owned()).unwrap(),
-        avatar_included: false,
-    };
-    let id_body = RelationshipEventIdBody {
-        version: WireVersion::new(),
-        account_id: sender.root.account_id(),
-        peer_account: receiver.root.account_id(),
-        author_device_id: sender.device.device_id(),
-        author_device_generation: sender.device.generation(),
-        author_manifest_id: sender.proof.manifest.manifest_id,
-        lane_seq: 1,
-        previous_event_id: None,
-        causal_parents: RelationshipCausalParents::new(Vec::new()).unwrap(),
-        created_at_ms: 1_000,
-        event_kind: RelationshipEventKind::CONTACT_REQUESTED,
-        event_body: BoundedBytes::new(encode_canonical_body(&requested).unwrap()).unwrap(),
-    };
-    let event = sender
-        .device
-        .sign_relationship_event(RelationshipEventUnsigned {
-            version: WireVersion::new(),
-            event_id: derive_relationship_event_id(&id_body).unwrap(),
-            id_body,
-        })
-        .unwrap();
-    let payload = FriendRequestPayload {
-        version: WireVersion::new(),
-        request_id,
-        proof: RelationshipLaneProofCarrier::active(RelationshipLaneProof {
-            version: WireVersion::new(),
-            target_event_id: event.unsigned.event_id,
-            events: RelationshipLaneEvents::new(vec![event]).unwrap(),
-        }),
-        return_hub_card: sender.card(),
-        display_name: FriendDisplayName::new("Peer".to_owned()).unwrap(),
-        small_avatar: None,
-    };
-    let packet = encrypt_packet(
-        &sender.device,
-        &sender.proof.manifest,
-        &receiver.proof.manifest,
-        PacketMetadata {
-            delivery_id: DeliveryId::from_bytes([42; 16]),
-            delivery_revision: 0,
-            packet_seq: 1,
-            created_at_ms: 1_000,
-            expires_at_ms: None,
-            kind: PacketKind::FRIEND_REQUEST,
-            content_type: ContentType::new(FRIEND_REQUEST_CONTENT_TYPE.to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
-        },
-        &encode_canonical_body(&payload).unwrap(),
-        &mut PatternEntropy(151),
-    )
-    .unwrap();
-    FriendRequestBody {
-        version: WireVersion::new(),
-        sender_manifest_governance_proof: sender.authority(&packet),
-        packet,
-    }
 }
 
 fn generic_attempt_envelope(

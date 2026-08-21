@@ -36,6 +36,20 @@ pub enum ReceiptCarriagePolicy {
     },
 }
 
+/// Transport context for packet authority evaluation.
+///
+/// `MailboxStored` applies only while a recipient retrieves an item the mailbox
+/// service has already admitted. Its authenticated connection peer is the
+/// mailbox service, not the packet sender, so no sender-endpoint comparison is
+/// available at this layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PacketCarriagePolicy {
+    Direct {
+        authenticated_endpoint: IrohEndpointId,
+    },
+    MailboxStored,
+}
+
 /// Trusted manifests plus exact atomic durable-frontier transition.
 #[derive(Clone, Debug)]
 pub struct PreparedArtifactAuthorityEvaluation {
@@ -116,7 +130,7 @@ pub fn evaluate_packet_artifact_authority(
     catalog: &ManifestCatalog,
     durable_frontier: &GovernanceCasSnapshot,
     current_anchor: &TrustedManifestAnchor,
-    authenticated_endpoint: IrohEndpointId,
+    policy: PacketCarriagePolicy,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
     evaluate_packet_ingress(
         packet,
@@ -125,27 +139,7 @@ pub fn evaluate_packet_artifact_authority(
         catalog,
         durable_frontier,
         current_anchor,
-        authenticated_endpoint,
-    )
-}
-
-pub fn evaluate_mailbox_packet_artifact_authority(
-    packet: &PacketEnvelope,
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    catalog: &ManifestCatalog,
-    durable_frontier: &GovernanceCasSnapshot,
-    current_anchor: &TrustedManifestAnchor,
-    authenticated_endpoint: IrohEndpointId,
-) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
-    evaluate_packet_ingress(
-        packet,
-        carrier,
-        evidence,
-        catalog,
-        durable_frontier,
-        current_anchor,
-        authenticated_endpoint,
+        policy,
     )
 }
 
@@ -156,7 +150,7 @@ fn evaluate_packet_ingress(
     catalog: &ManifestCatalog,
     durable_frontier: &GovernanceCasSnapshot,
     current_anchor: &TrustedManifestAnchor,
-    authenticated_endpoint: IrohEndpointId,
+    policy: PacketCarriagePolicy,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
     packet
         .validate_integrity()
@@ -217,9 +211,7 @@ fn evaluate_packet_ingress(
     }
     verify_current_carriage_proof_signature(current_signer.signing_public_key, &current_slot.proof)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
-    if authenticated_endpoint != current_signer.iroh_endpoint_id {
-        return Err(ArtifactAuthorityEvaluationError::EndpointMismatch);
-    }
+    validate_packet_carriage_endpoint(policy, current_signer.iroh_endpoint_id)?;
     prepare_evaluation(
         historical,
         Some(current),
@@ -228,6 +220,20 @@ fn evaluate_packet_ingress(
         durable_frontier,
         current_anchor,
     )
+}
+
+fn validate_packet_carriage_endpoint(
+    policy: PacketCarriagePolicy,
+    signer_endpoint: IrohEndpointId,
+) -> Result<(), ArtifactAuthorityEvaluationError> {
+    match policy {
+        PacketCarriagePolicy::Direct {
+            authenticated_endpoint,
+        } if authenticated_endpoint != signer_endpoint => {
+            Err(ArtifactAuthorityEvaluationError::EndpointMismatch)
+        }
+        PacketCarriagePolicy::Direct { .. } | PacketCarriagePolicy::MailboxStored => Ok(()),
+    }
 }
 
 /// Validates receipt authorship without packet relationship or durable frontier.
@@ -579,6 +585,26 @@ fn map_manifest_catalog_error(_: ManifestCatalogError) -> ArtifactAuthorityEvalu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mailbox_retrieval_uses_same_signed_sender_without_direct_endpoint_binding() {
+        let signer_endpoint = IrohEndpointId::from_bytes([1; 32]);
+        let mailbox_service_endpoint = IrohEndpointId::from_bytes([2; 32]);
+
+        assert_eq!(
+            validate_packet_carriage_endpoint(
+                PacketCarriagePolicy::Direct {
+                    authenticated_endpoint: mailbox_service_endpoint,
+                },
+                signer_endpoint,
+            ),
+            Err(ArtifactAuthorityEvaluationError::EndpointMismatch)
+        );
+        assert_eq!(
+            validate_packet_carriage_endpoint(PacketCarriagePolicy::MailboxStored, signer_endpoint),
+            Ok(())
+        );
+    }
 
     #[test]
     fn stable_authority_requires_exact_complete_device_entry() {

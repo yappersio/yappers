@@ -10,7 +10,10 @@ use crate::{
         private,
     },
     ids::PairingSessionId,
-    limits::{CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES},
+    limits::{
+        CONTROL_PAYLOAD_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES, MAILBOX_COMMAND_BODY_BYTES,
+        MAILBOX_RECORD_BODY_BYTES,
+    },
     mailbox::{MailboxError, MailboxRecord},
     manifest_authority::ManifestAuthorityPage,
     message::MessageType,
@@ -29,6 +32,7 @@ use crate::{
 };
 
 pub type ControlPayload = BoundedBytes<CONTROL_PAYLOAD_BYTES>;
+pub type MailboxCommandPayload = BoundedBytes<MAILBOX_RECORD_BODY_BYTES>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingBody {
@@ -45,7 +49,7 @@ pub struct MailboxCommand {
     pub version: WireVersion,
     pub command_kind: MailboxCommandCarrierKind,
     pub schema_version: u16,
-    pub payload: ControlPayload,
+    pub payload: MailboxCommandPayload,
 }
 
 impl std::fmt::Debug for MailboxCommand {
@@ -673,7 +677,7 @@ impl MailboxCommand {
             version: WireVersion::new(),
             command_kind: MailboxCommandCarrierKind::OPAQUE_PAYLOAD,
             schema_version: 1,
-            payload: ControlPayload::new(encode_canonical_body(record)?)?,
+            payload: MailboxCommandPayload::new(encode_canonical_body(record)?)?,
         })
     }
 
@@ -719,12 +723,12 @@ pub enum PairingControlError {
 }
 
 macro_rules! canonical_control_body {
-    ($type:ty, $name:literal, $message_type:expr, $validator:path) => {
+    ($type:ty, $name:literal, $max:expr, $message_type:expr, $validator:path) => {
         impl private::Sealed for $type {}
 
         impl CanonicalBody for $type {
             const BODY_NAME: &'static str = $name;
-            const MAX_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
+            const MAX_BODY_BYTES: usize = $max;
 
             fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
                 $validator(self).map_err(|_| CanonicalShapeError::new(concat!("invalid ", $name)))
@@ -740,12 +744,14 @@ macro_rules! canonical_control_body {
 canonical_control_body!(
     PairingBody,
     "pairing-body-v1",
+    DEVICE_SYNC_CONTROL_BODY_BYTES,
     MessageType::Pairing,
     PairingBody::validate_shape
 );
 canonical_control_body!(
     MailboxCommand,
     "mailbox-command-v1",
+    MAILBOX_COMMAND_BODY_BYTES,
     MessageType::MailboxCommand,
     MailboxCommand::validate_shape
 );

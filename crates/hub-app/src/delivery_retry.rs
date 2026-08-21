@@ -5,7 +5,7 @@ use hub_core::{
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
     ids::{
         AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, MailboxInboxId,
-        MailboxRequestId, ManifestId,
+        MailboxRequestId, ManifestId, RoomId, RoomOperationId,
     },
     limits::{
         ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS, RETRY_INITIAL_DELAY_MS,
@@ -13,9 +13,11 @@ use hub_core::{
     },
     mailbox::{
         MailboxAuthorizedRequest, MailboxDeleteIntent, MailboxDeviceCommandUnsigned,
-        MailboxRefreshIntent, MailboxSubmitRequest, derive_friend_submission_capability_id,
-        derive_mailbox_payload_hash, mailbox_packet_item_id,
+        MailboxItemAuthority, MailboxRefreshIntent, MailboxSubmitRequest,
+        derive_friend_submission_capability_id, derive_mailbox_payload_hash,
+        mailbox_packet_item_id,
     },
+    sender_authority::ArtifactKind,
     wire::{
         FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome, PacketKind,
         PayloadClass, WireVersion,
@@ -30,7 +32,8 @@ use hub_net::{
 };
 use hub_store::{
     LocalDiagnosticDirection, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, OutboxState, OutboxStatus, OutboxStoreError,
+    LocalDiagnosticProtocol, OutboxReceiptApplyOutcome, OutboxState, OutboxStatus,
+    OutboxStoreError,
 };
 
 use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
@@ -249,7 +252,7 @@ type DirectSendHook = Arc<
     dyn Fn() -> std::pin::Pin<
             Box<
                 dyn std::future::Future<
-                        Output = Result<Option<hub_core::friend::ReceiptBody>, DirectSendFailure>,
+                        Output = Result<Option<hub_net::FriendReceipt>, DirectSendFailure>,
                     > + Send,
             >,
         > + Send
@@ -341,7 +344,10 @@ pub(crate) struct DeliveryRetryBatch {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ExactDeliveryOwner {
     Generic,
-    RoomInvite,
+    RoomInvite {
+        room_id: RoomId,
+        operation_id: RoomOperationId,
+    },
     RoomJoinRequest(hub_store::RoomInviteDeliveryRecord),
     RoomJoinGrant(hub_store::OutgoingRoomJoinGrantIntent),
 }
@@ -350,14 +356,14 @@ impl ExactDeliveryOwner {
     const fn is_typed(&self) -> bool {
         matches!(
             self,
-            Self::RoomInvite | Self::RoomJoinRequest(_) | Self::RoomJoinGrant(_)
+            Self::RoomInvite { .. } | Self::RoomJoinRequest(_) | Self::RoomJoinGrant(_)
         )
     }
 
     const fn lane(&self) -> ExactDeliveryLane {
         match self {
             Self::Generic => ExactDeliveryLane::Generic,
-            Self::RoomInvite => ExactDeliveryLane::RoomInvite,
+            Self::RoomInvite { .. } => ExactDeliveryLane::RoomInvite,
             Self::RoomJoinRequest(_) => ExactDeliveryLane::RoomJoinRequest,
             Self::RoomJoinGrant(_) => ExactDeliveryLane::RoomJoinGrant,
         }
@@ -392,6 +398,8 @@ impl DeliveryRetryBatch {
     const fn room_invite_delivery(
         now_ms: u64,
         delivery_id: DeliveryId,
+        room_id: RoomId,
+        operation_id: RoomOperationId,
         reset_backoff: bool,
     ) -> Self {
         Self {
@@ -399,7 +407,10 @@ impl DeliveryRetryBatch {
             limit: 1,
             reset_backoff,
             delivery_id: Some(delivery_id),
-            exact_owner: Some(ExactDeliveryOwner::RoomInvite),
+            exact_owner: Some(ExactDeliveryOwner::RoomInvite {
+                room_id,
+                operation_id,
+            }),
         }
     }
 
@@ -871,7 +882,13 @@ impl<'app> DeliveryRetry<'app> {
             endpoint,
             target,
             None,
-            DeliveryRetryBatch::room_invite_delivery(now_ms, delivery_id, reset_backoff),
+            DeliveryRetryBatch::room_invite_delivery(
+                now_ms,
+                delivery_id,
+                plan.intent.invite.room_id,
+                plan.intent.invite.invite_operation_id,
+                reset_backoff,
+            ),
         )
         .await
     }
@@ -1152,7 +1169,7 @@ impl<'app> DeliveryRetry<'app> {
                 continue;
             };
             delivery = current;
-            let (mut delivered, mut diagnostic_outcome, receipt_failure) =
+            let (mut delivered, mut _receipt_applied, mut diagnostic_outcome, receipt_failure) =
                 self.apply_direct_receipt(receipt.as_ref(), now_ms);
             let mut exact_failure =
                 exact_attempt_failure(exact_lane, transport_failure, receipt_failure);
@@ -1281,8 +1298,12 @@ impl<'app> DeliveryRetry<'app> {
                             };
                             delivery = current;
                             let receipt_failure;
-                            (delivered, diagnostic_outcome, receipt_failure) =
-                                self.apply_direct_receipt(receipt.as_ref(), now_ms);
+                            (
+                                delivered,
+                                _receipt_applied,
+                                diagnostic_outcome,
+                                receipt_failure,
+                            ) = self.apply_direct_receipt(receipt.as_ref(), now_ms);
                             replace_exact_attempt_failure(
                                 &mut exact_failure,
                                 exact_lane,
@@ -1406,7 +1427,7 @@ impl<'app> DeliveryRetry<'app> {
                     peer_account,
                     delivery_id,
                 )?),
-            ExactDeliveryOwner::RoomInvite => Ok(self
+            ExactDeliveryOwner::RoomInvite { .. } => Ok(self
                 .app
                 .store()
                 .outbox()
@@ -1466,7 +1487,7 @@ impl<'app> DeliveryRetry<'app> {
         delivery_id: DeliveryId,
     ) -> Result<Option<hub_store::OutboxDelivery>, DeliveryRetryError> {
         match owner {
-            ExactDeliveryOwner::RoomInvite => self.current_room_invite_network_delivery(
+            ExactDeliveryOwner::RoomInvite { .. } => self.current_room_invite_network_delivery(
                 local_device,
                 local_account,
                 peer_account,
@@ -2433,61 +2454,54 @@ impl<'app> DeliveryRetry<'app> {
     ) -> Result<Option<hub_net::FriendReceipt>, DirectSendFailure> {
         #[cfg(test)]
         if let Some(hook) = &self.direct_send_hook {
-            return hook().await.map(|receipt| {
-                receipt.map(|body| hub_net::FriendReceipt {
-                    body,
-                    authority_pages: Vec::new(),
-                })
-            });
+            return hook().await;
         }
         let authority = self
             .app
-            .current_manifest_authority(envelope.from_account)
-            .map_err(|_| DirectSendFailure::Authority)?
-            .for_packet(local_device, envelope)
+            .prepare_packet_authority(envelope, local_device)
             .map_err(|_| DirectSendFailure::Authority)?;
         match envelope.kind {
             PacketKind::FRIEND_REQUEST => self
                 .friend_control
-                .send_with_authority_pages(
+                .send(
                     endpoint,
                     destination,
                     &FriendControlBody::Request(FriendRequestBody {
                         version: WireVersion::new(),
-                        sender_manifest_governance_proof: authority.carrier,
+                        authority: authority.carrier,
                         packet: envelope.clone(),
                     }),
-                    &authority.pages,
+                    &authority.page_plan,
                 )
                 .await
                 .map(Some)
                 .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
             PacketKind::FRIEND_DECISION => self
                 .friend_control
-                .send_with_authority_pages(
+                .send(
                     endpoint,
                     destination,
                     &FriendControlBody::Decision(FriendDecisionBody {
                         version: WireVersion::new(),
-                        sender_manifest_governance_proof: authority.carrier,
+                        authority: authority.carrier,
                         packet: envelope.clone(),
                     }),
-                    &authority.pages,
+                    &authority.page_plan,
                 )
                 .await
                 .map(Some)
                 .map_err(|error| DirectSendFailure::FriendControl(Box::new(error))),
             PacketKind::GENERIC => self
                 .friend_packet
-                .send_with_authority_pages(
+                .send(
                     endpoint,
                     destination,
                     &FriendPacketBody {
                         version: WireVersion::new(),
-                        sender_manifest_governance_proof: authority.carrier,
+                        authority: authority.carrier,
                         packet: envelope.clone(),
                     },
-                    &authority.pages,
+                    &authority.page_plan,
                 )
                 .await
                 .map(Some)
@@ -2496,32 +2510,60 @@ impl<'app> DeliveryRetry<'app> {
         }
     }
 
+    #[cfg(test)]
+    fn successful_direct_send_hook(receipt: hub_net::FriendReceipt) -> DirectSendHook {
+        Arc::new(move || {
+            let receipt = receipt.clone();
+            Box::pin(async move { Ok(Some(receipt)) })
+        })
+    }
+
     fn apply_direct_receipt(
         &self,
         receipt: Option<&hub_net::FriendReceipt>,
         now_ms: u64,
-    ) -> (bool, LocalDiagnosticOutcome, Option<u16>) {
+    ) -> (bool, bool, LocalDiagnosticOutcome, Option<u16>) {
         match receipt {
             Some(receipt) => match self
                 .app
                 .deliveries()
-                .apply_receipt_exchange(receipt, now_ms)
+                .apply_receipt_exchange_with_outcome(receipt, now_ms)
             {
-                Ok(_) => (true, LocalDiagnosticOutcome::Accepted, None),
+                Ok(outcome) => (
+                    true,
+                    matches!(outcome, OutboxReceiptApplyOutcome::Applied { .. }),
+                    LocalDiagnosticOutcome::Accepted,
+                    None,
+                ),
                 Err(ApplyReceiptError::Carrier(_)) => {
-                    (false, LocalDiagnosticOutcome::Malformed, Some(60))
+                    (false, false, LocalDiagnosticOutcome::Malformed, Some(60))
                 }
-                Err(ApplyReceiptError::ManifestProof(_) | ApplyReceiptError::Verification(_)) => {
-                    (false, LocalDiagnosticOutcome::InvalidSignature, Some(61))
-                }
+                Err(
+                    ApplyReceiptError::Authority(_)
+                    | ApplyReceiptError::ManifestProof(_)
+                    | ApplyReceiptError::Verification(_),
+                ) => (
+                    false,
+                    false,
+                    LocalDiagnosticOutcome::InvalidSignature,
+                    Some(61),
+                ),
                 Err(ApplyReceiptError::Store(OutboxStoreError::ReceiptMismatch)) => {
-                    (false, LocalDiagnosticOutcome::Rejected, Some(62))
+                    (false, false, LocalDiagnosticOutcome::Rejected, Some(62))
                 }
-                Err(ApplyReceiptError::Store(_)) => {
-                    (false, LocalDiagnosticOutcome::RetryScheduled, Some(63))
-                }
+                Err(ApplyReceiptError::Store(_)) => (
+                    false,
+                    false,
+                    LocalDiagnosticOutcome::RetryScheduled,
+                    Some(63),
+                ),
             },
-            None => (false, LocalDiagnosticOutcome::TransportError, Some(50)),
+            None => (
+                false,
+                false,
+                LocalDiagnosticOutcome::TransportError,
+                Some(50),
+            ),
         }
     }
 
@@ -2739,11 +2781,7 @@ impl<'app> DeliveryRetry<'app> {
         let mut request_id = [0_u8; 16];
         request_id.copy_from_slice(&envelope.packet_id.as_bytes()[..16]);
         let item_id = mailbox_packet_item_id(envelope.packet_id);
-        let Ok(authority) = self
-            .app
-            .current_manifest_authority(envelope.from_account)
-            .and_then(|current| current.for_packet(&target.sender, envelope))
-        else {
+        let Ok(authority) = self.app.prepare_packet_authority(envelope, &target.sender) else {
             return false;
         };
         let request = MailboxSubmitRequest {
@@ -2752,7 +2790,11 @@ impl<'app> DeliveryRetry<'app> {
             target_inbox_id: target.inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id,
-            sender_manifest_proof: authority.carrier,
+            authority: MailboxItemAuthority {
+                version: WireVersion::new(),
+                kind: ArtifactKind::PACKET,
+                carrier: authority.carrier,
+            },
             requested_copy_expires_at_ms,
         };
         #[cfg(test)]
@@ -2760,13 +2802,13 @@ impl<'app> DeliveryRetry<'app> {
             return hook().await;
         }
         self.mailbox
-            .submit_with_authority_pages(
+            .submit(
                 endpoint,
                 target.destination.clone(),
                 MailboxRequestId::from_bytes(request_id),
                 &request,
                 &MailboxItemFrame::Packet(envelope.clone()),
-                &authority.pages,
+                &authority.page_plan,
             )
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
@@ -2783,6 +2825,14 @@ impl<'app> DeliveryRetry<'app> {
         if endpoint.id().as_bytes() != target.sender_endpoint_id.as_bytes() {
             return false;
         }
+        let Ok(packet_authority) = self.app.prepare_packet_authority(envelope, &target.sender)
+        else {
+            return false;
+        };
+        let Ok(authority) = packet_authority.prepare_mailbox_mutation_authority(&target.sender)
+        else {
+            return false;
+        };
         let intent = MailboxRefreshIntent {
             version: WireVersion::new(),
             target_inbox_id: target.inbox_id,
@@ -2791,6 +2841,7 @@ impl<'app> DeliveryRetry<'app> {
             delivery_id: Some(envelope.delivery_id),
             delivery_revision: Some(envelope.delivery_revision),
             requested_copy_expires_at_ms,
+            authority: authority.authority,
         };
         let Ok(payload) = encode_canonical_body(&intent) else {
             return false;
@@ -2833,7 +2884,12 @@ impl<'app> DeliveryRetry<'app> {
             return hook().await;
         }
         self.mailbox
-            .refresh(endpoint, target.destination.clone(), &request)
+            .refresh(
+                endpoint,
+                target.destination.clone(),
+                &request,
+                &authority.page_plan,
+            )
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
     }
@@ -2866,11 +2922,20 @@ impl<'app> DeliveryRetry<'app> {
         {
             return false;
         }
+        let Ok(packet_authority) = self.app.prepare_packet_authority(envelope, &target.sender)
+        else {
+            return false;
+        };
+        let Ok(authority) = packet_authority.prepare_mailbox_mutation_authority(&target.sender)
+        else {
+            return false;
+        };
         let intent = MailboxDeleteIntent {
             version: WireVersion::new(),
             target_inbox_id: copy.mailbox_inbox_id,
             item_kind: MailboxItemKind::PACKET,
             item_id: mailbox_packet_item_id(envelope.packet_id),
+            authority: authority.authority,
         };
         let Ok(payload) = encode_canonical_body(&intent) else {
             return false;
@@ -2908,7 +2973,7 @@ impl<'app> DeliveryRetry<'app> {
             return false;
         };
         self.mailbox
-            .delete(endpoint, destination, &request)
+            .delete(endpoint, destination, &request, &authority.page_plan)
             .await
             .is_ok_and(|response| response.outcome == MailboxOutcome::ACCEPTED)
     }
@@ -3635,6 +3700,12 @@ mod tests {
     }
 
     #[test]
+    fn direct_send_hook_success_propagates_some_receipt() {
+        let _: fn(hub_net::FriendReceipt) -> DirectSendHook =
+            super::DeliveryRetry::successful_direct_send_hook;
+    }
+
+    #[test]
     fn exact_batch_routes_generic_and_typed_owners_separately() {
         let generic_route = DeliveryRetryBatch::route(1, 10, false);
         assert!(generic_route.exact_owner.is_none());
@@ -3645,8 +3716,13 @@ mod tests {
             Some(ExactDeliveryOwner::Generic)
         );
 
-        let room_invite =
-            DeliveryRetryBatch::room_invite_delivery(3, DeliveryId::from_bytes([21; 16]), false);
+        let room_invite = DeliveryRetryBatch::room_invite_delivery(
+            3,
+            DeliveryId::from_bytes([21; 16]),
+            RoomId::from_bytes([22; 32]),
+            RoomOperationId::from_bytes([23; 32]),
+            false,
+        );
         assert!(room_invite.exact_owner.as_ref().unwrap().is_typed());
 
         let accepted_invite = accepted_room_invite();

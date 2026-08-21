@@ -16,6 +16,11 @@ use hub_core::{
         derive_relationship_event_id,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    sender_authority::{
+        ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
+        ArtifactAuthorityPageSequence, ArtifactSubject, CurrentCarriageProofUnsigned,
+        FinalizedArtifactAuthorityEvidence, prepare_packet_authority,
+    },
     wire::{
         ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
         WireVersion,
@@ -51,24 +56,28 @@ pub(super) async fn establish_accepted_peer_account_with(
     let peer = LocalAccount::new_with(mnemonic, device_marker);
     let live = support::live_authenticated_peer(peer.endpoint_secret.clone()).await;
     let request_id = FriendRequestId::from_bytes([request_marker; 16]);
-    let local_proof = proof_bytes(local);
+    let recipient_authority = app
+        .current_manifest_authority(local.root.account_id())
+        .unwrap();
+    let request = request_body(&peer, local, request_id, request_marker);
+    let sender_authority = finalize_authority(&request.body.authority, &request.authority_plan);
 
-    FriendRequestIngress::with_clock(
+    FriendRequestIngress::new_with_authority(
         Arc::clone(app),
         Arc::clone(&local.device),
-        local_proof.clone(),
-        || 2_000,
+        recipient_authority,
     )
     .unwrap()
-    .receive(
+    .receive_with_finalized_authority(
         live.peer(),
-        FriendControlBody::Request(request_body(&peer, local, request_id, request_marker)),
+        FriendControlBody::Request(request.body),
+        &sender_authority,
     )
     .unwrap();
     app.friend_authoring()
         .accept(
             Arc::clone(&local.device),
-            local_proof,
+            proof_bytes(local),
             &card(local),
             peer.root.account_id(),
             request_id,
@@ -84,7 +93,7 @@ fn request_body(
     receiver: &LocalAccount,
     request_id: FriendRequestId,
     marker: u8,
-) -> FriendRequestBody {
+) -> PreparedFriendRequest {
     let event_body = RelationshipContactRequested {
         version: WireVersion::new(),
         request_id,
@@ -146,49 +155,59 @@ fn request_body(
         &mut PatternEntropy(marker.wrapping_add(2)),
     )
     .unwrap();
-    FriendRequestBody {
-        version: WireVersion::new(),
-        sender_manifest_governance_proof: packet_authority(
-            &sender.device,
-            proof_bytes(sender),
-            &packet,
-        ),
-        packet,
+    let (authority, authority_plan) = packet_authority(sender, &packet);
+    PreparedFriendRequest {
+        body: FriendRequestBody {
+            version: WireVersion::new(),
+            authority,
+            packet,
+        },
+        authority_plan,
     }
 }
 
-fn packet_authority(
-    device: &hub_crypto::DeviceKeyBundle,
-    proof_bytes: ManifestProofBytes,
+struct PreparedFriendRequest {
+    body: FriendRequestBody,
+    authority_plan: ArtifactAuthorityPagePlan,
+}
+
+pub(super) fn packet_authority(
+    account: &LocalAccount,
     packet: &hub_core::packet::PacketEnvelope,
-) -> hub_core::manifest_authority::ManifestAuthorityCarrier {
-    let proof =
-        hub_core::codec::decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
-            .unwrap();
-    let commitment =
-        hub_core::manifest_authority::ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proof.manifest,
-            proof.governance_operations.as_slice(),
-        )
+) -> (ArtifactAuthorityCarrier, ArtifactAuthorityPagePlan) {
+    let source = ArtifactAuthorityEvidenceSource::new(
+        account.manifest.clone(),
+        Arc::from(vec![account.authorization.clone()]),
+        None,
+    )
+    .unwrap();
+    let current = account
+        .device
+        .sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            version: WireVersion::new(),
+            subject: ArtifactSubject::packet(packet.packet_id),
+            signer_device_id: account.device.device_id(),
+            signer_device_generation: account.device.generation(),
+            current_authority: source.commitment().clone(),
+        })
         .unwrap();
-    let binding = device
-        .sign_manifest_authority_binding(
-            hub_core::manifest_authority::ManifestAuthorityBindingUnsigned {
-                version: WireVersion::new(),
-                subject: hub_core::manifest_authority::ManifestAuthoritySubject::Packet(
-                    packet.packet_id,
-                ),
-                signer_device_id: packet.from_device,
-                signer_device_generation: packet.from_device_generation,
-                commitment,
-            },
-        )
-        .unwrap();
-    hub_core::manifest_authority::ManifestAuthorityCarrier {
-        version: WireVersion::new(),
-        binding,
-        inline_manifest_proof: Some(proof_bytes),
+    prepare_packet_authority(packet, source.clone(), Some((current, source)))
+        .unwrap()
+        .into_parts()
+}
+
+pub(super) fn finalize_authority(
+    carrier: &ArtifactAuthorityCarrier,
+    plan: &ArtifactAuthorityPagePlan,
+) -> FinalizedArtifactAuthorityEvidence {
+    plan.validate_for_carrier(carrier).unwrap();
+    let mut sequence = ArtifactAuthorityPageSequence::new(carrier).unwrap();
+    let mut cursor = plan.cursor();
+    while let Some(page) = cursor.next_page().unwrap() {
+        sequence.accept_page(&page).unwrap();
     }
+    sequence.accept_eof().unwrap();
+    sequence.finalize().unwrap()
 }
 
 fn proof(account: &LocalAccount) -> ManifestGovernanceProof {

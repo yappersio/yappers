@@ -199,15 +199,14 @@ impl<'app> FriendRequestAuthoring<'app> {
         self.app.notify_account_state_changed(local_account);
         let authority = self
             .app
-            .current_manifest_authority(local_account)?
-            .for_packet(device, &delivery.envelope)?;
+            .prepare_packet_authority(&delivery.envelope, device)?;
         Ok(AuthoredFriendRequest {
             request: FriendRequestBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: authority.carrier,
+                authority: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
-            authority_pages: authority.pages,
+            authority_plan: authority.page_plan,
             request_id,
             event,
             delivery,
@@ -364,15 +363,14 @@ impl<'app> FriendRequestAuthoring<'app> {
         self.app.notify_account_state_changed(local_account);
         let authority = self
             .app
-            .current_manifest_authority(local_account)?
-            .for_packet(device, &delivery.envelope)?;
+            .prepare_packet_authority(&delivery.envelope, device)?;
         Ok(AcceptedFriendRequest {
             decision: FriendDecisionBody {
                 version: WireVersion::new(),
-                sender_manifest_governance_proof: authority.carrier,
+                authority: authority.carrier,
                 packet: delivery.envelope.clone(),
             },
-            authority_pages: authority.pages,
+            authority_plan: authority.page_plan,
             event,
             delivery,
             checkpoint,
@@ -518,19 +516,19 @@ fn validate_local_device(
     Ok(())
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AcceptedFriendRequest {
     pub decision: FriendDecisionBody,
-    pub authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    pub authority_plan: hub_core::sender_authority::ArtifactAuthorityPagePlan,
     pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
     pub checkpoint: hub_core::account_view::AccountViewCheckpoint,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AuthoredFriendRequest {
     pub request: FriendRequestBody,
-    pub authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
+    pub authority_plan: hub_core::sender_authority::ArtifactAuthorityPagePlan,
     pub request_id: FriendRequestId,
     pub event: SignedRelationshipEvent,
     pub delivery: OutboxDelivery,
@@ -559,6 +557,8 @@ pub enum AcceptFriendRequestError {
     HubCard(#[from] hub_store::HubCardStoreError),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
+    #[error(transparent)]
+    PacketRetryAuthority(#[from] crate::PacketRetryAuthorityError),
     #[error(transparent)]
     Outbox(#[from] OutboxStoreError),
     #[error(transparent)]

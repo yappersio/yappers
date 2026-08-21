@@ -8,6 +8,7 @@ use hub_core::{
         RoomSiblingAuthoritySubjectId, SpaceBlobPreflightAuthoritySubjectId,
     },
     limits::MANIFEST_PROOF_OPERATIONS,
+    mailbox::MailboxMutationAuthority,
     manifest::{
         ActiveDeviceEntry, DeviceManifest, GovernanceProofOperations, ManifestGovernanceProof,
         ManifestProofBytes,
@@ -19,9 +20,15 @@ use hub_core::{
     },
     packet::PacketEnvelope,
     receipt::Receipt,
+    sender_authority::{
+        ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
+        ArtifactSubject, CurrentCarriageProofUnsigned,
+        prepare_packet_authority as prepare_core_packet_authority,
+        prepare_receipt_authority as prepare_core_receipt_authority,
+    },
     wire::WireVersion,
 };
-use hub_crypto::{DeviceKeyBundle, verify_packet_signature};
+use hub_crypto::{DeviceKeyBundle, verify_packet_signature, verify_receipt_for_manifest};
 use hub_viewbase::{
     CompleteGovernance, HistoricalPacketAuthorError, ManifestCatalog, TrustedHistoricalManifest,
     evaluate_historical_packet_author, validate_complete_governance,
@@ -71,6 +78,28 @@ pub struct PacketRetryAuthority {
     envelope: Arc<PacketEnvelope>,
     authorship: PacketRetryAuthorship,
     current_admission: PacketRetryCurrentAdmission,
+}
+
+#[derive(Debug)]
+pub struct PreparedPacketAuthority {
+    pub carrier: ArtifactAuthorityCarrier,
+    pub page_plan: ArtifactAuthorityPagePlan,
+    authority: PacketRetryAuthority,
+}
+
+#[derive(Debug)]
+pub struct PreparedReceiptAuthority {
+    pub carrier: ArtifactAuthorityCarrier,
+    pub page_plan: ArtifactAuthorityPagePlan,
+    receipt: Arc<Receipt>,
+    historical: TrustedHistoricalManifest,
+    current: Arc<CurrentManifestAuthority>,
+}
+
+#[derive(Debug)]
+pub struct PreparedMailboxMutationAuthority {
+    pub authority: MailboxMutationAuthority,
+    pub page_plan: ArtifactAuthorityPagePlan,
 }
 
 impl PacketRetryAuthorship {
@@ -126,6 +155,83 @@ impl PacketRetryAuthority {
     #[must_use]
     pub const fn current_admission(&self) -> &PacketRetryCurrentAdmission {
         &self.current_admission
+    }
+
+    pub fn prepare_authority(
+        self,
+        local_device: &DeviceKeyBundle,
+    ) -> Result<PreparedPacketAuthority, ManifestAuthorityError> {
+        let historical = historical_evidence_source(&self.authorship.historical)?;
+        let current = current_carriage_source(
+            &self.current_admission.current,
+            local_device,
+            ArtifactSubject::packet(self.envelope.packet_id),
+        )?;
+        let (carrier, page_plan) =
+            prepare_core_packet_authority(&self.envelope, historical, Some(current))?.into_parts();
+        Ok(PreparedPacketAuthority {
+            carrier,
+            page_plan,
+            authority: self,
+        })
+    }
+}
+
+impl PreparedPacketAuthority {
+    #[must_use]
+    pub fn packet(&self) -> &PacketEnvelope {
+        &self.authority.envelope
+    }
+
+    #[must_use]
+    pub const fn historical(&self) -> &PacketRetryAuthorship {
+        &self.authority.authorship
+    }
+
+    #[must_use]
+    pub const fn current(&self) -> &PacketRetryCurrentAdmission {
+        &self.authority.current_admission
+    }
+
+    pub fn prepare_mailbox_mutation_authority(
+        &self,
+        local_device: &DeviceKeyBundle,
+    ) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
+        if local_device.device_id() != self.packet().from_device
+            || local_device.generation() != self.packet().from_device_generation
+        {
+            return Err(ManifestAuthorityError::SubjectMismatch);
+        }
+        prepare_current_packet_mutation(self.packet(), self.current().authority(), local_device)
+    }
+}
+
+impl PreparedReceiptAuthority {
+    #[must_use]
+    pub fn receipt(&self) -> &Receipt {
+        &self.receipt
+    }
+
+    #[must_use]
+    pub const fn historical(&self) -> &TrustedHistoricalManifest {
+        &self.historical
+    }
+
+    #[must_use]
+    pub fn current(&self) -> &CurrentManifestAuthority {
+        &self.current
+    }
+
+    pub fn prepare_mailbox_mutation_authority(
+        &self,
+        local_device: &DeviceKeyBundle,
+    ) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
+        if local_device.device_id() != self.receipt().unsigned.receiving_device
+            || local_device.generation() != self.receipt().unsigned.receiving_device_generation
+        {
+            return Err(ManifestAuthorityError::SubjectMismatch);
+        }
+        prepare_current_receipt_mutation(self.receipt(), self.current(), local_device)
     }
 }
 
@@ -209,6 +315,43 @@ impl CurrentManifestAuthority {
     #[must_use]
     pub fn catalog(&self) -> &ManifestCatalog {
         self.catalog.as_ref()
+    }
+
+    fn evidence_source(&self) -> Result<ArtifactAuthorityEvidenceSource, ManifestAuthorityError> {
+        Ok(ArtifactAuthorityEvidenceSource::new(
+            self.manifest.clone(),
+            self.operations.clone(),
+            self.inline_manifest_proof.clone(),
+        )?)
+    }
+
+    fn current_carriage_source(
+        &self,
+        device: &DeviceKeyBundle,
+        subject: ArtifactSubject,
+    ) -> Result<
+        (
+            hub_core::sender_authority::CurrentCarriageProof,
+            ArtifactAuthorityEvidenceSource,
+        ),
+        ManifestAuthorityError,
+    > {
+        let entry = active_entry(&self.manifest, device.device_id(), device.generation())
+            .ok_or(ManifestAuthorityError::DeviceInactive)?;
+        if entry.signing_public_key != device.signing_key().public_key()
+            || entry.encryption_public_key != device.encryption_key().public_key()
+        {
+            return Err(ManifestAuthorityError::DeviceKeyMismatch);
+        }
+        let source = self.evidence_source()?;
+        let proof = device.sign_current_carriage_proof(CurrentCarriageProofUnsigned {
+            version: WireVersion::new(),
+            subject,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            current_authority: source.commitment().clone(),
+        })?;
+        Ok((proof, source))
     }
 
     pub fn for_packet(
@@ -467,6 +610,63 @@ impl CurrentManifestAuthority {
 }
 
 impl HubApp {
+    pub fn prepare_packet_authority(
+        &self,
+        envelope: &PacketEnvelope,
+        local_device: &DeviceKeyBundle,
+    ) -> Result<PreparedPacketAuthority, PacketRetryAuthorityError> {
+        self.packet_retry_authority(envelope, local_device)?
+            .prepare_authority(local_device)
+            .map_err(PacketRetryAuthorityError::ManifestAuthority)
+    }
+
+    pub fn prepare_receipt_authority(
+        &self,
+        receipt: &Receipt,
+        local_device: &DeviceKeyBundle,
+    ) -> Result<PreparedReceiptAuthority, PreparedReceiptAuthorityError> {
+        let current = Arc::new(self.current_manifest_authority(receipt.unsigned.receiver_account)?);
+        let historical_manifest = self
+            .store()
+            .manifests()
+            .get_trusted(
+                receipt.unsigned.receiver_account,
+                receipt.unsigned.recipient_manifest_id,
+            )?
+            .ok_or(PreparedReceiptAuthorityError::HistoricalManifestMissing)?;
+        if historical_manifest.manifest_id != receipt.unsigned.recipient_manifest_id
+            || historical_manifest.id_body.account_id != receipt.unsigned.receiver_account
+        {
+            return Err(PreparedReceiptAuthorityError::SubjectMismatch);
+        }
+        let anchor = current
+            .catalog()
+            .trusted_manifest_anchor(current.manifest().manifest_id)?;
+        let historical = current
+            .catalog()
+            .validate_historical_manifest(&historical_manifest, &anchor)?;
+        verify_receipt_for_manifest(receipt, historical.manifest())?;
+        let historical_source = historical_evidence_source(&historical)?;
+        let receipt_subject = derive_receipt_authority_subject_id(receipt)
+            .map_err(|_| PreparedReceiptAuthorityError::SubjectMismatch)?;
+        let current_source = current_carriage_source(
+            &current,
+            local_device,
+            ArtifactSubject::receipt(receipt_subject),
+        )?;
+        let (carrier, page_plan) =
+            prepare_core_receipt_authority(receipt, historical_source, Some(current_source))
+                .map_err(ManifestAuthorityError::from)?
+                .into_parts();
+        Ok(PreparedReceiptAuthority {
+            carrier,
+            page_plan,
+            receipt: Arc::new(receipt.clone()),
+            historical,
+            current,
+        })
+    }
+
     pub fn packet_retry_authority(
         &self,
         envelope: &PacketEnvelope,
@@ -592,6 +792,82 @@ fn active_entry(
         .find(|entry| entry.device_id == device_id && entry.device_generation == device_generation)
 }
 
+fn historical_evidence_source(
+    historical: &TrustedHistoricalManifest,
+) -> Result<ArtifactAuthorityEvidenceSource, ManifestAuthorityError> {
+    Ok(ArtifactAuthorityEvidenceSource::from_closure_source(
+        historical.manifest().clone(),
+        historical.closure_source().clone(),
+        inline_manifest_proof_for_iter(historical.manifest(), historical.operations())?,
+    )?)
+}
+
+fn current_carriage_source(
+    current: &CurrentManifestAuthority,
+    device: &DeviceKeyBundle,
+    subject: ArtifactSubject,
+) -> Result<
+    (
+        hub_core::sender_authority::CurrentCarriageProof,
+        ArtifactAuthorityEvidenceSource,
+    ),
+    ManifestAuthorityError,
+> {
+    current.current_carriage_source(device, subject)
+}
+
+fn prepare_current_packet_mutation(
+    packet: &PacketEnvelope,
+    current: &CurrentManifestAuthority,
+    device: &DeviceKeyBundle,
+) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
+    let (proof, source) =
+        current_carriage_source(current, device, ArtifactSubject::packet(packet.packet_id))?;
+    let prepared = prepare_core_packet_authority(packet, source.clone(), Some((proof, source)))?;
+    prepared_mailbox_mutation_authority(prepared.into_parts())
+}
+
+fn prepare_current_receipt_mutation(
+    receipt: &Receipt,
+    current: &CurrentManifestAuthority,
+    device: &DeviceKeyBundle,
+) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
+    let subject = derive_receipt_authority_subject_id(receipt)
+        .map_err(|_| ManifestAuthorityError::SubjectMismatch)?;
+    let (proof, source) =
+        current_carriage_source(current, device, ArtifactSubject::receipt(subject))?;
+    let prepared = prepare_core_receipt_authority(receipt, source.clone(), Some((proof, source)))?;
+    prepared_mailbox_mutation_authority(prepared.into_parts())
+}
+
+fn prepared_mailbox_mutation_authority(
+    (carrier, page_plan): (ArtifactAuthorityCarrier, ArtifactAuthorityPagePlan),
+) -> Result<PreparedMailboxMutationAuthority, ManifestAuthorityError> {
+    let current = carrier
+        .current
+        .ok_or(ManifestAuthorityError::SubjectMismatch)?;
+    if current.evidence_ref != 0 {
+        return Err(ManifestAuthorityError::SubjectMismatch);
+    }
+    let evidence = carrier
+        .evidence
+        .as_slice()
+        .first()
+        .cloned()
+        .ok_or(ManifestAuthorityError::SubjectMismatch)?;
+    let authority = MailboxMutationAuthority {
+        version: WireVersion::new(),
+        subject: carrier.subject,
+        current,
+        evidence,
+    };
+    authority.validate_shape()?;
+    Ok(PreparedMailboxMutationAuthority {
+        authority,
+        page_plan,
+    })
+}
+
 fn inline_manifest_proof_for(
     manifest: &DeviceManifest,
     operations: &[RootGovernanceEnvelope],
@@ -655,6 +931,22 @@ pub enum PacketRetryAuthorityError {
 }
 
 #[derive(Debug, thiserror::Error)]
+pub enum PreparedReceiptAuthorityError {
+    #[error("receipt selectors do not match trusted authority")]
+    SubjectMismatch,
+    #[error("trusted historical receipt manifest is missing")]
+    HistoricalManifestMissing,
+    #[error(transparent)]
+    ManifestAuthority(#[from] ManifestAuthorityError),
+    #[error(transparent)]
+    Catalog(#[from] hub_viewbase::ManifestCatalogError),
+    #[error(transparent)]
+    ManifestStore(#[from] hub_store::ManifestStoreError),
+    #[error(transparent)]
+    Crypto(#[from] hub_crypto::CryptoError),
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum ManifestAuthorityError {
     #[error("durable governance frontier differs from its complete reduction")]
     GovernanceFrontierMismatch,
@@ -680,6 +972,10 @@ pub enum ManifestAuthorityError {
     Catalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     Shape(#[from] hub_core::manifest_authority::ManifestAuthorityShapeError),
+    #[error(transparent)]
+    ArtifactAuthority(#[from] hub_core::sender_authority::ArtifactAuthorityShapeError),
+    #[error(transparent)]
+    Mailbox(#[from] hub_core::mailbox::MailboxShapeError),
     #[error(transparent)]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]

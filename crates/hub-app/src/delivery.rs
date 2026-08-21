@@ -1,23 +1,25 @@
 use hub_core::{
-    friend::ReceiptBody, ids::DeliveryId, manifest::DeviceManifest, packet::PacketEnvelope,
+    ids::DeliveryId,
+    packet::PacketEnvelope,
     receipt::Receipt,
+    sender_authority::{ArtifactAuthorityCarrier, FinalizedArtifactAuthorityEvidence},
 };
 use hub_crypto::{CryptoError, EntropySource, verify_receipt_for_manifest};
 use hub_store::{
-    OutboxAllocation, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyKind,
-    OutboxReceiptApplyOutcome, OutboxStatus, OutboxStoreError, SenderSelector, Store,
+    OutboxAllocation, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyOutcome,
+    OutboxStatus, OutboxStoreError, SenderSelector, Store,
 };
 
 pub struct DeliveryUseCases<'store> {
-    app: &'store crate::HubApp,
     store: &'store Store,
+    app: &'store crate::HubApp,
 }
 
 impl<'store> DeliveryUseCases<'store> {
     pub(crate) fn new(app: &'store crate::HubApp) -> Self {
         Self {
-            app,
             store: app.store(),
+            app,
         }
     }
 
@@ -330,27 +332,66 @@ impl<'store> DeliveryUseCases<'store> {
             .pending_due_for_route(now_ms, local_account, peer_account, limit)
     }
 
-    fn apply_receipt(
+    pub fn apply_direct_receipt_with_finalized_authority(
         &self,
         receipt: &Receipt,
-        recipient_manifest: &DeviceManifest,
-        authority_guard: &hub_store::PeerGovernanceFrontierGuard,
-        observed_at_ms: u64,
-    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
-        let verified = verify_receipt_for_manifest(receipt, recipient_manifest)?;
-        Ok(self.store.outbox().apply_receipt_with_outcome(
-            verified,
-            authority_guard,
-            observed_at_ms,
-        )?)
-    }
-
-    pub fn apply_receipt_body(
-        &self,
-        body: &ReceiptBody,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence: &FinalizedArtifactAuthorityEvidence,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, ApplyReceiptError> {
-        self.apply_receipt_body_with_authority_pages(body, &[], observed_at_ms)
+        let outcome = self.apply_direct_receipt_with_finalized_authority_with_outcome(
+            receipt,
+            carrier,
+            evidence,
+            observed_at_ms,
+        )?;
+        Ok(receipt_apply_status(outcome))
+    }
+
+    pub fn apply_direct_receipt_with_finalized_authority_with_outcome(
+        &self,
+        receipt: &Receipt,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence: &FinalizedArtifactAuthorityEvidence,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
+        self.apply_historical_receipt_authority_with_outcome(
+            receipt,
+            carrier,
+            evidence,
+            observed_at_ms,
+        )
+    }
+
+    pub fn apply_mailbox_receipt_with_finalized_authority(
+        &self,
+        receipt: &Receipt,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence: &FinalizedArtifactAuthorityEvidence,
+        observed_at_ms: u64,
+    ) -> Result<OutboxStatus, ApplyReceiptError> {
+        let outcome = self.apply_mailbox_receipt_with_finalized_authority_with_outcome(
+            receipt,
+            carrier,
+            evidence,
+            observed_at_ms,
+        )?;
+        Ok(receipt_apply_status(outcome))
+    }
+
+    pub fn apply_mailbox_receipt_with_finalized_authority_with_outcome(
+        &self,
+        receipt: &Receipt,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence: &FinalizedArtifactAuthorityEvidence,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
+        self.apply_historical_receipt_authority_with_outcome(
+            receipt,
+            carrier,
+            evidence,
+            observed_at_ms,
+        )
     }
 
     pub fn apply_receipt_exchange(
@@ -358,110 +399,56 @@ impl<'store> DeliveryUseCases<'store> {
         receipt: &hub_net::FriendReceipt,
         observed_at_ms: u64,
     ) -> Result<OutboxStatus, ApplyReceiptError> {
-        self.apply_receipt_body_with_authority_pages(
-            &receipt.body,
-            &receipt.authority_pages,
+        let outcome = self.apply_receipt_exchange_with_outcome(receipt, observed_at_ms)?;
+        Ok(receipt_apply_status(outcome))
+    }
+
+    pub fn apply_receipt_exchange_with_outcome(
+        &self,
+        receipt: &hub_net::FriendReceipt,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
+        receipt.body.validate_shape()?;
+        self.apply_direct_receipt_with_finalized_authority_with_outcome(
+            &receipt.body.receipt,
+            &receipt.body.authority,
+            &receipt.authority,
             observed_at_ms,
         )
     }
 
-    pub fn apply_receipt_body_with_authority_pages(
+    fn apply_historical_receipt_authority_with_outcome(
         &self,
-        body: &ReceiptBody,
-        authority_pages: &[hub_core::manifest_authority::ManifestAuthorityPage],
+        receipt: &Receipt,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence: &FinalizedArtifactAuthorityEvidence,
         observed_at_ms: u64,
-    ) -> Result<OutboxStatus, ApplyReceiptError> {
-        body.validate_shape()?;
-        let recipient = crate::friend_ingress::validate_manifest_authority(
-            &body.receiver_manifest_governance_proof,
-            authority_pages,
-        )
-        .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
-        let authority_guard = crate::friend_ingress::require_current_peer_manifest_authority(
-            self.store,
-            body.receipt.unsigned.sender_account,
-            body.receipt.unsigned.receiver_account,
-            &recipient,
-            body.receipt.unsigned.receiving_device,
-            body.receipt.unsigned.receiving_device_generation,
-            None,
-            crate::friend_ingress::UnknownPeerAuthority::Permit,
-        )
-        .map_err(|error| ApplyReceiptError::ManifestProof(Box::new(error)))?;
-        let unsigned = &body.receipt.unsigned;
-        let room_invite = self
+    ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
+        let historical = self
             .store
-            .outbox()
-            .outgoing_room_invite_dispatch_by_delivery(
-                unsigned.sender_account,
-                unsigned.delivery_id,
+            .peer_governance()
+            .prepare_standalone_historical_receipt_authorship(
+                receipt.unsigned.sender_account,
+                receipt,
+                carrier,
+                evidence,
             )?;
-        let room_delivery = if let Some(dispatch) = room_invite {
-            Some((dispatch.room_id, dispatch.invite_operation_id))
-        } else if let Some(dispatch) = self
+        let verified = verify_receipt_for_manifest(receipt, historical.manifest())?;
+        let outcome = self
             .store
             .outbox()
-            .outgoing_room_join_request_dispatch_by_delivery(
-                unsigned.sender_account,
-                unsigned.delivery_id,
-            )?
-        {
-            Some((dispatch.room_id, dispatch.invite_operation_id))
-        } else {
-            self.store
-                .outbox()
-                .outgoing_room_join_grant_dispatch_by_delivery(
-                    unsigned.sender_account,
-                    unsigned.delivery_id,
-                )?
-                .map(|dispatch| (dispatch.room_id, dispatch.grant_operation_id))
-        };
-        let outcome = self.apply_receipt(
-            &body.receipt,
-            &recipient.manifest,
-            &authority_guard,
-            observed_at_ms,
-        )?;
-        if outcome.kind == OutboxReceiptApplyKind::Applied {
-            if let Some((room_id, invite_operation_id)) = room_delivery {
-                self.app.publish_room_invalidation(
-                    unsigned.sender_account,
-                    crate::RoomInvalidation::LifecycleDelivery { room_id },
-                );
-                let _ = self.app.clear_room_delivery_runtime(
-                    unsigned.sender_account,
-                    room_id,
-                    invite_operation_id,
-                );
-            } else {
-                let mut scopes = vec![
-                    crate::StateInvalidationScope::Conversation {
-                        peer_account_id: unsigned.receiver_account,
-                    },
-                    crate::StateInvalidationScope::Delivery {
-                        peer_account_id: unsigned.receiver_account,
-                        delivery_id: unsigned.delivery_id,
-                    },
-                ];
-                if self
-                    .app
-                    .activity()
-                    .current(unsigned.sender_account)
-                    .is_ok_and(|items| {
-                        items
-                            .iter()
-                            .any(|item| item.delivery_id == unsigned.delivery_id)
-                    })
-                {
-                    scopes.push(crate::StateInvalidationScope::Activity);
-                }
-                let _ = self
-                    .app
-                    .publish_state_invalidation(unsigned.sender_account, scopes);
-            }
-        }
-        Ok(outcome.status)
+            .apply_receipt_with_historical_authority_with_outcome(
+                verified,
+                historical.manifest(),
+                observed_at_ms,
+            )?;
+        self.app.consume_outbox_receipt_apply_outcome(&outcome);
+        Ok(outcome)
     }
+}
+
+fn receipt_apply_status(outcome: OutboxReceiptApplyOutcome) -> OutboxStatus {
+    outcome.status()
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -474,4 +461,6 @@ pub enum ApplyReceiptError {
     Verification(#[from] CryptoError),
     #[error(transparent)]
     Store(#[from] OutboxStoreError),
+    #[error(transparent)]
+    Authority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
 }

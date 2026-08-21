@@ -6,11 +6,14 @@ use std::{
     time::Duration,
 };
 
-use hub_core::{frame::FrameHeader, message::MessageType};
+use hub_core::{
+    frame::FrameHeader, message::MessageType, sender_authority::FinalizedArtifactAuthorityEvidence,
+};
 use hub_net::{
-    EndpointConfig, EndpointMode, FriendControlBody, FriendReceipt, FriendRequestHandler,
-    FriendRequestService, FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
-    HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome, ProtocolLimits,
+    EndpointConfig, EndpointMode, FriendControlBody, FriendRequestHandler, FriendRequestService,
+    FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder,
+    HubTransportDiagnosticEvents, HubTransportDiagnosticOutcome, PreparedFriendReceipt,
+    ProtocolLimits,
 };
 use iroh::SecretKey;
 
@@ -24,8 +27,8 @@ impl FriendRequestService for RejectProbe {
         &self,
         _peer: hub_net::AuthenticatedTransportPeer,
         _body: FriendControlBody,
-        _authority_pages: Vec<hub_core::manifest_authority::ManifestAuthorityPage>,
-    ) -> Result<FriendReceipt, FriendRequestServiceError> {
+        _authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendRequestServiceError> {
         self.called.store(true, Ordering::SeqCst);
         Err(FriendRequestServiceError::Rejected("unexpected call"))
     }

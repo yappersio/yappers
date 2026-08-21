@@ -17,9 +17,7 @@ use crate::{
         FRIEND_SMALL_AVATAR_BYTES, INLINE_HUB_CARD_BYTES, INLINE_PLAINTEXT_PAYLOAD_BYTES,
         PACKET_BODY_BYTES, RECEIPT_CARRIER_BODY_BYTES,
     },
-    manifest_authority::{
-        ManifestAuthorityCarrier, ManifestAuthoritySubject, derive_receipt_authority_subject_id,
-    },
+    manifest_authority::derive_receipt_authority_subject_id,
     message::MessageType,
     packet::PacketEnvelope,
     receipt::Receipt,
@@ -28,6 +26,7 @@ use crate::{
         RelationshipRequestWithdrawn, SignedRelationshipEvent,
     },
     relationship_proof::RelationshipLaneProofCarrier,
+    sender_authority::{ArtifactAuthorityCarrier, ArtifactSubject},
     stream::is_stream_control_content_type,
     wire::{FriendDecisionKind, PacketKind, PayloadClass, RelationshipEventKind, WireVersion},
 };
@@ -38,28 +37,28 @@ pub const FRIEND_DECISION_CONTENT_TYPE: &str = "application/vnd.hub.friend-decis
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendRequestBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestAuthorityCarrier,
+    pub authority: ArtifactAuthorityCarrier,
     pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendDecisionBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestAuthorityCarrier,
+    pub authority: ArtifactAuthorityCarrier,
     pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FriendPacketBody {
     pub version: WireVersion,
-    pub sender_manifest_governance_proof: ManifestAuthorityCarrier,
+    pub authority: ArtifactAuthorityCarrier,
     pub packet: PacketEnvelope,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptBody {
     pub version: WireVersion,
-    pub receiver_manifest_governance_proof: ManifestAuthorityCarrier,
+    pub authority: ArtifactAuthorityCarrier,
     pub receipt: Receipt,
 }
 
@@ -88,7 +87,7 @@ pub struct FriendDecisionPayload {
 impl FriendRequestBody {
     pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
         validate_sender_body(
-            &self.sender_manifest_governance_proof,
+            &self.authority,
             &self.packet,
             PacketKind::FRIEND_REQUEST,
             Some(FRIEND_REQUEST_CONTENT_TYPE),
@@ -100,7 +99,7 @@ impl FriendRequestBody {
 impl FriendDecisionBody {
     pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
         validate_sender_body(
-            &self.sender_manifest_governance_proof,
+            &self.authority,
             &self.packet,
             PacketKind::FRIEND_DECISION,
             Some(FRIEND_DECISION_CONTENT_TYPE),
@@ -121,7 +120,7 @@ impl FriendPacketBody {
             PayloadClass::INLINE
         };
         validate_sender_body(
-            &self.sender_manifest_governance_proof,
+            &self.authority,
             &self.packet,
             PacketKind::GENERIC,
             None,
@@ -136,20 +135,19 @@ impl ReceiptBody {
             .validate_shape()
             .map_err(|_| FriendCarrierError::InvalidReceipt)?;
         let receipt = &self.receipt.unsigned;
-        self.receiver_manifest_governance_proof
+        self.authority
             .validate_shape()
             .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?;
-        let binding = &self.receiver_manifest_governance_proof.binding.unsigned;
-        let commitment = &binding.commitment;
-        if binding.subject
-            != ManifestAuthoritySubject::Receipt(
+        let commitment = &self.authority.evidence.as_slice()
+            [usize::from(self.authority.historical_evidence_ref)]
+        .commitment;
+        if self.authority.subject
+            != ArtifactSubject::receipt(
                 derive_receipt_authority_subject_id(&self.receipt)
                     .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?,
             )
             || commitment.target_manifest_id != receipt.recipient_manifest_id
             || commitment.account_id != receipt.receiver_account
-            || binding.signer_device_id != receipt.receiving_device
-            || binding.signer_device_generation != receipt.receiving_device_generation
         {
             return Err(FriendCarrierError::ManifestMismatch);
         }
@@ -158,7 +156,7 @@ impl ReceiptBody {
 }
 
 fn validate_sender_body(
-    authority: &ManifestAuthorityCarrier,
+    authority: &ArtifactAuthorityCarrier,
     packet: &PacketEnvelope,
     expected_kind: PacketKind,
     expected_content_type: Option<&str>,
@@ -177,13 +175,11 @@ fn validate_sender_body(
     authority
         .validate_shape()
         .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?;
-    let binding = &authority.binding.unsigned;
-    let commitment = &binding.commitment;
-    if binding.subject != ManifestAuthoritySubject::Packet(packet.packet_id)
+    let commitment =
+        &authority.evidence.as_slice()[usize::from(authority.historical_evidence_ref)].commitment;
+    if authority.subject != ArtifactSubject::packet(packet.packet_id)
         || commitment.target_manifest_id != packet.sender_manifest_id
         || commitment.account_id != packet.from_account
-        || binding.signer_device_id != packet.from_device
-        || binding.signer_device_generation != packet.from_device_generation
     {
         return Err(FriendCarrierError::ManifestMismatch);
     }
