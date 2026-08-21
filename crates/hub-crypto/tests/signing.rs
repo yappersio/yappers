@@ -1,19 +1,23 @@
 use hub_core::{
     bounded::{BoundedBytes, BoundedString, BoundedVec},
     codec::encode_canonical_body,
+    domains::{SignatureDomain, signature_preimage},
     governance::{
         DeviceRevokedPayload, GovernanceActionPayload, GovernanceOpIdBody, GovernanceRefs,
         RootGovernanceUnsigned, derive_governance_op_id,
     },
     ids::{
-        AccountId, DeliveryId, DeviceId, FriendRequestId, IrohEndpointId, MailboxInboxId,
-        ManifestId, PacketId, RoomId, RoomOperationId,
+        AccountId, DeliveryId, DeviceId, FriendRequestId, GovernanceOpId, IrohEndpointId,
+        MailboxInboxId, ManifestAuthorityEvidenceSetHash, ManifestId, PacketId, RoomId,
+        RoomOperationId,
     },
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, DeviceRouteDirectAddresses,
         DeviceRouteHintMode, DeviceRouteUnsigned, DirectRouteAddress, ManifestIdBody, RelayUrls,
         derive_manifest_id,
     },
+    manifest_authority::ManifestAuthorityCommitment,
+    message::MessageType,
     receipt::ReceiptUnsigned,
     relationship::{
         RelationshipContactRequested, RelationshipEventIdBody, RelationshipEventUnsigned,
@@ -30,12 +34,14 @@ use hub_core::{
         RoomTerminalGovernanceHeads, RoomTerminalGovernanceKind, RoomTerminalGovernanceNotice,
         derive_room_terminal_governance_closure_set_hash,
     },
+    sender_authority::{ArtifactSubject, CurrentCarriageProofUnsigned},
     wire::{GovernanceActionKind, ReceiptStatus, RelationshipEventKind, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource,
-    verify_device_route_signature, verify_receipt_for_manifest,
-    verify_relationship_event_signature, verify_room_metadata_acceptance_receipt_for_manifest,
+    verify_current_carriage_proof_signature, verify_device_route_signature,
+    verify_receipt_for_manifest, verify_relationship_event_signature,
+    verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature,
     verify_room_terminal_governance_acceptance_receipt_for_manifest,
     verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
@@ -568,5 +574,102 @@ fn route_unsigned(
                 .collect(),
         )
         .unwrap(),
+    }
+}
+
+#[test]
+fn current_carriage_proof_signature_is_exact_and_strict() {
+    let mut entropy = PatternEntropy(110);
+    let device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    let unsigned = current_carriage_unsigned(&device);
+    let canonical = encode_canonical_body(&unsigned).unwrap();
+    let preimage = signature_preimage(SignatureDomain::CurrentCarriageProof, &canonical).unwrap();
+    let mut expected_preimage = b"HUBSIG".to_vec();
+    expected_preimage.extend_from_slice(
+        &(SignatureDomain::CurrentCarriageProof.as_bytes().len() as u32).to_be_bytes(),
+    );
+    expected_preimage.extend_from_slice(SignatureDomain::CurrentCarriageProof.as_bytes());
+    expected_preimage.extend_from_slice(&[0, 1, 0, 0x20]);
+    expected_preimage.extend_from_slice(&(canonical.len() as u32).to_be_bytes());
+    expected_preimage.extend_from_slice(&canonical);
+    assert_eq!(preimage, expected_preimage);
+    assert_eq!(
+        SignatureDomain::CurrentCarriageProof.message_type(),
+        MessageType::ArtifactAuthority
+    );
+
+    let proof = device
+        .sign_current_carriage_proof(unsigned.clone())
+        .unwrap();
+    let repeated = device
+        .sign_current_carriage_proof(unsigned.clone())
+        .unwrap();
+    assert_eq!(proof.device_signature, repeated.device_signature);
+    verify_current_carriage_proof_signature(device.signing_key().public_key(), &proof).unwrap();
+
+    let mut tampered = proof.clone();
+    let mut signature = tampered.device_signature.into_bytes();
+    signature[0] ^= 1;
+    tampered.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature);
+    assert_eq!(
+        verify_current_carriage_proof_signature(device.signing_key().public_key(), &tampered)
+            .unwrap_err(),
+        CryptoError::InvalidSignature
+    );
+
+    let other_device = DeviceKeyBundle::generate(1, &mut entropy).unwrap();
+    assert_eq!(
+        verify_current_carriage_proof_signature(other_device.signing_key().public_key(), &proof)
+            .unwrap_err(),
+        CryptoError::InvalidSignature
+    );
+
+    let mut wrong_selector = unsigned.clone();
+    let mut wrong_device_id = device.device_id().into_bytes();
+    wrong_device_id[0] ^= 1;
+    wrong_selector.signer_device_id = DeviceId::from_bytes(wrong_device_id);
+    assert_eq!(
+        device
+            .sign_current_carriage_proof(wrong_selector)
+            .unwrap_err(),
+        CryptoError::SigningIdentityMismatch
+    );
+    let mut zero_generation = unsigned;
+    zero_generation.signer_device_generation = 0;
+    assert_eq!(
+        device
+            .sign_current_carriage_proof(zero_generation)
+            .unwrap_err(),
+        CryptoError::InvalidProtocolBody
+    );
+
+    let mut zero_signature = proof;
+    zero_signature.device_signature = hub_core::wire::Ed25519Signature::from_bytes([0; 64]);
+    assert_eq!(
+        verify_current_carriage_proof_signature(device.signing_key().public_key(), &zero_signature)
+            .unwrap_err(),
+        CryptoError::InvalidProtocolBody
+    );
+}
+
+fn current_carriage_unsigned(device: &DeviceKeyBundle) -> CurrentCarriageProofUnsigned {
+    CurrentCarriageProofUnsigned {
+        version: WireVersion::new(),
+        subject: ArtifactSubject::packet(PacketId::from_bytes([112; 32])),
+        signer_device_id: device.device_id(),
+        signer_device_generation: device.generation(),
+        current_authority: ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([113; 32]),
+            target_manifest_id: ManifestId::from_bytes([114; 32]),
+            target_manifest_generation: 1,
+            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes(
+                [115; 32],
+            )])
+            .unwrap(),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([116; 32]),
+            operation_count: 1,
+            aggregate_closure_byte_count: 1,
+        },
     }
 }

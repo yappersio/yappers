@@ -48,6 +48,7 @@ use hub_core::{
     room_terminal_governance::{
         RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
     },
+    sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
     space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
     space_blob_preflight::{SignedSpaceBlobPreflightProof, SpaceBlobPreflightProofUnsigned},
     stream_resume::{StreamResumeCapability, StreamResumeCapabilityUnsigned},
@@ -62,7 +63,7 @@ use crate::{
     signing::{
         sign_account_governance_page, sign_account_governance_request, sign_audio_session_proof,
         sign_catalog_page, sign_catalog_request, sign_content_provider_claim,
-        sign_device_operation, sign_device_route, sign_hub_card,
+        sign_current_carriage_proof, sign_device_operation, sign_device_route, sign_hub_card,
         sign_hub_card_governance_bootstrap_anchor, sign_hub_card_governance_bootstrap_page,
         sign_mailbox_device_command, sign_manifest_authority_binding, sign_manifest_refresh_page,
         sign_manifest_refresh_request, sign_packet, sign_pairing_recovery_bootstrap,
@@ -778,6 +779,21 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SelectorMismatch);
         }
         sign_packet(&self.signing_key.0, signable)
+    }
+
+    pub fn sign_current_carriage_proof(
+        &self,
+        unsigned: CurrentCarriageProofUnsigned,
+    ) -> Result<CurrentCarriageProof, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.signer_device_id != self.device_id
+            || unsigned.signer_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        sign_current_carriage_proof(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_receipt(

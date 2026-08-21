@@ -82,6 +82,7 @@ use hub_core::{
     room_terminal_governance::{
         RoomTerminalGovernanceAcceptanceReceipt, RoomTerminalGovernanceAcceptanceReceiptUnsigned,
     },
+    sender_authority::{CurrentCarriageProof, CurrentCarriageProofUnsigned},
     space_attachment_grant::{SpaceAttachmentKeyGrant, SpaceAttachmentKeyGrantUnsigned},
     space_blob_preflight::{
         SPACE_BLOB_PREFLIGHT_PROTOCOL_DISCRIMINATOR, SignedSpaceBlobPreflightProof,
@@ -1724,6 +1725,40 @@ pub fn verify_packet_signature(
         SignatureDomain::Packet,
         &envelope.packet_signable(),
         envelope.device_signature,
+    )
+}
+
+pub(crate) fn sign_current_carriage_proof(
+    signing_key: &SigningSecret,
+    unsigned: CurrentCarriageProofUnsigned,
+) -> Result<CurrentCarriageProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(
+        signing_key,
+        SignatureDomain::CurrentCarriageProof,
+        &unsigned,
+    )?;
+    Ok(CurrentCarriageProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+pub fn verify_current_carriage_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &CurrentCarriageProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::CurrentCarriageProof,
+        &proof.unsigned,
+        proof.device_signature,
     )
 }
 
