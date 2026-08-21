@@ -5,9 +5,9 @@ use hub_core::{
     ALPN_ROOM_SIBLING_BOOTSTRAP, ALPN_ROOM_SYNC, ALPN_ROOM_TERMINAL_GOVERNANCE,
     ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE, ALPN_SPACE_BLOB_PREFLIGHT, MVP_ALPNS,
     limits::{
-        ABSOLUTE_FRAME_BODY_BYTES, AUDIO_SESSION_BODY_BYTES, DEVICE_CATALOG_BODY_BYTES,
-        DEVICE_SYNC_CONTROL_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES, HEADER_BYTES,
-        MANIFEST_REFRESH_BODY_BYTES, PACKET_BODY_BYTES, PEER_GOVERNANCE_BODY_BYTES,
+        ABSOLUTE_FRAME_BODY_BYTES, ARTIFACT_AUTHORITY_PAGE_BODY_BYTES, AUDIO_SESSION_BODY_BYTES,
+        DEVICE_CATALOG_BODY_BYTES, DEVICE_SYNC_CONTROL_BODY_BYTES, FRIEND_REQUEST_BODY_BYTES,
+        HEADER_BYTES, MANIFEST_REFRESH_BODY_BYTES, PACKET_BODY_BYTES, PEER_GOVERNANCE_BODY_BYTES,
         RECEIPT_CARRIER_BODY_BYTES, ROOM_BOOTSTRAP_BODY_BYTES, ROOM_CONTROL_BODY_BYTES,
         ROOM_LIVE_BODY_BYTES, ROOM_SESSION_HELLO_BYTES, ROOM_SYNC_BODY_BYTES,
         SPACE_BLOB_PREFLIGHT_HELLO_BYTES, max_body_bytes,
@@ -50,12 +50,13 @@ fn message_registry_is_exact_and_closed() {
         (MessageType::RoomTerminalGovernance, 0x001d),
         (MessageType::SpaceBlobPreflight, 0x001e),
         (MessageType::RoomJoin, 0x001f),
+        (MessageType::ArtifactAuthority, 0x0020),
     ];
     for (message_type, code) in registered {
         assert_eq!(message_type.code(), code);
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
-    for code in [0, 0x0020, u16::MAX] {
+    for code in [0, 0x0021, u16::MAX] {
         assert_eq!(MessageType::from_code(code), None);
     }
 }
@@ -85,7 +86,12 @@ fn limits_and_alpns_are_exact() {
     assert_eq!(PEER_GOVERNANCE_BODY_BYTES, 262_144);
     assert_eq!(MANIFEST_REFRESH_BODY_BYTES, 262_144);
     assert_eq!(ROOM_CONTROL_BODY_BYTES, 262_144);
+    assert_eq!(ARTIFACT_AUTHORITY_PAGE_BODY_BYTES, 262_000);
     assert_eq!(max_body_bytes(MessageType::Receipt), 131_072);
+    assert_eq!(
+        max_body_bytes(MessageType::ArtifactAuthority),
+        ARTIFACT_AUTHORITY_PAGE_BODY_BYTES
+    );
     assert_eq!(max_body_bytes(MessageType::Room), ROOM_CONTROL_BODY_BYTES);
     assert_eq!(
         max_body_bytes(MessageType::RoomSession),

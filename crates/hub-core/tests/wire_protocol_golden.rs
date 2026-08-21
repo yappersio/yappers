@@ -56,6 +56,7 @@ fn header_vectors() -> Vec<(String, Vec<u8>)> {
         MessageType::RoomBootstrap,
         MessageType::Content,
         MessageType::ByteStream,
+        MessageType::ArtifactAuthority,
     ];
     let mut vectors = Vec::with_capacity(types.len() + 1);
     for message_type in types {

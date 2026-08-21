@@ -1,0 +1,595 @@
+use std::sync::Arc;
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::encode_canonical_body,
+    governance::{
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
+        RootGovernanceUnsigned, derive_governance_op_id,
+    },
+    ids::{
+        AccountId, ArtifactSubjectId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId,
+        IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
+    },
+    manifest::{ActiveDeviceEntry, DeviceManifest, ManifestIdBody, derive_manifest_id},
+    manifest_authority::{
+        ManifestAuthorityCommitment, derive_manifest_authority_aggregate_closure_byte_count,
+        derive_manifest_authority_evidence_set_hash,
+    },
+    packet::{PacketAad, PacketEnvelope, PacketIdBody, RecipientKeySlot, derive_packet_id},
+    receipt::{Receipt, ReceiptUnsigned},
+    sender_authority::{
+        ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactAuthorityEvidenceSlots,
+        ArtifactAuthorityEvidenceSource, ArtifactAuthorityPage, ArtifactAuthorityPageEnvelopes,
+        ArtifactAuthorityPageSequence, ArtifactAuthorityShapeError, ArtifactKind, ArtifactSubject,
+        CurrentCarriageProof, CurrentCarriageProofUnsigned, CurrentCarriageSlot,
+        prepare_packet_authority, prepare_receipt_authority,
+    },
+    wire::{
+        ContentType, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind, HpkeEncapsulation,
+        KeyWrapSuite, PacketKind, PacketNonce, PayloadClass, ReceiptStatus, WireVersion,
+        WrappedKeyCiphertext, X25519PublicKey,
+    },
+};
+
+const ACCOUNT: AccountId = AccountId::from_bytes([1; 32]);
+const SUBJECT: ArtifactSubject = ArtifactSubject::packet(PacketId::from_bytes([2; 32]));
+
+#[test]
+fn shared_and_distinct_current_evidence_refs_are_exact() {
+    let shared = commitment([3; 32], 1, 1, 1);
+    let shared_carrier = carrier(shared.clone(), 0, Some((shared.clone(), 0)));
+    shared_carrier.validate_shape().unwrap();
+    assert_eq!(shared_carrier.evidence.len(), 1);
+
+    let left = commitment([4; 32], 1, 1, 1);
+    let right = commitment([5; 32], 1, 1, 1);
+    let mut evidence = vec![left.clone(), right.clone()];
+    evidence.sort_by_key(|value| encode_canonical_body(value).unwrap());
+    let historical_ref = evidence.iter().position(|value| value == &left).unwrap() as u8;
+    let current_ref = evidence.iter().position(|value| value == &right).unwrap() as u8;
+    let distinct =
+        carrier_with_evidence(evidence.clone(), historical_ref, Some((right, current_ref)));
+    distinct.validate_shape().unwrap();
+    assert_eq!(distinct.evidence.len(), 2);
+
+    let mut unreferenced = distinct.clone();
+    unreferenced.current.as_mut().unwrap().evidence_ref = historical_ref;
+    assert_eq!(
+        unreferenced.validate_shape().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidEvidenceReferences
+    );
+
+    let mut reversed = distinct.clone();
+    reversed.evidence = ArtifactAuthorityEvidenceSlots::new(
+        evidence.into_iter().rev().map(evidence_item).collect(),
+    )
+    .unwrap();
+    assert_eq!(
+        reversed.validate_shape().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidEvidenceOrder
+    );
+
+    let mut duplicate = distinct;
+    let duplicated = duplicate.evidence.as_slice()[0].clone();
+    duplicate.evidence =
+        ArtifactAuthorityEvidenceSlots::new(vec![duplicated.clone(), duplicated]).unwrap();
+    assert_eq!(
+        duplicate.validate_shape().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidEvidenceOrder
+    );
+}
+
+#[test]
+fn artifact_subject_kind_and_page_sequence_reject_substitution_cursor_count_and_bytes() {
+    let operation = operation(7);
+    let commitment = exact_commitment(&operation);
+    let authority_carrier = carrier(commitment.clone(), 0, None);
+    let page = ArtifactAuthorityPage {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        evidence_ref: 0,
+        commitment: commitment.clone(),
+        page_index: 0,
+        envelopes: ArtifactAuthorityPageEnvelopes::new(vec![operation.clone()]).unwrap(),
+        next_cursor: None,
+        complete: true,
+    };
+    page.validate_shape().unwrap();
+    let mut sequence = ArtifactAuthorityPageSequence::new(&authority_carrier).unwrap();
+    sequence.accept_page(&page).unwrap();
+    sequence.accept_eof().unwrap();
+    assert!(sequence.is_complete());
+
+    let mut subject_swap = page.clone();
+    subject_swap.subject = ArtifactSubject {
+        kind: ArtifactKind::RECEIPT,
+        id: SUBJECT.id,
+    };
+    assert_eq!(
+        ArtifactAuthorityPageSequence::new(&authority_carrier)
+            .unwrap()
+            .accept_page(&subject_swap)
+            .unwrap_err(),
+        ArtifactAuthorityShapeError::SubjectMismatch
+    );
+
+    let mut ref_swap = page.clone();
+    ref_swap.evidence_ref = 1;
+    assert_eq!(
+        ArtifactAuthorityPageSequence::new(&authority_carrier)
+            .unwrap()
+            .accept_page(&ref_swap)
+            .unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+
+    let mut cursor = page.clone();
+    cursor.complete = false;
+    assert_eq!(
+        cursor.validate_shape().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageCursor
+    );
+
+    let mut wrong_count = commitment.clone();
+    wrong_count.operation_count = 2;
+    let wrong_count_carrier = carrier(wrong_count.clone(), 0, None);
+    let mut wrong_count_page = page.clone();
+    wrong_count_page.commitment = wrong_count;
+    assert_eq!(
+        ArtifactAuthorityPageSequence::new(&wrong_count_carrier)
+            .unwrap()
+            .accept_page(&wrong_count_page)
+            .unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+
+    let mut wrong_bytes = commitment;
+    wrong_bytes.aggregate_closure_byte_count += 1;
+    let wrong_bytes_carrier = carrier(wrong_bytes.clone(), 0, None);
+    let mut wrong_bytes_page = page;
+    wrong_bytes_page.commitment = wrong_bytes;
+    assert_eq!(
+        ArtifactAuthorityPageSequence::new(&wrong_bytes_carrier)
+            .unwrap()
+            .accept_page(&wrong_bytes_page)
+            .unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+}
+
+#[test]
+fn zero_subject_and_current_proof_fields_reject() {
+    assert_eq!(
+        ArtifactSubject {
+            kind: ArtifactKind::PACKET,
+            id: ArtifactSubjectId::from_bytes([0; 32]),
+        }
+        .validate_shape()
+        .unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidSubject
+    );
+
+    let mut zero_device = proof(commitment([11; 32], 1, 1, 1));
+    zero_device.unsigned.signer_device_id = DeviceId::from_bytes([0; 32]);
+    assert_eq!(
+        zero_device.validate_shape().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidCurrentProof
+    );
+
+    let mut zero_signature = proof(commitment([12; 32], 1, 1, 1));
+    zero_signature.device_signature = Ed25519Signature::from_bytes([0; 64]);
+    assert_eq!(
+        zero_signature.validate_shape().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidCurrentProof
+    );
+}
+
+#[test]
+fn page_sequence_requires_exact_ancestor_closure_and_ordered_terminal_eof() {
+    let mut operations = vec![operation(13), operation(14)];
+    operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
+    let commitment = exact_commitment_many(&operations);
+    let authority_carrier = carrier(commitment.clone(), 0, None);
+    let first = ArtifactAuthorityPage {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        evidence_ref: 0,
+        commitment: commitment.clone(),
+        page_index: 0,
+        envelopes: ArtifactAuthorityPageEnvelopes::new(vec![operations[0].clone()]).unwrap(),
+        next_cursor: Some(operations[0].unsigned.governance_op_id),
+        complete: false,
+    };
+    let second = ArtifactAuthorityPage {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        evidence_ref: 0,
+        commitment: commitment.clone(),
+        page_index: 1,
+        envelopes: ArtifactAuthorityPageEnvelopes::new(vec![operations[1].clone()]).unwrap(),
+        next_cursor: None,
+        complete: true,
+    };
+    let mut sequence = ArtifactAuthorityPageSequence::new(&authority_carrier).unwrap();
+    sequence.accept_page(&first).unwrap();
+    assert_eq!(
+        sequence.accept_eof().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidEof
+    );
+    assert_eq!(
+        sequence.accept_page(&first).unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+    sequence.accept_page(&second).unwrap();
+    sequence.accept_eof().unwrap();
+    assert_eq!(
+        sequence.accept_eof().unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidEof
+    );
+
+    let mut wrong_heads = commitment;
+    wrong_heads.target_governance_heads =
+        GovernanceRefs::new(vec![GovernanceOpId::from_bytes([99; 32])]).unwrap();
+    let wrong_carrier = carrier(wrong_heads.clone(), 0, None);
+    let wrong_terminal = ArtifactAuthorityPage {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        evidence_ref: 0,
+        commitment: wrong_heads,
+        page_index: 0,
+        envelopes: ArtifactAuthorityPageEnvelopes::new(operations).unwrap(),
+        next_cursor: None,
+        complete: true,
+    };
+    assert_eq!(
+        ArtifactAuthorityPageSequence::new(&wrong_carrier)
+            .unwrap()
+            .accept_page(&wrong_terminal)
+            .unwrap_err(),
+        ArtifactAuthorityShapeError::InvalidPageSequence
+    );
+}
+
+#[test]
+fn packet_preparer_binds_exact_packet_subject_account_and_sender_manifest() {
+    let operation = operation(15);
+    let (source, manifest) = authority_source(ACCOUNT, &[operation]);
+    let valid_packet = packet(ACCOUNT, manifest.manifest_id);
+    let prepared = prepare_packet_authority(&valid_packet, source.clone(), None).unwrap();
+    assert_eq!(
+        prepared.carrier().subject,
+        ArtifactSubject::packet(valid_packet.packet_id)
+    );
+
+    let wrong_account = packet(AccountId::from_bytes([16; 32]), manifest.manifest_id);
+    assert_eq!(
+        prepare_packet_authority(&wrong_account, source.clone(), None).unwrap_err(),
+        ArtifactAuthorityShapeError::HistoricalArtifactMismatch
+    );
+    let wrong_manifest = packet(ACCOUNT, ManifestId::from_bytes([17; 32]));
+    assert_eq!(
+        prepare_packet_authority(&wrong_manifest, source, None).unwrap_err(),
+        ArtifactAuthorityShapeError::HistoricalArtifactMismatch
+    );
+}
+
+#[test]
+fn receipt_preparer_binds_complete_signed_receipt_subject_and_historical_selector() {
+    let operation = operation(18);
+    let (source, manifest) = authority_source(ACCOUNT, &[operation]);
+    let valid_receipt = receipt(ACCOUNT, manifest.manifest_id, 19);
+    let prepared = prepare_receipt_authority(&valid_receipt, source.clone(), None).unwrap();
+    assert_eq!(
+        prepared.carrier().subject,
+        ArtifactSubject::receipt(
+            hub_core::manifest_authority::derive_receipt_authority_subject_id(&valid_receipt)
+                .unwrap()
+        )
+    );
+
+    let wrong_account = receipt(AccountId::from_bytes([20; 32]), manifest.manifest_id, 19);
+    assert_eq!(
+        prepare_receipt_authority(&wrong_account, source.clone(), None).unwrap_err(),
+        ArtifactAuthorityShapeError::HistoricalArtifactMismatch
+    );
+    let wrong_manifest = receipt(ACCOUNT, ManifestId::from_bytes([21; 32]), 19);
+    assert_eq!(
+        prepare_receipt_authority(&wrong_manifest, source.clone(), None).unwrap_err(),
+        ArtifactAuthorityShapeError::HistoricalArtifactMismatch
+    );
+
+    let mut signed_field_mutation = valid_receipt.clone();
+    signed_field_mutation.unsigned.receipt_seq = 22;
+    let changed_field = prepare_receipt_authority(&signed_field_mutation, source.clone(), None)
+        .unwrap()
+        .carrier()
+        .subject;
+    assert_ne!(changed_field, prepared.carrier().subject);
+
+    let mut signature_mutation = valid_receipt;
+    signature_mutation.device_signature = Ed25519Signature::from_bytes([40; 64]);
+    let changed_signature = prepare_receipt_authority(&signature_mutation, source, None)
+        .unwrap()
+        .carrier()
+        .subject;
+    assert_ne!(changed_signature, prepared.carrier().subject);
+}
+
+fn carrier(
+    historical: ManifestAuthorityCommitment,
+    historical_ref: u8,
+    current: Option<(ManifestAuthorityCommitment, u8)>,
+) -> ArtifactAuthorityCarrier {
+    let mut evidence = vec![historical.clone()];
+    if let Some((commitment, _)) = &current {
+        if commitment != &historical {
+            evidence.push(commitment.clone());
+        }
+    }
+    evidence.sort_by_key(|value| encode_canonical_body(value).unwrap());
+    let computed_historical_ref = evidence
+        .iter()
+        .position(|value| value == &historical)
+        .unwrap() as u8;
+    assert_eq!(historical_ref, computed_historical_ref);
+    let current = current.map(|(commitment, _)| CurrentCarriageSlot {
+        version: WireVersion::new(),
+        evidence_ref: evidence
+            .iter()
+            .position(|value| value == &commitment)
+            .unwrap() as u8,
+        proof: proof(commitment),
+    });
+    carrier_with_evidence(
+        evidence,
+        historical_ref,
+        current.map(|slot| {
+            (
+                slot.proof.unsigned.current_authority.clone(),
+                slot.evidence_ref,
+            )
+        }),
+    )
+}
+
+fn carrier_with_evidence(
+    evidence: Vec<ManifestAuthorityCommitment>,
+    historical_ref: u8,
+    current: Option<(ManifestAuthorityCommitment, u8)>,
+) -> ArtifactAuthorityCarrier {
+    ArtifactAuthorityCarrier {
+        version: WireVersion::new(),
+        subject: SUBJECT,
+        historical_evidence_ref: historical_ref,
+        current: current.map(|(commitment, evidence_ref)| CurrentCarriageSlot {
+            version: WireVersion::new(),
+            proof: proof(commitment),
+            evidence_ref,
+        }),
+        evidence: ArtifactAuthorityEvidenceSlots::new(
+            evidence.into_iter().map(evidence_item).collect(),
+        )
+        .unwrap(),
+    }
+}
+
+fn evidence_item(commitment: ManifestAuthorityCommitment) -> ArtifactAuthorityEvidence {
+    ArtifactAuthorityEvidence {
+        version: WireVersion::new(),
+        commitment,
+        inline_manifest_proof: None,
+    }
+}
+
+fn proof(current_authority: ManifestAuthorityCommitment) -> CurrentCarriageProof {
+    CurrentCarriageProof {
+        version: WireVersion::new(),
+        unsigned: CurrentCarriageProofUnsigned {
+            version: WireVersion::new(),
+            subject: SUBJECT,
+            signer_device_id: DeviceId::from_bytes([6; 32]),
+            signer_device_generation: 1,
+            current_authority,
+        },
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    }
+}
+
+fn commitment(
+    target: [u8; 32],
+    operation_count: u32,
+    closure_bytes: u32,
+    hash: u8,
+) -> ManifestAuthorityCommitment {
+    ManifestAuthorityCommitment {
+        version: WireVersion::new(),
+        account_id: ACCOUNT,
+        target_manifest_id: ManifestId::from_bytes(target),
+        target_manifest_generation: 1,
+        target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([8; 32])])
+            .unwrap(),
+        evidence_set_hash: hub_core::ids::ManifestAuthorityEvidenceSetHash::from_bytes([hash; 32]),
+        operation_count,
+        aggregate_closure_byte_count: closure_bytes,
+    }
+}
+
+fn exact_commitment(operation: &RootGovernanceEnvelope) -> ManifestAuthorityCommitment {
+    exact_commitment_many(std::slice::from_ref(operation))
+}
+
+fn exact_commitment_many(operations: &[RootGovernanceEnvelope]) -> ManifestAuthorityCommitment {
+    ManifestAuthorityCommitment {
+        version: WireVersion::new(),
+        account_id: ACCOUNT,
+        target_manifest_id: ManifestId::from_bytes([9; 32]),
+        target_manifest_generation: 1,
+        target_governance_heads: GovernanceRefs::new(
+            operations
+                .iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect(),
+        )
+        .unwrap(),
+        evidence_set_hash: derive_manifest_authority_evidence_set_hash(ACCOUNT, operations)
+            .unwrap(),
+        operation_count: operations.len() as u32,
+        aggregate_closure_byte_count: derive_manifest_authority_aggregate_closure_byte_count(
+            operations,
+        )
+        .unwrap(),
+    }
+}
+
+fn operation(marker: u8) -> RootGovernanceEnvelope {
+    let payload = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id: DeviceId::from_bytes([marker; 32]),
+        device_generation: 1,
+        signing_public_key: Ed25519PublicKey::from_bytes([marker.wrapping_add(1); 32]),
+        encryption_public_key: X25519PublicKey::from_bytes([marker.wrapping_add(2); 32]),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([marker.wrapping_add(3); 32]),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([marker.wrapping_add(4); 32]),
+    };
+    let id_body = GovernanceOpIdBody {
+        version: WireVersion::new(),
+        account_id: ACCOUNT,
+        parents: BoundedVec::new(Vec::new()).unwrap(),
+        logical_height: 0,
+        action_kind: GovernanceActionKind::AUTHORIZE,
+        action_schema_version: 1,
+        action_payload: BoundedBytes::new(encode_canonical_body(&payload).unwrap()).unwrap(),
+    };
+    RootGovernanceEnvelope {
+        version: WireVersion::new(),
+        unsigned: RootGovernanceUnsigned {
+            version: WireVersion::new(),
+            governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+            id_body,
+        },
+        root_signature: Ed25519Signature::from_bytes([marker.wrapping_add(5); 64]),
+    }
+}
+
+fn authority_source(
+    account_id: AccountId,
+    operations: &[RootGovernanceEnvelope],
+) -> (ArtifactAuthorityEvidenceSource, DeviceManifest) {
+    let manifest_body = ManifestIdBody {
+        version: WireVersion::new(),
+        account_id,
+        generation: 1,
+        governance_heads: GovernanceRefs::new(
+            operations
+                .iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect(),
+        )
+        .unwrap(),
+        active_devices: BoundedVec::new(vec![ActiveDeviceEntry {
+            device_id: DeviceId::from_bytes([24; 32]),
+            device_generation: 1,
+            signing_public_key: Ed25519PublicKey::from_bytes([25; 32]),
+            encryption_public_key: X25519PublicKey::from_bytes([26; 32]),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([27; 32]),
+        }])
+        .unwrap(),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([28; 32]),
+    };
+    let manifest = DeviceManifest {
+        version: WireVersion::new(),
+        manifest_id: derive_manifest_id(&manifest_body).unwrap(),
+        id_body: manifest_body,
+    };
+    let source = ArtifactAuthorityEvidenceSource::new(
+        manifest.clone(),
+        Arc::from(operations.to_vec()),
+        None,
+    )
+    .unwrap();
+    (source, manifest)
+}
+
+fn packet(from_account: AccountId, sender_manifest_id: ManifestId) -> PacketEnvelope {
+    let packet_aad = PacketAad {
+        version: WireVersion::new(),
+        delivery_id: DeliveryId::from_bytes([29; 16]),
+        delivery_revision: 1,
+        from_account,
+        from_device: DeviceId::from_bytes([30; 32]),
+        from_device_generation: 1,
+        to_account: AccountId::from_bytes([31; 32]),
+        packet_seq: 1,
+        nonce: PacketNonce::from_bytes([32; 24]),
+        created_at_ms: 1,
+        expires_at_ms: Some(2),
+        sender_manifest_id,
+        recipient_manifest_id: ManifestId::from_bytes([33; 32]),
+        kind: PacketKind::GENERIC,
+        content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+        schema_version: 1,
+        payload_class: PayloadClass::INLINE,
+        key_wrap_suite: KeyWrapSuite::new(),
+    };
+    let recipient_key_slots = BoundedVec::new(vec![RecipientKeySlot {
+        target_device: DeviceId::from_bytes([34; 32]),
+        target_device_generation: 1,
+        encryption_key_id: EncryptionKeyId::from_bytes([35; 32]),
+        hpke_enc: HpkeEncapsulation::from_bytes([36; 32]),
+        wrapped_key_ciphertext: WrappedKeyCiphertext::from_bytes([37; 48]),
+    }])
+    .unwrap();
+    let ciphertext = BoundedBytes::new(vec![38; 16]).unwrap();
+    let id_body = PacketIdBody {
+        version: WireVersion::new(),
+        packet_aad: packet_aad.clone(),
+        recipient_key_slots: recipient_key_slots.clone(),
+        ciphertext: ciphertext.clone(),
+    };
+    PacketEnvelope {
+        version: WireVersion::new(),
+        delivery_id: packet_aad.delivery_id,
+        delivery_revision: packet_aad.delivery_revision,
+        from_account: packet_aad.from_account,
+        from_device: packet_aad.from_device,
+        from_device_generation: packet_aad.from_device_generation,
+        to_account: packet_aad.to_account,
+        packet_seq: packet_aad.packet_seq,
+        nonce: packet_aad.nonce,
+        created_at_ms: packet_aad.created_at_ms,
+        expires_at_ms: packet_aad.expires_at_ms,
+        sender_manifest_id: packet_aad.sender_manifest_id,
+        recipient_manifest_id: packet_aad.recipient_manifest_id,
+        kind: packet_aad.kind,
+        content_type: packet_aad.content_type,
+        schema_version: packet_aad.schema_version,
+        payload_class: packet_aad.payload_class,
+        key_wrap_suite: packet_aad.key_wrap_suite,
+        recipient_key_slots,
+        ciphertext,
+        packet_id: derive_packet_id(&id_body).unwrap(),
+        device_signature: Ed25519Signature::from_bytes([39; 64]),
+    }
+}
+
+fn receipt(receiver_account: AccountId, recipient_manifest_id: ManifestId, marker: u8) -> Receipt {
+    Receipt {
+        version: WireVersion::new(),
+        unsigned: ReceiptUnsigned {
+            version: WireVersion::new(),
+            delivery_id: DeliveryId::from_bytes([marker; 16]),
+            delivery_revision: 1,
+            packet_id: PacketId::from_bytes([marker.wrapping_add(1); 32]),
+            sender_account: AccountId::from_bytes([marker.wrapping_add(2); 32]),
+            receiver_account,
+            receiving_device: DeviceId::from_bytes([marker.wrapping_add(3); 32]),
+            receiving_device_generation: 1,
+            recipient_manifest_id,
+            receipt_seq: 1,
+            status: ReceiptStatus::RECEIVED,
+            received_at_ms: 1,
+        },
+        device_signature: Ed25519Signature::from_bytes([marker.wrapping_add(4); 64]),
+    }
+}

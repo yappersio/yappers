@@ -85,6 +85,7 @@ fn message_codes_are_explicit_and_closed() {
         (MessageType::RoomTerminalGovernance, 0x001d),
         (MessageType::SpaceBlobPreflight, 0x001e),
         (MessageType::RoomJoin, 0x001f),
+        (MessageType::ArtifactAuthority, 0x0020),
     ];
 
     for (message_type, code) in registered {
@@ -92,10 +93,10 @@ fn message_codes_are_explicit_and_closed() {
         assert_eq!(MessageType::from_code(code), Some(message_type));
     }
     assert_eq!(MessageType::from_code(0), None);
-    assert_eq!(MessageType::from_code(0x0020), None);
+    assert_eq!(MessageType::from_code(0x0021), None);
     assert_eq!(MessageType::from_code(u16::MAX), None);
 
-    let invalid_postcard_code = [0x20];
+    let invalid_postcard_code = [0x21];
     assert!(postcard::from_bytes::<MessageType>(&invalid_postcard_code).is_err());
 }
 
@@ -190,6 +191,22 @@ fn signature_preimage_binds_manifest_refresh_domain_and_message() {
         assert_eq!(&actual[version_start + 2..version_start + 4], &[0, 0x0f]);
         assert_eq!(domain.message_type(), MessageType::ManifestRefresh);
     }
+}
+
+#[test]
+fn current_carriage_proof_signature_preimage_is_exact() {
+    let actual = signature_preimage(SignatureDomain::CurrentCarriageProof, &[0xaa, 0xbb]).unwrap();
+    let expected = [
+        b'H', b'U', b'B', b'S', b'I', b'G', 0x00, 0x00, 0x00, 0x1d, b'h', b'u', b'b', b'.', b'c',
+        b'u', b'r', b'r', b'e', b'n', b't', b'-', b'c', b'a', b'r', b'r', b'i', b'a', b'g', b'e',
+        b'-', b'p', b'r', b'o', b'o', b'f', b'.', b'v', b'1', 0x00, 0x01, 0x00, 0x20, 0x00, 0x00,
+        0x00, 0x02, 0xaa, 0xbb,
+    ];
+    assert_eq!(actual, expected);
+    assert_eq!(
+        SignatureDomain::CurrentCarriageProof.message_type(),
+        MessageType::ArtifactAuthority
+    );
 }
 
 #[test]
@@ -314,6 +331,11 @@ fn signature_domain_registry_is_exact() {
             SignatureDomain::ManifestAuthorityBinding,
             b"hub.manifest-authority-binding.v1".as_slice(),
             MessageType::ManifestAuthority,
+        ),
+        (
+            SignatureDomain::CurrentCarriageProof,
+            b"hub.current-carriage-proof.v1".as_slice(),
+            MessageType::ArtifactAuthority,
         ),
         (
             SignatureDomain::SpaceAttachmentKeyGrant,

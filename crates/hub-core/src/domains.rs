@@ -72,6 +72,7 @@ pub enum SignatureDomain {
     StreamSessionProof,
     AudioSessionProof,
     ManifestAuthorityBinding,
+    CurrentCarriageProof,
     SpaceAttachmentKeyGrant,
 }
 
@@ -158,6 +159,7 @@ impl SignatureDomain {
             Self::StreamSessionProof => b"hub.byte-stream-session-proof.v1",
             Self::AudioSessionProof => b"hub.live-audio-session-proof.v1",
             Self::ManifestAuthorityBinding => b"hub.manifest-authority-binding.v1",
+            Self::CurrentCarriageProof => b"hub.current-carriage-proof.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-signature.v1",
         }
     }
@@ -215,6 +217,7 @@ impl SignatureDomain {
             Self::StreamResumeCapability | Self::StreamSessionProof => MessageType::ByteStream,
             Self::AudioSessionProof => MessageType::LiveAudio,
             Self::ManifestAuthorityBinding => MessageType::ManifestAuthority,
+            Self::CurrentCarriageProof => MessageType::ArtifactAuthority,
             Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
         }
     }

@@ -430,6 +430,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Exact raw subject bytes selected by an artifact authority carrier kind.
+    ArtifactSubjectId,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one signed manifest-refresh request.
     ManifestRefreshRequestId,
     32
