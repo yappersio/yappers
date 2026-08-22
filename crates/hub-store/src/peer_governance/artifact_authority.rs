@@ -1,17 +1,14 @@
 use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, IrohEndpointId},
-    manifest_authority::ManifestAuthorityCommitment,
     packet::PacketEnvelope,
     receipt::Receipt,
-    sender_authority::{ArtifactAuthorityCarrier, FinalizedArtifactAuthorityEvidence},
 };
 use hub_viewbase::{
     ArtifactAuthorityEvaluationError, CompleteGovernance, ManifestCatalog, PacketCarriagePolicy,
-    PreparedArtifactAuthorityEvaluation, ReceiptCarriagePolicy, TrustedHistoricalManifest,
-    TrustedManifestAnchor, evaluate_packet_artifact_authority, evaluate_receipt_carriage_authority,
-    evaluate_receipt_settlement_authority, evaluate_standalone_receipt_authorship,
-    validate_complete_governance,
+    PreparedArtifactAuthorityEvaluation, TrustedManifestAnchor, ValidatedArtifactGovernance,
+    ValidatedGovernanceClosure, evaluate_packet_artifact_authority,
+    evaluate_standalone_receipt_authorship, validate_complete_governance,
 };
 use redb::WriteTransaction;
 
@@ -132,25 +129,14 @@ impl PreparedContentAuthority<'_> {
 pub enum ArtifactAuthorityIngressPrepareError {
     #[error("artifact authority ingress scope is invalid")]
     InvalidScope,
-    #[error("artifact authority current candidate is invalid")]
-    InvalidCurrentCandidate,
     #[error(transparent)]
     Evaluation(#[from] ArtifactAuthorityEvaluationError),
+    #[error(transparent)]
+    Catalog(#[from] hub_viewbase::ManifestCatalogError),
     #[error(transparent)]
     PeerDelta(#[from] PeerGovernanceDeltaPrepareError),
     #[error(transparent)]
     PeerStore(#[from] PeerGovernanceStoreError),
-}
-
-struct CurrentCandidate {
-    catalog: ManifestCatalog,
-    anchor: TrustedManifestAnchor,
-    operations: Vec<RootGovernanceEnvelope>,
-}
-
-struct HistoricalCandidate {
-    catalog: ManifestCatalog,
-    anchor: TrustedManifestAnchor,
 }
 
 impl PeerGovernanceRepository<'_> {
@@ -159,8 +145,7 @@ impl PeerGovernanceRepository<'_> {
         &self,
         local_account: AccountId,
         packet: &PacketEnvelope,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
+        artifact_governance: &ValidatedArtifactGovernance,
         authenticated_endpoint: IrohEndpointId,
     ) -> Result<PreparedArtifactAuthorityIngress, ArtifactAuthorityIngressPrepareError> {
         if local_account != packet.to_account {
@@ -169,13 +154,11 @@ impl PeerGovernanceRepository<'_> {
         self.prepare_current_ingress(
             local_account,
             packet.from_account,
-            carrier,
-            evidence,
+            artifact_governance,
             |catalog, durable_frontier, current_anchor| {
                 evaluate_packet_artifact_authority(
                     packet,
-                    carrier,
-                    evidence,
+                    artifact_governance,
                     catalog,
                     durable_frontier,
                     current_anchor,
@@ -192,8 +175,7 @@ impl PeerGovernanceRepository<'_> {
         &self,
         local_account: AccountId,
         packet: &PacketEnvelope,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
+        artifact_governance: &ValidatedArtifactGovernance,
     ) -> Result<PreparedArtifactAuthorityIngress, ArtifactAuthorityIngressPrepareError> {
         if local_account != packet.to_account {
             return Err(ArtifactAuthorityIngressPrepareError::InvalidScope);
@@ -201,13 +183,11 @@ impl PeerGovernanceRepository<'_> {
         self.prepare_current_ingress(
             local_account,
             packet.from_account,
-            carrier,
-            evidence,
+            artifact_governance,
             |catalog, durable_frontier, current_anchor| {
                 evaluate_packet_artifact_authority(
                     packet,
-                    carrier,
-                    evidence,
+                    artifact_governance,
                     catalog,
                     durable_frontier,
                     current_anchor,
@@ -215,63 +195,6 @@ impl PeerGovernanceRepository<'_> {
                 )
             },
         )
-    }
-
-    /// Prepares receipt carriage authority without writing peer authority.
-    pub fn prepare_receipt_carriage_artifact_authority_ingress(
-        &self,
-        local_account: AccountId,
-        receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
-        policy: ReceiptCarriagePolicy,
-    ) -> Result<PreparedArtifactAuthorityIngress, ArtifactAuthorityIngressPrepareError> {
-        if local_account != receipt.unsigned.sender_account {
-            return Err(ArtifactAuthorityIngressPrepareError::InvalidScope);
-        }
-        self.prepare_current_ingress(
-            local_account,
-            receipt.unsigned.receiver_account,
-            carrier,
-            evidence,
-            |catalog, durable_frontier, current_anchor| {
-                evaluate_receipt_carriage_authority(
-                    receipt,
-                    carrier,
-                    evidence,
-                    catalog,
-                    durable_frontier,
-                    current_anchor,
-                    policy,
-                )
-            },
-        )
-    }
-
-    /// Prepares historical receipt settlement authority. Settlement has no current
-    /// carriage CAS and never produces a peer-governance delta.
-    pub fn prepare_historical_receipt_settlement_authority(
-        &self,
-        packet: &PacketEnvelope,
-        receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
-    ) -> Result<TrustedHistoricalManifest, ArtifactAuthorityIngressPrepareError> {
-        let candidate = historical_candidate_from_evidence(
-            carrier,
-            evidence,
-            carrier.historical_evidence_ref,
-            receipt.unsigned.receiver_account,
-        )?;
-        evaluate_receipt_settlement_authority(
-            packet,
-            receipt,
-            carrier,
-            evidence,
-            &candidate.catalog,
-            &candidate.anchor,
-        )
-        .map_err(Into::into)
     }
 
     /// Prepares receipt authorship from historical evidence only.
@@ -282,34 +205,19 @@ impl PeerGovernanceRepository<'_> {
         &self,
         local_account: AccountId,
         receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
-    ) -> Result<TrustedHistoricalManifest, ArtifactAuthorityIngressPrepareError> {
+        artifact_governance: &ValidatedArtifactGovernance,
+    ) -> Result<ValidatedGovernanceClosure, ArtifactAuthorityIngressPrepareError> {
         if local_account != receipt.unsigned.sender_account {
             return Err(ArtifactAuthorityIngressPrepareError::InvalidScope);
         }
-        let candidate = historical_candidate_from_evidence(
-            carrier,
-            evidence,
-            carrier.historical_evidence_ref,
-            receipt.unsigned.receiver_account,
-        )?;
-        evaluate_standalone_receipt_authorship(
-            receipt,
-            carrier,
-            evidence,
-            &candidate.catalog,
-            &candidate.anchor,
-        )
-        .map_err(Into::into)
+        evaluate_standalone_receipt_authorship(receipt, artifact_governance).map_err(Into::into)
     }
 
     fn prepare_current_ingress<F>(
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
+        artifact_governance: &ValidatedArtifactGovernance,
         evaluate: F,
     ) -> Result<PreparedArtifactAuthorityIngress, ArtifactAuthorityIngressPrepareError>
     where
@@ -320,26 +228,27 @@ impl PeerGovernanceRepository<'_> {
         )
             -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError>,
     {
-        let current_ref = carrier
-            .current
-            .as_ref()
-            .ok_or(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?
-            .evidence_ref;
-        let mut candidate =
-            current_candidate_from_evidence(carrier, evidence, current_ref, peer_account)?;
-        let historical_operations =
-            closure_operations(carrier, evidence, carrier.historical_evidence_ref)?;
-        let historical_governance =
-            validate_complete_governance(peer_account, &historical_operations)
-                .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-        let delta = self.prepare_merge(local_account, peer_account, &candidate.operations)?;
+        let current = artifact_governance
+            .current()
+            .ok_or(ArtifactAuthorityEvaluationError::MissingCurrentCarriage)?;
+        let historical = artifact_governance.historical();
+        let mut catalog = current.manifest_catalog().clone();
+        let anchor = current.trusted_manifest_anchor().clone();
+        if historical.manifest().manifest_id != current.manifest().manifest_id {
+            catalog
+                .validate_and_insert_from_trusted_anchor_token(historical.manifest(), &anchor)?;
+        }
+        let historical_operations = historical.operations().to_vec();
+        let historical_governance = historical.complete_governance().clone();
+        let delta = self.prepare_merge(local_account, peer_account, current.operations())?;
         self.insert_durable_ancestor(
-            &mut candidate,
+            &mut catalog,
+            &anchor,
             local_account,
             peer_account,
             delta.expected_cas(),
         )?;
-        let evaluation = evaluate(&candidate.catalog, delta.expected_cas(), &candidate.anchor)?;
+        let evaluation = evaluate(&catalog, delta.expected_cas(), &anchor)?;
         let proposed_frontier = delta.proposed_frontier().clone();
         let peer_delta = (delta.expected_cas() != delta.proposed_cas()).then_some(delta);
         Ok(PreparedArtifactAuthorityIngress {
@@ -349,14 +258,15 @@ impl PeerGovernanceRepository<'_> {
             peer_account,
             proposed_frontier,
             historical_governance,
-            manifests: candidate.catalog,
+            manifests: catalog,
             historical_operations,
         })
     }
 
     fn insert_durable_ancestor(
         &self,
-        candidate: &mut CurrentCandidate,
+        catalog: &mut ManifestCatalog,
+        anchor: &TrustedManifestAnchor,
         local_account: AccountId,
         peer_account: AccountId,
         expected_cas: &hub_viewbase::GovernanceCasSnapshot,
@@ -377,10 +287,8 @@ impl PeerGovernanceRepository<'_> {
         if manifest_snapshot(&manifest)? != *expected_cas {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
         }
-        if manifest.manifest_id != candidate.anchor.manifest_id() {
-            let _ = candidate
-                .catalog
-                .validate_and_insert_from_trusted_anchor_token(&manifest, &candidate.anchor);
+        if manifest.manifest_id != anchor.manifest_id() {
+            let _ = catalog.validate_and_insert_from_trusted_anchor_token(&manifest, anchor);
         }
         Ok(())
     }
@@ -445,131 +353,4 @@ impl PeerGovernanceRepository<'_> {
         }
         Ok(outcome)
     }
-}
-
-fn current_candidate_from_evidence(
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    current_ref: u8,
-    expected_account: AccountId,
-) -> Result<CurrentCandidate, ArtifactAuthorityIngressPrepareError> {
-    carrier
-        .validate_shape()
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    let current = carrier
-        .evidence
-        .as_slice()
-        .get(usize::from(current_ref))
-        .ok_or(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    if current.commitment.account_id != expected_account {
-        return Err(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate);
-    }
-
-    let operations = closure_operations(carrier, evidence, current_ref)?;
-    let complete = validate_complete_governance(expected_account, &operations)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    let current_manifest = complete
-        .authority_snapshot()
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?
-        .manifest()
-        .clone();
-    if commitment_for(&current_manifest, &operations)? != current.commitment {
-        return Err(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate);
-    }
-
-    let mut catalog = ManifestCatalog::new();
-    catalog
-        .seed_from_complete_governance(&current_manifest, &operations, &complete)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    let anchor = catalog
-        .trusted_manifest_anchor(current_manifest.manifest_id)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-
-    for (index, slot) in carrier.evidence.as_slice().iter().enumerate() {
-        let evidence_ref = u8::try_from(index)
-            .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-        if evidence_ref == current_ref {
-            continue;
-        }
-        if slot.commitment.account_id != expected_account {
-            return Err(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate);
-        }
-        let historical_operations = closure_operations(carrier, evidence, evidence_ref)?;
-        let historical = validate_complete_governance(expected_account, &historical_operations)
-            .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-        let historical_manifest = historical
-            .authority_snapshot()
-            .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?
-            .manifest()
-            .clone();
-        if commitment_for(&historical_manifest, &historical_operations)? != slot.commitment {
-            return Err(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate);
-        }
-        catalog
-            .validate_and_insert_from_trusted_anchor_token(&historical_manifest, &anchor)
-            .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    }
-
-    Ok(CurrentCandidate {
-        catalog,
-        anchor,
-        operations,
-    })
-}
-
-fn historical_candidate_from_evidence(
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    historical_ref: u8,
-    expected_account: AccountId,
-) -> Result<HistoricalCandidate, ArtifactAuthorityIngressPrepareError> {
-    carrier
-        .validate_shape()
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    let historical = carrier
-        .evidence
-        .as_slice()
-        .get(usize::from(historical_ref))
-        .ok_or(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    if historical.commitment.account_id != expected_account {
-        return Err(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate);
-    }
-    let operations = closure_operations(carrier, evidence, historical_ref)?;
-    let complete = validate_complete_governance(expected_account, &operations)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    let manifest = complete
-        .authority_snapshot()
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?
-        .manifest()
-        .clone();
-    if commitment_for(&manifest, &operations)? != historical.commitment {
-        return Err(ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate);
-    }
-    let mut catalog = ManifestCatalog::new();
-    catalog
-        .seed_from_complete_governance(&manifest, &operations, &complete)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    let anchor = catalog
-        .trusted_manifest_anchor(manifest.manifest_id)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)?;
-    Ok(HistoricalCandidate { catalog, anchor })
-}
-
-fn closure_operations(
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    evidence_ref: u8,
-) -> Result<Vec<RootGovernanceEnvelope>, ArtifactAuthorityIngressPrepareError> {
-    evidence
-        .closure_for(carrier, evidence_ref)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)
-        .map(|closure| closure.iter().cloned().collect())
-}
-
-fn commitment_for(
-    manifest: &hub_core::manifest::DeviceManifest,
-    operations: &[RootGovernanceEnvelope],
-) -> Result<ManifestAuthorityCommitment, ArtifactAuthorityIngressPrepareError> {
-    ManifestAuthorityCommitment::from_manifest_and_envelopes(manifest, operations)
-        .map_err(|_| ArtifactAuthorityIngressPrepareError::InvalidCurrentCandidate)
 }

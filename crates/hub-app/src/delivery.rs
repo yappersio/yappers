@@ -9,6 +9,7 @@ use hub_store::{
     OutboxAllocation, OutboxDelivery, OutboxMailboxCopyState, OutboxReceiptApplyOutcome,
     OutboxStatus, OutboxStoreError, SenderSelector, Store,
 };
+use hub_viewbase::ValidatedArtifactGovernance;
 
 pub struct DeliveryUseCases<'store> {
     store: &'store Store,
@@ -355,10 +356,10 @@ impl<'store> DeliveryUseCases<'store> {
         evidence: &FinalizedArtifactAuthorityEvidence,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
+        let artifact_governance = ValidatedArtifactGovernance::validate(carrier, evidence)?;
         self.apply_historical_receipt_authority_with_outcome(
             receipt,
-            carrier,
-            evidence,
+            &artifact_governance,
             observed_at_ms,
         )
     }
@@ -386,10 +387,10 @@ impl<'store> DeliveryUseCases<'store> {
         evidence: &FinalizedArtifactAuthorityEvidence,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
+        let artifact_governance = ValidatedArtifactGovernance::validate(carrier, evidence)?;
         self.apply_historical_receipt_authority_with_outcome(
             receipt,
-            carrier,
-            evidence,
+            &artifact_governance,
             observed_at_ms,
         )
     }
@@ -420,8 +421,7 @@ impl<'store> DeliveryUseCases<'store> {
     fn apply_historical_receipt_authority_with_outcome(
         &self,
         receipt: &Receipt,
-        carrier: &ArtifactAuthorityCarrier,
-        evidence: &FinalizedArtifactAuthorityEvidence,
+        artifact_governance: &ValidatedArtifactGovernance,
         observed_at_ms: u64,
     ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
         let historical = self
@@ -430,8 +430,7 @@ impl<'store> DeliveryUseCases<'store> {
             .prepare_standalone_historical_receipt_authorship(
                 receipt.unsigned.sender_account,
                 receipt,
-                carrier,
-                evidence,
+                artifact_governance,
             )?;
         let verified = verify_receipt_for_manifest(receipt, historical.manifest())?;
         let outcome = self
@@ -463,4 +462,6 @@ pub enum ApplyReceiptError {
     Store(#[from] OutboxStoreError),
     #[error(transparent)]
     Authority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
+    #[error(transparent)]
+    ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
 }

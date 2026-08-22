@@ -38,6 +38,7 @@ use hub_store::{
     LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
     MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
+use hub_viewbase::ValidatedArtifactGovernance;
 
 type Clock = fn() -> u64;
 
@@ -171,6 +172,8 @@ impl FriendPacketIngress {
     ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
+        let artifact_governance =
+            ValidatedArtifactGovernance::validate(&body.authority, authority)?;
         let prepared_authority = match authenticated_sender {
             Some(endpoint) => self
                 .app
@@ -179,8 +182,7 @@ impl FriendPacketIngress {
                 .prepare_direct_packet_artifact_authority_ingress(
                     envelope.to_account,
                     envelope,
-                    &body.authority,
-                    authority,
+                    &artifact_governance,
                     endpoint,
                 )?,
             None => self
@@ -190,8 +192,7 @@ impl FriendPacketIngress {
                 .prepare_mailbox_packet_artifact_authority_ingress(
                     envelope.to_account,
                     envelope,
-                    &body.authority,
-                    authority,
+                    &artifact_governance,
                 )?,
         };
         let (verified_packet, plaintext) = decrypt_verified_packet(
@@ -536,6 +537,8 @@ pub enum FriendPacketIngressError {
     #[error(transparent)]
     ArtifactAuthority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
     #[error(transparent)]
+    ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
+    #[error(transparent)]
     PreparedReceiptAuthority(#[from] crate::PreparedReceiptAuthorityError),
     #[error("local recipient device is not active in proved manifest")]
     RecipientDeviceInactive,
@@ -573,6 +576,7 @@ impl FriendPacketIngressError {
             Self::SenderDeviceInactive => LocalDiagnosticFriendPacketFailure::ManifestProof,
             Self::PeerGovernance(_)
             | Self::ArtifactAuthority(_)
+            | Self::ArtifactGovernance(_)
             | Self::SenderAuthorityUnavailable
             | Self::SenderAuthorityRefreshRequired
             | Self::SenderAuthorityInvalid
@@ -618,6 +622,7 @@ const fn friend_ingress_diagnostic_failure(
         }
         crate::FriendIngressError::PeerGovernance(_)
         | crate::FriendIngressError::ArtifactAuthority(_)
+        | crate::FriendIngressError::ArtifactGovernance(_)
         | crate::FriendIngressError::PeerAuthorityUnavailable
         | crate::FriendIngressError::PeerAuthorityRefreshRequired
         | crate::FriendIngressError::PeerAuthorityInvalid

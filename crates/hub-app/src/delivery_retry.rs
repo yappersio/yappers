@@ -2540,6 +2540,7 @@ impl<'app> DeliveryRetry<'app> {
                 }
                 Err(
                     ApplyReceiptError::Authority(_)
+                    | ApplyReceiptError::ArtifactGovernance(_)
                     | ApplyReceiptError::ManifestProof(_)
                     | ApplyReceiptError::Verification(_),
                 ) => (

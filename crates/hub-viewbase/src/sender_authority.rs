@@ -17,14 +17,12 @@ use hub_core::{
     },
 };
 use hub_crypto::{
-    verify_current_carriage_proof_signature, verify_governance_operation_crypto,
-    verify_packet_signature, verify_receipt_for_manifest,
+    verify_current_carriage_proof_signature, verify_packet_signature, verify_receipt_for_manifest,
 };
 
 use crate::{
-    GovernanceCas, GovernanceCasSnapshot, ManifestCatalog, ManifestCatalogError,
-    TrustedHistoricalManifest, TrustedManifestAnchor, ValidatedGovernanceClosure,
-    ValidatedGovernanceClosureError,
+    GovernanceCas, GovernanceCasSnapshot, ManifestCatalog, TrustedManifestAnchor,
+    ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
 };
 
 const GOVERNANCE_CAS_FINGERPRINT_DOMAIN: &str = "hub.sender-authority-governance-cas.v1";
@@ -193,16 +191,6 @@ fn ensure_historical_operations_ancestor(
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReceiptCarriagePolicy {
-    DirectAnyActiveCurrent {
-        authenticated_endpoint: IrohEndpointId,
-    },
-    MailboxOriginalSigner {
-        authenticated_endpoint: IrohEndpointId,
-    },
-}
-
 /// Transport context for packet authority evaluation.
 ///
 /// `MailboxStored` applies only while a recipient retrieves an item the mailbox
@@ -220,19 +208,19 @@ pub enum PacketCarriagePolicy {
 /// Trusted manifests plus exact atomic durable-frontier transition.
 #[derive(Clone, Debug)]
 pub struct PreparedArtifactAuthorityEvaluation {
-    historical: TrustedHistoricalManifest,
-    current: Option<TrustedHistoricalManifest>,
+    historical: ValidatedGovernanceClosure,
+    current: Option<ValidatedGovernanceClosure>,
     governance_cas: GovernanceCas,
 }
 
 impl PreparedArtifactAuthorityEvaluation {
     #[must_use]
-    pub const fn historical(&self) -> &TrustedHistoricalManifest {
+    pub const fn historical(&self) -> &ValidatedGovernanceClosure {
         &self.historical
     }
 
     #[must_use]
-    pub const fn current(&self) -> Option<&TrustedHistoricalManifest> {
+    pub fn current(&self) -> Option<&ValidatedGovernanceClosure> {
         self.current.as_ref()
     }
 
@@ -246,28 +234,14 @@ impl PreparedArtifactAuthorityEvaluation {
 pub enum ArtifactAuthorityEvaluationError {
     #[error("artifact failed canonical integrity validation")]
     InvalidArtifact,
-    #[error("artifact authority carrier failed shape validation")]
-    InvalidCarrier,
     #[error("carrier subject does not bind artifact")]
     SubjectMismatch,
-    #[error("receipt does not settle supplied packet")]
-    ReceiptPacketMismatch,
     #[error("historical commitment does not bind artifact selector")]
     HistoricalCommitmentMismatch,
     #[error("current commitment is not supplied current manifest")]
     CurrentCommitmentMismatch,
     #[error("current carriage proof is required")]
     MissingCurrentCarriage,
-    #[error("authority evidence reference is invalid")]
-    InvalidEvidenceReference,
-    #[error("authority evidence is not finalized for this carrier")]
-    EvidenceNotFinalized,
-    #[error("authority evidence closure does not match commitment")]
-    ClosureMismatch,
-    #[error("authority closure contains invalid governance cryptography")]
-    InvalidGovernanceCrypto,
-    #[error("manifest authority evidence is not trusted under current anchor")]
-    UntrustedManifest,
     #[error("artifact signer is absent from historical manifest")]
     HistoricalSignerMissing,
     #[error("carriage signer is absent from current manifest")]
@@ -292,8 +266,7 @@ pub enum ArtifactAuthorityEvaluationError {
 
 pub fn evaluate_packet_artifact_authority(
     packet: &PacketEnvelope,
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
+    validated: &ValidatedArtifactGovernance,
     catalog: &ManifestCatalog,
     durable_frontier: &GovernanceCasSnapshot,
     current_anchor: &TrustedManifestAnchor,
@@ -301,8 +274,7 @@ pub fn evaluate_packet_artifact_authority(
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
     evaluate_packet_ingress(
         packet,
-        carrier,
-        evidence,
+        validated,
         catalog,
         durable_frontier,
         current_anchor,
@@ -312,8 +284,7 @@ pub fn evaluate_packet_artifact_authority(
 
 fn evaluate_packet_ingress(
     packet: &PacketEnvelope,
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
+    validated: &ValidatedArtifactGovernance,
     catalog: &ManifestCatalog,
     durable_frontier: &GovernanceCasSnapshot,
     current_anchor: &TrustedManifestAnchor,
@@ -322,19 +293,17 @@ fn evaluate_packet_ingress(
     packet
         .validate_integrity()
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
-    validate_carrier_subject(carrier, ArtifactSubject::packet(packet.packet_id))?;
-    let historical_commitment = carrier_historical(carrier)?;
+    if validated.subject() != ArtifactSubject::packet(packet.packet_id) {
+        return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
+    }
+    let historical_closure = validated.historical();
+    let historical_commitment = historical_closure.manifest_authority_commitment();
     if historical_commitment.account_id != packet.from_account
         || historical_commitment.target_manifest_id != packet.sender_manifest_id
     {
         return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
     }
-    let historical = resolve_manifest(
-        catalog,
-        current_anchor,
-        historical_commitment,
-        source_for(carrier, evidence, carrier.historical_evidence_ref)?,
-    )?;
+    let historical = historical_closure.clone();
     let historical_signer = active_device(
         historical.manifest(),
         packet.from_device,
@@ -344,24 +313,17 @@ fn evaluate_packet_ingress(
     verify_packet_signature(historical_signer.signing_public_key, packet)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifactSignature)?;
 
-    let current_slot = carrier
-        .current
-        .as_ref()
+    let current_closure = validated
+        .current()
         .ok_or(ArtifactAuthorityEvaluationError::MissingCurrentCarriage)?;
-    let current_evidence = carrier
-        .evidence
-        .as_slice()
-        .get(current_slot.evidence_ref as usize)
-        .ok_or(ArtifactAuthorityEvaluationError::InvalidEvidenceReference)?;
-    if !commitment_matches_manifest(&current_evidence.commitment, current_anchor.manifest()) {
+    let current_proof = validated
+        .current_proof()
+        .ok_or(ArtifactAuthorityEvaluationError::MissingCurrentCarriage)?;
+    let current_commitment = current_closure.manifest_authority_commitment();
+    if !commitment_matches_manifest(current_commitment, current_anchor.manifest()) {
         return Err(ArtifactAuthorityEvaluationError::CurrentCommitmentMismatch);
     }
-    let current = resolve_manifest(
-        catalog,
-        current_anchor,
-        &current_evidence.commitment,
-        source_for(carrier, evidence, current_slot.evidence_ref)?,
-    )?;
+    let current = current_closure.clone();
     let current_signer = active_device(
         current.manifest(),
         packet.from_device,
@@ -371,18 +333,18 @@ fn evaluate_packet_ingress(
     if !stable_device_authority_eq(historical_signer, current_signer) {
         return Err(ArtifactAuthorityEvaluationError::SignerAuthorityChanged);
     }
-    if current_slot.proof.unsigned.signer_device_id != packet.from_device
-        || current_slot.proof.unsigned.signer_device_generation != packet.from_device_generation
+    if current_proof.unsigned.signer_device_id != packet.from_device
+        || current_proof.unsigned.signer_device_generation != packet.from_device_generation
     {
         return Err(ArtifactAuthorityEvaluationError::CurrentSignerMismatch);
     }
-    verify_current_carriage_proof_signature(current_signer.signing_public_key, &current_slot.proof)
+    verify_current_carriage_proof_signature(current_signer.signing_public_key, current_proof)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
     validate_packet_carriage_endpoint(policy, current_signer.iroh_endpoint_id)?;
     prepare_evaluation(
         historical,
         Some(current),
-        &current_evidence.commitment,
+        current_commitment,
         catalog,
         durable_frontier,
         current_anchor,
@@ -406,11 +368,8 @@ fn validate_packet_carriage_endpoint(
 /// Validates receipt authorship without packet relationship or durable frontier.
 pub fn evaluate_standalone_receipt_authorship(
     receipt: &Receipt,
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    catalog: &ManifestCatalog,
-    current_anchor: &TrustedManifestAnchor,
-) -> Result<TrustedHistoricalManifest, ArtifactAuthorityEvaluationError> {
+    validated: &ValidatedArtifactGovernance,
+) -> Result<ValidatedGovernanceClosure, ArtifactAuthorityEvaluationError> {
     receipt
         .validate_shape()
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
@@ -418,19 +377,17 @@ pub fn evaluate_standalone_receipt_authorship(
         derive_receipt_authority_subject_id(receipt)
             .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?,
     );
-    validate_carrier_subject(carrier, subject)?;
-    let historical_commitment = carrier_historical(carrier)?;
+    if validated.subject() != subject {
+        return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
+    }
+    let historical_closure = validated.historical();
+    let historical_commitment = historical_closure.manifest_authority_commitment();
     if historical_commitment.account_id != receipt.unsigned.receiver_account
         || historical_commitment.target_manifest_id != receipt.unsigned.recipient_manifest_id
     {
         return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
     }
-    let historical = resolve_manifest(
-        catalog,
-        current_anchor,
-        historical_commitment,
-        source_for(carrier, evidence, carrier.historical_evidence_ref)?,
-    )?;
+    let historical = historical_closure.clone();
     active_device(
         historical.manifest(),
         receipt.unsigned.receiving_device,
@@ -442,107 +399,9 @@ pub fn evaluate_standalone_receipt_authorship(
     Ok(historical)
 }
 
-pub fn evaluate_receipt_settlement_authority(
-    packet: &PacketEnvelope,
-    receipt: &Receipt,
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    catalog: &ManifestCatalog,
-    current_anchor: &TrustedManifestAnchor,
-) -> Result<TrustedHistoricalManifest, ArtifactAuthorityEvaluationError> {
-    packet
-        .validate_integrity()
-        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
-    if receipt.unsigned.delivery_id != packet.delivery_id
-        || receipt.unsigned.delivery_revision != packet.delivery_revision
-        || receipt.unsigned.packet_id != packet.packet_id
-        || receipt.unsigned.sender_account != packet.from_account
-        || receipt.unsigned.receiver_account != packet.to_account
-        || receipt.unsigned.recipient_manifest_id != packet.recipient_manifest_id
-    {
-        return Err(ArtifactAuthorityEvaluationError::ReceiptPacketMismatch);
-    }
-    evaluate_standalone_receipt_authorship(receipt, carrier, evidence, catalog, current_anchor)
-}
-
-/// Receipt carriage starts from standalone authorship; packet is deliberately absent.
-pub fn evaluate_receipt_carriage_authority(
-    receipt: &Receipt,
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &FinalizedArtifactAuthorityEvidence,
-    catalog: &ManifestCatalog,
-    durable_frontier: &GovernanceCasSnapshot,
-    current_anchor: &TrustedManifestAnchor,
-    policy: ReceiptCarriagePolicy,
-) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
-    let historical = evaluate_standalone_receipt_authorship(
-        receipt,
-        carrier,
-        evidence,
-        catalog,
-        current_anchor,
-    )?;
-    let current_slot = carrier
-        .current
-        .as_ref()
-        .ok_or(ArtifactAuthorityEvaluationError::MissingCurrentCarriage)?;
-    let current_evidence = carrier
-        .evidence
-        .as_slice()
-        .get(current_slot.evidence_ref as usize)
-        .ok_or(ArtifactAuthorityEvaluationError::InvalidEvidenceReference)?;
-    if !commitment_matches_manifest(&current_evidence.commitment, current_anchor.manifest()) {
-        return Err(ArtifactAuthorityEvaluationError::CurrentCommitmentMismatch);
-    }
-    let current = resolve_manifest(
-        catalog,
-        current_anchor,
-        &current_evidence.commitment,
-        source_for(carrier, evidence, current_slot.evidence_ref)?,
-    )?;
-    let signer = active_device(
-        current.manifest(),
-        current_slot.proof.unsigned.signer_device_id,
-        current_slot.proof.unsigned.signer_device_generation,
-    )
-    .ok_or(ArtifactAuthorityEvaluationError::CurrentSignerMissing)?;
-    verify_current_carriage_proof_signature(signer.signing_public_key, &current_slot.proof)
-        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
-    let (authenticated_endpoint, require_original_signer) = match policy {
-        ReceiptCarriagePolicy::DirectAnyActiveCurrent {
-            authenticated_endpoint,
-        } => (authenticated_endpoint, false),
-        ReceiptCarriagePolicy::MailboxOriginalSigner {
-            authenticated_endpoint,
-        } => (authenticated_endpoint, true),
-    };
-    if authenticated_endpoint != signer.iroh_endpoint_id {
-        return Err(ArtifactAuthorityEvaluationError::EndpointMismatch);
-    }
-    if require_original_signer {
-        let historical_signer = active_device(
-            historical.manifest(),
-            receipt.unsigned.receiving_device,
-            receipt.unsigned.receiving_device_generation,
-        )
-        .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
-        if !stable_device_authority_eq(historical_signer, signer) {
-            return Err(ArtifactAuthorityEvaluationError::CurrentSignerMismatch);
-        }
-    }
-    prepare_evaluation(
-        historical,
-        Some(current),
-        &current_evidence.commitment,
-        catalog,
-        durable_frontier,
-        current_anchor,
-    )
-}
-
 fn prepare_evaluation(
-    historical: TrustedHistoricalManifest,
-    current: Option<TrustedHistoricalManifest>,
+    historical: ValidatedGovernanceClosure,
+    current: Option<ValidatedGovernanceClosure>,
     current_commitment: &ManifestAuthorityCommitment,
     catalog: &ManifestCatalog,
     durable_frontier: &GovernanceCasSnapshot,
@@ -558,78 +417,6 @@ fn prepare_evaluation(
             current_commitment,
         )?,
     })
-}
-
-fn validate_carrier_subject(
-    carrier: &ArtifactAuthorityCarrier,
-    expected: ArtifactSubject,
-) -> Result<(), ArtifactAuthorityEvaluationError> {
-    carrier
-        .validate_shape()
-        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCarrier)?;
-    if carrier.subject != expected {
-        return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
-    }
-    Ok(())
-}
-
-fn carrier_historical(
-    carrier: &ArtifactAuthorityCarrier,
-) -> Result<&ManifestAuthorityCommitment, ArtifactAuthorityEvaluationError> {
-    carrier
-        .evidence
-        .as_slice()
-        .get(carrier.historical_evidence_ref as usize)
-        .map(|evidence| &evidence.commitment)
-        .ok_or(ArtifactAuthorityEvaluationError::InvalidEvidenceReference)
-}
-
-fn source_for<'a>(
-    carrier: &ArtifactAuthorityCarrier,
-    evidence: &'a FinalizedArtifactAuthorityEvidence,
-    evidence_ref: u8,
-) -> Result<
-    &'a hub_core::manifest_authority_closure::ManifestAuthorityClosureSource,
-    ArtifactAuthorityEvaluationError,
-> {
-    if evidence_ref > 1 || evidence_ref as usize >= carrier.evidence.len() {
-        return Err(ArtifactAuthorityEvaluationError::InvalidEvidenceReference);
-    }
-    evidence
-        .closure_for(carrier, evidence_ref)
-        .map_err(|_| ArtifactAuthorityEvaluationError::EvidenceNotFinalized)
-}
-
-fn resolve_manifest(
-    catalog: &ManifestCatalog,
-    anchor: &TrustedManifestAnchor,
-    commitment: &ManifestAuthorityCommitment,
-    source: &hub_core::manifest_authority_closure::ManifestAuthorityClosureSource,
-) -> Result<TrustedHistoricalManifest, ArtifactAuthorityEvaluationError> {
-    let manifest = catalog
-        .manifest(commitment.target_manifest_id)
-        .ok_or(ArtifactAuthorityEvaluationError::UntrustedManifest)?;
-    if !commitment_matches_manifest(commitment, manifest) {
-        return Err(ArtifactAuthorityEvaluationError::ClosureMismatch);
-    }
-    let closure_refs = source.iter().collect::<Vec<_>>();
-    let actual =
-        ManifestAuthorityCommitment::from_manifest_and_envelope_refs(manifest, &closure_refs)
-            .map_err(|_| ArtifactAuthorityEvaluationError::ClosureMismatch)?;
-    if actual != *commitment {
-        return Err(ArtifactAuthorityEvaluationError::ClosureMismatch);
-    }
-    for operation in &closure_refs {
-        verify_governance_operation_crypto(commitment.account_id, operation)
-            .map_err(|_| ArtifactAuthorityEvaluationError::InvalidGovernanceCrypto)?;
-    }
-    let trusted = catalog
-        .validate_historical_manifest(manifest, anchor)
-        .map_err(map_manifest_catalog_error)?;
-    if !source.iter().eq(trusted.closure_source().iter()) {
-        return Err(ArtifactAuthorityEvaluationError::ClosureMismatch);
-    }
-    Ok(trusted)
 }
 
 fn commitment_matches_manifest(
@@ -743,10 +530,6 @@ fn snapshot_for_commitment(commitment: &ManifestAuthorityCommitment) -> Governan
         governance_heads: commitment.target_governance_heads.clone(),
         commitment_fingerprint: blake3::derive_key(GOVERNANCE_CAS_FINGERPRINT_DOMAIN, &bytes),
     }
-}
-
-fn map_manifest_catalog_error(_: ManifestCatalogError) -> ArtifactAuthorityEvaluationError {
-    ArtifactAuthorityEvaluationError::UntrustedManifest
 }
 
 #[cfg(test)]

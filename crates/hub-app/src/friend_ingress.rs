@@ -37,8 +37,8 @@ use hub_store::{
 };
 use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine,
-    RelationshipLaneReduction, RelationshipLaneSelector, reduce_relationship_lane,
-    validate_complete_governance,
+    RelationshipLaneReduction, RelationshipLaneSelector, ValidatedArtifactGovernance,
+    reduce_relationship_lane, validate_complete_governance,
 };
 
 use crate::{
@@ -170,6 +170,8 @@ impl FriendRequestIngress {
             FriendControlBody::Request(body) => (&body.packet, PayloadKind::Request),
             FriendControlBody::Decision(body) => (&body.packet, PayloadKind::Decision),
         };
+        let artifact_governance =
+            ValidatedArtifactGovernance::validate(body.authority(), authority)?;
         let prepared_authority = match authenticated_sender {
             Some(endpoint) => self
                 .app
@@ -178,8 +180,7 @@ impl FriendRequestIngress {
                 .prepare_direct_packet_artifact_authority_ingress(
                     envelope.to_account,
                     envelope,
-                    body.authority(),
-                    authority,
+                    &artifact_governance,
                     endpoint,
                 )?,
             None => self
@@ -189,8 +190,7 @@ impl FriendRequestIngress {
                 .prepare_mailbox_packet_artifact_authority_ingress(
                     envelope.to_account,
                     envelope,
-                    body.authority(),
-                    authority,
+                    &artifact_governance,
                 )?,
         };
 
@@ -822,6 +822,8 @@ pub enum FriendIngressError {
     PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
     #[error(transparent)]
     ArtifactAuthority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
+    #[error(transparent)]
+    ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
     #[error(transparent)]
     PreparedReceiptAuthority(#[from] crate::PreparedReceiptAuthorityError),
     #[error("proved manifest is not current under its complete governance")]
