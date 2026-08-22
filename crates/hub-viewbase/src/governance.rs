@@ -1,7 +1,10 @@
-﻿use std::{
+use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+
+#[cfg(test)]
+use std::cell::Cell;
 
 use hub_core::{
     codec::{decode_canonical_body, encode_canonical_body},
@@ -169,6 +172,47 @@ pub enum CompleteGovernanceError {
     Buffered,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct GovernanceValidationCounts {
+    pub(crate) signature_checks: usize,
+    pub(crate) reductions: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static VALIDATION_COUNTS: Cell<GovernanceValidationCounts> =
+        const { Cell::new(GovernanceValidationCounts { signature_checks: 0, reductions: 0 }) };
+}
+
+#[cfg(test)]
+pub(crate) fn reset_governance_validation_counts() {
+    VALIDATION_COUNTS.set(GovernanceValidationCounts::default());
+}
+
+#[cfg(test)]
+pub(crate) fn governance_validation_counts() -> GovernanceValidationCounts {
+    VALIDATION_COUNTS.get()
+}
+
+#[cfg(test)]
+fn record_signature_check() {
+    let counts = VALIDATION_COUNTS.get();
+    VALIDATION_COUNTS.set(GovernanceValidationCounts {
+        signature_checks: counts.signature_checks + 1,
+        ..counts
+    });
+}
+
+#[cfg(test)]
+fn record_reduction() {
+    let counts = VALIDATION_COUNTS.get();
+    VALIDATION_COUNTS.set(GovernanceValidationCounts {
+        reductions: counts.reductions + 1,
+        ..counts
+    });
+}
+
 #[derive(Clone)]
 enum Action {
     Authorize(Box<DeviceAuthorizedPayload>),
@@ -259,6 +303,8 @@ fn reduce_semantic_governance(
     mut statuses: BTreeMap<GovernanceOpId, DagStatus>,
     limits: GovernanceLimits,
 ) -> Result<GovernanceReduction, GovernanceReduceError> {
+    #[cfg(test)]
+    record_reduction();
     reduce_dag(nodes, &mut statuses);
 
     let mut accepted_ids: Vec<_> = statuses
@@ -396,9 +442,11 @@ fn validate_and_dedupe<'a>(
                 saw_wrong_account = true;
                 continue;
             }
-            if matches!(admission, GovernanceAdmission::VerifyCrypto)
-                && verify_governance_operation_crypto(account_id, operation).is_err()
-            {
+            if matches!(admission, GovernanceAdmission::VerifyCrypto) && {
+                #[cfg(test)]
+                record_signature_check();
+                verify_governance_operation_crypto(account_id, operation).is_err()
+            } {
                 continue;
             }
             if let Some(action) = decode_action(operation) {

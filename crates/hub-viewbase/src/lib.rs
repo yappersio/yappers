@@ -23,6 +23,7 @@ pub mod relationship_projection;
 pub mod room_membership;
 pub mod sender_authority;
 pub mod source;
+mod validated_governance;
 
 #[cfg(test)]
 mod relationship_private_tests;
@@ -138,5 +139,6 @@ pub use source::{
     MAX_SOURCE_OPERATIONS, MAX_SOURCE_TRAVERSAL_STEPS, RejectedSourceOperation, SourceBufferReason,
     SourceReduceError, SourceReduction, SourceRejectionReason, reduce_source_generation,
 };
+pub use validated_governance::{ValidatedGovernanceClosure, ValidatedGovernanceClosureError};
 
 pub const CRATE_ROLE: &str = "deterministic validation, reducers, and materialized views";
