@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     account_view::{
         AccountDocumentFrontiers, AccountEvidenceFrontier, AccountGovernanceHeads,
         AccountPeerGovernanceFrontiers, AccountViewCheckpoint, AccountViewIdBody,
@@ -14,7 +14,7 @@
     wire::WireVersion,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey};
-use hub_viewbase::validate_complete_governance;
+use hub_viewbase::{ValidatedGovernanceClosure, validate_complete_governance};
 use redb::ReadableDatabase;
 
 use super::*;
@@ -120,17 +120,58 @@ impl Fixture {
             self.authorize_d.clone(),
         ])
     }
+
+    fn long_chain(&self, length: usize) -> Vec<RootGovernanceEnvelope> {
+        let mut operations = Vec::with_capacity(length);
+        let mut parent = None;
+        let mut active = None;
+        for index in 0..length {
+            let parents = GovernanceRefs::new(parent.into_iter().collect()).unwrap();
+            let operation = if index % 2 == 0 {
+                let device = device(u16::try_from(index + 100).unwrap());
+                let operation = self
+                    .root
+                    .authorize_device(
+                        &device,
+                        IrohEndpointId::from_bytes(device.device_id().into_bytes()),
+                        MailboxInboxId::from_bytes([41; 32]),
+                        parents,
+                        u64::try_from(index).unwrap(),
+                    )
+                    .unwrap();
+                active = Some(device);
+                operation
+            } else {
+                let device = active.take().unwrap();
+                self.root
+                    .revoke_device(
+                        device.device_id(),
+                        device.generation(),
+                        0,
+                        None,
+                        parents,
+                        u64::try_from(index).unwrap(),
+                    )
+                    .unwrap()
+            };
+            parent = Some(operation.unsigned.governance_op_id);
+            operations.push(operation);
+        }
+        sorted(operations)
+    }
 }
 
-fn device(seed: u8) -> DeviceKeyBundle {
+fn device(seed: u16) -> DeviceKeyBundle {
+    let mut first = [0_u8; 32];
+    first[..2].copy_from_slice(&seed.to_be_bytes());
+    let mut second = first;
+    second[2] = 1;
+    let mut third = first;
+    third[2] = 2;
     DeviceKeyBundle::generate(
         1,
         &mut ScriptEntropy {
-            values: [
-                [seed; 32],
-                [seed.checked_add(1).unwrap(); 32],
-                [seed.checked_add(2).unwrap(); 32],
-            ],
+            values: [first, second, third],
             index: 0,
         },
     )
@@ -367,6 +408,180 @@ fn absent_bootstrap_applies_owned_delta_and_manifest() {
             )
             .unwrap(),
         Some(prepared.proposed_manifest().clone())
+    );
+}
+
+#[test]
+fn raw_and_validated_merge_prepare_equal() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([80; 32]);
+    let operations = fixture.descendant();
+    let validated =
+        ValidatedGovernanceClosure::validate(fixture.peer_account(), operations.clone()).unwrap();
+
+    let raw = store
+        .peer_governance()
+        .prepare_merge(local, fixture.peer_account(), &operations)
+        .unwrap();
+    let prepared = store
+        .peer_governance()
+        .prepare_merge_validated(local, fixture.peer_account(), &validated)
+        .unwrap();
+
+    assert_eq!(raw, prepared);
+    assert_eq!(
+        raw.expected_governance()
+            .map(|closure| closure.operations()),
+        prepared
+            .expected_governance()
+            .map(|closure| closure.operations())
+    );
+    assert_eq!(
+        raw.expected_governance().map(|closure| closure.manifest()),
+        prepared
+            .expected_governance()
+            .map(|closure| closure.manifest())
+    );
+    assert_eq!(raw.expected_cas(), prepared.expected_cas());
+    assert_eq!(
+        raw.proposed_governance().operations(),
+        prepared.proposed_governance().operations()
+    );
+    assert_eq!(
+        raw.proposed_governance().manifest(),
+        prepared.proposed_governance().manifest()
+    );
+    assert_eq!(raw.proposed_cas(), prepared.proposed_cas());
+}
+
+#[test]
+fn fresh_validated_513_prepare_reuses_capability_without_store_validation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([81; 32]);
+    let validated =
+        ValidatedGovernanceClosure::validate(fixture.peer_account(), fixture.long_chain(513))
+            .unwrap();
+
+    super::reset_prepared_validation_activity();
+    let prepared = store
+        .peer_governance()
+        .prepare_merge_validated(local, fixture.peer_account(), &validated)
+        .unwrap();
+
+    assert_eq!(prepared.operations().len(), 513);
+    assert_eq!(super::prepared_validation_activity().calls, 0);
+    assert_eq!(super::prepared_validation_activity().signature_checks, 0);
+    assert_eq!(super::prepared_validation_activity().reductions, 0);
+}
+
+#[test]
+fn durable_descendant_validated_union_writes_only_missing_operation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([82; 32]);
+    let base = fixture.base();
+    let descendant = fixture.descendant();
+    store
+        .peer_governance()
+        .merge_verified_closure(local, fixture.peer_account(), &base)
+        .unwrap();
+    let validated =
+        ValidatedGovernanceClosure::validate(fixture.peer_account(), descendant.clone()).unwrap();
+
+    let prepared = store
+        .peer_governance()
+        .prepare_merge_validated(local, fixture.peer_account(), &validated)
+        .unwrap();
+    assert_eq!(prepared.operations().len(), 1);
+    assert_eq!(
+        store.peer_governance().apply_prepared(&prepared).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::Applied
+    );
+    assert_eq!(
+        store
+            .peer_governance()
+            .snapshot(local, fixture.peer_account())
+            .unwrap()
+            .unwrap()
+            .operations,
+        descendant
+    );
+}
+
+#[test]
+fn validated_incoming_ancestor_is_a_noop() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([83; 32]);
+    let descendant = fixture.descendant();
+    store
+        .peer_governance()
+        .merge_verified_closure(local, fixture.peer_account(), &descendant)
+        .unwrap();
+    let ancestor =
+        ValidatedGovernanceClosure::validate(fixture.peer_account(), fixture.base()).unwrap();
+
+    let prepared = store
+        .peer_governance()
+        .prepare_merge_validated(local, fixture.peer_account(), &ancestor)
+        .unwrap();
+    assert!(prepared.operations().is_empty());
+    assert_eq!(
+        store.peer_governance().apply_prepared(&prepared).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
+    );
+}
+
+#[test]
+fn durable_branch_and_sibling_union_write_only_sibling_and_survive_reopen() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([84; 32]);
+    let durable = fixture.descendant();
+    let sibling = sorted(vec![
+        fixture.authorize_a.clone(),
+        fixture.authorize_c.clone(),
+    ]);
+    let expected = sorted(vec![
+        fixture.authorize_a.clone(),
+        fixture.authorize_b.clone(),
+        fixture.authorize_c.clone(),
+    ]);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        store
+            .peer_governance()
+            .merge_verified_closure(local, fixture.peer_account(), &durable)
+            .unwrap();
+        let incoming =
+            ValidatedGovernanceClosure::validate(fixture.peer_account(), sibling).unwrap();
+        super::reset_prepared_validation_activity();
+        let prepared = store
+            .peer_governance()
+            .prepare_merge_validated(local, fixture.peer_account(), &incoming)
+            .unwrap();
+        assert_eq!(prepared.operations().len(), 1);
+        assert!(
+            super::prepared_validation_activity().containment_comparisons
+                <= u64::try_from(expected.len() + durable.len()).unwrap()
+        );
+        store.peer_governance().apply_prepared(&prepared).unwrap();
+    }
+    assert_eq!(
+        Store::open(Some(temp.path()))
+            .unwrap()
+            .peer_governance()
+            .snapshot(local, fixture.peer_account())
+            .unwrap()
+            .unwrap()
+            .operations,
+        expected
     );
 }
 
@@ -946,7 +1161,11 @@ fn writer_path_never_loads_or_decodes_governance_closure() {
     let prepared = prepare(&store, local, fixture.peer_account(), None, &closure).unwrap();
 
     super::super::reset_prepared_writer_activity();
+    super::reset_prepared_validation_activity();
     store.peer_governance().apply_prepared(&prepared).unwrap();
+    assert_eq!(super::prepared_validation_activity().calls, 0);
+    assert_eq!(super::prepared_validation_activity().signature_checks, 0);
+    assert_eq!(super::prepared_validation_activity().reductions, 0);
     let activity = super::super::prepared_writer_activity();
     assert_eq!(activity.point_reads, prepared.operations().len() + 6);
     assert_eq!(activity.closure_iterations, 0);
@@ -962,13 +1181,55 @@ fn writer_path_never_loads_or_decodes_governance_closure() {
 }
 
 #[test]
+fn prepared_containment_comparisons_stay_linear_for_large_interleaved_closures() {
+    let fixture = Fixture::new();
+    let durable = fixture.long_chain(512);
+    let proposed = fixture.long_chain(1024);
+
+    super::reset_prepared_validation_activity();
+    let contained = super::contained_operation_ids(&durable, &proposed).unwrap();
+    let activity = super::prepared_validation_activity();
+
+    assert_eq!(contained.len(), durable.len());
+    assert!(
+        activity.containment_comparisons <= u64::try_from(durable.len() + proposed.len()).unwrap()
+    );
+}
+
+#[test]
+fn validated_prepare_source_uses_only_prevalidated_authority_artifacts() {
+    let source = include_str!("../prepared_delta.rs");
+    let prepare = source
+        .split_once("pub fn prepare_merge_validated")
+        .unwrap()
+        .1
+        .split_once("fn validate_governance_closure")
+        .unwrap()
+        .0;
+    for forbidden in [
+        "ValidatedGovernanceClosure::validate",
+        "verify_governance_operation_crypto",
+        "validate_complete_governance",
+        "validate_complete_trusted_governance",
+        "reduce_governance",
+        "super::validate_closure",
+        "decode_canonical_body",
+        "load_pair_in_write",
+        "pair_snapshot_in_write",
+        "ManifestCatalog",
+    ] {
+        assert!(!prepare.contains(forbidden), "{forbidden}");
+    }
+}
+
+#[test]
 fn writer_source_has_no_direct_closure_iteration_decode_or_trust_reduction() {
     let source = include_str!("../prepared_delta.rs");
     let writer = source
         .split_once("pub(crate) fn apply_prepared_in_write")
         .unwrap()
         .1
-        .split_once("fn verify_prepared")
+        .split_once("#[cfg(test)]\nmod tests;")
         .unwrap()
         .0;
     for forbidden in [
@@ -976,6 +1237,9 @@ fn writer_source_has_no_direct_closure_iteration_decode_or_trust_reduction() {
         "decode_canonical_body",
         "validate_complete_governance",
         "validate_closure",
+        "ValidatedGovernanceClosure::validate",
+        "verify_governance_operation_crypto",
+        "reduce_governance",
         "ManifestCatalog",
         "load_pair_in_write",
         "pair_snapshot_in_write",

@@ -8,15 +8,14 @@ use hub_viewbase::{
     ArtifactAuthorityEvaluationError, CompleteGovernance, ManifestCatalog, PacketCarriagePolicy,
     PreparedArtifactAuthorityEvaluation, TrustedManifestAnchor, ValidatedArtifactGovernance,
     ValidatedGovernanceClosure, evaluate_packet_artifact_authority,
-    evaluate_standalone_receipt_authorship, validate_complete_governance,
+    evaluate_standalone_receipt_authorship,
 };
 use redb::WriteTransaction;
 
 use super::{
     PeerGovernanceDeltaApplyError, PeerGovernanceDeltaApplyOutcome,
     PeerGovernanceDeltaPrepareError, PeerGovernanceRepository, PeerGovernanceStoreError,
-    PreparedPeerGovernanceDelta, frontier_in_write,
-    prepared_delta::{apply_prepared_in_write, manifest_snapshot},
+    PreparedPeerGovernanceDelta, frontier_in_write, prepared_delta::apply_prepared_in_write,
 };
 
 /// Verified artifact authority and an optional durable peer-governance transition.
@@ -240,15 +239,17 @@ impl PeerGovernanceRepository<'_> {
         }
         let historical_operations = historical.operations().to_vec();
         let historical_governance = historical.complete_governance().clone();
-        let delta = self.prepare_merge(local_account, peer_account, current.operations())?;
-        self.insert_durable_ancestor(
-            &mut catalog,
-            &anchor,
-            local_account,
-            peer_account,
-            delta.expected_cas(),
-        )?;
+        let delta = self.prepare_merge_validated(local_account, peer_account, current)?;
+        if delta.proposed_governance().operations() != current.operations() {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
+        }
+        self.insert_durable_ancestor(&mut catalog, &anchor, delta.expected_governance())?;
         let evaluation = evaluate(&catalog, delta.expected_cas(), &anchor)?;
+        if evaluation.governance_cas().expected() != delta.expected_cas()
+            || evaluation.governance_cas().proposed() != delta.proposed_cas()
+        {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
+        }
         let proposed_frontier = delta.proposed_frontier().clone();
         let peer_delta = (delta.expected_cas() != delta.proposed_cas()).then_some(delta);
         Ok(PreparedArtifactAuthorityIngress {
@@ -267,28 +268,13 @@ impl PeerGovernanceRepository<'_> {
         &self,
         catalog: &mut ManifestCatalog,
         anchor: &TrustedManifestAnchor,
-        local_account: AccountId,
-        peer_account: AccountId,
-        expected_cas: &hub_viewbase::GovernanceCasSnapshot,
+        durable: Option<&ValidatedGovernanceClosure>,
     ) -> Result<(), ArtifactAuthorityIngressPrepareError> {
-        let Some(snapshot) = self.snapshot(local_account, peer_account)? else {
-            if *expected_cas != hub_viewbase::GovernanceCasSnapshot::Absent {
-                return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
-            }
+        let Some(durable) = durable else {
             return Ok(());
         };
-        let complete = validate_complete_governance(peer_account, &snapshot.operations)
-            .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)?;
-        let manifest = complete
-            .authority_snapshot()
-            .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)?
-            .manifest()
-            .clone();
-        if manifest_snapshot(&manifest)? != *expected_cas {
-            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
-        }
-        if manifest.manifest_id != anchor.manifest_id() {
-            let _ = catalog.validate_and_insert_from_trusted_anchor_token(&manifest, anchor);
+        if durable.manifest().manifest_id != anchor.manifest_id() {
+            catalog.validate_and_insert_from_trusted_anchor_token(durable.manifest(), anchor)?;
         }
         Ok(())
     }
@@ -314,8 +300,10 @@ impl PeerGovernanceRepository<'_> {
             }
             None => {
                 if governance_cas.expected() != governance_cas.proposed()
-                    || self.governance_cas_in_write(write, local_account, peer_account)?
-                        != *governance_cas.expected()
+                    || frontier_in_write(write, local_account, peer_account)
+                        .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?
+                        .as_ref()
+                        != Some(&prepared.proposed_frontier)
                 {
                     return Err(PeerGovernanceDeltaApplyError::CasChanged);
                 }
@@ -323,32 +311,10 @@ impl PeerGovernanceRepository<'_> {
             }
         };
 
-        match prepared.peer_delta() {
-            Some(_)
-                if self.governance_commitment_cas_in_write(
-                    write,
-                    local_account,
-                    peer_account,
-                )? != *governance_cas.proposed() =>
-            {
-                return Err(PeerGovernanceDeltaApplyError::CasChanged);
-            }
-            None if self.governance_cas_in_write(write, local_account, peer_account)?
-                != *governance_cas.proposed() =>
-            {
-                return Err(PeerGovernanceDeltaApplyError::CasChanged);
-            }
-            _ => {}
-        }
         let frontier = frontier_in_write(write, local_account, peer_account)
             .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?
-            .ok_or(PeerGovernanceDeltaApplyError::Corrupt)?;
-        if frontier.local_account != local_account || frontier.peer_account != peer_account {
-            return Err(PeerGovernanceDeltaApplyError::Corrupt);
-        }
-        if let Some(delta) = prepared.peer_delta()
-            && frontier != *delta.proposed_frontier()
-        {
+            .ok_or(PeerGovernanceDeltaApplyError::CasChanged)?;
+        if frontier != *prepared.proposed_governance_frontier() {
             return Err(PeerGovernanceDeltaApplyError::CasChanged);
         }
         Ok(outcome)

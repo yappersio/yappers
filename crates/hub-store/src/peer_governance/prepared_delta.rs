@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -14,8 +14,7 @@ use hub_core::{
     wire::WireVersion,
 };
 use hub_viewbase::{
-    GovernanceCas, GovernanceCasSnapshot, ManifestCatalog, ValidatedManifest,
-    validate_complete_governance,
+    GovernanceCas, GovernanceCasSnapshot, ValidatedGovernanceClosure, ValidatedManifest,
 };
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
@@ -30,15 +29,6 @@ use super::{
 const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v1";
 const GOVERNANCE_CAS_FINGERPRINT_DOMAIN: &str = "hub.sender-authority-governance-cas.v1";
 const GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str = "hub.peer-governance-envelope-digest.v1";
-
-struct PeerGovernancePreparationInput<'a> {
-    local_account: AccountId,
-    peer_account: AccountId,
-    proposed_governance: &'a [RootGovernanceEnvelope],
-    expected_cas: &'a GovernanceCasSnapshot,
-    proposed_cas: &'a GovernanceCasSnapshot,
-    allow_refresh: bool,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PreparedPeerGovernanceExpected {
@@ -71,11 +61,13 @@ struct RawGuard {
     proposed: Option<Vec<u8>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct PreparedPeerGovernanceDelta {
     local_account: AccountId,
     peer_account: AccountId,
     expected: PreparedPeerGovernanceExpected,
+    expected_governance: Option<ValidatedGovernanceClosure>,
+    proposed_governance: ValidatedGovernanceClosure,
     expected_cas: GovernanceCasSnapshot,
     proposed_cas: GovernanceCasSnapshot,
     proposed_commitment: ManifestAuthorityCommitment,
@@ -90,6 +82,14 @@ pub struct PreparedPeerGovernanceDelta {
     refresh: bool,
     digest: [u8; 32],
 }
+
+impl PartialEq for PreparedPeerGovernanceDelta {
+    fn eq(&self, other: &Self) -> bool {
+        self.digest == other.digest
+    }
+}
+
+impl Eq for PreparedPeerGovernanceDelta {}
 
 impl PreparedPeerGovernanceDelta {
     #[must_use]
@@ -129,7 +129,7 @@ impl PreparedPeerGovernanceDelta {
 
     #[must_use]
     pub fn proposed_manifest(&self) -> &DeviceManifest {
-        self.proposed_manifest.manifest()
+        self.proposed_governance.manifest()
     }
 
     #[must_use]
@@ -141,6 +141,16 @@ impl PreparedPeerGovernanceDelta {
     pub const fn digest(&self) -> &[u8; 32] {
         &self.digest
     }
+
+    #[must_use]
+    pub(crate) fn expected_governance(&self) -> Option<&ValidatedGovernanceClosure> {
+        self.expected_governance.as_ref()
+    }
+
+    #[must_use]
+    pub(crate) fn proposed_governance(&self) -> &ValidatedGovernanceClosure {
+        &self.proposed_governance
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,83 +160,28 @@ pub enum PeerGovernanceDeltaApplyOutcome {
 }
 
 impl PeerGovernanceRepository<'_> {
-    pub(crate) fn governance_cas_in_write(
-        &self,
-        write: &WriteTransaction,
-        local_account: AccountId,
-        peer_account: AccountId,
-    ) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaApplyError> {
-        let frontier = frontier_in_write(write, local_account, peer_account)
-            .map_err(map_apply_repository_error)?;
-        let operations = super::load_pair_in_write(write, local_account, peer_account)
-            .map_err(map_apply_repository_error)?
-            .into_values()
-            .collect::<Vec<_>>();
-        match (frontier, operations.is_empty()) {
-            (None, true) => Ok(GovernanceCasSnapshot::Absent),
-            (Some(_), false) => {
-                let complete = validate_complete_governance(peer_account, &operations)
-                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
-                let manifest = complete
-                    .authority_snapshot()
-                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
-                manifest_snapshot(manifest.manifest())
-                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)
-            }
-            _ => Err(PeerGovernanceDeltaApplyError::Corrupt),
-        }
-    }
-
-    pub(crate) fn governance_commitment_cas_in_write(
-        &self,
-        write: &WriteTransaction,
-        local_account: AccountId,
-        peer_account: AccountId,
-    ) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaApplyError> {
-        let frontier = frontier_in_write(write, local_account, peer_account)
-            .map_err(map_apply_repository_error)?;
-        let operations = super::load_pair_in_write(write, local_account, peer_account)
-            .map_err(map_apply_repository_error)?
-            .into_values()
-            .collect::<Vec<_>>();
-        match (frontier, operations.is_empty()) {
-            (None, true) => Ok(GovernanceCasSnapshot::Absent),
-            (Some(_), false) => {
-                let complete = validate_complete_governance(peer_account, &operations)
-                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
-                let authority = complete
-                    .authority_snapshot()
-                    .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
-                let manifest = authority.manifest();
-                let commitment =
-                    ManifestAuthorityCommitment::from_manifest_and_envelopes(manifest, &operations)
-                        .map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)?;
-                commitment_snapshot(&commitment).map_err(|_| PeerGovernanceDeltaApplyError::Corrupt)
-            }
-            _ => Err(PeerGovernanceDeltaApplyError::Corrupt),
-        }
-    }
-
     pub fn prepare_merge(
         &self,
         local_account: AccountId,
         peer_account: AccountId,
         incoming: &[RootGovernanceEnvelope],
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        self.prepare_merge_inner(local_account, peer_account, incoming)
+        let incoming = validate_governance_closure(peer_account, incoming)?;
+        self.prepare_merge_validated(local_account, peer_account, &incoming)
     }
 
-    fn prepare_merge_inner(
+    pub fn prepare_merge_validated(
         &self,
         local_account: AccountId,
         peer_account: AccountId,
-        incoming: &[RootGovernanceEnvelope],
+        incoming: &ValidatedGovernanceClosure,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        if local_account == peer_account || incoming.is_empty() {
+        if local_account == peer_account
+            || incoming.account_id() != peer_account
+            || incoming.operations().is_empty()
+        {
             return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
         }
-        super::validate_closure(local_account, peer_account, incoming)
-            .map_err(map_prepare_repository_error)?;
         let read = self
             .store
             .database()
@@ -243,58 +198,27 @@ impl PeerGovernanceRepository<'_> {
         {
             return Err(PeerGovernanceDeltaPrepareError::CurrentRefreshRequired);
         }
-        let mut union = current
+        let expected_governance = current
             .as_ref()
-            .map(|snapshot| {
-                snapshot
-                    .operations
-                    .iter()
-                    .cloned()
-                    .map(|operation| (operation.unsigned.governance_op_id, operation))
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default();
-        for operation in incoming {
-            match union.get(&operation.unsigned.governance_op_id) {
-                Some(existing) if existing == operation => {}
-                Some(_) => return Err(PeerGovernanceDeltaPrepareError::CurrentConflict),
-                None => {
-                    union.insert(operation.unsigned.governance_op_id, operation.clone());
-                }
-            }
-        }
-        let proposed = union.into_values().collect::<Vec<_>>();
-        let proposed_governance = validate_complete_governance(peer_account, &proposed)
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let proposed_manifest = proposed_governance
-            .authority_snapshot()
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?
-            .manifest()
-            .clone();
-        let proposed_commitment =
-            ManifestAuthorityCommitment::from_manifest_and_envelopes(&proposed_manifest, &proposed)
-                .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let expected_cas = current
-            .as_ref()
-            .map(|snapshot| {
-                validate_complete_governance(peer_account, &snapshot.operations)
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?
-                    .authority_snapshot()
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)
-                    .and_then(|authority| manifest_snapshot(authority.manifest()))
-            })
-            .transpose()?
-            .unwrap_or(GovernanceCasSnapshot::Absent);
-        let proposed_cas = commitment_snapshot(&proposed_commitment)?;
-        drop(read);
-        self.prepare_delta_from_snapshots_inner(PeerGovernancePreparationInput {
+            .map(|snapshot| validate_durable_governance(peer_account, &snapshot.operations))
+            .transpose()?;
+        let proposed_governance = expected_governance.as_ref().map_or_else(
+            || Ok(incoming.clone()),
+            |current| {
+                current
+                    .union(incoming)
+                    .map_err(|_| PeerGovernanceDeltaPrepareError::CurrentConflict)
+            },
+        )?;
+        self.prepare_delta_from_capabilities_in_read(
+            &read,
             local_account,
             peer_account,
-            proposed_governance: &proposed,
-            expected_cas: &expected_cas,
-            proposed_cas: &proposed_cas,
-            allow_refresh: false,
-        })
+            current,
+            expected_governance,
+            proposed_governance,
+            false,
+        )
     }
 
     pub(crate) fn prepare_refresh(
@@ -322,37 +246,18 @@ impl PeerGovernanceRepository<'_> {
         {
             return Err(PeerGovernanceDeltaPrepareError::CurrentRefreshRequired);
         }
-        let expected_cas = current
+        let expected_governance = current
             .as_ref()
-            .map(|snapshot| {
-                validate_complete_governance(peer_account, &snapshot.operations)
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?
-                    .authority_snapshot()
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)
-                    .and_then(|authority| manifest_snapshot(authority.manifest()))
-            })
-            .transpose()?
-            .unwrap_or(GovernanceCasSnapshot::Absent);
-        let proposed = validate_complete_governance(peer_account, proposed_governance)
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let proposed_manifest = proposed
-            .authority_snapshot()
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?
-            .manifest()
-            .clone();
-        let proposed_commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
-            &proposed_manifest,
-            proposed_governance,
-        )
-        .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let proposed_cas = commitment_snapshot(&proposed_commitment)?;
-        drop(read);
-        self.prepare_delta_from_snapshots(
+            .map(|snapshot| validate_durable_governance(peer_account, &snapshot.operations))
+            .transpose()?;
+        let proposed_governance = validate_governance_closure(peer_account, proposed_governance)?;
+        self.prepare_delta_from_capabilities_in_read(
+            &read,
             local_account,
             peer_account,
+            current,
+            expected_governance,
             proposed_governance,
-            &expected_cas,
-            &proposed_cas,
             true,
         )
     }
@@ -383,41 +288,54 @@ impl PeerGovernanceRepository<'_> {
         proposed_cas: &GovernanceCasSnapshot,
         allow_refresh: bool,
     ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        self.prepare_delta_from_snapshots_inner(PeerGovernancePreparationInput {
-            local_account,
-            peer_account,
-            proposed_governance,
-            expected_cas,
-            proposed_cas,
-            allow_refresh,
-        })
-    }
-
-    fn prepare_delta_from_snapshots_inner(
-        &self,
-        input: PeerGovernancePreparationInput<'_>,
-    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        let PeerGovernancePreparationInput {
-            local_account,
-            peer_account,
-            proposed_governance,
-            expected_cas,
-            proposed_cas,
-            allow_refresh,
-        } = input;
-        if local_account == peer_account {
-            return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
-        }
-
+        let proposed_governance = validate_governance_closure(peer_account, proposed_governance)?;
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        let snapshot = pair_snapshot_in_read(&read, local_account, peer_account)
+        let current = pair_snapshot_in_read(&read, local_account, peer_account)
             .map_err(map_prepare_repository_error)?;
-        let refresh_exists = crate::peer_governance_refresh::refresh_exists_in_read(
+        let expected_governance = current
+            .as_ref()
+            .map(|snapshot| validate_durable_governance(peer_account, &snapshot.operations))
+            .transpose()?;
+        let derived_expected = expected_governance
+            .as_ref()
+            .map_or(GovernanceCasSnapshot::Absent, |closure| {
+                closure.governance_cas_snapshot().clone()
+            });
+        let derived_proposed =
+            commitment_snapshot(proposed_governance.manifest_authority_commitment())?;
+        if &derived_expected != expected_cas || &derived_proposed != proposed_cas {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+        }
+        self.prepare_delta_from_capabilities_in_read(
             &read,
+            local_account,
+            peer_account,
+            current,
+            expected_governance,
+            proposed_governance,
+            allow_refresh,
+        )
+    }
+
+    fn prepare_delta_from_capabilities_in_read(
+        &self,
+        read: &redb::ReadTransaction,
+        local_account: AccountId,
+        peer_account: AccountId,
+        snapshot: Option<super::PeerGovernanceReadSnapshot>,
+        expected_governance: Option<ValidatedGovernanceClosure>,
+        proposed_governance: ValidatedGovernanceClosure,
+        allow_refresh: bool,
+    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
+        if local_account == peer_account || proposed_governance.account_id() != peer_account {
+            return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
+        }
+        let refresh_exists = crate::peer_governance_refresh::refresh_exists_in_read(
+            read,
             local_account,
             peer_account,
         )
@@ -426,84 +344,37 @@ impl PeerGovernanceRepository<'_> {
             return Err(PeerGovernanceDeltaPrepareError::CurrentRefreshRequired);
         }
 
-        let mut proposed_by_id = BTreeMap::new();
-        for envelope in proposed_governance {
-            if envelope.unsigned.id_body.account_id != peer_account
-                || proposed_by_id
-                    .insert(envelope.unsigned.governance_op_id, envelope.clone())
-                    .is_some()
-            {
-                return Err(PeerGovernanceDeltaPrepareError::InvalidEvidence);
-            }
-        }
-        let proposed = proposed_by_id.values().cloned().collect::<Vec<_>>();
-        super::validate_closure(local_account, peer_account, &proposed)
-            .map_err(map_prepare_repository_error)?;
-        #[cfg(test)]
-        super::record_prepared_writer_trust_reduction();
-        let complete = validate_complete_governance(peer_account, &proposed)
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let proposed_manifest = complete
-            .authority_snapshot()
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?
-            .manifest()
-            .clone();
-        let proposed_commitment =
-            ManifestAuthorityCommitment::from_manifest_and_envelopes(&proposed_manifest, &proposed)
-                .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        if commitment_snapshot(&proposed_commitment)? != *proposed_cas {
-            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
-        }
-        let _ = snapshot
+        let proposed = proposed_governance.operations();
+        let proposed_manifest = proposed_governance.validated_manifest().clone();
+        let proposed_commitment = proposed_governance.manifest_authority_commitment().clone();
+        let expected_cas = expected_governance
             .as_ref()
-            .map(|snapshot| {
-                let current = validate_complete_governance(peer_account, &snapshot.operations)
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?;
-                let manifest = current
-                    .authority_snapshot()
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?
-                    .manifest()
-                    .clone();
-                let mut catalog = ManifestCatalog::new();
-                catalog
-                    .validate_and_insert(&manifest, &snapshot.operations)
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?;
-                catalog
-                    .trusted_manifest_anchor(manifest.manifest_id)
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)
-            })
-            .transpose()?;
+            .map_or(GovernanceCasSnapshot::Absent, |closure| {
+                closure.governance_cas_snapshot().clone()
+            });
+        let proposed_cas = commitment_snapshot(&proposed_commitment)?;
 
         let (expected, expected_ids) = match snapshot {
             None => {
-                if *expected_cas != GovernanceCasSnapshot::Absent {
+                if expected_governance.is_some() {
                     return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
                 }
                 (PreparedPeerGovernanceExpected::Absent, BTreeSet::new())
             }
             Some(snapshot) => {
+                let Some(current_governance) = expected_governance.as_ref() else {
+                    return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+                };
                 if snapshot.frontier.refresh_required && !allow_refresh {
                     return Err(PeerGovernanceDeltaPrepareError::CurrentRefreshRequired);
                 }
-                #[cfg(test)]
-                super::record_prepared_writer_trust_reduction();
-                let current = validate_complete_governance(peer_account, &snapshot.operations)
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?;
-                let current_manifest = current
-                    .authority_snapshot()
-                    .map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)?;
-                if manifest_snapshot(current_manifest.manifest())? != *expected_cas {
+                if snapshot.operations != current_governance.operations()
+                    || expected_cas != *current_governance.governance_cas_snapshot()
+                {
                     return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
                 }
-                let mut expected_ids = BTreeSet::new();
-                for envelope in &snapshot.operations {
-                    match proposed_by_id.get(&envelope.unsigned.governance_op_id) {
-                        Some(proposed) if proposed == envelope => {
-                            expected_ids.insert(envelope.unsigned.governance_op_id);
-                        }
-                        _ => return Err(PeerGovernanceDeltaPrepareError::CurrentConflict),
-                    }
-                }
+                let expected_ids =
+                    contained_operation_ids(current_governance.operations(), proposed)?;
                 (
                     PreparedPeerGovernanceExpected::Current(snapshot.frontier),
                     expected_ids,
@@ -515,7 +386,7 @@ impl PeerGovernanceRepository<'_> {
         let mut all_bytes = 0_u64;
         let mut operations = Vec::new();
         let mut operation_bytes = 0_u64;
-        for envelope in &proposed {
+        for envelope in proposed {
             let canonical_bytes = encode_canonical_body(envelope)
                 .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
             let canonical_len = u64::try_from(canonical_bytes.len())
@@ -581,22 +452,10 @@ impl PeerGovernanceRepository<'_> {
         let proposed_frontier_bytes = encode_canonical_body(&proposed_frontier)
             .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
 
-        let mut manifests = ManifestCatalog::new();
-        #[cfg(test)]
-        super::record_prepared_writer_trust_reduction();
-        manifests
-            .validate_and_insert(&proposed_manifest, &proposed)
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let _ = manifests
-            .trusted_manifest_anchor(proposed_manifest.manifest_id)
-            .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let proposed_manifest = manifests
-            .validated_manifest(proposed_manifest.manifest_id)
-            .ok_or(PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-        let prepared_manifest = crate::manifest::prepare_trusted_in_read(&read, &proposed_manifest)
+        let prepared_manifest = crate::manifest::prepare_trusted_in_read(read, &proposed_manifest)
             .map_err(map_manifest_prepare_error)?;
         let (account_usage, directory_usage) = prepare_usage_guards(
-            &read,
+            read,
             local_account,
             u64::try_from(operations.len())
                 .map_err(|_| PeerGovernanceDeltaPrepareError::QuotaExceeded)?,
@@ -607,8 +466,10 @@ impl PeerGovernanceRepository<'_> {
             local_account,
             peer_account,
             expected,
-            expected_cas: expected_cas.clone(),
-            proposed_cas: proposed_cas.clone(),
+            expected_governance,
+            proposed_governance,
+            expected_cas,
+            proposed_cas,
             proposed_commitment,
             proposed_frontier,
             proposed_frontier_bytes,
@@ -663,6 +524,107 @@ impl PeerGovernanceRepository<'_> {
         apply_prepared_in_write(&write, prepared)?;
         Err(PeerGovernanceDeltaApplyError::InjectedWriteFault)
     }
+}
+
+fn validate_governance_closure(
+    peer_account: AccountId,
+    governance: &[RootGovernanceEnvelope],
+) -> Result<ValidatedGovernanceClosure, PeerGovernanceDeltaPrepareError> {
+    if governance.is_empty() {
+        return Err(PeerGovernanceDeltaPrepareError::InvalidScope);
+    }
+    let closure = ValidatedGovernanceClosure::validate(peer_account, governance.iter().cloned());
+    #[cfg(test)]
+    record_prepared_validation(governance.len(), closure.is_ok());
+    closure.map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)
+}
+
+fn validate_durable_governance(
+    peer_account: AccountId,
+    governance: &[RootGovernanceEnvelope],
+) -> Result<ValidatedGovernanceClosure, PeerGovernanceDeltaPrepareError> {
+    let closure = ValidatedGovernanceClosure::validate(peer_account, governance.iter().cloned());
+    #[cfg(test)]
+    record_prepared_validation(governance.len(), closure.is_ok());
+    closure.map_err(|_| PeerGovernanceDeltaPrepareError::Corrupt)
+}
+
+fn contained_operation_ids(
+    current: &[RootGovernanceEnvelope],
+    proposed: &[RootGovernanceEnvelope],
+) -> Result<BTreeSet<GovernanceOpId>, PeerGovernanceDeltaPrepareError> {
+    let mut current_index = 0;
+    let mut proposed_index = 0;
+    let mut contained = BTreeSet::new();
+    while let Some(current_envelope) = current.get(current_index) {
+        let current_id = current_envelope.unsigned.governance_op_id;
+        while let Some(proposed_envelope) = proposed.get(proposed_index) {
+            #[cfg(test)]
+            record_prepared_containment_comparison();
+            if proposed_envelope.unsigned.governance_op_id >= current_id {
+                break;
+            }
+            proposed_index += 1;
+        }
+        let Some(proposed_envelope) = proposed.get(proposed_index) else {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+        };
+        #[cfg(test)]
+        record_prepared_containment_comparison();
+        if proposed_envelope.unsigned.governance_op_id != current_id
+            || proposed_envelope != current_envelope
+        {
+            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
+        }
+        contained.insert(current_id);
+        current_index += 1;
+        proposed_index += 1;
+    }
+    Ok(contained)
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PreparedValidationActivity {
+    pub(crate) calls: u64,
+    pub(crate) signature_checks: u64,
+    pub(crate) reductions: u64,
+    pub(crate) containment_comparisons: u64,
+}
+
+#[cfg(test)]
+thread_local! {
+    static PREPARED_VALIDATION_ACTIVITY: std::cell::RefCell<PreparedValidationActivity> =
+        std::cell::RefCell::new(PreparedValidationActivity::default());
+}
+
+#[cfg(test)]
+fn record_prepared_validation(signature_checks: usize, reduced: bool) {
+    PREPARED_VALIDATION_ACTIVITY.with(|activity| {
+        let mut activity = activity.borrow_mut();
+        activity.calls += 1;
+        activity.signature_checks += u64::try_from(signature_checks).unwrap();
+        activity.reductions += if reduced { 1 } else { 0 };
+    });
+}
+
+#[cfg(test)]
+fn record_prepared_containment_comparison() {
+    PREPARED_VALIDATION_ACTIVITY.with(|activity| {
+        activity.borrow_mut().containment_comparisons += 1;
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn reset_prepared_validation_activity() {
+    PREPARED_VALIDATION_ACTIVITY.with(|activity| {
+        *activity.borrow_mut() = PreparedValidationActivity::default();
+    });
+}
+
+#[cfg(test)]
+pub(crate) fn prepared_validation_activity() -> PreparedValidationActivity {
+    PREPARED_VALIDATION_ACTIVITY.with(|activity| *activity.borrow())
 }
 
 pub(crate) fn apply_prepared_in_write(
