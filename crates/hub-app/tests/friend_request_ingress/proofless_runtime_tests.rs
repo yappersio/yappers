@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use hub_app::{AccountProtocolServer, InitialVaultProtector};
 
@@ -78,6 +78,8 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
             .bind()
             .await
             .unwrap();
+    let post_commit = Arc::new(AtomicBool::new(false));
+    let inner_error = Arc::new(Mutex::new(None));
     let receiver_router = HubRouterBuilder::new(receiver_endpoint)
         .accept_handler(
             HubProtocol::FriendRequest,
@@ -89,6 +91,8 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
             FriendPacketHandler::new(DropFirstPacketReceipt {
                 inner: receiver_packet_ingress,
                 drop_next: AtomicBool::new(true),
+                post_commit: Arc::clone(&post_commit),
+                inner_error: Arc::clone(&inner_error),
             }),
         )
         .unwrap()
@@ -142,16 +146,19 @@ async fn large_account_starts_server_and_recovers_verified_friend_receipt() {
             .is_none()
     );
     let packet_id = packet_body.packet.packet_id;
+    let first_client_error = FriendPacketClient::new()
+        .send(
+            sender_server.endpoint(),
+            receiver_router.endpoint().addr(),
+            &packet_body,
+            &packet_plan,
+        )
+        .await
+        .unwrap_err();
     assert!(
-        FriendPacketClient::new()
-            .send(
-                sender_server.endpoint(),
-                receiver_router.endpoint().addr(),
-                &packet_body,
-                &packet_plan,
-            )
-            .await
-            .is_err()
+        post_commit.load(Ordering::Acquire),
+        "receipt drop must follow committed ingress; client error: {first_client_error:?}; inner error: {:?}",
+        *inner_error.lock().unwrap(),
     );
     let stored_receipt = receiver_app
         .store()

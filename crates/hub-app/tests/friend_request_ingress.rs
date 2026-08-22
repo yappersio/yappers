@@ -1,7 +1,7 @@
 use std::{
     io::Cursor,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -579,6 +579,8 @@ fn activity_later_time() -> u64 {
 struct DropFirstPacketReceipt {
     inner: FriendPacketIngress,
     drop_next: AtomicBool,
+    post_commit: Arc<AtomicBool>,
+    inner_error: Arc<Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for DropFirstPacketReceipt {
@@ -600,8 +602,12 @@ impl FriendPacketService for DropFirstPacketReceipt {
         let receipt = self
             .inner
             .receive_with_finalized_authority(peer, body, &authority)
-            .map_err(|_| FriendPacketServiceError::Rejected("invalid friend packet"))?;
+            .map_err(|error| {
+                *self.inner_error.lock().unwrap() = Some(format!("{error:?}"));
+                FriendPacketServiceError::Rejected("invalid friend packet")
+            })?;
         if self.drop_next.swap(false, Ordering::SeqCst) {
+            self.post_commit.store(true, Ordering::Release);
             Err(FriendPacketServiceError::Rejected("simulated lost receipt"))
         } else {
             Ok(receipt)
@@ -3771,6 +3777,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             FriendPacketHandler::new(DropFirstPacketReceipt {
                 inner: receiver_packet_ingress,
                 drop_next: AtomicBool::new(true),
+                post_commit: Arc::new(AtomicBool::new(false)),
+                inner_error: Arc::new(Mutex::new(None)),
             }),
         )
         .unwrap()
