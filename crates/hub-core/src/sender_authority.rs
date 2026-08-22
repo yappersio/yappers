@@ -519,19 +519,30 @@ impl ArtifactAuthorityEvidenceSource {
 }
 
 impl FinalizedArtifactAuthorityEvidence {
-    /// Returns only closure evidence bound to this exact carrier and slot.
-    pub fn closure_for(
+    /// Returns all closure evidence bound to this exact carrier in carrier slot order.
+    pub fn closures_for(
         &self,
         carrier: &ArtifactAuthorityCarrier,
-        evidence_ref: u8,
-    ) -> Result<&ManifestAuthorityClosureSource, ArtifactAuthorityShapeError> {
+    ) -> Result<&[ManifestAuthorityClosureSource], ArtifactAuthorityShapeError> {
         carrier.validate_shape()?;
         if self.subject != carrier.subject
             || self.carrier_digest != paging::carrier_digest(carrier)?
         {
             return Err(ArtifactAuthorityShapeError::CommitmentMismatch);
         }
-        self.closures
+        if self.closures.len() != carrier.evidence.len() {
+            return Err(ArtifactAuthorityShapeError::EvidenceNotFinalized);
+        }
+        Ok(&self.closures)
+    }
+
+    /// Returns only closure evidence bound to this exact carrier and slot.
+    pub fn closure_for(
+        &self,
+        carrier: &ArtifactAuthorityCarrier,
+        evidence_ref: u8,
+    ) -> Result<&ManifestAuthorityClosureSource, ArtifactAuthorityShapeError> {
+        self.closures_for(carrier)?
             .get(evidence_ref as usize)
             .ok_or(ArtifactAuthorityShapeError::DanglingEvidenceRef)
     }

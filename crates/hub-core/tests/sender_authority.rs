@@ -444,6 +444,67 @@ fn finalized_proofless_evidence_rebuilds_exact_artifact_authority_page_plan() {
 }
 
 #[test]
+fn finalized_evidence_returns_all_carrier_ordered_closures() {
+    let historical_operation = operation(52);
+    let current_operation = operation(53);
+    let (historical, historical_manifest) =
+        authority_source(ACCOUNT, &[historical_operation.clone()]);
+    let (current, _) = authority_source(ACCOUNT, &[current_operation.clone()]);
+    let packet = packet(ACCOUNT, historical_manifest.manifest_id);
+    let current_proof = CurrentCarriageProof {
+        version: WireVersion::new(),
+        unsigned: CurrentCarriageProofUnsigned {
+            version: WireVersion::new(),
+            subject: ArtifactSubject::packet(packet.packet_id),
+            signer_device_id: DeviceId::from_bytes([24; 32]),
+            signer_device_generation: 1,
+            current_authority: current.commitment().clone(),
+        },
+        device_signature: Ed25519Signature::from_bytes([55; 64]),
+    };
+    let prepared = prepare_packet_authority(
+        &packet,
+        historical.clone(),
+        Some((current_proof, current.clone())),
+    )
+    .unwrap();
+    let mut inbound = ArtifactAuthorityPageSequence::new(prepared.carrier()).unwrap();
+    prepared
+        .page_plan()
+        .for_each_page(|page| inbound.accept_page(page).unwrap())
+        .unwrap();
+    inbound.accept_eof().unwrap();
+    let finalized = inbound.finalize().unwrap();
+
+    let closures = finalized.closures_for(prepared.carrier()).unwrap();
+    assert_eq!(closures.len(), prepared.carrier().evidence.len());
+    for (index, closure) in closures.iter().enumerate() {
+        let expected = if prepared.carrier().evidence.as_slice()[index].commitment
+            == *historical.commitment()
+        {
+            historical_operation.unsigned.governance_op_id
+        } else {
+            assert_eq!(
+                prepared.carrier().evidence.as_slice()[index].commitment,
+                *current.commitment()
+            );
+            current_operation.unsigned.governance_op_id
+        };
+        assert_eq!(
+            closure.iter().next().unwrap().unsigned.governance_op_id,
+            expected
+        );
+    }
+
+    let mut modified = prepared.carrier().clone();
+    modified.subject.id = ArtifactSubjectId::from_bytes([56; 32]);
+    assert_eq!(
+        finalized.closures_for(&modified).unwrap_err(),
+        ArtifactAuthorityShapeError::SubjectMismatch
+    );
+}
+
+#[test]
 fn finalized_inline_evidence_rebuilds_empty_artifact_authority_page_plan() {
     let operation = operation(50);
     let (source, manifest) = inline_authority_source(ACCOUNT, &[operation]);

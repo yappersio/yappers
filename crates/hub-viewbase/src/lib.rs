@@ -131,7 +131,8 @@ pub use room_membership::{
 };
 pub use sender_authority::{
     ArtifactAuthorityEvaluationError, PacketCarriagePolicy, PreparedArtifactAuthorityEvaluation,
-    ReceiptCarriagePolicy, evaluate_packet_artifact_authority, evaluate_receipt_carriage_authority,
+    ReceiptCarriagePolicy, ValidatedArtifactGovernance, ValidatedArtifactGovernanceError,
+    evaluate_packet_artifact_authority, evaluate_receipt_carriage_authority,
     evaluate_receipt_settlement_authority, evaluate_standalone_receipt_authorship,
 };
 pub use source::{
