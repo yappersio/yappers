@@ -1,5 +1,4 @@
 use hub_core::{
-    governance::RootGovernanceEnvelope,
     ids::{AccountId, GovernanceOpId, IrohEndpointId},
     packet::PacketEnvelope,
     receipt::Receipt,
@@ -29,9 +28,6 @@ pub struct PreparedArtifactAuthorityIngress {
     local_account: AccountId,
     peer_account: AccountId,
     proposed_frontier: hub_core::peer_governance::PeerGovernanceFrontier,
-    historical_governance: CompleteGovernance,
-    manifests: ManifestCatalog,
-    historical_operations: Vec<RootGovernanceEnvelope>,
 }
 
 /// Content-only authority view held by a prepared artifact ingress.
@@ -67,23 +63,10 @@ impl PreparedArtifactAuthorityIngress {
     }
 
     #[must_use]
-    pub const fn historical_governance(&self) -> &CompleteGovernance {
-        &self.historical_governance
-    }
-
-    #[must_use]
-    pub fn manifests(&self) -> &ManifestCatalog {
-        &self.manifests
-    }
-
-    #[must_use]
-    pub fn historical_operations(&self) -> &[RootGovernanceEnvelope] {
-        &self.historical_operations
-    }
-
-    #[must_use]
     pub fn historical_governance_heads(&self) -> &[GovernanceOpId] {
-        self.historical_governance
+        self.evaluation
+            .historical()
+            .complete_governance()
             .reduction()
             .governance_heads
             .as_slice()
@@ -94,7 +77,7 @@ impl PreparedArtifactAuthorityIngress {
         PreparedContentAuthority {
             local_account: self.local_account,
             peer_account: self.peer_account,
-            historical_governance: &self.historical_governance,
+            historical_governance: self.evaluation.historical().complete_governance(),
             historical_governance_heads: self.historical_governance_heads(),
             proposed_frontier: &self.proposed_frontier,
         }
@@ -237,8 +220,6 @@ impl PeerGovernanceRepository<'_> {
             catalog
                 .validate_and_insert_from_trusted_anchor_token(historical.manifest(), &anchor)?;
         }
-        let historical_operations = historical.operations().to_vec();
-        let historical_governance = historical.complete_governance().clone();
         let delta = self.prepare_merge_validated(local_account, peer_account, current)?;
         if delta.proposed_governance().operations() != current.operations() {
             return Err(PeerGovernanceDeltaPrepareError::CurrentConflict.into());
@@ -258,9 +239,6 @@ impl PeerGovernanceRepository<'_> {
             local_account,
             peer_account,
             proposed_frontier,
-            historical_governance,
-            manifests: catalog,
-            historical_operations,
         })
     }
 

@@ -18,7 +18,7 @@ use hub_crypto::{
 };
 use hub_net::{IrohEndpoint, ManifestRefreshClient, endpoint_addr_from_device_route};
 use hub_viewbase::{
-    ManifestCatalog, ValidatedManifest, validate_complete_governance,
+    ManifestCatalog, ValidatedGovernanceClosure, ValidatedManifest,
     validate_hub_card_governance_bootstrap,
 };
 
@@ -93,37 +93,13 @@ impl HubApp {
         )
     }
 
-    /// Persist a proofless return HubCard using governance already verified by
-    /// the enclosing friend-control carrier. This avoids a redundant public
-    /// fetch while retaining the same root-of-trust and atomic store boundary.
-    pub(crate) fn import_hub_card_with_governance(
+    /// Prepares a proofless return HubCard from the sealed governance closure
+    /// already validated by the enclosing artifact-authority ingress.
+    pub(crate) fn prepare_hub_card_with_validated_governance(
         &self,
         local_account: AccountId,
         card: &HubCard,
-        manifest: &DeviceManifest,
-        governance: &[RootGovernanceEnvelope],
-    ) -> Result<ImportedHubCard, HubCardBootstrapImportError> {
-        if card.unsigned.inline_manifest_proof.is_some() {
-            return Err(HubCardBootstrapImportError::InlineProofPresent);
-        }
-        let complete = validate_complete_governance(card.unsigned.account_id, governance)
-            .map_err(HubCardBootstrapImportError::complete_governance)?;
-        let authority = complete
-            .authority_snapshot()
-            .map_err(HubCardBootstrapImportError::manifest)?;
-        let current = authority.manifest();
-        if current != manifest {
-            return Err(HubCardBootstrapImportError::AuthorityMismatch);
-        }
-        persist_verified_bootstrap(self, local_account, card, manifest, governance)
-    }
-
-    pub(crate) fn prepare_hub_card_with_governance(
-        &self,
-        local_account: AccountId,
-        card: &HubCard,
-        manifest: &DeviceManifest,
-        governance: &[RootGovernanceEnvelope],
+        governance: &ValidatedGovernanceClosure,
     ) -> Result<
         (
             CryptographicallyVerifiedHubCard,
@@ -134,19 +110,12 @@ impl HubApp {
         if card.unsigned.inline_manifest_proof.is_some() {
             return Err(HubCardBootstrapImportError::InlineProofPresent);
         }
-        let complete = validate_complete_governance(card.unsigned.account_id, governance)
-            .map_err(HubCardBootstrapImportError::complete_governance)?;
-        let authority = complete
-            .authority_snapshot()
-            .map_err(HubCardBootstrapImportError::manifest)?;
-        if authority.manifest() != manifest {
-            return Err(HubCardBootstrapImportError::AuthorityMismatch);
-        }
-        let (verified, validated) = validate_verified_bootstrap(card, manifest, governance)?;
+        let verified = verify_hub_card(card, governance.manifest())
+            .map_err(HubCardBootstrapImportError::crypto)?;
         let prepared = self
             .store()
             .hub_cards()
-            .prepare_bootstrap_contact_card(local_account, &validated, &verified, governance)
+            .prepare_bootstrap_contact_card_validated(local_account, governance, &verified)
             .map_err(HubCardBootstrapImportError::hub_card_store)?;
         Ok((verified, prepared))
     }
@@ -220,10 +189,6 @@ pub enum HubCardBootstrapImportError {
     Crypto(Box<hub_crypto::CryptoError>),
     #[error("governance bootstrap authority validation failed: {0}")]
     Authority(Box<hub_viewbase::HubCardGovernanceBootstrapAuthorityError>),
-    #[error("governance closure validation failed: {0}")]
-    CompleteGovernance(Box<hub_viewbase::CompleteGovernanceError>),
-    #[error("governance manifest derivation failed: {0}")]
-    Manifest(Box<hub_viewbase::ManifestError>),
     #[error("governance manifest catalog validation failed: {0}")]
     Catalog(Box<hub_viewbase::ManifestCatalogError>),
     #[error("verified HubCard persistence failed: {0}")]
@@ -243,220 +208,11 @@ impl HubCardBootstrapImportError {
         Self::Authority(Box::new(error))
     }
 
-    fn complete_governance(error: hub_viewbase::CompleteGovernanceError) -> Self {
-        Self::CompleteGovernance(Box::new(error))
-    }
-
-    fn manifest(error: hub_viewbase::ManifestError) -> Self {
-        Self::Manifest(Box::new(error))
-    }
-
     fn catalog(error: hub_viewbase::ManifestCatalogError) -> Self {
         Self::Catalog(Box::new(error))
     }
 
     fn hub_card_store(error: hub_store::HubCardStoreError) -> Self {
         Self::HubCardStore(Box::new(error))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use hub_core::{
-        governance::{GovernanceRefs, RootGovernanceEnvelope},
-        hub_card::{HubCard, HubCardUnsigned},
-        ids::{AccountId, IrohEndpointId, MailboxInboxId},
-        manifest::{DeviceManifest, DirectAddresses, RelayUrls},
-        wire::{FriendSubmissionSecret, WireVersion},
-    };
-    use hub_crypto::{
-        AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
-    };
-    use hub_store::HubCardPutOutcome;
-    use hub_viewbase::{reduce_governance, validate_complete_governance};
-
-    use super::HubCardBootstrapImportError;
-    use crate::HubApp;
-
-    const PEER_MNEMONIC: &str =
-        "legal winner thank year wave sausage worth useful legal winner thank yellow";
-
-    struct PatternEntropy(u8);
-
-    impl EntropySource for PatternEntropy {
-        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
-            self.0 = self.0.wrapping_add(1);
-            destination.fill(self.0);
-            Ok(())
-        }
-    }
-
-    struct Peer {
-        governance: Vec<RootGovernanceEnvelope>,
-        manifest: DeviceManifest,
-        device: DeviceKeyBundle,
-        root: RootSigningKey,
-    }
-
-    impl Peer {
-        fn new() -> Self {
-            let root = AccountMnemonic::import(PEER_MNEMONIC)
-                .unwrap()
-                .derive_root_signing_key()
-                .unwrap();
-            let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(40)).unwrap();
-            let authorize = root
-                .authorize_device(
-                    &device,
-                    IrohEndpointId::from_bytes([41; 32]),
-                    MailboxInboxId::from_bytes([30; 32]),
-                    GovernanceRefs::new(Vec::new()).unwrap(),
-                    0,
-                )
-                .unwrap();
-            let governance = vec![authorize];
-            let manifest = reduce_governance(root.account_id(), &governance)
-                .unwrap()
-                .manifest
-                .unwrap();
-            Self {
-                governance,
-                manifest,
-                device,
-                root,
-            }
-        }
-
-        fn account(&self) -> AccountId {
-            self.root.account_id()
-        }
-
-        fn card(&self, inline: bool) -> HubCard {
-            let entry = self.manifest.id_body.active_devices.as_slice()[0].clone();
-            let inline_manifest_proof = inline.then(|| {
-                use hub_core::manifest::{GovernanceProofOperations, ManifestGovernanceProof};
-                let proof = ManifestGovernanceProof {
-                    version: WireVersion::new(),
-                    manifest: self.manifest.clone(),
-                    governance_operations: GovernanceProofOperations::new(self.governance.clone())
-                        .unwrap(),
-                    checkpoint: None,
-                };
-                hub_core::manifest::ManifestProofBytes::new(
-                    hub_core::codec::encode_canonical_body(&proof).unwrap(),
-                )
-                .unwrap()
-            });
-            self.device
-                .sign_hub_card(HubCardUnsigned {
-                    version: WireVersion::new(),
-                    account_id: self.account(),
-                    rotation_epoch: 0,
-                    signer_device_id: self.device.device_id(),
-                    signer_device_generation: self.device.generation(),
-                    signer_public_key: self.device.signing_key().public_key(),
-                    iroh_endpoint_id: entry.iroh_endpoint_id,
-                    route: None,
-                    manifest_id: self.manifest.manifest_id,
-                    manifest_generation: self.manifest.id_body.generation,
-                    inline_manifest_proof,
-                    mailbox_service_endpoint_id: IrohEndpointId::from_bytes([50; 32]),
-                    mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
-                    mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
-                    mailbox_inbox_id: self.manifest.id_body.mailbox_inbox_id,
-                    friend_submission_secret: FriendSubmissionSecret::from_bytes([60; 16]),
-                })
-                .unwrap()
-        }
-    }
-
-    #[test]
-    fn import_with_governance_persists_only_verified_proofless_card() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = HubApp::open(Some(directory.path())).unwrap();
-        let peer = Peer::new();
-        let local_account = AccountId::from_bytes([9; 32]);
-        let card = peer.card(false);
-
-        let imported = app
-            .import_hub_card_with_governance(local_account, &card, &peer.manifest, &peer.governance)
-            .unwrap();
-        assert_eq!(imported.put_outcome(), HubCardPutOutcome::Inserted);
-
-        let snapshot = app
-            .store()
-            .hub_cards()
-            .current(peer.account())
-            .unwrap()
-            .expect("verified proofless peer card is stored");
-        let stored = snapshot.cards().first().unwrap();
-        assert_eq!(stored.unsigned.account_id, peer.account());
-        assert!(stored.unsigned.inline_manifest_proof.is_none());
-    }
-
-    #[test]
-    fn import_with_governance_rejects_inline_card_and_wrong_manifest() {
-        let directory = tempfile::tempdir().unwrap();
-        let app = HubApp::open(Some(directory.path())).unwrap();
-        let peer = Peer::new();
-        let local_account = AccountId::from_bytes([9; 32]);
-
-        let inline = peer.card(true);
-        assert!(matches!(
-            app.import_hub_card_with_governance(
-                local_account,
-                &inline,
-                &peer.manifest,
-                &peer.governance,
-            ),
-            Err(HubCardBootstrapImportError::InlineProofPresent)
-        ));
-
-        let card = peer.card(false);
-        let other = Peer::new_other();
-        // A closure for a different account must never authorize this card.
-        assert!(
-            app.import_hub_card_with_governance(
-                local_account,
-                &card,
-                &other.manifest,
-                &other.governance,
-            )
-            .is_err()
-        );
-    }
-
-    impl Peer {
-        fn new_other() -> Self {
-            let root = AccountMnemonic::import(
-                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
-            )
-            .unwrap()
-            .derive_root_signing_key()
-            .unwrap();
-            let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(80)).unwrap();
-            let authorize = root
-                .authorize_device(
-                    &device,
-                    IrohEndpointId::from_bytes([81; 32]),
-                    MailboxInboxId::from_bytes([31; 32]),
-                    GovernanceRefs::new(Vec::new()).unwrap(),
-                    0,
-                )
-                .unwrap();
-            let governance = vec![authorize];
-            let manifest = validate_complete_governance(root.account_id(), &governance)
-                .unwrap()
-                .authority_snapshot()
-                .unwrap()
-                .manifest()
-                .clone();
-            Self {
-                governance,
-                manifest,
-                device,
-                root,
-            }
-        }
     }
 }

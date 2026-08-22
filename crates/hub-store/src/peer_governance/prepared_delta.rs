@@ -965,6 +965,7 @@ fn verify_prepared(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn manifest_snapshot(
     manifest: &DeviceManifest,
 ) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaPrepareError> {

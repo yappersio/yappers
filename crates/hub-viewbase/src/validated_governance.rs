@@ -26,6 +26,7 @@ pub struct ValidatedGovernanceClosure(Arc<ValidatedGovernanceClosureInner>);
 struct ValidatedGovernanceClosureInner {
     account_id: AccountId,
     operations: Arc<[RootGovernanceEnvelope]>,
+    operation_ids: Arc<[GovernanceOpId]>,
     complete_governance: CompleteGovernance,
     manifest: DeviceManifest,
     manifest_authority_commitment: ManifestAuthorityCommitment,
@@ -169,6 +170,12 @@ impl ValidatedGovernanceClosure {
             return Err(CompleteGovernanceError::Buffered.into());
         }
 
+        let operation_ids = Arc::from(
+            operations
+                .iter()
+                .map(|operation| operation.unsigned.governance_op_id)
+                .collect::<Vec<_>>(),
+        );
         let manifest = complete_governance.authority_snapshot()?.manifest().clone();
         let operation_refs = operations.iter().collect::<Vec<_>>();
         let manifest_authority_commitment =
@@ -193,6 +200,7 @@ impl ValidatedGovernanceClosure {
         Ok(Self(Arc::new(ValidatedGovernanceClosureInner {
             account_id,
             operations: Arc::from(operations),
+            operation_ids,
             complete_governance,
             manifest,
             manifest_authority_commitment,
@@ -211,6 +219,11 @@ impl ValidatedGovernanceClosure {
     #[must_use]
     pub fn operations(&self) -> &[RootGovernanceEnvelope] {
         &self.0.operations
+    }
+
+    #[must_use]
+    pub fn operation_ids(&self) -> &[GovernanceOpId] {
+        &self.0.operation_ids
     }
 
     #[must_use]
@@ -503,6 +516,7 @@ mod tests {
             ValidatedGovernanceClosure::validate(fixture.account(), [second, first]).unwrap();
 
         assert_eq!(forward.operations(), reverse.operations());
+        assert_eq!(forward.operation_ids(), reverse.operation_ids());
         assert_eq!(forward.manifest(), reverse.manifest());
         assert_eq!(
             forward.manifest_authority_commitment(),
@@ -530,6 +544,7 @@ mod tests {
 
         assert!(std::sync::Arc::ptr_eq(&forward.0, &superset.0));
         assert!(std::sync::Arc::ptr_eq(&reverse.0, &superset.0));
+        assert_eq!(forward.operation_ids(), superset.operation_ids());
         assert_eq!(
             governance_validation_counts(),
             GovernanceValidationCounts::default()
@@ -559,6 +574,7 @@ mod tests {
             }
         );
         assert_eq!(union.operations(), fresh.operations());
+        assert_eq!(union.operation_ids(), fresh.operation_ids());
         assert_eq!(union.complete_governance(), fresh.complete_governance());
         assert_eq!(union.manifest(), fresh.manifest());
         assert_eq!(

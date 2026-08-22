@@ -9,6 +9,7 @@ use hub_core::{
         FRIEND_DECISION_CONTENT_TYPE, FRIEND_REQUEST_CONTENT_TYPE, FriendDecisionPayload,
         FriendRequestPayload,
     },
+    hub_card::HubCard,
     ids::{AccountId, DocumentId, PacketId, RelationshipEventId},
     peer_governance::PeerGovernanceFrontier,
     relationship::SignedRelationshipEvent,
@@ -25,8 +26,9 @@ use hub_crypto::{
 };
 use hub_viewbase::{
     RelationshipDocument, RelationshipDocumentMetrics as ValidatedDocumentMetrics,
-    RelationshipLaneReduction, RelationshipLaneSelector, ValidatedRelationshipDocumentPublication,
-    prepare_relationship_document_publication, validate_complete_governance,
+    RelationshipLaneReduction, RelationshipLaneSelector, ValidatedGovernanceClosure,
+    ValidatedRelationshipDocumentPublication, prepare_relationship_document_publication,
+    validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
 
@@ -120,6 +122,12 @@ pub enum RelationshipHubCardReceiveError {
     Inbox(#[from] InboxStoreError),
     #[error(transparent)]
     HubCard(#[from] crate::HubCardStoreError),
+    #[error(transparent)]
+    Relationship(#[from] RelationshipStoreError),
+    #[error("prepared HubCard contact binding mismatch")]
+    PreparedHubCardBindingMismatch,
+    #[error("prepared HubCard contact authority mismatch")]
+    PreparedHubCardAuthorityMismatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -959,22 +967,6 @@ impl RelationshipRepository<'_> {
         let event_account =
             validate_staged_lane_binding(staging, verified_lane).map_err(InboxStoreError::from)?;
         let envelope = verified_packet.envelope();
-        let inbox = InboxRepository::new(self.store);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
-        self.store
-            .peer_governance()
-            .apply_prepared_artifact_authority_in_write(
-                &write,
-                prepared_authority,
-                envelope.to_account,
-                envelope.from_account,
-            )
-            .map_err(map_prepared_authority_apply_error)?;
         validate_prepared_relationship_admission(
             prepared_authority,
             envelope,
@@ -983,6 +975,14 @@ impl RelationshipRepository<'_> {
             event_account,
         )
         .map_err(InboxStoreError::from)?;
+        let inbox = InboxRepository::new(self.store);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
+        apply_prepared_sender_authority_in_write(self.store, &write, prepared_authority, envelope)?;
         let outcome = inbox.receive_with_kind_hook_in_write(
             &write,
             verified_packet,
@@ -1017,28 +1017,6 @@ impl RelationshipRepository<'_> {
         let event_account =
             validate_staged_lane_binding(staging, verified_lane).map_err(InboxStoreError::from)?;
         let envelope = verified_packet.envelope();
-        let inbox = InboxRepository::new(self.store);
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
-        self.store
-            .peer_governance()
-            .apply_prepared_artifact_authority_in_write(
-                &write,
-                prepared_authority,
-                envelope.to_account,
-                envelope.from_account,
-            )
-            .map_err(map_prepared_authority_apply_error)?;
-        let checked_hub_card = crate::hub_card::check_prepared_bootstrap_contact_card_in_write(
-            &write,
-            prepared_hub_card,
-            envelope.to_account,
-            envelope.from_account,
-        )?;
         validate_prepared_relationship_admission(
             prepared_authority,
             envelope,
@@ -1047,6 +1025,27 @@ impl RelationshipRepository<'_> {
             event_account,
         )
         .map_err(InboxStoreError::from)?;
+        let return_hub_card = decode_return_hub_card(envelope, plaintext)?;
+        crate::hub_card::validate_prepared_bootstrap_contact_card_binding(
+            prepared_hub_card,
+            &return_hub_card,
+            prepared_authority.evaluation().historical(),
+        )
+        .map_err(map_prepared_hub_card_contact_binding_error)?;
+        let inbox = InboxRepository::new(self.store);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
+        apply_prepared_sender_authority_in_write(self.store, &write, prepared_authority, envelope)?;
+        let checked_hub_card = crate::hub_card::check_prepared_bootstrap_contact_card_in_write(
+            &write,
+            prepared_hub_card,
+            envelope.to_account,
+            envelope.from_account,
+        )?;
         let inbox_outcome = inbox.receive_with_kind_hook_in_write(
             &write,
             verified_packet,
@@ -1064,6 +1063,24 @@ impl RelationshipRepository<'_> {
     }
 }
 
+fn apply_prepared_sender_authority_in_write(
+    store: &Store,
+    write: &WriteTransaction,
+    prepared_authority: &crate::PreparedArtifactAuthorityIngress,
+    envelope: &hub_core::packet::PacketEnvelope,
+) -> Result<(), InboxStoreError> {
+    store
+        .peer_governance()
+        .apply_prepared_artifact_authority_in_write(
+            write,
+            prepared_authority,
+            envelope.to_account,
+            envelope.from_account,
+        )
+        .map_err(map_prepared_authority_apply_error)?;
+    Ok(())
+}
+
 fn map_prepared_authority_apply_error(
     error: crate::PeerGovernanceDeltaApplyError,
 ) -> InboxStoreError {
@@ -1073,6 +1090,39 @@ fn map_prepared_authority_apply_error(
             InboxStoreError::PreparedAuthorityCasChanged
         }
         error => InboxStoreError::PreparedAuthorityDelta(error),
+    }
+}
+
+fn map_prepared_hub_card_contact_binding_error(
+    error: crate::hub_card::PreparedHubCardContactBindingError,
+) -> RelationshipHubCardReceiveError {
+    match error {
+        crate::hub_card::PreparedHubCardContactBindingError::BindingMismatch => {
+            RelationshipHubCardReceiveError::PreparedHubCardBindingMismatch
+        }
+        crate::hub_card::PreparedHubCardContactBindingError::AuthorityMismatch => {
+            RelationshipHubCardReceiveError::PreparedHubCardAuthorityMismatch
+        }
+        crate::hub_card::PreparedHubCardContactBindingError::Store(error) => {
+            RelationshipHubCardReceiveError::HubCard(error)
+        }
+    }
+}
+
+fn decode_return_hub_card(
+    envelope: &hub_core::packet::PacketEnvelope,
+    plaintext: &[u8],
+) -> Result<HubCard, RelationshipHubCardReceiveError> {
+    match envelope.kind {
+        PacketKind::FRIEND_REQUEST => Ok(decode_canonical_body::<FriendRequestPayload>(plaintext)
+            .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?
+            .return_hub_card),
+        PacketKind::FRIEND_DECISION => {
+            Ok(decode_canonical_body::<FriendDecisionPayload>(plaintext)
+                .map_err(|_| RelationshipStoreError::StagingPacketMismatch)?
+                .return_hub_card)
+        }
+        _ => Err(RelationshipStoreError::StagingPacketMismatch.into()),
     }
 }
 
@@ -1123,48 +1173,31 @@ fn validate_prepared_relationship_admission(
     validate_staged_governance_against_prepared_authority(
         staging,
         verified_lane,
-        event_account,
-        current,
+        evaluation.historical(),
     )
 }
 
 fn validate_staged_governance_against_prepared_authority(
     staging: &RelationshipStaging,
     verified_lane: &RelationshipLaneReduction,
-    event_account: AccountId,
-    current_manifest: &hub_core::manifest::DeviceManifest,
+    historical_governance: &ValidatedGovernanceClosure,
 ) -> Result<(), RelationshipStoreError> {
-    if staging.governance.is_empty() {
-        return Ok(());
-    }
-    let mut by_account = BTreeMap::new();
-    for envelope in staging.governance.as_slice() {
-        let account_id = envelope.unsigned.id_body.account_id;
-        verify_governance_operation_crypto(account_id, envelope)
-            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
-        by_account
-            .entry(account_id)
-            .or_insert_with(Vec::new)
-            .push(envelope.clone());
-    }
-    let event_governance = by_account
-        .remove(&event_account)
-        .ok_or(RelationshipStoreError::InvalidStagingAuthority)?;
-    let complete = validate_complete_governance(event_account, &event_governance)
-        .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
-    let manifest = complete
-        .reduction()
-        .manifest
-        .clone()
-        .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
-    if complete.reduction().governance_heads != verified_lane.governance_heads()
-        || manifest != *current_manifest
+    let expected = if historical_governance.operations().len()
+        <= hub_core::limits::RELATIONSHIP_STAGING_GOVERNANCE
+    {
+        historical_governance.operations()
+    } else {
+        &[]
+    };
+    if staging.governance.as_slice() != expected
+        || historical_governance
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice()
+            != verified_lane.governance_heads()
     {
         return Err(RelationshipStoreError::InvalidStagingAuthority);
-    }
-    for (account_id, operations) in by_account {
-        validate_complete_governance(account_id, &operations)
-            .map_err(|_| RelationshipStoreError::InvalidStagingAuthority)?;
     }
     Ok(())
 }
@@ -2238,6 +2271,100 @@ fn persisted_metrics(
         return Err(RelationshipStoreError::InvalidDocumentPublication);
     }
     Ok(persisted)
+}
+
+#[cfg(test)]
+mod prepared_authority_source_tests {
+    fn body<'a>(source: &'a str, marker: &str) -> &'a str {
+        let source = source.split_once(marker).expect("function marker").1;
+        let opening = source.find('{').expect("function body");
+        let mut depth = 0_u32;
+        for (offset, character) in source[opening..].char_indices() {
+            match character {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return &source[opening..=opening + offset];
+                    }
+                }
+                _ => {}
+            }
+        }
+        panic!("function body is not balanced");
+    }
+
+    #[test]
+    fn prepared_authority_path_uses_sealed_staging_and_point_guards_only() {
+        let source = include_str!("publication.rs");
+        let admission = body(source, "fn validate_prepared_relationship_admission(");
+        let staging = body(
+            source,
+            "fn validate_staged_governance_against_prepared_authority(",
+        );
+        let plain_writer = body(
+            source,
+            "pub fn receive_staged_relationship_with_prepared_authority<F>(",
+        );
+        let card_writer = body(
+            source,
+            "pub fn receive_staged_relationship_with_prepared_authority_and_hub_card<F>(",
+        );
+        assert!(admission.contains("evaluation.historical()"));
+        assert!(staging.contains("historical_governance.operations()"));
+        assert!(staging.contains("RELATIONSHIP_STAGING_GOVERNANCE"));
+        assert!(staging.contains("verified_lane.governance_heads()"));
+        for forbidden in [
+            "verify_governance_operation_crypto",
+            "validate_complete_governance",
+        ] {
+            assert!(
+                !staging.contains(forbidden),
+                "staging must not call {forbidden}",
+            );
+            assert!(
+                !plain_writer.contains(forbidden),
+                "plain prepared writer must not call {forbidden}",
+            );
+            assert!(
+                !card_writer.contains(forbidden),
+                "HubCard prepared writer must not call {forbidden}",
+            );
+        }
+        for forbidden in [
+            "decode_return_hub_card(",
+            "validate_prepared_bootstrap_contact_card_binding(",
+            "check_prepared_bootstrap_contact_card_in_write(",
+        ] {
+            assert!(
+                !plain_writer.contains(forbidden),
+                "plain prepared writer must not contain {forbidden}",
+            );
+        }
+        assert!(plain_writer.contains("apply_prepared_sender_authority_in_write("));
+        let write_at = card_writer.find(".begin_write()").expect("composite write");
+        for required in [
+            "decode_return_hub_card(",
+            "validate_prepared_bootstrap_contact_card_binding(",
+        ] {
+            let required_at = card_writer.find(required).expect("composite HubCard check");
+            assert!(
+                required_at < write_at,
+                "composite HubCard writer must perform {required} before write",
+            );
+        }
+        let hub_card_guard_at = card_writer
+            .find("check_prepared_bootstrap_contact_card_in_write(")
+            .expect("composite HubCard point guard");
+        let inbox_at = card_writer
+            .find("receive_with_kind_hook_in_write(")
+            .expect("composite inbox mutation");
+        assert!(
+            hub_card_guard_at > write_at && hub_card_guard_at < inbox_at,
+            "composite HubCard point guard must run inside write before mutations",
+        );
+        assert!(card_writer.contains("apply_prepared_sender_authority_in_write("));
+    }
 }
 
 pub(super) fn audit_publications(

@@ -1,4 +1,4 @@
-﻿//! Durable monotonic route evidence for imported HubCards.
+//! Durable monotonic route evidence for imported HubCards.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -6,17 +6,20 @@ use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
     governance::RootGovernanceEnvelope,
     hub_card::HubCard,
-    ids::{AccountId, DeviceId, GovernanceOpId, ManifestId},
+    hub_card_governance_bootstrap::derive_hub_card_hash,
+    ids::{AccountId, DeviceId, GovernanceOpId, HubCardHash, ManifestId},
     limits::{
         ACTIVE_DEVICES, DEFAULT_MAILBOX_COPY_TTL_MS, DEVICE_MANIFEST_BODY_BYTES,
         HUB_CARD_NETWORK_BODY_BYTES,
     },
     manifest::{DeviceManifest, DeviceRouteEnvelope, ManifestGovernanceProof},
+    manifest_authority::ManifestAuthorityCommitment,
     peer_governance::MAX_PEER_GOVERNANCE_RECORDS,
 };
 use hub_crypto::{CryptoError, CryptographicallyVerifiedHubCard, verify_hub_card};
 use hub_viewbase::{
-    GovernanceAuthoritySnapshot, ManifestCatalog, ValidatedManifest, validate_complete_governance,
+    GovernanceAuthoritySnapshot, GovernanceCasSnapshot, ManifestCatalog,
+    ValidatedGovernanceClosure, ValidatedManifest, validate_complete_governance,
 };
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
@@ -50,6 +53,7 @@ const CURRENT_DESCRIPTOR_REVISION_DOMAIN: &str = "hub.hub-card-current-revision.
 const CURRENT_DESCRIPTOR_REVISION_BYTES: usize = 2 + 8 + 32;
 const PREPARED_MUTATION_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-mutation.v1";
 const PREPARED_BATCH_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-batch.v1";
+const PREPARED_CONTACT_DIGEST_DOMAIN: &str = "hub.prepared-hub-card-contact.v1";
 const MAX_PREPARED_WRITE_ATTEMPTS: usize = 4;
 
 // A descriptor carries one selected route plus at most one binding per active
@@ -227,11 +231,54 @@ pub struct HubCardRepository<'store> {
 ///
 /// This token is intentionally opaque. It can only be checked and applied by
 /// a store-owned composite write transaction.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PreparedHubCardContact {
     local_account: AccountId,
     peer_account: AccountId,
+    card_hash: HubCardHash,
+    manifest_id: ManifestId,
+    manifest_generation: u32,
+    signer_device_id: DeviceId,
+    signer_device_generation: u32,
+    historical_authority_commitment: ManifestAuthorityCommitment,
+    historical_governance_cas_snapshot: GovernanceCasSnapshot,
     mutation: PreparedHubCardMutation,
+    digest: [u8; 32],
+}
+
+impl std::fmt::Debug for PreparedHubCardContact {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedHubCardContact")
+            .field("local_account", &self.local_account)
+            .field("peer_account", &self.peer_account)
+            .field("card_hash", &self.card_hash)
+            .field("manifest_id", &self.manifest_id)
+            .field("manifest_generation", &self.manifest_generation)
+            .field("signer_device_id", &self.signer_device_id)
+            .field("signer_device_generation", &self.signer_device_generation)
+            .field(
+                "historical_authority_commitment",
+                &self.historical_authority_commitment,
+            )
+            .field(
+                "historical_governance_cas_snapshot",
+                &self.historical_governance_cas_snapshot,
+            )
+            .field("mutation", &"<redacted>")
+            .field("digest", &self.digest)
+            .finish()
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum PreparedHubCardContactBindingError {
+    #[error("prepared HubCard contact binding mismatch")]
+    BindingMismatch,
+    #[error("prepared HubCard contact authority mismatch")]
+    AuthorityMismatch,
+    #[error(transparent)]
+    Store(#[from] HubCardStoreError),
 }
 
 impl<'store> HubCardRepository<'store> {
@@ -359,6 +406,54 @@ impl<'store> HubCardRepository<'store> {
         Ok(outcome)
     }
 
+    /// Persists a proofless peer HubCard with a sealed closure and card token
+    /// supplied by the validated artifact-authority ingress.
+    pub fn put_bootstrap_contact_validated(
+        &self,
+        local_account: AccountId,
+        governance: &ValidatedGovernanceClosure,
+        verified_card: &CryptographicallyVerifiedHubCard,
+    ) -> Result<HubCardPutOutcome, HubCardStoreError> {
+        let peer_account = verified_card.card().unsigned.account_id;
+        validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
+        let prepared_governance = self
+            .store
+            .peer_governance()
+            .prepare_merge_validated(local_account, peer_account, governance)
+            .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let prepared_card = prepare_bootstrap_contact_validated_in_read(
+            &read,
+            local_account,
+            governance,
+            verified_card,
+        )?;
+        drop(read);
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let checked_card = check_prepared_hub_card_in_write(&write, &prepared_card)?;
+        crate::peer_governance::prepared_delta::apply_prepared_in_write(
+            &write,
+            &prepared_governance,
+        )
+        .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+        let outcome = apply_checked_hub_card_in_write(checked_card)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
+    }
+
     /// Prepares a bootstrap-contact HubCard mutation without merging peer
     /// governance or writing durable state. Composite transactions must apply
     /// the returned token with the packet authority that validated it.
@@ -370,25 +465,45 @@ impl<'store> HubCardRepository<'store> {
         governance: &[RootGovernanceEnvelope],
     ) -> Result<PreparedHubCardContact, HubCardStoreError> {
         let peer_account = verified_card.card().unsigned.account_id;
-        crate::peer_governance::validate_closure(local_account, peer_account, governance)
+        let governance = ValidatedGovernanceClosure::validate(peer_account, governance.to_vec())
             .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+        if governance.manifest() != validated_manifest.manifest()
+            || verified_card.resolved_manifest() != governance.manifest()
+        {
+            return Err(HubCardStoreError::AuthorityMismatch);
+        }
+        self.prepare_bootstrap_contact_card_validated(local_account, &governance, verified_card)
+    }
+
+    /// Prepares only HubCard rows. The enclosing transaction applies the same
+    /// sealed closure through prepared artifact authority.
+    pub fn prepare_bootstrap_contact_card_validated(
+        &self,
+        local_account: AccountId,
+        governance: &ValidatedGovernanceClosure,
+        verified_card: &CryptographicallyVerifiedHubCard,
+    ) -> Result<PreparedHubCardContact, HubCardStoreError> {
+        let peer_account = verified_card.card().unsigned.account_id;
+        validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
         let read = self
             .store
             .database()
             .begin_read()
             .map_err(StoreError::from)?;
-        let mutation = prepare_pairing_contact_in_read(
+        let mutation = prepare_bootstrap_contact_validated_in_read(
             &read,
             local_account,
-            validated_manifest,
-            verified_card,
             governance,
+            verified_card,
         )?;
-        Ok(PreparedHubCardContact {
+        prepare_hub_card_contact(
             local_account,
             peer_account,
+            verified_card.card(),
+            governance.manifest_authority_commitment().clone(),
+            governance.governance_cas_snapshot().clone(),
             mutation,
-        })
+        )
     }
 
     fn put_inner(
@@ -1329,6 +1444,7 @@ pub(crate) fn check_prepared_bootstrap_contact_card_in_write<'prepared, 'write>(
     local_account: AccountId,
     peer_account: AccountId,
 ) -> Result<CheckedHubCardMutation<'prepared, 'write>, HubCardStoreError> {
+    check_prepared_hub_card_contact_digest(prepared)?;
     if local_account == peer_account
         || prepared.local_account != local_account
         || prepared.peer_account != peer_account
@@ -1337,6 +1453,37 @@ pub(crate) fn check_prepared_bootstrap_contact_card_in_write<'prepared, 'write>(
         return Err(HubCardStoreError::AuthorityMismatch);
     }
     check_prepared_hub_card_in_write(write, &prepared.mutation)
+}
+
+pub(crate) fn validate_prepared_bootstrap_contact_card_binding(
+    prepared: &PreparedHubCardContact,
+    return_hub_card: &HubCard,
+    historical_governance: &ValidatedGovernanceClosure,
+) -> Result<(), PreparedHubCardContactBindingError> {
+    check_prepared_hub_card_contact_digest(prepared)?;
+    if prepared.local_account == prepared.peer_account
+        || prepared.peer_account != return_hub_card.unsigned.account_id
+        || prepared.card_hash
+            != derive_hub_card_hash(return_hub_card).map_err(HubCardStoreError::from)?
+        || prepared.manifest_id != return_hub_card.unsigned.manifest_id
+        || prepared.manifest_generation != return_hub_card.unsigned.manifest_generation
+        || prepared.signer_device_id != return_hub_card.unsigned.signer_device_id
+        || prepared.signer_device_generation != return_hub_card.unsigned.signer_device_generation
+    {
+        return Err(PreparedHubCardContactBindingError::BindingMismatch);
+    }
+    let historical_manifest = historical_governance.manifest();
+    if prepared.historical_authority_commitment
+        != *historical_governance.manifest_authority_commitment()
+        || prepared.historical_governance_cas_snapshot
+            != *historical_governance.governance_cas_snapshot()
+        || historical_manifest.id_body.account_id != prepared.peer_account
+        || historical_manifest.manifest_id != prepared.manifest_id
+        || historical_manifest.id_body.generation != prepared.manifest_generation
+    {
+        return Err(PreparedHubCardContactBindingError::AuthorityMismatch);
+    }
+    Ok(())
 }
 
 pub(crate) fn apply_checked_bootstrap_contact_card_in_write(
@@ -1378,6 +1525,94 @@ fn prepared_hub_card_digest(
     digest_hub_card_guard(&mut hasher, &prepared.descriptor)?;
     digest_hub_card_guard(&mut hasher, &prepared.revision)?;
     Ok(*hasher.finalize().as_bytes())
+}
+
+fn prepare_hub_card_contact(
+    local_account: AccountId,
+    peer_account: AccountId,
+    card: &HubCard,
+    historical_authority_commitment: ManifestAuthorityCommitment,
+    historical_governance_cas_snapshot: GovernanceCasSnapshot,
+    mutation: PreparedHubCardMutation,
+) -> Result<PreparedHubCardContact, HubCardStoreError> {
+    let mut prepared = PreparedHubCardContact {
+        local_account,
+        peer_account,
+        card_hash: derive_hub_card_hash(card)?,
+        manifest_id: card.unsigned.manifest_id,
+        manifest_generation: card.unsigned.manifest_generation,
+        signer_device_id: card.unsigned.signer_device_id,
+        signer_device_generation: card.unsigned.signer_device_generation,
+        historical_authority_commitment,
+        historical_governance_cas_snapshot,
+        mutation,
+        digest: [0; 32],
+    };
+    prepared.digest = prepared_hub_card_contact_digest(&prepared)?;
+    Ok(prepared)
+}
+
+fn check_prepared_hub_card_contact_digest(
+    prepared: &PreparedHubCardContact,
+) -> Result<(), HubCardStoreError> {
+    if prepared_hub_card_contact_digest(prepared)? != prepared.digest {
+        return Err(HubCardStoreError::Corrupt(
+            "prepared HubCard contact digest is invalid",
+        ));
+    }
+    Ok(())
+}
+
+fn prepared_hub_card_contact_digest(
+    prepared: &PreparedHubCardContact,
+) -> Result<[u8; 32], HubCardStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key(PREPARED_CONTACT_DIGEST_DOMAIN);
+    digest_part(&mut hasher, prepared.local_account.as_bytes())?;
+    digest_part(&mut hasher, prepared.peer_account.as_bytes())?;
+    digest_part(&mut hasher, prepared.card_hash.as_bytes())?;
+    digest_part(&mut hasher, prepared.manifest_id.as_bytes())?;
+    digest_part(&mut hasher, &prepared.manifest_generation.to_be_bytes())?;
+    digest_part(&mut hasher, prepared.signer_device_id.as_bytes())?;
+    digest_part(
+        &mut hasher,
+        &prepared.signer_device_generation.to_be_bytes(),
+    )?;
+    digest_part(
+        &mut hasher,
+        &encode_canonical_body(&prepared.historical_authority_commitment)?,
+    )?;
+    digest_governance_cas_snapshot(&mut hasher, &prepared.historical_governance_cas_snapshot)?;
+    digest_part(&mut hasher, &prepared_hub_card_digest(&prepared.mutation)?)?;
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn digest_governance_cas_snapshot(
+    hasher: &mut blake3::Hasher,
+    snapshot: &GovernanceCasSnapshot,
+) -> Result<(), HubCardStoreError> {
+    match snapshot {
+        GovernanceCasSnapshot::Absent => digest_part(hasher, &[0]),
+        GovernanceCasSnapshot::Current {
+            manifest_id,
+            manifest_generation,
+            governance_heads,
+            commitment_fingerprint,
+        } => {
+            digest_part(hasher, &[1])?;
+            digest_part(hasher, manifest_id.as_bytes())?;
+            digest_part(hasher, &manifest_generation.to_be_bytes())?;
+            digest_part(
+                hasher,
+                &u64::try_from(governance_heads.len())
+                    .map_err(|_| HubCardStoreError::InvalidCard)?
+                    .to_be_bytes(),
+            )?;
+            for head in governance_heads.as_slice() {
+                digest_part(hasher, head.as_bytes())?;
+            }
+            digest_part(hasher, commitment_fingerprint)
+        }
+    }
 }
 
 fn digest_hub_card_guards(
@@ -1664,6 +1899,22 @@ fn detached_authority(
     })
 }
 
+fn detached_authority_from_validated_closure(
+    local_account: AccountId,
+    governance: &ValidatedGovernanceClosure,
+) -> Result<CardAuthority, HubCardStoreError> {
+    if local_account == governance.account_id()
+        || governance.operation_ids().len() > MAX_PEER_GOVERNANCE_RECORDS
+    {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    Ok(CardAuthority {
+        local_account: Some(local_account),
+        manifest: governance.manifest().clone(),
+        reachable: governance.operation_ids().iter().copied().collect(),
+    })
+}
+
 pub(crate) fn prepare_pairing_contact_in_read(
     read: &redb::ReadTransaction,
     local_account: AccountId,
@@ -1691,6 +1942,52 @@ pub(crate) fn prepare_pairing_contact_in_read(
         let encoded = encode_detached_value(&canonical, &synced)?;
         (synced, encoded)
     };
+    prepare_cross_account(read, card, &authority, &canonical, &encoded)
+}
+
+fn validate_bootstrap_contact_validated(
+    local_account: AccountId,
+    governance: &ValidatedGovernanceClosure,
+    verified_card: &CryptographicallyVerifiedHubCard,
+) -> Result<(), HubCardStoreError> {
+    let card = verified_card.card();
+    let manifest = governance.manifest();
+    let signer = manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == card.unsigned.signer_device_id
+                && entry.device_generation == card.unsigned.signer_device_generation
+        })
+        .ok_or(HubCardStoreError::AuthorityMismatch)?;
+    if local_account == card.unsigned.account_id
+        || governance.account_id() != card.unsigned.account_id
+        || card.unsigned.inline_manifest_proof.is_some()
+        || verified_card.resolved_manifest() != manifest
+        || card.unsigned.account_id != manifest.id_body.account_id
+        || card.unsigned.manifest_id != manifest.manifest_id
+        || card.unsigned.manifest_generation != manifest.id_body.generation
+        || card.unsigned.mailbox_inbox_id != manifest.id_body.mailbox_inbox_id
+        || signer.signing_public_key != card.unsigned.signer_public_key
+    {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    Ok(())
+}
+
+fn prepare_bootstrap_contact_validated_in_read(
+    read: &redb::ReadTransaction,
+    local_account: AccountId,
+    governance: &ValidatedGovernanceClosure,
+    verified_card: &CryptographicallyVerifiedHubCard,
+) -> Result<PreparedHubCardMutation, HubCardStoreError> {
+    validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
+    let card = verified_card.card();
+    let canonical = encode_canonical_body(card)?;
+    let authority = detached_authority_from_validated_closure(local_account, governance)?;
+    let encoded = encode_detached_value(&canonical, &authority)?;
     prepare_cross_account(read, card, &authority, &canonical, &encoded)
 }
 
@@ -2558,7 +2855,7 @@ mod tests {
     use hub_crypto::{
         AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
     };
-    use hub_viewbase::{ManifestCatalog, validate_complete_governance};
+    use hub_viewbase::{ManifestCatalog, ValidatedGovernanceClosure, validate_complete_governance};
 
     struct PatternEntropy(u8);
 
@@ -2842,6 +3139,208 @@ mod tests {
                 "prepared HubCard mutation digest is invalid"
             ))
         ));
+    }
+
+    #[test]
+    fn prepared_bootstrap_contact_digest_rejects_binding_tampering() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = LocalInstallFixture::new();
+        let local_account = AccountId::from_bytes([206; 32]);
+        let closure =
+            ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
+                .expect("sealed closure");
+        let card = fixture.card(
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            1,
+            87,
+        );
+        let store = Store::open(Some(temp.path())).expect("store");
+        let mut prepared = store
+            .hub_cards()
+            .prepare_bootstrap_contact_card_validated(local_account, &closure, &card)
+            .expect("prepared contact");
+        prepared.signer_device_generation = prepared.signer_device_generation.saturating_add(1);
+
+        assert!(matches!(
+            validate_prepared_bootstrap_contact_card_binding(&prepared, card.card(), &closure,),
+            Err(PreparedHubCardContactBindingError::Store(
+                HubCardStoreError::Corrupt("prepared HubCard contact digest is invalid")
+            ))
+        ));
+    }
+
+    #[test]
+    fn same_account_swapped_contact_token_rejects_without_effect_after_reopen() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = LocalInstallFixture::new();
+        let local_account = AccountId::from_bytes([207; 32]);
+        let closure =
+            ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
+                .expect("sealed closure");
+        let original = fixture.card(
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            1,
+            87,
+        );
+        let swapped = fixture.card(
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            1,
+            88,
+        );
+        let store = Store::open(Some(temp.path())).expect("store");
+        let prepared = store
+            .hub_cards()
+            .prepare_bootstrap_contact_card_validated(local_account, &closure, &original)
+            .expect("prepared original contact");
+
+        assert!(matches!(
+            validate_prepared_bootstrap_contact_card_binding(&prepared, swapped.card(), &closure),
+            Err(PreparedHubCardContactBindingError::BindingMismatch)
+        ));
+        assert!(
+            store
+                .hub_cards()
+                .current(fixture.account_id)
+                .expect("current before reopen")
+                .is_none()
+        );
+        drop(store);
+
+        let reopened = Store::open(Some(temp.path())).expect("reopen");
+        assert!(
+            reopened
+                .hub_cards()
+                .current(fixture.account_id)
+                .expect("current after reopen")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn validated_bootstrap_contact_put_is_idempotent_and_restart_safe() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = LocalInstallFixture::new();
+        let local_account = AccountId::from_bytes([205; 32]);
+        let closure =
+            ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
+                .expect("sealed closure");
+        let card = fixture.card(
+            LocalInstallFixture::binding(&fixture.account_id, &fixture.device_a, 1),
+            1,
+            87,
+        );
+        let store = Store::open(Some(temp.path())).expect("store");
+
+        store
+            .hub_cards()
+            .prepare_bootstrap_contact_card_validated(local_account, &closure, &card)
+            .expect("prepared validated contact");
+        assert!(
+            store
+                .hub_cards()
+                .current(fixture.account_id)
+                .expect("current before put")
+                .is_none()
+        );
+
+        assert_eq!(
+            store
+                .hub_cards()
+                .put_bootstrap_contact_validated(local_account, &closure, &card)
+                .expect("validated bootstrap put"),
+            HubCardPutOutcome::Inserted,
+        );
+        let installed = store
+            .hub_cards()
+            .current(fixture.account_id)
+            .expect("current")
+            .expect("installed card");
+        assert_eq!(installed.cards().first(), Some(card.card()));
+        assert_eq!(card.resolved_manifest(), closure.manifest());
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local_account, fixture.account_id)
+                .expect("peer authority")
+                .is_some()
+        );
+
+        assert_eq!(
+            store
+                .hub_cards()
+                .put_bootstrap_contact_validated(local_account, &closure, &card)
+                .expect("repeat validated bootstrap put"),
+            HubCardPutOutcome::AlreadyPresent,
+        );
+        drop(store);
+
+        let reopened = Store::open(Some(temp.path())).expect("reopened store");
+        assert_eq!(
+            reopened
+                .hub_cards()
+                .current(fixture.account_id)
+                .expect("reopened current")
+                .expect("reopened card")
+                .cards()
+                .first(),
+            Some(card.card()),
+        );
+        assert!(
+            reopened
+                .peer_governance()
+                .snapshot(local_account, fixture.account_id)
+                .expect("reopened peer authority")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn validated_bootstrap_contact_paths_do_not_revalidate_raw_authority() {
+        fn body<'a>(source: &'a str, marker: &str) -> &'a str {
+            let source = source.split_once(marker).expect("function marker").1;
+            let opening = source.find('{').expect("function body");
+            let mut depth = 0_u32;
+            for (offset, character) in source[opening..].char_indices() {
+                match character {
+                    '{' => depth += 1,
+                    '}' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &source[opening..=opening + offset];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("function body is not balanced");
+        }
+
+        let source = include_str!("hub_card.rs");
+        let put = body(source, "pub fn put_bootstrap_contact_validated(");
+        let prepare = body(source, "pub fn prepare_bootstrap_contact_card_validated(");
+        let helper = body(source, "fn detached_authority_from_validated_closure(");
+        let validated = [put, prepare, helper].concat();
+        for forbidden in [
+            "ValidatedGovernanceClosure::validate",
+            "validate_closure",
+            "verify_hub_card",
+            "ManifestCatalog::validate",
+            "detached_authority",
+            ".prepare_merge(",
+        ] {
+            assert!(
+                !validated.contains(forbidden),
+                "validated bootstrap path must not call {forbidden}",
+            );
+        }
+        assert!(validated.contains(".prepare_merge_validated("));
+        for forbidden in ["ManifestCatalog", "BTreeMap", "parents", "operations()"] {
+            assert!(
+                !helper.contains(forbidden),
+                "validated detached authority must not traverse {forbidden}",
+            );
+        }
+        assert!(helper.contains("operation_ids()"));
     }
 
     #[test]

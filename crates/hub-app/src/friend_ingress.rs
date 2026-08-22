@@ -38,7 +38,7 @@ use hub_store::{
 use hub_viewbase::{
     CompleteGovernance, ManifestCatalog, RelationshipLaneInput, RelationshipLaneQuarantine,
     RelationshipLaneReduction, RelationshipLaneSelector, ValidatedArtifactGovernance,
-    reduce_relationship_lane, validate_complete_governance,
+    ValidatedGovernanceClosure, reduce_relationship_lane, validate_complete_governance,
 };
 
 use crate::{
@@ -217,25 +217,25 @@ impl FriendRequestIngress {
                 .prepare_inline_contact_hub_card(envelope.to_account, &payload.return_hub_card)?
         } else {
             self.app
-                .prepare_hub_card_with_governance(
+                .prepare_hub_card_with_validated_governance(
                     envelope.to_account,
                     &payload.return_hub_card,
-                    prepared_authority.evaluation().historical().manifest(),
-                    prepared_authority.historical_operations(),
+                    prepared_authority.evaluation().historical(),
                 )
                 .map_err(FriendIngressError::bootstrap_import)?
         };
+        let historical_governance = prepared_authority.evaluation().historical();
         let lane = reduce_proof(
             &payload.proof,
-            prepared_authority.historical_governance(),
-            prepared_authority.manifests(),
+            historical_governance.complete_governance(),
+            historical_governance.manifest_catalog(),
         )?;
         let staging = build_staging(
             envelope,
             envelope.to_account,
             payload.target_event,
             payload.proof,
-            prepared_authority.historical_operations(),
+            historical_governance,
         )?;
 
         let (outcome, hub_card_outcome) = self
@@ -717,7 +717,7 @@ fn build_staging(
     local_account: hub_core::ids::AccountId,
     target_event_id: hub_core::ids::RelationshipEventId,
     proof: RelationshipLaneProofCarrier,
-    governance: &[hub_core::governance::RootGovernanceEnvelope],
+    governance: &ValidatedGovernanceClosure,
 ) -> Result<RelationshipStaging, FriendIngressError> {
     let descriptor = RelationshipDocumentIdBody {
         version: WireVersion::new(),
@@ -743,11 +743,12 @@ fn build_staging(
             _ => (3, [0; 32]),
         },
     );
-    let governance = if governance.len() <= hub_core::limits::RELATIONSHIP_STAGING_GOVERNANCE {
-        governance.to_vec()
-    } else {
-        Vec::new()
-    };
+    let governance =
+        if governance.operation_ids().len() <= hub_core::limits::RELATIONSHIP_STAGING_GOVERNANCE {
+            governance.operations().to_vec()
+        } else {
+            Vec::new()
+        };
     let body = RelationshipStagingHashBody {
         version: WireVersion::new(),
         local_account,
@@ -870,7 +871,20 @@ mod tests {
         wire::{ContactState, WireVersion},
     };
 
-    use super::peer_has_retained_relationship_authority;
+    use super::{build_staging, peer_has_retained_relationship_authority};
+
+    #[test]
+    fn staging_builder_accepts_only_a_sealed_governance_closure() {
+        let source = include_str!("friend_ingress.rs");
+        let builder = source
+            .split_once("fn build_staging(")
+            .expect("build staging")
+            .1;
+        assert!(builder.contains("governance: &ValidatedGovernanceClosure"));
+        assert!(builder.contains("governance.operation_ids()"));
+        assert!(builder.contains("governance.operations().to_vec()"));
+        let _ = build_staging;
+    }
 
     #[test]
     fn known_contact_cannot_use_unknown_request_bootstrap() {
