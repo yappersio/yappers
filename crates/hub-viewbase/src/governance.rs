@@ -170,6 +170,8 @@ pub enum CompleteGovernanceError {
     Reduction(#[from] GovernanceReduceError),
     #[error("governance evidence has unresolved buffered nodes")]
     Buffered,
+    #[error("trusted governance catalog does not contain operation: {governance_op_id:?}")]
+    TrustedCatalogMissing { governance_op_id: GovernanceOpId },
 }
 
 #[cfg(test)]
@@ -410,6 +412,35 @@ pub fn validate_complete_governance(
             )
         })
         .collect();
+    Ok(CompleteGovernance {
+        reduction,
+        trusted_digests: Arc::new(trusted_digests),
+    })
+}
+
+pub(crate) fn validate_complete_trusted_governance(
+    account_id: AccountId,
+    operations: &[&RootGovernanceEnvelope],
+    trusted_catalogs: &[&CompleteGovernance],
+) -> Result<CompleteGovernance, CompleteGovernanceError> {
+    let mut trusted_digests = BTreeMap::new();
+    for operation in operations {
+        let governance_op_id = operation.unsigned.governance_op_id;
+        let digest = complete_governance_envelope_digest(operation)
+            .ok_or(CompleteGovernanceError::TrustedCatalogMissing { governance_op_id })?;
+        if !trusted_catalogs
+            .iter()
+            .any(|catalog| catalog.trusted_digest(governance_op_id) == Some(digest))
+        {
+            return Err(CompleteGovernanceError::TrustedCatalogMissing { governance_op_id });
+        }
+        trusted_digests.insert(governance_op_id, digest);
+    }
+
+    let reduction = reduce_trusted_governance(account_id, operations)?;
+    if !reduction.buffered.is_empty() {
+        return Err(CompleteGovernanceError::Buffered);
+    }
     Ok(CompleteGovernance {
         reduction,
         trusted_digests: Arc::new(trusted_digests),

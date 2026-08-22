@@ -139,6 +139,9 @@ pub use source::{
     MAX_SOURCE_OPERATIONS, MAX_SOURCE_TRAVERSAL_STEPS, RejectedSourceOperation, SourceBufferReason,
     SourceReduceError, SourceReduction, SourceRejectionReason, reduce_source_generation,
 };
-pub use validated_governance::{ValidatedGovernanceClosure, ValidatedGovernanceClosureError};
+pub use validated_governance::{
+    ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
+    ValidatedGovernanceClosureUnionError,
+};
 
 pub const CRATE_ROLE: &str = "deterministic validation, reducers, and materialized views";

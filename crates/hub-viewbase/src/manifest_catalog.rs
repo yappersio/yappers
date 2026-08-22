@@ -47,7 +47,7 @@ pub struct ManifestCatalog {
 }
 
 /// Cached authority boundary for historical manifests under one trusted current manifest.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrustedManifestAnchor {
     account_id: AccountId,
     manifest_id: ManifestId,

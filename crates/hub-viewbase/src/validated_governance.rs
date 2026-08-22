@@ -9,6 +9,7 @@ use hub_core::{
 };
 
 use crate::governance::MAX_GOVERNANCE_OPERATIONS;
+use crate::governance::validate_complete_trusted_governance;
 use crate::{
     CompleteGovernance, CompleteGovernanceError, GovernanceCasSnapshot, ManifestCatalog,
     ManifestCatalogError, ManifestError, TrustedManifestAnchor, ValidatedManifest,
@@ -36,6 +37,8 @@ struct ValidatedGovernanceClosureInner {
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ValidatedGovernanceClosureError {
+    #[error("validated governance closures belong to different accounts")]
+    AccountMismatch,
     #[error("governance input exceeds closure limit: {actual} > {limit}")]
     InputLimit { actual: usize, limit: usize },
     #[error("governance operation id appears more than once: {governance_op_id:?}")]
@@ -60,26 +63,99 @@ pub enum ValidatedGovernanceClosureError {
     DerivedManifestMissing,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ValidatedGovernanceClosureUnionError {
+    #[error("cannot union governance closures for different accounts: {left:?} != {right:?}")]
+    AccountMismatch { left: AccountId, right: AccountId },
+    #[error("governance operation id collision while unioning closures: {governance_op_id:?}")]
+    GovernanceOperationIdCollision { governance_op_id: GovernanceOpId },
+    #[error(transparent)]
+    Closure(#[from] ValidatedGovernanceClosureError),
+}
+
 impl ValidatedGovernanceClosure {
     /// Validates one complete account closure once and retains every reusable authority artifact.
     pub fn validate(
         account_id: AccountId,
         operations: impl IntoIterator<Item = RootGovernanceEnvelope>,
     ) -> Result<Self, ValidatedGovernanceClosureError> {
+        Self::validate_with_limit(account_id, operations, MAX_GOVERNANCE_OPERATIONS)
+    }
+
+    fn validate_with_limit(
+        account_id: AccountId,
+        operations: impl IntoIterator<Item = RootGovernanceEnvelope>,
+        limit: usize,
+    ) -> Result<Self, ValidatedGovernanceClosureError> {
         let mut operations = operations
             .into_iter()
-            .take(MAX_GOVERNANCE_OPERATIONS + 1)
+            .take(limit.saturating_add(1))
             .collect::<Vec<_>>();
-        if operations.len() > MAX_GOVERNANCE_OPERATIONS {
+        if operations.len() > limit {
             return Err(ValidatedGovernanceClosureError::InputLimit {
                 actual: operations.len(),
-                limit: MAX_GOVERNANCE_OPERATIONS,
+                limit,
             });
         }
         operations.sort_by_key(|operation| operation.unsigned.governance_op_id);
         reject_duplicate_ids(&operations)?;
 
         let complete_governance = validate_complete_governance(account_id, &operations)?;
+        Self::from_complete(account_id, operations, complete_governance)
+    }
+
+    /// Unions two complete closures for one account without rechecking signatures.
+    pub fn union(&self, other: &Self) -> Result<Self, ValidatedGovernanceClosureUnionError> {
+        self.union_with_limit(other, MAX_GOVERNANCE_OPERATIONS)
+    }
+
+    fn union_with_limit(
+        &self,
+        other: &Self,
+        limit: usize,
+    ) -> Result<Self, ValidatedGovernanceClosureUnionError> {
+        if self.account_id() != other.account_id() {
+            return Err(ValidatedGovernanceClosureUnionError::AccountMismatch {
+                left: self.account_id(),
+                right: other.account_id(),
+            });
+        }
+
+        let operations = merge_operations(self.operations(), other.operations())?;
+        if operations.len() > limit {
+            return Err(ValidatedGovernanceClosureUnionError::Closure(
+                ValidatedGovernanceClosureError::InputLimit {
+                    actual: operations.len(),
+                    limit,
+                },
+            ));
+        }
+        if operations.len() == self.operations().len() {
+            return Ok(self.clone());
+        }
+        if operations.len() == other.operations().len() {
+            return Ok(other.clone());
+        }
+
+        let operation_refs = operations.iter().collect::<Vec<_>>();
+        let complete_governance = validate_complete_trusted_governance(
+            self.account_id(),
+            &operation_refs,
+            &[self.complete_governance(), other.complete_governance()],
+        )
+        .map_err(ValidatedGovernanceClosureError::from)?;
+        Ok(Self::from_complete(
+            self.account_id(),
+            operations,
+            complete_governance,
+        )?)
+    }
+
+    fn from_complete(
+        account_id: AccountId,
+        operations: Vec<RootGovernanceEnvelope>,
+        complete_governance: CompleteGovernance,
+    ) -> Result<Self, ValidatedGovernanceClosureError> {
         if let Some(rejected) = complete_governance.reduction().rejected.first() {
             return Err(
                 ValidatedGovernanceClosureError::RejectedGovernanceOperation {
@@ -173,6 +249,54 @@ impl ValidatedGovernanceClosure {
     }
 }
 
+fn merge_operations(
+    left: &[RootGovernanceEnvelope],
+    right: &[RootGovernanceEnvelope],
+) -> Result<Vec<RootGovernanceEnvelope>, ValidatedGovernanceClosureUnionError> {
+    let mut merged = Vec::with_capacity(left.len().saturating_add(right.len()));
+    let (mut left_index, mut right_index) = (0, 0);
+    while left_index < left.len() && right_index < right.len() {
+        let left_operation = &left[left_index];
+        let right_operation = &right[right_index];
+        match left_operation
+            .unsigned
+            .governance_op_id
+            .cmp(&right_operation.unsigned.governance_op_id)
+        {
+            std::cmp::Ordering::Less => {
+                merged.push(left_operation.clone());
+                left_index += 1;
+            }
+            std::cmp::Ordering::Greater => {
+                merged.push(right_operation.clone());
+                right_index += 1;
+            }
+            std::cmp::Ordering::Equal => {
+                let governance_op_id = left_operation.unsigned.governance_op_id;
+                let left_bytes = encode_canonical_body(left_operation).map_err(|_| {
+                    ValidatedGovernanceClosureError::CanonicalEncoding { governance_op_id }
+                })?;
+                let right_bytes = encode_canonical_body(right_operation).map_err(|_| {
+                    ValidatedGovernanceClosureError::CanonicalEncoding { governance_op_id }
+                })?;
+                if left_bytes != right_bytes {
+                    return Err(
+                        ValidatedGovernanceClosureUnionError::GovernanceOperationIdCollision {
+                            governance_op_id,
+                        },
+                    );
+                }
+                merged.push(left_operation.clone());
+                left_index += 1;
+                right_index += 1;
+            }
+        }
+    }
+    merged.extend_from_slice(&left[left_index..]);
+    merged.extend_from_slice(&right[right_index..]);
+    Ok(merged)
+}
+
 fn reject_duplicate_ids(
     operations: &[RootGovernanceEnvelope],
 ) -> Result<(), ValidatedGovernanceClosureError> {
@@ -226,6 +350,8 @@ fn governance_cas_snapshot(manifest: &DeviceManifest) -> GovernanceCasSnapshot {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use hub_core::{
         governance::GovernanceRefs,
         ids::{DeviceId, GovernanceOpId, IrohEndpointId, MailboxInboxId},
@@ -389,6 +515,206 @@ mod tests {
     }
 
     #[test]
+    fn union_subset_and_superset_alias_superset_without_validation_work() {
+        let fixture = Fixture::new();
+        let first = fixture.authorize(1, refs([]), 0);
+        let second = fixture.authorize(2, refs([]), 0);
+        let subset =
+            ValidatedGovernanceClosure::validate(fixture.account(), [first.clone()]).unwrap();
+        let superset =
+            ValidatedGovernanceClosure::validate(fixture.account(), [first, second]).unwrap();
+
+        reset_governance_validation_counts();
+        let forward = subset.union(&superset).unwrap();
+        let reverse = superset.union(&subset).unwrap();
+
+        assert!(std::sync::Arc::ptr_eq(&forward.0, &superset.0));
+        assert!(std::sync::Arc::ptr_eq(&reverse.0, &superset.0));
+        assert_eq!(
+            governance_validation_counts(),
+            GovernanceValidationCounts::default()
+        );
+    }
+
+    #[test]
+    fn union_divergent_closures_reduces_once_without_signature_checks() {
+        let fixture = Fixture::new();
+        let first = fixture.authorize(1, refs([]), 0);
+        let second = fixture.authorize(2, refs([]), 0);
+        let left =
+            ValidatedGovernanceClosure::validate(fixture.account(), [first.clone()]).unwrap();
+        let right =
+            ValidatedGovernanceClosure::validate(fixture.account(), [second.clone()]).unwrap();
+        let fresh =
+            ValidatedGovernanceClosure::validate(fixture.account(), [first, second]).unwrap();
+
+        reset_governance_validation_counts();
+        let union = left.union(&right).unwrap();
+
+        assert_eq!(
+            governance_validation_counts(),
+            GovernanceValidationCounts {
+                signature_checks: 0,
+                reductions: 1,
+            }
+        );
+        assert_eq!(union.operations(), fresh.operations());
+        assert_eq!(union.complete_governance(), fresh.complete_governance());
+        assert_eq!(union.manifest(), fresh.manifest());
+        assert_eq!(
+            union.manifest_authority_commitment(),
+            fresh.manifest_authority_commitment()
+        );
+        assert_eq!(union.manifest_catalog(), fresh.manifest_catalog());
+        assert_eq!(union.validated_manifest(), fresh.validated_manifest());
+        assert_eq!(
+            union.trusted_manifest_anchor(),
+            fresh.trusted_manifest_anchor()
+        );
+        assert_eq!(
+            union.governance_cas_snapshot(),
+            fresh.governance_cas_snapshot()
+        );
+    }
+
+    #[test]
+    fn union_rejects_account_mismatch() {
+        let left_fixture = Fixture::new();
+        let right_fixture = Fixture::from_mnemonic(
+            "legal winner thank year wave sausage worth useful legal winner thank yellow",
+        );
+        let left = ValidatedGovernanceClosure::validate(
+            left_fixture.account(),
+            [left_fixture.authorize(1, refs([]), 0)],
+        )
+        .unwrap();
+        let right = ValidatedGovernanceClosure::validate(
+            right_fixture.account(),
+            [right_fixture.authorize(1, refs([]), 0)],
+        )
+        .unwrap();
+
+        assert!(matches!(
+            left.union(&right),
+            Err(ValidatedGovernanceClosureUnionError::AccountMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn union_merge_rejects_same_id_with_different_canonical_bytes() {
+        let fixture = Fixture::new();
+        let operation = fixture.authorize(1, refs([]), 0);
+        let mut conflicting = operation.clone();
+        conflicting.root_signature = tamper(conflicting.root_signature);
+
+        assert!(matches!(
+            merge_operations(&[operation], &[conflicting]),
+            Err(ValidatedGovernanceClosureUnionError::GovernanceOperationIdCollision { .. })
+        ));
+    }
+
+    #[test]
+    fn union_operand_permutations_are_deterministic() {
+        let fixture = Fixture::new();
+        let first = fixture.authorize(1, refs([]), 0);
+        let second = fixture.authorize(2, refs([]), 0);
+        let left = ValidatedGovernanceClosure::validate(fixture.account(), [first]).unwrap();
+        let right = ValidatedGovernanceClosure::validate(fixture.account(), [second]).unwrap();
+
+        let forward = left.union(&right).unwrap();
+        let reverse = right.union(&left).unwrap();
+
+        assert_eq!(forward.operations(), reverse.operations());
+        assert_eq!(forward.manifest(), reverse.manifest());
+        assert_eq!(
+            forward.manifest_authority_commitment(),
+            reverse.manifest_authority_commitment()
+        );
+        assert_eq!(forward.manifest_catalog(), reverse.manifest_catalog());
+        assert_eq!(
+            forward.trusted_manifest_anchor(),
+            reverse.trusted_manifest_anchor()
+        );
+        assert_eq!(
+            forward.governance_cas_snapshot(),
+            reverse.governance_cas_snapshot()
+        );
+    }
+
+    #[test]
+    fn validation_small_limit_accepts_boundary_and_rejects_plus_one() {
+        let fixture = Fixture::new();
+        let first = fixture.authorize(1, refs([]), 0);
+        let second = fixture.authorize(2, refs([]), 0);
+
+        assert!(
+            ValidatedGovernanceClosure::validate_with_limit(fixture.account(), [first.clone()], 1,)
+                .is_ok()
+        );
+        assert!(matches!(
+            ValidatedGovernanceClosure::validate_with_limit(fixture.account(), [first, second], 1,),
+            Err(ValidatedGovernanceClosureError::InputLimit {
+                actual: 2,
+                limit: 1,
+            })
+        ));
+    }
+
+    #[test]
+    fn validation_small_limit_stops_iterator_at_limit_plus_one() {
+        let fixture = Fixture::new();
+        let operation = fixture.authorize(1, refs([]), 0);
+        let consumed = Cell::new(0);
+        let operations = std::iter::repeat_with(|| {
+            consumed.set(consumed.get() + 1);
+            operation.clone()
+        });
+
+        assert!(matches!(
+            ValidatedGovernanceClosure::validate_with_limit(fixture.account(), operations, 2),
+            Err(ValidatedGovernanceClosureError::InputLimit {
+                actual: 3,
+                limit: 2,
+            })
+        ));
+        assert_eq!(consumed.get(), 3);
+    }
+
+    #[test]
+    fn union_small_limit_accepts_boundary_and_rejects_before_reduction() {
+        let fixture = Fixture::new();
+        let first = fixture.authorize(1, refs([]), 0);
+        let second = fixture.authorize(2, refs([]), 0);
+        let left = ValidatedGovernanceClosure::validate(fixture.account(), [first]).unwrap();
+        let right = ValidatedGovernanceClosure::validate(fixture.account(), [second]).unwrap();
+
+        reset_governance_validation_counts();
+        assert!(left.union_with_limit(&right, 2).is_ok());
+        assert_eq!(
+            governance_validation_counts(),
+            GovernanceValidationCounts {
+                signature_checks: 0,
+                reductions: 1,
+            }
+        );
+
+        reset_governance_validation_counts();
+        assert!(matches!(
+            left.union_with_limit(&right, 1),
+            Err(ValidatedGovernanceClosureUnionError::Closure(
+                ValidatedGovernanceClosureError::InputLimit {
+                    actual: 2,
+                    limit: 1,
+                },
+            ))
+        ));
+        assert_eq!(
+            governance_validation_counts(),
+            GovernanceValidationCounts::default()
+        );
+    }
+
+    #[test]
     fn clones_alias_one_immutable_allocation() {
         let fixture = Fixture::new();
         let closure = ValidatedGovernanceClosure::validate(
@@ -439,8 +765,12 @@ mod tests {
 
     impl Fixture {
         fn new() -> Self {
+            Self::from_mnemonic(MNEMONIC)
+        }
+
+        fn from_mnemonic(mnemonic: &str) -> Self {
             Self {
-                root: AccountMnemonic::import(MNEMONIC)
+                root: AccountMnemonic::import(mnemonic)
                     .unwrap()
                     .derive_root_signing_key()
                     .unwrap(),
