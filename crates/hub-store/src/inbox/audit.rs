@@ -19,6 +19,7 @@ use super::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, MAX_INBOX_BYTES, MAX_INBOX_PACKETS,
         MAX_REPLAY_BINDINGS, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, REPLAY_BINDING_KEY_BYTES,
     },
+    usage::load_usage_in_read,
 };
 
 pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
@@ -158,6 +159,12 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     }
     if packet_count > MAX_INBOX_PACKETS || inbox_bytes > MAX_INBOX_BYTES {
         return Err(StoreError::Corrupt("inbox quota is exceeded"));
+    }
+    let usage = load_usage_in_read(&read)?;
+    if usage.packet_rows != packet_count || usage.total_bytes != inbox_bytes {
+        return Err(StoreError::Corrupt(
+            "inbox usage disagrees with authoritative rows",
+        ));
     }
     Ok(())
 }

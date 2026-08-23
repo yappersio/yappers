@@ -1,7 +1,9 @@
-﻿use std::sync::{
+use std::sync::{
     Arc, Barrier,
     atomic::{AtomicUsize, Ordering},
 };
+
+use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{
     InboxReceiveContext, InboxReceiveKind, InboxStoreError, RoomJoinGrantStoreError, Store,
@@ -697,6 +699,229 @@ fn verified_packet_receiver_selector_cannot_be_reassigned() {
 
     let receipt = fixture.receive(&store, &packet);
     assert_eq!(receipt.unsigned.receipt_seq, 1);
+}
+
+#[test]
+fn inbox_quota_uses_derived_usage_without_scanning_inbox_tables() {
+    let source = include_str!("persistence.rs");
+    let start = source
+        .find("pub(super) fn reserve_inbox_usage_for_new_rows(")
+        .unwrap();
+    let body_start = start + source[start..].find('{').unwrap();
+    let mut depth = 0_usize;
+    let mut body_end = None;
+    for (offset, character) in source[body_start..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    body_end = Some(body_start + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = &source[body_start..body_end.unwrap()];
+
+    assert!(!body.contains(".iter()"));
+    assert!(!body.contains("open_table(schema::INBOX)"));
+    assert!(!body.contains("open_table(schema::INBOX_RECEIPTS)"));
+}
+
+#[test]
+fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let first = fixture.packet(1, 61, 0);
+    let second = fixture.packet(2, 62, 0);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        fixture.receive(&store, &first);
+    }
+
+    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    let usage_key = {
+        let usage = write.open_table(schema::INBOX_USAGE).unwrap();
+        usage
+            .iter()
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .0
+            .value()
+            .to_vec()
+    };
+    {
+        let mut usage = write.open_table(schema::INBOX_USAGE).unwrap();
+        usage
+            .insert(usage_key.as_slice(), [0xff_u8].as_slice())
+            .unwrap();
+        usage
+            .insert(b"stray".as_slice(), [0xff_u8].as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let read = store.database().begin_read().unwrap();
+    let usage = read.open_table(schema::INBOX_USAGE).unwrap();
+    assert_eq!(usage.len().unwrap(), 1);
+    drop(usage);
+    drop(read);
+    fixture.receive(&store, &second);
+    let claims = store
+        .inbox()
+        .claim_pending_processing(1_000, 2_000, 10)
+        .unwrap();
+    assert_eq!(claims.len(), 2);
+    for claim in claims {
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+    }
+    assert_eq!(
+        store
+            .inbox()
+            .compact_payloads_through(
+                fixture.sender_manifest.id_body.account_id,
+                fixture.sender.device_id(),
+                fixture.sender.generation(),
+                2,
+            )
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn replay_compaction_restart_repairs_usage_after_claim_state_growth() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let packet = fixture.packet(1, 63, 0);
+    let receipt;
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        receipt = fixture.receive(&store, &packet);
+        let claims = store
+            .inbox()
+            .claim_pending_processing(1_000, 2_000, 1)
+            .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claims[0].envelope.packet_id, claims[0].claim_generation)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .inbox()
+                .compact_payloads_through(
+                    fixture.sender_manifest.id_body.account_id,
+                    fixture.sender.device_id(),
+                    fixture.sender.generation(),
+                    1,
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let duplicate = store
+        .inbox()
+        .receive(&packet, |_| {
+            panic!("compacted duplicate with receipt must not process payload")
+        })
+        .unwrap();
+    assert_eq!(duplicate.receipt, receipt);
+    assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+}
+
+#[test]
+fn compaction_repairs_lost_receipt_index_without_replaying_effects() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let packet = fixture.packet(1, 64, 0);
+    let packet_id = packet.envelope().packet_id;
+    let receipt;
+    let store = Store::open(Some(temp.path())).unwrap();
+    {
+        receipt = fixture.receive(&store, &packet);
+        let claims = store
+            .inbox()
+            .claim_pending_processing(1_000, 2_000, 1)
+            .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claims[0].envelope.packet_id, claims[0].claim_generation)
+                .unwrap()
+        );
+    }
+
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut receipts = write.open_table(INBOX_RECEIPTS).unwrap();
+        assert!(
+            receipts
+                .remove(packet_id.as_bytes().as_slice())
+                .unwrap()
+                .is_some()
+        );
+    }
+    write.commit().unwrap();
+
+    assert_eq!(
+        store
+            .inbox()
+            .compact_payloads_through(
+                fixture.sender_manifest.id_body.account_id,
+                fixture.sender.device_id(),
+                fixture.sender.generation(),
+                1,
+            )
+            .unwrap(),
+        1
+    );
+    let read = store.database().begin_read().unwrap();
+    let receipts = read.open_table(schema::INBOX_RECEIPTS).unwrap();
+    assert!(
+        receipts
+            .get(packet_id.as_bytes().as_slice())
+            .unwrap()
+            .is_some()
+    );
+    drop(receipts);
+    drop(read);
+    let duplicate = store
+        .inbox()
+        .receive(&packet, |_| {
+            panic!("compacted duplicate with repaired receipt must not process payload")
+        })
+        .unwrap();
+    assert_eq!(duplicate.receipt, receipt);
+    assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+    drop(store);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let duplicate = store
+        .inbox()
+        .receive(&packet, |_| {
+            panic!("reopened compacted duplicate must not process payload")
+        })
+        .unwrap();
+    assert_eq!(duplicate.receipt, receipt);
+    assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
 }
 
 #[test]

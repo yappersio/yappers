@@ -15,10 +15,11 @@ use super::{
         encode_receipt_bytes,
     },
     repository::{
-        DELIVERY_KEY_PREFIX, InboxReceiverSelector, InboxStoreError, MAX_INBOX_BYTES,
-        MAX_INBOX_PACKETS, MAX_REPLAY_BINDINGS, MAX_REPLAY_BYTES, MAX_REPLAY_SENDERS,
-        PACKET_KEY_PREFIX, PacketBinding, REPLAY_BINDING_KEY_BYTES, ReplayState, SenderSelector,
+        DELIVERY_KEY_PREFIX, InboxReceiverSelector, InboxStoreError, MAX_REPLAY_BINDINGS,
+        MAX_REPLAY_BYTES, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, PacketBinding,
+        REPLAY_BINDING_KEY_BYTES, ReplayState, SenderSelector,
     },
+    usage::{apply_usage_delta, enforce_usage_limits, load_usage_in_write, store_usage_in_write},
 };
 
 pub(super) fn durable_write(
@@ -58,7 +59,7 @@ pub(super) fn prepare_replay_update(
     Ok(state)
 }
 
-pub(super) fn allocate_receipt_sequence(
+pub(super) fn next_receipt_sequence(
     write: &redb::WriteTransaction,
     receiver: InboxReceiverSelector,
 ) -> Result<u64, InboxStoreError> {
@@ -77,14 +78,23 @@ pub(super) fn allocate_receipt_sequence(
     let next = current
         .checked_add(1)
         .ok_or(InboxStoreError::ReceiptSequenceExhausted)?;
-    let encoded = encode_allocator(next);
+    Ok(next)
+}
+
+pub(super) fn persist_receipt_sequence(
+    write: &redb::WriteTransaction,
+    receiver: InboxReceiverSelector,
+    receipt_seq: u64,
+) -> Result<(), InboxStoreError> {
+    let key = receiver_key(receiver);
+    let encoded = encode_allocator(receipt_seq);
     let mut allocators = write
         .open_table(schema::RECEIPT_ALLOCATORS)
         .map_err(StoreError::from)?;
     allocators
         .insert(key.as_slice(), encoded.as_slice())
         .map_err(StoreError::from)?;
-    Ok(next)
+    Ok(())
 }
 
 pub(super) fn lookup_indexed_receipt(
@@ -112,21 +122,33 @@ pub(super) fn repair_receipt_index(
         }
         return Ok(());
     }
-    persist_receipt(write, packet_id, receipt)
+    persist_missing_receipt(write, packet_id, receipt).map(|_| ())
 }
 
-pub(super) fn persist_receipt(
+pub(super) fn persist_missing_receipt(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
     receipt: &Receipt,
-) -> Result<(), InboxStoreError> {
+) -> Result<bool, InboxStoreError> {
+    if let Some(indexed) = lookup_indexed_receipt(write, packet_id)? {
+        if indexed != *receipt {
+            return Err(InboxStoreError::Corrupt("receipt indexes disagree"));
+        }
+        return Ok(false);
+    }
     let canonical = encode_canonical_body(receipt)?;
     let encoded = encode_receipt_bytes(&canonical)?;
-    enforce_inbox_quota(write, 0, encoded.len() as u64)?;
-    persist_receipt_bytes(write, packet_id, &encoded)
+    let usage = reserve_inbox_usage_for_new_rows(
+        write,
+        0,
+        u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+    )?;
+    persist_preaccounted_new_receipt_bytes(write, packet_id, &encoded)?;
+    store_usage_in_write(write, usage)?;
+    Ok(true)
 }
 
-pub(super) fn persist_receipt_bytes(
+pub(super) fn persist_preaccounted_new_receipt_bytes(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
     encoded: &[u8],
@@ -140,47 +162,20 @@ pub(super) fn persist_receipt_bytes(
     Ok(())
 }
 
-pub(super) fn enforce_inbox_quota(
+pub(super) fn reserve_inbox_usage_for_new_rows(
     write: &redb::WriteTransaction,
-    additional_packets: u64,
-    additional_bytes: u64,
-) -> Result<(), InboxStoreError> {
-    let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-    let mut packets = 0_u64;
-    let mut bytes = 0_u64;
-    for entry in inbox.iter().map_err(StoreError::from)? {
-        let (key, value) = entry.map_err(StoreError::from)?;
-        if key.value().first() == Some(&PACKET_KEY_PREFIX) {
-            packets = packets
-                .checked_add(1)
-                .ok_or(InboxStoreError::CountQuotaExceeded)?;
-        }
-        bytes = bytes
-            .checked_add(value.value().len() as u64)
-            .ok_or(InboxStoreError::ByteQuotaExceeded)?;
-    }
-    let receipts = write
-        .open_table(schema::INBOX_RECEIPTS)
-        .map_err(StoreError::from)?;
-    for entry in receipts.iter().map_err(StoreError::from)? {
-        let (_, value) = entry.map_err(StoreError::from)?;
-        bytes = bytes
-            .checked_add(value.value().len() as u64)
-            .ok_or(InboxStoreError::ByteQuotaExceeded)?;
-    }
-    if packets
-        .checked_add(additional_packets)
-        .is_none_or(|count| count > MAX_INBOX_PACKETS)
-    {
-        return Err(InboxStoreError::CountQuotaExceeded);
-    }
-    if bytes
-        .checked_add(additional_bytes)
-        .is_none_or(|total| total > MAX_INBOX_BYTES)
-    {
-        return Err(InboxStoreError::ByteQuotaExceeded);
-    }
-    Ok(())
+    packet_rows_added: u64,
+    encoded_new_row_bytes: u64,
+) -> Result<super::usage::InboxUsage, InboxStoreError> {
+    let usage = apply_usage_delta(
+        load_usage_in_write(write)?,
+        packet_rows_added,
+        0,
+        encoded_new_row_bytes,
+        0,
+    )?;
+    enforce_usage_limits(usage)?;
+    Ok(usage)
 }
 
 pub(super) fn enforce_replay_quota(

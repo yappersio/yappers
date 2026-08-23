@@ -1,4 +1,4 @@
-﻿use redb::TableDefinition;
+use redb::TableDefinition;
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -40,6 +40,7 @@ pub(crate) const PACKET_SEQUENCES: TableDefinition<&[u8], &[u8]> =
 pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("packet_evidence_usage");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
+pub(crate) const INBOX_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_usage");
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay");
 pub(crate) const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("replay_bindings");
@@ -306,7 +307,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 144] = [
+pub(crate) const TABLE_NAMES: [&str; 145] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -330,6 +331,7 @@ pub(crate) const TABLE_NAMES: [&str; 144] = [
     "packet_sequences",
     "packet_evidence_usage",
     "inbox",
+    "inbox_usage",
     "replay",
     "replay_bindings",
     "receipt_allocators",

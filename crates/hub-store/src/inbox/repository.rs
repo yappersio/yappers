@@ -21,7 +21,11 @@ use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{Store, StoreError, schema};
 
-use super::{codec::*, persistence::*};
+use super::{
+    codec::*,
+    persistence::*,
+    usage::{apply_usage_delta, enforce_usage_limits, load_usage_in_write, store_usage_in_write},
+};
 
 #[cfg(test)]
 #[path = "stream_control_tests.rs"]
@@ -1558,14 +1562,15 @@ impl<'store> InboxRepository<'store> {
                     kind: InboxReceiveKind::DuplicateDelivery,
                 });
             }
-            let receipt_seq = allocate_receipt_sequence(&write, receiver)?;
+            let receipt_seq = next_receipt_sequence(&write, receiver)?;
             let verified_receipt = build_receipt(InboxReceiveContext {
                 envelope,
                 receipt_seq,
             })?;
             let receipt = verified_receipt.into_inner();
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
-            persist_receipt(&write, envelope.packet_id, &receipt)?;
+            persist_missing_receipt(&write, envelope.packet_id, &receipt)?;
+            persist_receipt_sequence(&write, receiver, receipt_seq)?;
             return Ok(InboxReceiveOutcome {
                 receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1596,7 +1601,7 @@ impl<'store> InboxRepository<'store> {
         };
         let prepared_effect = prepare_effect(write, kind)?;
         let replay = prepare_replay_update(&write, envelope, packet_binding)?;
-        let receipt_seq = allocate_receipt_sequence(&write, receiver)?;
+        let receipt_seq = next_receipt_sequence(&write, receiver)?;
         let verified_receipt = build_receipt(InboxReceiveContext {
             envelope,
             receipt_seq,
@@ -1618,16 +1623,17 @@ impl<'store> InboxRepository<'store> {
             },
         )?;
         let encoded_receipt = encode_receipt_bytes(&canonical_receipt)?;
-        let delivery_bytes = if prior_delivery.is_none() {
-            DELIVERY_BINDING_BYTES as u64
-        } else {
-            0
-        };
-        enforce_inbox_quota(
-            &write,
-            1,
-            complete.len() as u64 + encoded_receipt.len() as u64 + delivery_bytes,
-        )?;
+        let encoded_delivery = prior_delivery
+            .is_none()
+            .then(|| encode_delivery_binding(expected_delivery));
+        let added_bytes = u64::try_from(complete.len())
+            .and_then(|bytes| u64::try_from(encoded_receipt.len()).map(|receipt| bytes + receipt))
+            .and_then(|bytes| {
+                u64::try_from(encoded_delivery.as_ref().map_or(0, |bytes| bytes.len()))
+                    .map(|delivery| bytes + delivery)
+            })
+            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
+        let usage = reserve_inbox_usage_for_new_rows(&write, 1, added_bytes)?;
         enforce_replay_quota(
             &write,
             replay_key(sender).as_slice(),
@@ -1640,8 +1646,7 @@ impl<'store> InboxRepository<'store> {
             inbox
                 .insert(packet_key.as_slice(), complete.as_slice())
                 .map_err(StoreError::from)?;
-            if prior_delivery.is_none() {
-                let encoded = encode_delivery_binding(expected_delivery);
+            if let Some(encoded) = encoded_delivery.as_ref() {
                 inbox
                     .insert(delivery_key.as_slice(), encoded.as_slice())
                     .map_err(StoreError::from)?;
@@ -1664,7 +1669,9 @@ impl<'store> InboxRepository<'store> {
                 .insert(key.as_slice(), encoded.as_slice())
                 .map_err(StoreError::from)?;
         }
-        persist_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
+        persist_preaccounted_new_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
+        persist_receipt_sequence(&write, receiver, receipt_seq)?;
+        store_usage_in_write(&write, usage)?;
         crate::activity_publication::insert_incoming_in_write(
             &write,
             crate::ActivityPublicationSelector {
@@ -1789,8 +1796,8 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::InvalidProcessingLease);
         }
         let write = durable_write(self.store.database())?;
-        let claims = {
-            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let candidates = {
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
             let mut candidates = Vec::with_capacity(limit);
             for entry in inbox.iter().map_err(StoreError::from)? {
                 let (key, value) = entry.map_err(StoreError::from)?;
@@ -1806,36 +1813,70 @@ impl<'store> InboxRepository<'store> {
                     } if lease_until_ms <= now_ms => generation,
                     ProcessingState::Claimed { .. } | ProcessingState::Processed => continue,
                 };
-                candidates.push((key.value().to_vec(), record, prior_generation));
+                candidates.push((
+                    key.value().to_vec(),
+                    record,
+                    prior_generation,
+                    u64::try_from(value.value().len())
+                        .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+                ));
                 if candidates.len() == limit {
                     break;
                 }
             }
-            let mut claims = Vec::with_capacity(candidates.len());
-            for (key, record, prior_generation) in candidates {
-                let generation = prior_generation
-                    .checked_add(1)
-                    .ok_or(InboxStoreError::ProcessingClaimExhausted)?;
-                let envelope = encode_canonical_body(&record.envelope)?;
-                let receipt = encode_canonical_body(&record.receipt)?;
-                let encoded = encode_inbox_record(
-                    &envelope,
-                    &receipt,
-                    ProcessingState::Claimed {
-                        generation,
-                        lease_until_ms,
-                    },
-                )?;
-                inbox
-                    .insert(key.as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
-                claims.push(InboxProcessingClaim {
-                    envelope: record.envelope,
-                    claim_generation: generation,
+            candidates
+        };
+        let mut replacements = Vec::with_capacity(candidates.len());
+        let mut claims = Vec::with_capacity(candidates.len());
+        let mut replaced_bytes_added = 0_u64;
+        let mut replaced_bytes_removed = 0_u64;
+        for (key, record, prior_generation, prior_bytes) in candidates {
+            let generation = prior_generation
+                .checked_add(1)
+                .ok_or(InboxStoreError::ProcessingClaimExhausted)?;
+            let envelope = encode_canonical_body(&record.envelope)?;
+            let receipt = encode_canonical_body(&record.receipt)?;
+            let encoded = encode_inbox_record(
+                &envelope,
+                &receipt,
+                ProcessingState::Claimed {
+                    generation,
                     lease_until_ms,
-                });
+                },
+            )?;
+            let encoded_bytes =
+                u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
+            replaced_bytes_added = replaced_bytes_added
+                .checked_add(encoded_bytes)
+                .ok_or(InboxStoreError::ByteQuotaExceeded)?;
+            replaced_bytes_removed = replaced_bytes_removed
+                .checked_add(prior_bytes)
+                .ok_or(InboxStoreError::ByteQuotaExceeded)?;
+            replacements.push((key, encoded));
+            claims.push(InboxProcessingClaim {
+                envelope: record.envelope,
+                claim_generation: generation,
+                lease_until_ms,
+            });
+        }
+        if !replacements.is_empty() {
+            let usage = apply_usage_delta(
+                load_usage_in_write(&write)?,
+                0,
+                0,
+                replaced_bytes_added,
+                replaced_bytes_removed,
+            )?;
+            enforce_usage_limits(usage)?;
+            {
+                let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+                for (key, encoded) in replacements {
+                    inbox
+                        .insert(key.as_slice(), encoded.as_slice())
+                        .map_err(StoreError::from)?;
+                }
             }
-            claims
+            store_usage_in_write(&write, usage)?;
         };
         write.commit().map_err(StoreError::from)?;
         Ok(claims)
@@ -1848,15 +1889,16 @@ impl<'store> InboxRepository<'store> {
     ) -> Result<bool, InboxStoreError> {
         let key = packet_key(packet_id);
         let write = durable_write(self.store.database())?;
-        let updated = {
-            let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-            let Some(bytes) = inbox
+        let Some(bytes) = ({
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            inbox
                 .get(key.as_slice())
                 .map_err(StoreError::from)?
                 .map(|value| value.value().to_vec())
-            else {
-                return Ok(false);
-            };
+        }) else {
+            return Ok(false);
+        };
+        let updated = {
             let record = decode_inbox_record(&bytes)?;
             if matches!(
                 record.processing,
@@ -1865,9 +1907,21 @@ impl<'store> InboxRepository<'store> {
                 let envelope = encode_canonical_body(&record.envelope)?;
                 let receipt = encode_canonical_body(&record.receipt)?;
                 let encoded = encode_inbox_record(&envelope, &receipt, ProcessingState::Processed)?;
-                inbox
-                    .insert(key.as_slice(), encoded.as_slice())
-                    .map_err(StoreError::from)?;
+                let usage = apply_usage_delta(
+                    load_usage_in_write(&write)?,
+                    0,
+                    0,
+                    u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+                    u64::try_from(bytes.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+                )?;
+                enforce_usage_limits(usage)?;
+                {
+                    let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+                    inbox
+                        .insert(key.as_slice(), encoded.as_slice())
+                        .map_err(StoreError::from)?;
+                }
+                store_usage_in_write(&write, usage)?;
                 true
             } else {
                 false
@@ -1903,18 +1957,34 @@ impl<'store> InboxRepository<'store> {
                     && record.envelope.packet_seq <= packet_seq
                     && record.processing == ProcessingState::Processed
                 {
-                    keys.push(key.value().to_vec());
+                    keys.push((
+                        key.value().to_vec(),
+                        u64::try_from(value.value().len())
+                            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+                        record.envelope.packet_id,
+                        record.receipt,
+                    ));
                 }
             }
             keys
         };
         let removed = u64::try_from(keys.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
+        let removed_bytes = keys.iter().try_fold(0_u64, |total, (_, bytes, _, _)| {
+            total
+                .checked_add(*bytes)
+                .ok_or(InboxStoreError::ByteQuotaExceeded)
+        })?;
+        for (_, _, packet_id, receipt) in &keys {
+            repair_receipt_index(&write, *packet_id, receipt)?;
+        }
+        let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
         {
             let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-            for key in keys {
+            for (key, _, _, _) in keys {
                 inbox.remove(key.as_slice()).map_err(StoreError::from)?;
             }
         }
+        store_usage_in_write(&write, usage)?;
         write.commit().map_err(StoreError::from)?;
         Ok(removed)
     }

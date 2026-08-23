@@ -2,6 +2,7 @@ mod audit;
 mod codec;
 mod persistence;
 mod repository;
+pub(crate) mod usage;
 
 pub use repository::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
