@@ -686,7 +686,11 @@ impl AccountNetworkRuntime {
             .replace_destinations(mailbox_destinations)
             .await?;
         for route in routes.delivery {
-            self.delivery_retry.upsert_route(route).await?;
+            let peer_account = route.peer_account();
+            if self.delivery_retry.upsert_route(route).await? {
+                self.app
+                    .signal_delivery_retry(identity.account_id(), peer_account);
+            }
         }
         for route in routes.room_join_bootstrap {
             self.room_join_bootstrap.upsert_route(route).await?;

@@ -148,6 +148,32 @@ impl DeliveryRetryRoute {
         (self.local_account, self.peer_account)
     }
 
+    pub(crate) fn peer_account(&self) -> AccountId {
+        self.peer_account
+    }
+
+    fn same_route_as(&self, other: &Self) -> bool {
+        self.local_account == other.local_account
+            && self.peer_account == other.peer_account
+            && self.destination == other.destination
+            && self.local_device.device_id() == other.local_device.device_id()
+            && self.local_device.generation() == other.local_device.generation()
+            && self.local_device.signing_key().public_key()
+                == other.local_device.signing_key().public_key()
+            && self.local_device.encryption_key().public_key()
+                == other.local_device.encryption_key().public_key()
+            && match (&self.mailbox, &other.mailbox) {
+                (Some(left), Some(right)) => left.same_route_as(right),
+                (None, None) => true,
+                _ => false,
+            }
+            && match (&self.manifest_refresh, &other.manifest_refresh) {
+                (Some(left), Some(right)) => left.same_route_as(right),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+
     fn retry_target(&self) -> DeliveryRetryTarget<'_> {
         DeliveryRetryTarget {
             destination: &self.destination,
@@ -486,7 +512,7 @@ impl DeliveryRetryRuntime {
     pub async fn upsert_route(
         &self,
         route: DeliveryRetryRoute,
-    ) -> Result<(), DeliveryRetryRuntimeError> {
+    ) -> Result<bool, DeliveryRetryRuntimeError> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Upsert {
@@ -572,7 +598,7 @@ impl Drop for DeliveryRetryRuntime {
 enum RuntimeCommand {
     Upsert {
         route: Box<DeliveryRetryRoute>,
-        reply: oneshot::Sender<Result<(), DeliveryRetryRuntimeError>>,
+        reply: oneshot::Sender<Result<bool, DeliveryRetryRuntimeError>>,
     },
     Remove {
         key: (AccountId, AccountId),

@@ -215,6 +215,9 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         Err(DeliveryRetryRuntimeError::RouteCapacityExceeded)
                     } else {
                         let key = route.key();
+                        let changed = routes
+                            .get(&key)
+                            .is_none_or(|existing| !existing.same_route_as(&route));
                         routes.insert(key, *route);
                         {
                             let mut invite_cursors = room_control.invite_cursors.lock().await;
@@ -230,7 +233,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 room_control.join_grant_cursors.lock().await;
                             ensure_cursor(&mut *join_grant_cursors, key);
                         }
-                        Ok(())
+                        Ok(changed)
                     };
                     let _ = reply.send(result);
                 }

@@ -1,7 +1,10 @@
 #![cfg(windows)]
 
 use std::{
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime},
 };
 
@@ -15,16 +18,50 @@ use hub_core::{
     friend::FriendDisplayName,
     ids::{ContentId, IrohEndpointId},
     manifest::ManifestGovernanceProof,
+    sender_authority::FinalizedArtifactAuthorityEvidence,
     wire::ContactState,
 };
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
-    CiphertextBlobStatus, EndpointConfig, EndpointMode, FilesystemBlobStore, FriendRequestHandler,
-    HubDialer, HubProtocol, HubRouterBuilder,
+    AuthenticatedTransportPeer, CiphertextBlobStatus, EndpointConfig, EndpointMode,
+    FilesystemBlobStore, FriendControlBody, FriendRequestHandler, FriendRequestService,
+    FriendRequestServiceError, HubDialer, HubProtocol, HubRouterBuilder, PreparedFriendReceipt,
 };
 use hub_store::OutboxState;
 use iroh::SecretKey;
 use tokio::time::timeout;
+
+struct DropFirstFriendRequestReceipt {
+    inner: FriendRequestIngress,
+    drop_next: AtomicBool,
+    post_commit: Arc<AtomicBool>,
+}
+
+impl std::fmt::Debug for DropFirstFriendRequestReceipt {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DropFirstFriendRequestReceipt")
+            .finish_non_exhaustive()
+    }
+}
+
+impl FriendRequestService for DropFirstFriendRequestReceipt {
+    async fn handle(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendControlBody,
+        authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, FriendRequestServiceError> {
+        let receipt = self.inner.handle(peer, body, authority).await?;
+        if self.drop_next.swap(false, Ordering::AcqRel) {
+            self.post_commit.store(true, Ordering::Release);
+            return Err(FriendRequestServiceError::Rejected(
+                "simulated lost receipt",
+            ));
+        }
+        Ok(receipt)
+    }
+}
 
 #[tokio::test]
 async fn account_network_supervisor_restarts_all_alpns_after_authority_change() {
@@ -250,6 +287,12 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
         receiver_proof,
     )
     .unwrap();
+    let post_commit = Arc::new(AtomicBool::new(false));
+    let receiver_ingress = DropFirstFriendRequestReceipt {
+        inner: receiver_ingress,
+        drop_next: AtomicBool::new(true),
+        post_commit: Arc::clone(&post_commit),
+    };
     let receiver_router = HubRouterBuilder::new(receiver_node.endpoint().clone())
         .accept_handler(
             HubProtocol::FriendRequest,
@@ -304,17 +347,37 @@ async fn live_reconcile_adds_connection_retry_route_and_removes_blocked_peer() {
     assert_eq!(reconciled.routes.delivery_routes, 1);
     assert_eq!(reconciled.delivery_routes_applied, 1);
     assert_eq!(reconciled.delivery_routes_removed, 0);
-    let connection = timeout(
-        Duration::from_secs(5),
-        HubDialer::new(HubProtocol::DeviceCatalog).connect(
-            receiver_node.endpoint(),
-            supervisor.endpoint_addr().unwrap(),
-        ),
+    timeout(Duration::from_secs(10), async {
+        loop {
+            if post_commit.load(Ordering::Acquire) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        sender
+            .store()
+            .outbox()
+            .status(delivery_id)
+            .unwrap()
+            .unwrap()
+            .state,
+        OutboxState::Pending
+    );
+    supervisor.shutdown().await.unwrap();
+    supervisor = AccountNetworkSupervisor::start(
+        Arc::clone(&sender),
+        EndpointMode::LocalOnly,
+        mailbox_route.clone(),
     )
     .await
-    .unwrap()
     .unwrap();
-    connection.close(0u8.into(), b"trigger retry");
+    let route_report = supervisor.route_report().unwrap();
+    assert_eq!(route_report.delivery_routes, 1);
+    assert_eq!(route_report.unresolved_delivery_peers, 0);
     timeout(Duration::from_secs(10), async {
         loop {
             let status = sender

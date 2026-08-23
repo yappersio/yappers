@@ -312,6 +312,27 @@ pub struct DeliveryMailboxTarget {
     sender_endpoint_id: HubIrohEndpointId,
 }
 
+impl DeliveryMailboxTarget {
+    pub(crate) fn same_route_as(&self, other: &Self) -> bool {
+        self.destination == other.destination
+            && self.local_account == other.local_account
+            && self.peer_account == other.peer_account
+            && self.inbox_id == other.inbox_id
+            && self.submission_secret == other.submission_secret
+            && self.sender_manifest_id == other.sender_manifest_id
+            && self.sender_mailbox_inbox_id == other.sender_mailbox_inbox_id
+            && self.sender_endpoint_id == other.sender_endpoint_id
+            && same_device_bundle(self.sender.as_ref(), other.sender.as_ref())
+    }
+}
+
+fn same_device_bundle(left: &DeviceKeyBundle, right: &DeviceKeyBundle) -> bool {
+    left.device_id() == right.device_id()
+        && left.generation() == right.generation()
+        && left.signing_key().public_key() == right.signing_key().public_key()
+        && left.encryption_key().public_key() == right.encryption_key().public_key()
+}
+
 #[derive(Clone, Debug)]
 pub struct DeliveryMailboxDeleteTarget {
     destination: IrohEndpointAddr,
@@ -594,6 +615,12 @@ impl std::fmt::Debug for DeliveryManifestRefreshContext {
 }
 
 impl DeliveryManifestRefreshContext {
+    pub(crate) fn same_route_as(&self, other: &Self) -> bool {
+        self.responder_device_id == other.responder_device_id
+            && self.responder_device_generation == other.responder_device_generation
+            && same_device_bundle(self.local_device.as_ref(), other.local_device.as_ref())
+    }
+
     pub(crate) fn new(
         app: Arc<HubApp>,
         target: DeliveryRetryTarget<'_>,
