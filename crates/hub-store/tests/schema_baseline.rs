@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 145] = [
+const EXPECTED_TABLES: [&str; 146] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -39,6 +39,7 @@ const EXPECTED_TABLES: [&str; 145] = [
     "packet_sequences",
     "packet_evidence_usage",
     "inbox",
+    "inbox_processing",
     "inbox_usage",
     "replay",
     "replay_bindings",
@@ -165,7 +166,7 @@ const EXPECTED_TABLES: [&str; 145] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 34);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 35);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -226,7 +227,7 @@ fn baseline_thirty_two_table_mismatch_is_archived_before_recreation() {
 }
 
 #[test]
-fn baseline_thirty_three_without_inbox_usage_is_archived_before_recreation() {
+fn baseline_thirty_four_without_inbox_processing_is_archived_before_recreation() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -237,11 +238,11 @@ fn baseline_thirty_three_without_inbox_usage_is_archived_before_recreation() {
     write
         .open_table(TableDefinition::<&str, u64>::new("meta"))
         .unwrap()
-        .insert("schema_version", 33)
+        .insert("schema_version", 34)
         .unwrap();
     assert!(
         write
-            .delete_table(TableDefinition::<&[u8], &[u8]>::new("inbox_usage"))
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new("inbox_processing"))
             .unwrap()
     );
     write.commit().unwrap();
@@ -255,7 +256,7 @@ fn baseline_thirty_three_without_inbox_usage_is_archived_before_recreation() {
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
     assert!(
         archive
-            .expect("v33 database should be archived")
+            .expect("v34 database should be archived")
             .join("hub.redb")
             .exists()
     );

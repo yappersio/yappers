@@ -1,6 +1,7 @@
 mod audit;
 mod codec;
 mod persistence;
+pub(crate) mod processing_index;
 mod repository;
 pub(crate) mod usage;
 

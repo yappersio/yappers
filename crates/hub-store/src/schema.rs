@@ -41,6 +41,8 @@ pub(crate) const PACKET_EVIDENCE_USAGE: TableDefinition<&str, &[u8]> =
     TableDefinition::new("packet_evidence_usage");
 pub(crate) const INBOX: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox");
 pub(crate) const INBOX_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_usage");
+pub(crate) const INBOX_PROCESSING: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("inbox_processing");
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay");
 pub(crate) const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("replay_bindings");
@@ -307,7 +309,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 145] = [
+pub(crate) const TABLE_NAMES: [&str; 146] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -332,6 +334,7 @@ pub(crate) const TABLE_NAMES: [&str; 145] = [
     "packet_evidence_usage",
     "inbox",
     "inbox_usage",
+    "inbox_processing",
     "replay",
     "replay_bindings",
     "receipt_allocators",

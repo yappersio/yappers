@@ -15,9 +15,15 @@ use super::{
         packet_binding, packet_key, receiver_key, replay_binding_key, sender_selector,
         validate_receipt,
     },
+    processing_index::{
+        ProcessingIndexValue, decode_processing_cursor, decode_processing_index_key,
+        decode_processing_index_value, encode_processing_index_value, is_processing_cursor_key,
+        processing_cursor_key, processing_index_key,
+    },
     repository::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, MAX_INBOX_BYTES, MAX_INBOX_PACKETS,
-        MAX_REPLAY_BINDINGS, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, REPLAY_BINDING_KEY_BYTES,
+        MAX_REPLAY_BINDINGS, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, ProcessingState,
+        REPLAY_BINDING_KEY_BYTES,
     },
     usage::load_usage_in_read,
 };
@@ -93,6 +99,7 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     }
     let mut packet_count = 0_u64;
     let mut inbox_bytes = 0_u64;
+    let mut expected_processing = std::collections::BTreeMap::new();
     for entry in inbox.iter()? {
         let (key, value) = entry?;
         inbox_bytes = inbox_bytes
@@ -105,6 +112,30 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
                     .map_err(|_| StoreError::Corrupt("inbox packet record is invalid"))?;
                 if packet_key(record.envelope.packet_id).as_slice() != key.value() {
                     return Err(StoreError::Corrupt("inbox packet key disagrees"));
+                }
+                let expected = match record.processing {
+                    ProcessingState::Pending => Some((0, 0)),
+                    ProcessingState::Claimed {
+                        generation,
+                        lease_until_ms,
+                    } if generation > 0 && lease_until_ms > 0 => Some((lease_until_ms, generation)),
+                    ProcessingState::Processed => None,
+                    ProcessingState::Claimed { .. } => {
+                        return Err(StoreError::Corrupt("inbox processing claim is invalid"));
+                    }
+                };
+                if let Some((ready_at_ms, claim_generation)) = expected {
+                    let index_key = processing_index_key(ready_at_ms, record.envelope.packet_id);
+                    let index_value =
+                        encode_processing_index_value(ProcessingIndexValue { claim_generation });
+                    if expected_processing
+                        .insert(index_key.to_vec(), index_value.to_vec())
+                        .is_some()
+                    {
+                        return Err(StoreError::Corrupt(
+                            "inbox processing index has duplicate packet rows",
+                        ));
+                    }
                 }
                 let receiver = InboxReceiverSelector {
                     account_id: record.receipt.unsigned.receiver_account,
@@ -156,6 +187,36 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
             return Err(StoreError::Corrupt("inbox receipt key disagrees"));
         }
         audit_receipt_allocator(&allocators, &receipt)?;
+    }
+    let processing = read.open_table(schema::INBOX_PROCESSING)?;
+    let cursor = processing
+        .get(processing_cursor_key())?
+        .ok_or(StoreError::Corrupt("inbox processing cursor is missing"))?;
+    decode_processing_cursor(cursor.value())
+        .map_err(|_| StoreError::Corrupt("inbox processing cursor is invalid"))?;
+    let mut observed_processing = std::collections::BTreeMap::new();
+    for entry in processing.iter()? {
+        let (key, value) = entry?;
+        if is_processing_cursor_key(key.value()) {
+            continue;
+        }
+        decode_processing_index_key(key.value())
+            .map_err(|_| StoreError::Corrupt("inbox processing index key is invalid"))?;
+        decode_processing_index_value(value.value())
+            .map_err(|_| StoreError::Corrupt("inbox processing index value is invalid"))?;
+        if observed_processing
+            .insert(key.value().to_vec(), value.value().to_vec())
+            .is_some()
+        {
+            return Err(StoreError::Corrupt(
+                "inbox processing index has duplicate row",
+            ));
+        }
+    }
+    if observed_processing != expected_processing {
+        return Err(StoreError::Corrupt(
+            "inbox processing index disagrees with packet states",
+        ));
     }
     if packet_count > MAX_INBOX_PACKETS || inbox_bytes > MAX_INBOX_BYTES {
         return Err(StoreError::Corrupt("inbox quota is exceeded"));

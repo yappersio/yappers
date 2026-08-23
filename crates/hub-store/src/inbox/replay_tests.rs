@@ -5,6 +5,13 @@ use std::sync::{
 
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
+use super::{
+    persistence::packet_key,
+    processing_index::{
+        ProcessingIndexValue, decode_processing_index_key, encode_processing_index_value,
+        is_processing_cursor_key, processing_index_key,
+    },
+};
 use crate::{
     InboxReceiveContext, InboxReceiveKind, InboxStoreError, RoomJoinGrantStoreError, Store,
     StoreError, schema,
@@ -731,6 +738,36 @@ fn inbox_quota_uses_derived_usage_without_scanning_inbox_tables() {
 }
 
 #[test]
+fn claim_pending_processing_uses_bounded_processing_index() {
+    let source = include_str!("repository.rs");
+    let start = source.find("pub fn claim_pending_processing(").unwrap();
+    let body_start = start + source[start..].find('{').unwrap();
+    let mut depth = 0_usize;
+    let mut body_end = None;
+    for (offset, character) in source[body_start..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    body_end = Some(body_start + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = &source[body_start..body_end.unwrap()];
+
+    assert!(!body.contains("inbox.iter()"));
+    assert!(!body.contains("for entry in inbox"));
+    assert!(body.contains("open_table(schema::INBOX_PROCESSING)"));
+    assert!(body.contains(".range::<&[u8]>("));
+    assert!(!body.contains("index.iter()"));
+    assert!(body.contains("limit"));
+}
+
+#[test]
 fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
@@ -798,6 +835,298 @@ fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
             )
             .unwrap(),
         2
+    );
+}
+
+#[test]
+fn startup_repairs_processing_index_and_preserves_claim_order() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let claimed = fixture.packet(1, 67, 0);
+    let pending = fixture.packet(2, 68, 0);
+    let invite = room_invite(&fixture, 69, 70);
+    let invite_body = encode_canonical_body(&invite).unwrap();
+    let processed = fixture.packet_with_payload(3, 69, 0, ROOM_INVITE_CONTENT_TYPE, &invite_body);
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        install_accepted_contact(&store, &fixture);
+        fixture.receive(&store, &claimed);
+        let claims = store
+            .inbox()
+            .claim_pending_processing(1_000, 2_000, 1)
+            .unwrap();
+        assert_eq!(claims.len(), 1);
+        assert_eq!(claims[0].envelope.packet_id, claimed.envelope().packet_id);
+        assert_eq!(claims[0].claim_generation, 1);
+        fixture.receive(&store, &pending);
+        let authority_guard = fixture.authority_guard(&store);
+        let outcome = store
+            .inbox()
+            .receive_room_invite(
+                &processed,
+                &authority_guard,
+                &invite_body,
+                3_000,
+                |context| Ok(fixture.verified_receipt(context)),
+            )
+            .unwrap();
+        assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
+    }
+
+    let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+    let write = database.begin_write().unwrap();
+    {
+        let mut index = write.open_table(schema::INBOX_PROCESSING).unwrap();
+        assert_eq!(index.len().unwrap(), 3);
+        let entries: Vec<_> = index
+            .iter()
+            .unwrap()
+            .filter_map(|entry| {
+                let (key, value) = entry.unwrap();
+                (!is_processing_cursor_key(key.value()))
+                    .then(|| (key.value().to_vec(), value.value().to_vec()))
+            })
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert!(index.remove(entries[0].0.as_slice()).unwrap().is_some());
+        let mut wrong_generation = entries[1].1.clone();
+        *wrong_generation.last_mut().unwrap() = wrong_generation.last().unwrap().wrapping_add(1);
+        index
+            .insert(entries[1].0.as_slice(), wrong_generation.as_slice())
+            .unwrap();
+        index
+            .insert(b"stray".as_slice(), [0xff_u8].as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    drop(database);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let read = store.database().begin_read().unwrap();
+    let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
+    assert_eq!(index.len().unwrap(), 3);
+    let work_packets: Vec<_> = index
+        .iter()
+        .unwrap()
+        .filter_map(|entry| {
+            let (key, _) = entry.unwrap();
+            (!is_processing_cursor_key(key.value()))
+                .then(|| decode_processing_index_key(key.value()).unwrap().1)
+        })
+        .collect();
+    assert_eq!(work_packets.len(), 2);
+    assert!(work_packets.contains(&pending.envelope().packet_id));
+    assert!(work_packets.contains(&claimed.envelope().packet_id));
+    assert!(!work_packets.contains(&processed.envelope().packet_id));
+    let pending_key = processing_index_key(0, pending.envelope().packet_id);
+    assert_eq!(
+        index.get(pending_key.as_slice()).unwrap().unwrap().value(),
+        encode_processing_index_value(ProcessingIndexValue {
+            claim_generation: 0,
+        })
+        .as_slice()
+    );
+    let claimed_key = processing_index_key(2_000, claimed.envelope().packet_id);
+    assert_eq!(
+        index.get(claimed_key.as_slice()).unwrap().unwrap().value(),
+        encode_processing_index_value(ProcessingIndexValue {
+            claim_generation: 1,
+        })
+        .as_slice()
+    );
+    let processed_key = processing_index_key(0, processed.envelope().packet_id);
+    assert!(index.get(processed_key.as_slice()).unwrap().is_none());
+    drop(index);
+    drop(read);
+
+    let pending_claim = store
+        .inbox()
+        .claim_pending_processing(1_500, 3_000, 10)
+        .unwrap();
+    assert_eq!(pending_claim.len(), 1);
+    assert_eq!(
+        pending_claim[0].envelope.packet_id,
+        pending.envelope().packet_id
+    );
+    assert_eq!(pending_claim[0].claim_generation, 1);
+    let reclaimed = store
+        .inbox()
+        .claim_pending_processing(2_000, 4_000, 10)
+        .unwrap();
+    assert_eq!(reclaimed.len(), 1);
+    assert_eq!(
+        reclaimed[0].envelope.packet_id,
+        claimed.envelope().packet_id
+    );
+    assert_eq!(reclaimed[0].claim_generation, 2);
+}
+
+#[test]
+fn claim_rejects_processing_index_embedded_packet_misdirection_before_rewrite() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let claimed = fixture.packet(1, 70, 0);
+    let pending = fixture.packet(2, 71, 0);
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.receive(&store, &claimed);
+    fixture.receive(&store, &pending);
+    let claims = store
+        .inbox()
+        .claim_pending_processing(1_000, 2_000, 10)
+        .unwrap();
+    assert_eq!(claims.len(), 2);
+    assert!(claims.iter().all(|claim| claim.claim_generation == 1));
+
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut inbox = write.open_table(schema::INBOX).unwrap();
+        let claimed_key = processing_index_key(2_000, claimed.envelope().packet_id);
+        let pending_key = processing_index_key(2_000, pending.envelope().packet_id);
+        let claimed_packet_key = packet_key(claimed.envelope().packet_id);
+        let pending_packet_key = packet_key(pending.envelope().packet_id);
+        let claimed_bytes = inbox
+            .get(claimed_packet_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        let pending_bytes = inbox
+            .get(pending_packet_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        assert!(
+            write
+                .open_table(schema::INBOX_PROCESSING)
+                .unwrap()
+                .get(claimed_key.as_slice())
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            write
+                .open_table(schema::INBOX_PROCESSING)
+                .unwrap()
+                .get(pending_key.as_slice())
+                .unwrap()
+                .is_some()
+        );
+        inbox
+            .insert(claimed_packet_key.as_slice(), pending_bytes.as_slice())
+            .unwrap();
+        inbox
+            .insert(pending_packet_key.as_slice(), claimed_bytes.as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+
+    let before = {
+        let read = store.database().begin_read().unwrap();
+        let inbox = read.open_table(schema::INBOX).unwrap();
+        let rows = [&claimed, &pending].map(|packet| {
+            let key = packet_key(packet.envelope().packet_id);
+            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
+        });
+        let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
+        let index_rows = index
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        (rows, index_rows)
+    };
+    let error = store
+        .inbox()
+        .claim_pending_processing(2_000, 3_000, 10)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        InboxStoreError::Corrupt("inbox processing index packet id disagrees")
+    ));
+    let after = {
+        let read = store.database().begin_read().unwrap();
+        let inbox = read.open_table(schema::INBOX).unwrap();
+        let rows = [&claimed, &pending].map(|packet| {
+            let key = packet_key(packet.envelope().packet_id);
+            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
+        });
+        let index = read.open_table(schema::INBOX_PROCESSING).unwrap();
+        let index_rows = index
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        (rows, index_rows)
+    };
+    assert_eq!(after, before);
+}
+
+#[test]
+fn claim_limit_one_alternates_expired_and_pending_lanes_across_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let expired = fixture.packet(1, 72, 0);
+    let mut pending = [
+        fixture.packet(2, 73, 0),
+        fixture.packet(3, 74, 0),
+        fixture.packet(4, 75, 0),
+    ];
+    pending.sort_unstable_by_key(|packet| *packet.envelope().packet_id.as_bytes());
+    let wrap = &pending[0];
+    let low = &pending[1];
+    let high = &pending[2];
+
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        fixture.receive(&store, &expired);
+        let initial = store.inbox().claim_pending_processing(0, 10, 1).unwrap();
+        assert_eq!(initial[0].envelope.packet_id, expired.envelope().packet_id);
+        assert_eq!(initial[0].claim_generation, 1);
+        fixture.receive(&store, low);
+        fixture.receive(&store, high);
+        let reclaimed = store.inbox().claim_pending_processing(10, 20, 1).unwrap();
+        assert_eq!(
+            reclaimed[0].envelope.packet_id,
+            expired.envelope().packet_id
+        );
+        assert_eq!(reclaimed[0].claim_generation, 2);
+    }
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let first_pending = store.inbox().claim_pending_processing(11, 100, 1).unwrap();
+    assert_eq!(
+        first_pending[0].envelope.packet_id,
+        low.envelope().packet_id
+    );
+    let reclaimed = store.inbox().claim_pending_processing(20, 30, 1).unwrap();
+    assert_eq!(
+        reclaimed[0].envelope.packet_id,
+        expired.envelope().packet_id
+    );
+    assert_eq!(reclaimed[0].claim_generation, 3);
+    fixture.receive(&store, wrap);
+    let advanced_pending = store.inbox().claim_pending_processing(21, 100, 1).unwrap();
+    assert_eq!(
+        advanced_pending[0].envelope.packet_id,
+        high.envelope().packet_id
+    );
+    let reclaimed = store.inbox().claim_pending_processing(30, 40, 1).unwrap();
+    assert_eq!(
+        reclaimed[0].envelope.packet_id,
+        expired.envelope().packet_id
+    );
+    assert_eq!(reclaimed[0].claim_generation, 4);
+    let wrapped_pending = store.inbox().claim_pending_processing(31, 100, 1).unwrap();
+    assert_eq!(
+        wrapped_pending[0].envelope.packet_id,
+        wrap.envelope().packet_id
     );
 }
 
