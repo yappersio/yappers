@@ -202,6 +202,115 @@ pub(super) struct GlobalUsage {
     pub bytes: u64,
 }
 
+/// Opaque admission result that can be applied without message-body crypto.
+pub(crate) struct PreparedMessageArchiveInsert {
+    kind: PreparedMessageArchiveInsertKind,
+    digest: [u8; 32],
+}
+
+enum PreparedMessageArchiveInsertKind {
+    Existing {
+        message: ArchivedMessage,
+        encoded: Vec<u8>,
+    },
+    Insert {
+        expected_global: GlobalUsage,
+        message: ArchivedMessage,
+        encoded: Vec<u8>,
+    },
+}
+
+impl PreparedMessageArchiveInsert {
+    pub(super) fn existing(message: ArchivedMessage, encoded: Vec<u8>) -> Self {
+        let kind = PreparedMessageArchiveInsertKind::Existing { message, encoded };
+        let digest = prepared_digest(&kind);
+        Self { kind, digest }
+    }
+
+    pub(super) fn insert(
+        expected_global: GlobalUsage,
+        message: ArchivedMessage,
+        encoded: Vec<u8>,
+    ) -> Self {
+        let kind = PreparedMessageArchiveInsertKind::Insert {
+            expected_global,
+            message,
+            encoded,
+        };
+        let digest = prepared_digest(&kind);
+        Self { kind, digest }
+    }
+
+    pub(super) fn is_valid(&self) -> bool {
+        self.digest == prepared_digest(&self.kind)
+    }
+
+    pub(super) fn existing_record(&self) -> Option<(&ArchivedMessage, &[u8])> {
+        match &self.kind {
+            PreparedMessageArchiveInsertKind::Existing { message, encoded } => {
+                Some((message, encoded))
+            }
+            PreparedMessageArchiveInsertKind::Insert { .. } => None,
+        }
+    }
+
+    pub(super) fn insert_record(&self) -> Option<(GlobalUsage, &ArchivedMessage, &[u8])> {
+        match &self.kind {
+            PreparedMessageArchiveInsertKind::Existing { .. } => None,
+            PreparedMessageArchiveInsertKind::Insert {
+                expected_global,
+                message,
+                encoded,
+            } => Some((*expected_global, message, encoded)),
+        }
+    }
+}
+
+fn prepared_digest(kind: &PreparedMessageArchiveInsertKind) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.message-archive-prepared-insert.v1");
+    match kind {
+        PreparedMessageArchiveInsertKind::Existing { message, encoded } => {
+            hasher.update(&[1]);
+            update_prepared_message_digest(&mut hasher, message, encoded);
+        }
+        PreparedMessageArchiveInsertKind::Insert {
+            expected_global,
+            message,
+            encoded,
+        } => {
+            hasher.update(&[2]);
+            hasher.update(&expected_global.next_seq.to_be_bytes());
+            hasher.update(&expected_global.last_admitted_at_ms.to_be_bytes());
+            hasher.update(&expected_global.records.to_be_bytes());
+            hasher.update(&expected_global.bytes.to_be_bytes());
+            update_prepared_message_digest(&mut hasher, message, encoded);
+        }
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn update_prepared_message_digest(
+    hasher: &mut blake3::Hasher,
+    message: &ArchivedMessage,
+    encoded: &[u8],
+) {
+    hasher.update(message.account_id.as_bytes());
+    hasher.update(message.device_id.as_bytes());
+    hasher.update(&message.device_generation.to_be_bytes());
+    hasher.update(message.peer_account_id.as_bytes());
+    hasher.update(&[match message.direction {
+        LocalMessageDirection::Incoming => 1,
+        LocalMessageDirection::Outgoing => 2,
+    }]);
+    hasher.update(message.delivery_id.as_bytes());
+    hasher.update(message.packet_id.as_bytes());
+    hasher.update(&message.created_at_ms.to_be_bytes());
+    hasher.update(&message.admitted_at_ms.to_be_bytes());
+    hasher.update(&message.archive_seq.to_be_bytes());
+    hasher.update(&(encoded.len() as u64).to_be_bytes());
+    hasher.update(encoded);
+}
+
 impl GlobalUsage {
     pub const fn zero() -> Self {
         Self {
@@ -261,6 +370,8 @@ pub enum MessageArchiveStoreError {
     SequenceExhausted,
     #[error("message archive hard quota cannot admit the record")]
     QuotaExceeded,
+    #[error("message archive prepared admission state changed before apply")]
+    PreparedStateChanged,
     #[error("message archive stored record is invalid")]
     InvalidRecord,
     #[error("message archive index is corrupt: {0}")]

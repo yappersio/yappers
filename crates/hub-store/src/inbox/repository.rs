@@ -344,8 +344,8 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        let write = durable_write(self.store.database())?;
         validate_prepared_sender_authority(prepared.authority(), verified.envelope())?;
+        let write = durable_write(self.store.database())?;
         crate::account_view::check_prepared_accepted_artifact_ingress_in_write(
             &write,
             prepared,
@@ -464,22 +464,23 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::TextMessagePlaintextMismatch);
         }
         let envelope = verified.envelope();
+        let prepared = crate::message_archive::prepare_insert(
+            self.store,
+            local_device,
+            envelope.to_account,
+            LocalMessageDirection::Incoming,
+            envelope,
+            plaintext,
+            admitted_at_ms,
+            entropy,
+        )?;
         self.receive_with_prepared_authority_kind_hook(
             verified,
             prepared_authority,
             build_receipt,
-            |write, kind| {
+            move |write, kind| {
                 if kind == InboxReceiveKind::NewDelivery {
-                    crate::message_archive::insert_in_write(
-                        write,
-                        local_device,
-                        envelope.to_account,
-                        LocalMessageDirection::Incoming,
-                        envelope,
-                        plaintext,
-                        admitted_at_ms,
-                        entropy,
-                    )?;
+                    crate::message_archive::apply_prepared_in_write_default(write, &prepared)?;
                 }
                 Ok(())
             },
@@ -753,31 +754,41 @@ impl<'store> InboxRepository<'store> {
         {
             return Err(InboxStoreError::InvalidContentProviderCarrier);
         }
-        let content_authority = prepared_authority.authority().content_authority();
-        let provider_authority_guard = content_authority
-            .room_authority_guard()
-            .ok_or(InboxStoreError::PreparedAuthorityMismatch)?;
-        let provider_governance = content_authority.historical_governance();
+        let provider_governance = prepared_authority
+            .authority()
+            .evaluation()
+            .current()
+            .ok_or(InboxStoreError::PreparedAuthorityUnavailable)?
+            .complete_governance();
+        let provider_authority_guard = crate::RoomAccountAuthorityGuard::peer(
+            envelope.to_account,
+            envelope.from_account,
+            provider_governance.reduction().governance_heads.clone(),
+            prepared_authority
+                .authority()
+                .proposed_governance_frontier()
+                .clone(),
+        );
+        let prepared_claim = crate::content_provider_store::prepare_contact_claim(
+            provider_governance,
+            &claim,
+            now_ms,
+        );
         self.receive_with_prepared_authority_kind_hook(
             verified,
             prepared_authority,
             build_receipt,
-            |write, _| {
-                crate::room_authority_guard::assert_peer_session_in_write(
-                    write,
-                    envelope.to_account,
-                    envelope.from_account,
-                    &provider_authority_guard,
-                )
-                .map_err(crate::ContentProviderStoreError::from)?;
-                crate::content_provider_store::apply_contact_claim_in_write(
-                    write,
-                    envelope.to_account,
-                    provider_governance,
-                    &provider_authority_guard,
-                    claim,
-                    now_ms,
-                )?;
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    let prepared_claim = prepared_claim?;
+                    crate::content_provider_store::apply_prepared_contact_claim_in_write(
+                        write,
+                        envelope.to_account,
+                        provider_governance,
+                        &provider_authority_guard,
+                        prepared_claim,
+                    )?;
+                }
                 Ok(())
             },
         )
@@ -1257,8 +1268,8 @@ impl<'store> InboxRepository<'store> {
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
         H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
     {
-        let write = durable_write(self.store.database())?;
         validate_prepared_sender_authority(prepared_authority.authority(), verified.envelope())?;
+        let write = durable_write(self.store.database())?;
         crate::account_view::check_prepared_accepted_artifact_ingress_in_write(
             &write,
             prepared_authority,

@@ -389,6 +389,8 @@ pub enum OutboxStoreError {
     PeerGovernanceFrontierChanged,
     #[error("outbox nonce was already used by this sender generation")]
     NonceReuse,
+    #[error("outbox enqueue preflight changed before commit")]
+    EnqueuePreflightChanged,
     #[error("outbox pending delivery count quota exceeded")]
     CountQuotaExceeded,
     #[error("outbox pending byte quota exceeded")]

@@ -6,6 +6,18 @@ enum ReceiptSettlementAuthority<'authority> {
     Historical(&'authority DeviceManifest),
 }
 
+struct EnqueuePreflightSnapshot {
+    allocation: OutboxAllocation,
+    usage: Usage,
+    evidence_count: u64,
+    allocator: Option<u64>,
+    delivery_absent: bool,
+    generic_delivery_ownership_absent: bool,
+    revision_absent: bool,
+    sequence_absent: bool,
+    nonce_absent: bool,
+}
+
 impl<'store> OutboxRepository<'store> {
     pub(crate) const fn new(store: &'store Store) -> Self {
         Self { store }
@@ -1348,62 +1360,38 @@ impl<'store> OutboxRepository<'store> {
         if sender.device_generation == 0 {
             return Err(OutboxStoreError::InvalidSender);
         }
-        let mut write = self
-            .store
-            .database()
-            .begin_write()
-            .map_err(StoreError::from)?;
-        write
-            .set_durability(redb::Durability::Immediate)
-            .map_err(StoreError::from)?;
-        write.set_two_phase_commit(true);
-        write.set_quick_repair(true);
-        crate::pairing_bootstrap::enforce_writer_selector_in_write(
-            &write,
-            crate::pairing_bootstrap::PairingWriterSelector {
-                account_id: sender.account_id,
-                device_id: sender.device_id,
-                device_generation: sender.device_generation,
-            },
-        )?;
-        if let Some(expected_frontier) = expected_frontier {
-            crate::governance::assert_frontier_in_write(
-                &write,
-                sender.account_id,
-                expected_frontier,
-            )?;
-        }
-
-        let delivery;
-        let prepared_room_invite;
-        let prepared_room_join_grant;
-        let prepared_room_join_request;
-        {
-            let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
-            let mut revisions = write
+        let preflight = {
+            let read = self
+                .store
+                .database()
+                .begin_read()
+                .map_err(StoreError::from)?;
+            let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let ownerships = read
+                .open_table(schema::ROOM_INVITE_DELIVERIES)
+                .map_err(StoreError::from)?;
+            let revisions = read
                 .open_table(schema::OUTBOX_REVISIONS)
                 .map_err(StoreError::from)?;
-            let mut allocators = write
+            let allocators = read
                 .open_table(schema::PACKET_ALLOCATORS)
                 .map_err(StoreError::from)?;
-            let mut nonces = write
+            let nonces = read
                 .open_table(schema::PACKET_NONCES)
                 .map_err(StoreError::from)?;
-            let mut sequences = write
+            let sequences = read
                 .open_table(schema::PACKET_SEQUENCES)
                 .map_err(StoreError::from)?;
-            let mut evidence_usage = write
+            let evidence_usage = read
                 .open_table(schema::PACKET_EVIDENCE_USAGE)
                 .map_err(StoreError::from)?;
-            let mut usage_table = write
+            let usage_table = read
                 .open_table(schema::OUTBOX_USAGE)
                 .map_err(StoreError::from)?;
-
-            let usage_bytes = usage_table
+            let usage = usage_table
                 .get(USAGE_KEY)
                 .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec());
-            let usage = usage_bytes
+                .map(|value| value.value().to_vec())
                 .as_deref()
                 .map(decode_usage)
                 .transpose()?
@@ -1412,19 +1400,20 @@ impl<'store> OutboxRepository<'store> {
                 .get(EVIDENCE_USAGE_KEY)
                 .map_err(StoreError::from)?
                 .map(|value| value.value().to_vec())
+                .as_deref()
+                .map(decode_evidence_usage)
+                .transpose()?
                 .ok_or(OutboxStoreError::Corrupt(
                     "packet evidence usage is missing",
                 ))?;
-            let evidence_count = decode_evidence_usage(&evidence_count)?;
             if evidence_count >= MAX_PACKET_SEQUENCES {
                 return Err(OutboxStoreError::SequenceQuotaExceeded);
             }
             let allocator_key = sender_key(sender);
-            let allocator_bytes = allocators
+            let persisted_allocator = allocators
                 .get(allocator_key.as_slice())
                 .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec());
-            let persisted_allocator = allocator_bytes
+                .map(|value| value.value().to_vec())
                 .as_deref()
                 .map(decode_allocator)
                 .transpose()?;
@@ -1432,14 +1421,8 @@ impl<'store> OutboxRepository<'store> {
             if usage.count >= MAX_PENDING_DELIVERIES {
                 return Err(OutboxStoreError::CountQuotaExceeded);
             }
-
-            let ownerships = write
-                .open_table(schema::ROOM_INVITE_DELIVERIES)
-                .map_err(StoreError::from)?;
             let delivery_id = allocate_delivery_id(&outbox, &ownerships, entropy)?;
-            drop(ownerships);
-            let last_seq = persisted_allocator.unwrap_or(0);
-            let packet_seq = next_packet_seq(last_seq)?;
+            let packet_seq = next_packet_seq(persisted_allocator.unwrap_or(0))?;
             let mut nonce = [0_u8; 24];
             entropy.fill(&mut nonce)?;
             let allocation = OutboxAllocation {
@@ -1448,13 +1431,59 @@ impl<'store> OutboxRepository<'store> {
                 packet_seq,
                 nonce: PacketNonce::from_bytes(nonce),
             };
-            let (envelope, payload_source) = if let Some((
-                hook,
-                device,
-                sender_manifest,
-                recipient_manifest,
-                dispatched_at_ms,
-            )) = room_invite.as_ref()
+            let delivery_absent = outbox
+                .get(delivery_id.as_bytes().as_slice())
+                .map_err(StoreError::from)?
+                .is_none();
+            let generic_delivery_ownership_absent =
+                crate::room_invite_delivery::delivery_ownership_from_table(
+                    &ownerships,
+                    delivery_id,
+                )?
+                .is_none();
+            let revision_absent = revisions
+                .get(revision_key(delivery_id, 0).as_slice())
+                .map_err(StoreError::from)?
+                .is_none();
+            let sequence_absent = sequences
+                .get(sequence_key(sender, packet_seq).as_slice())
+                .map_err(StoreError::from)?
+                .is_none();
+            let nonce_absent = nonces
+                .get(nonce_key(sender, allocation.nonce.as_bytes()).as_slice())
+                .map_err(StoreError::from)?
+                .is_none();
+            if !nonce_absent {
+                return Err(OutboxStoreError::NonceReuse);
+            }
+            if !delivery_absent
+                || !generic_delivery_ownership_absent
+                || !revision_absent
+                || !sequence_absent
+            {
+                return Err(OutboxStoreError::Corrupt(
+                    "outbox enqueue preflight candidate is already present",
+                ));
+            }
+            EnqueuePreflightSnapshot {
+                allocation,
+                usage,
+                evidence_count,
+                allocator: persisted_allocator,
+                delivery_absent,
+                generic_delivery_ownership_absent,
+                revision_absent,
+                sequence_absent,
+                nonce_absent,
+            }
+        };
+        let allocation = preflight.allocation;
+        let prepared_room_invite;
+        let prepared_room_join_grant;
+        let prepared_room_join_request;
+        let (envelope, payload_source) =
+            if let Some((hook, device, sender_manifest, recipient_manifest, dispatched_at_ms)) =
+                room_invite.as_ref()
             {
                 let prepared = room_invite::PreparedRoomInviteDispatch::new(
                     hook.intent,
@@ -1523,17 +1552,166 @@ impl<'store> OutboxRepository<'store> {
                 prepared_room_join_request = None;
                 build(allocation, entropy)?
             };
-            validate_envelope(&envelope, allocation, sender, to_account)?;
-            let owner = if prepared_room_invite.is_some() {
-                DeliveryOwner::RoomInvite
-            } else if prepared_room_join_grant.is_some() {
-                DeliveryOwner::RoomJoinGrant
-            } else if prepared_room_join_request.is_some() {
-                DeliveryOwner::RoomJoinRequest
-            } else {
-                DeliveryOwner::Generic
-            };
-            enforce_room_control_path(envelope.content_type.as_str(), owner)?;
+        validate_envelope(&envelope, allocation, sender, to_account)?;
+        let owner = if prepared_room_invite.is_some() {
+            DeliveryOwner::RoomInvite
+        } else if prepared_room_join_grant.is_some() {
+            DeliveryOwner::RoomJoinGrant
+        } else if prepared_room_join_request.is_some() {
+            DeliveryOwner::RoomJoinRequest
+        } else {
+            DeliveryOwner::Generic
+        };
+        enforce_room_control_path(envelope.content_type.as_str(), owner)?;
+        let encoded_revision = encode_revision(&encode_canonical_body(&envelope)?)?;
+        let encoded_payload_source = payload_source
+            .as_deref()
+            .map(encode_payload_source)
+            .transpose()?;
+        let envelope_bytes = encoded_payload_source
+            .as_ref()
+            .map_or(encoded_revision.len(), |source| {
+                encoded_revision.len() + source.len()
+            });
+        let envelope_bytes =
+            u64::try_from(envelope_bytes).map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
+        let next_bytes = preflight
+            .usage
+            .bytes
+            .checked_add(envelope_bytes)
+            .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
+        if next_bytes > MAX_PENDING_BYTES {
+            return Err(OutboxStoreError::ByteQuotaExceeded);
+        }
+        let prepared_message_archive = message_archive
+            .as_ref()
+            .map(|hook| {
+                crate::message_archive::prepare_insert(
+                    self.store,
+                    hook.local_device,
+                    sender.account_id,
+                    LocalMessageDirection::Outgoing,
+                    &envelope,
+                    hook.plaintext,
+                    hook.admitted_at_ms,
+                    entropy,
+                )
+            })
+            .transpose()?;
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        write
+            .set_durability(redb::Durability::Immediate)
+            .map_err(StoreError::from)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        crate::pairing_bootstrap::enforce_writer_selector_in_write(
+            &write,
+            crate::pairing_bootstrap::PairingWriterSelector {
+                account_id: sender.account_id,
+                device_id: sender.device_id,
+                device_generation: sender.device_generation,
+            },
+        )?;
+        if let Some(expected_frontier) = expected_frontier {
+            crate::governance::assert_frontier_in_write(
+                &write,
+                sender.account_id,
+                expected_frontier,
+            )?;
+        }
+
+        let delivery;
+        {
+            let mut outbox = write.open_table(schema::OUTBOX).map_err(StoreError::from)?;
+            let mut revisions = write
+                .open_table(schema::OUTBOX_REVISIONS)
+                .map_err(StoreError::from)?;
+            let mut allocators = write
+                .open_table(schema::PACKET_ALLOCATORS)
+                .map_err(StoreError::from)?;
+            let mut nonces = write
+                .open_table(schema::PACKET_NONCES)
+                .map_err(StoreError::from)?;
+            let mut sequences = write
+                .open_table(schema::PACKET_SEQUENCES)
+                .map_err(StoreError::from)?;
+            let mut evidence_usage = write
+                .open_table(schema::PACKET_EVIDENCE_USAGE)
+                .map_err(StoreError::from)?;
+            let mut usage_table = write
+                .open_table(schema::OUTBOX_USAGE)
+                .map_err(StoreError::from)?;
+            let ownerships = write
+                .open_table(schema::ROOM_INVITE_DELIVERIES)
+                .map_err(StoreError::from)?;
+
+            let usage_bytes = usage_table
+                .get(USAGE_KEY)
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec());
+            let usage = usage_bytes
+                .as_deref()
+                .map(decode_usage)
+                .transpose()?
+                .ok_or(OutboxStoreError::Corrupt("outbox usage index is missing"))?;
+            let evidence_count = evidence_usage
+                .get(EVIDENCE_USAGE_KEY)
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec())
+                .ok_or(OutboxStoreError::Corrupt(
+                    "packet evidence usage is missing",
+                ))?;
+            let evidence_count = decode_evidence_usage(&evidence_count)?;
+            let allocator_key = sender_key(sender);
+            let allocator_bytes = allocators
+                .get(allocator_key.as_slice())
+                .map_err(StoreError::from)?
+                .map(|value| value.value().to_vec());
+            let persisted_allocator = allocator_bytes
+                .as_deref()
+                .map(decode_allocator)
+                .transpose()?;
+            validate_allocator_evidence(&sequences, &nonces, sender, persisted_allocator)?;
+            if !preflight.delivery_absent
+                || !preflight.generic_delivery_ownership_absent
+                || !preflight.revision_absent
+                || !preflight.sequence_absent
+                || !preflight.nonce_absent
+                || usage != preflight.usage
+                || evidence_count != preflight.evidence_count
+                || persisted_allocator != preflight.allocator
+                || outbox
+                    .get(allocation.delivery_id.as_bytes().as_slice())
+                    .map_err(StoreError::from)?
+                    .is_some()
+                || crate::room_invite_delivery::delivery_ownership_from_table(
+                    &ownerships,
+                    allocation.delivery_id,
+                )?
+                .is_some()
+                || revisions
+                    .get(revision_key(allocation.delivery_id, 0).as_slice())
+                    .map_err(StoreError::from)?
+                    .is_some()
+                || sequences
+                    .get(sequence_key(sender, allocation.packet_seq).as_slice())
+                    .map_err(StoreError::from)?
+                    .is_some()
+                || nonces
+                    .get(nonce_key(sender, allocation.nonce.as_bytes()).as_slice())
+                    .map_err(StoreError::from)?
+                    .is_some()
+            {
+                return Err(OutboxStoreError::EnqueuePreflightChanged);
+            }
+            drop(ownerships);
+            if usage.count >= MAX_PENDING_DELIVERIES {
+                return Err(OutboxStoreError::CountQuotaExceeded);
+            }
             if envelope.kind == PacketKind::GENERIC {
                 require_accepted_contact(&write, sender.account_id, to_account)?;
             }
@@ -1546,32 +1724,7 @@ impl<'store> OutboxRepository<'store> {
                 },
                 envelope.sender_manifest_id,
             )?;
-            let canonical = encode_canonical_body(&envelope)?;
-            let encoded_revision = encode_revision(&canonical)?;
-            let encoded_payload_source = payload_source
-                .as_deref()
-                .map(encode_payload_source)
-                .transpose()?;
-            let envelope_bytes = encoded_payload_source
-                .as_ref()
-                .map_or(encoded_revision.len(), |source| {
-                    encoded_revision.len() + source.len()
-                });
-            let envelope_bytes =
-                u64::try_from(envelope_bytes).map_err(|_| OutboxStoreError::ByteQuotaExceeded)?;
-            let next_bytes = usage
-                .bytes
-                .checked_add(envelope_bytes)
-                .ok_or(OutboxStoreError::ByteQuotaExceeded)?;
-            if next_bytes > MAX_PENDING_BYTES {
-                return Err(OutboxStoreError::ByteQuotaExceeded);
-            }
-
             let nonce_key = nonce_key(sender, envelope.nonce.as_bytes());
-            if let Some(existing) = nonces.get(nonce_key.as_slice()).map_err(StoreError::from)? {
-                decode_nonce_evidence(existing.value())?;
-                return Err(OutboxStoreError::NonceReuse);
-            }
             let meta = DeliveryMeta {
                 state: OutboxState::Pending,
                 owner,
@@ -1587,8 +1740,8 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: None,
             };
             let meta_bytes = encode_meta(meta);
-            let revision_key = revision_key(delivery_id, 0);
-            let allocator_value = encode_allocator(packet_seq);
+            let revision_key = revision_key(allocation.delivery_id, 0);
+            let allocator_value = encode_allocator(allocation.packet_seq);
             let usage_value = encode_usage(Usage {
                 count: usage.count + 1,
                 bytes: next_bytes,
@@ -1598,18 +1751,21 @@ impl<'store> OutboxRepository<'store> {
                     &write,
                     crate::room_invite_delivery::generic_delivery_ownership(
                         sender.account_id,
-                        delivery_id,
+                        allocation.delivery_id,
                     ),
                 )?;
             }
             outbox
-                .insert(delivery_id.as_bytes().as_slice(), meta_bytes.as_slice())
+                .insert(
+                    allocation.delivery_id.as_bytes().as_slice(),
+                    meta_bytes.as_slice(),
+                )
                 .map_err(StoreError::from)?;
             revisions
                 .insert(revision_key.as_slice(), encoded_revision.as_slice())
                 .map_err(StoreError::from)?;
             if let Some(source) = encoded_payload_source.as_deref() {
-                let source_key = payload_source_key(delivery_id);
+                let source_key = payload_source_key(allocation.delivery_id);
                 revisions
                     .insert(source_key.as_slice(), source)
                     .map_err(StoreError::from)?;
@@ -1617,11 +1773,11 @@ impl<'store> OutboxRepository<'store> {
             allocators
                 .insert(allocator_key.as_slice(), allocator_value.as_slice())
                 .map_err(StoreError::from)?;
-            let nonce_evidence = encode_nonce_evidence(packet_seq, envelope.packet_id);
+            let nonce_evidence = encode_nonce_evidence(allocation.packet_seq, envelope.packet_id);
             nonces
                 .insert(nonce_key.as_slice(), nonce_evidence.as_slice())
                 .map_err(StoreError::from)?;
-            let sequence_key = sequence_key(sender, packet_seq);
+            let sequence_key = sequence_key(sender, allocation.packet_seq);
             let sequence_evidence =
                 encode_sequence_evidence(envelope.nonce.as_bytes(), envelope.packet_id);
             sequences
@@ -1642,17 +1798,8 @@ impl<'store> OutboxRepository<'store> {
                 mailbox_copy: meta.mailbox_copy,
             };
         }
-        if let Some(message_archive) = message_archive {
-            crate::message_archive::insert_in_write(
-                &write,
-                message_archive.local_device,
-                sender.account_id,
-                LocalMessageDirection::Outgoing,
-                &delivery.envelope,
-                message_archive.plaintext,
-                message_archive.admitted_at_ms,
-                entropy,
-            )?;
+        if let Some(prepared) = prepared_message_archive.as_ref() {
+            crate::message_archive::apply_prepared_in_write_default(&write, prepared)?;
         }
         if let (Some((hook, ..)), Some(prepared)) =
             (room_invite.as_ref(), prepared_room_invite.as_ref())

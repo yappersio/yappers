@@ -7,9 +7,9 @@ use hub_crypto::{
     DeviceKeyBundle, EntropySource, LocalMessageBinding, LocalMessageDirection,
     MAX_LOCAL_MESSAGE_BYTES, open_local_message, seal_local_message,
 };
-use redb::ReadableTable;
+use redb::{ReadableDatabase, ReadableTable};
 
-use crate::{StoreError, schema};
+use crate::{Store, StoreError, schema};
 
 use super::{
     codec::{decode_record, encode_record},
@@ -19,14 +19,295 @@ use super::{
     },
     model::{
         ArchiveLimits, ArchivedMessage, DEFAULT_LIMITS, MESSAGE_ARCHIVE_CONTENT_TYPE,
-        MessageArchiveInsertOutcome, MessageArchiveStoreError,
+        MessageArchiveInsertOutcome, MessageArchiveStoreError, PreparedMessageArchiveInsert,
     },
     retention::{
-        all_record_metadata_in_write, load_affected_conversation_usage, load_global_usage_in_write,
-        persist_conversation_updates, persist_global_usage, remove_record_in_write,
-        select_evictions,
+        all_record_metadata_in_write, load_affected_conversation_usage, load_global_usage_in_read,
+        load_global_usage_in_write, persist_conversation_updates, persist_global_usage,
+        remove_record_in_write, select_evictions,
     },
 };
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn prepare_insert(
+    store: &Store,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+    admitted_at_ms: u64,
+    entropy: &mut impl EntropySource,
+) -> Result<PreparedMessageArchiveInsert, MessageArchiveStoreError> {
+    let peer_account_id = validate_admission(
+        device,
+        account_id,
+        direction,
+        envelope,
+        plaintext,
+        admitted_at_ms,
+    )?;
+    let global = {
+        let read = store.database().begin_read().map_err(StoreError::from)?;
+        if let Some(prepared) = duplicate_prepared_in_read(
+            &read,
+            device,
+            account_id,
+            direction,
+            peer_account_id,
+            envelope,
+            plaintext,
+        )? {
+            return Ok(prepared);
+        }
+        load_global_usage_in_read(&read)?
+    };
+    let archive_seq = global.next_seq;
+    archive_seq
+        .checked_add(1)
+        .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
+    let admitted_at_ms = admitted_at_ms.max(global.last_admitted_at_ms);
+    let binding = LocalMessageBinding::new(
+        device,
+        account_id,
+        peer_account_id,
+        direction,
+        envelope.delivery_id,
+        envelope.packet_id,
+        envelope.created_at_ms,
+        admitted_at_ms,
+        archive_seq,
+    );
+    let sealed = seal_local_message(device, &binding, plaintext, entropy)?;
+    let message = ArchivedMessage {
+        account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        peer_account_id,
+        direction,
+        delivery_id: envelope.delivery_id,
+        packet_id: envelope.packet_id,
+        created_at_ms: envelope.created_at_ms,
+        admitted_at_ms,
+        archive_seq,
+        sealed,
+    };
+    let encoded = encode_record(&message)?;
+    let encoded_bytes =
+        u64::try_from(encoded.len()).map_err(|_| MessageArchiveStoreError::QuotaExceeded)?;
+    if encoded_bytes > DEFAULT_LIMITS.total_bytes
+        || DEFAULT_LIMITS.total_records == 0
+        || DEFAULT_LIMITS.conversation_records == 0
+    {
+        return Err(MessageArchiveStoreError::QuotaExceeded);
+    }
+    Ok(PreparedMessageArchiveInsert::insert(
+        global, message, encoded,
+    ))
+}
+
+pub(crate) fn apply_prepared_in_write_default(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedMessageArchiveInsert,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    apply_prepared_in_write(write, prepared, DEFAULT_LIMITS)
+}
+
+pub(crate) fn apply_prepared_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedMessageArchiveInsert,
+    limits: ArchiveLimits,
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    if !prepared.is_valid() {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    if let Some((message, encoded)) = prepared.existing_record() {
+        return apply_prepared_existing_in_write(write, message, encoded);
+    }
+    let Some((expected_global, message, encoded)) = prepared.insert_record() else {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    };
+    let encoded_bytes =
+        u64::try_from(encoded.len()).map_err(|_| MessageArchiveStoreError::QuotaExceeded)?;
+    if encoded_bytes > limits.total_bytes
+        || limits.total_records == 0
+        || limits.conversation_records == 0
+    {
+        return Err(MessageArchiveStoreError::QuotaExceeded);
+    }
+    let mut global = load_global_usage_in_write(write)?;
+    if global != expected_global || message.archive_seq != global.next_seq {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    let next_seq = message
+        .archive_seq
+        .checked_add(1)
+        .ok_or(MessageArchiveStoreError::SequenceExhausted)?;
+    let existing = all_record_metadata_in_write(write)?;
+    let evictions = select_evictions(
+        &existing,
+        global,
+        message.account_id,
+        message.peer_account_id,
+        message.admitted_at_ms,
+        encoded_bytes,
+        limits,
+    )?;
+    let mut conversation_updates = load_affected_conversation_usage(write, &evictions, message)?;
+    for evicted in &evictions {
+        remove_record_in_write(write, evicted)?;
+        global.remove(evicted.encoded_bytes)?;
+        conversation_updates
+            .get_mut(&conversation_key(
+                evicted.account_id,
+                evicted.peer_account_id,
+            ))
+            .ok_or(MessageArchiveStoreError::Corrupt(
+                "conversation usage update is missing",
+            ))?
+            .remove(evicted.encoded_bytes)?;
+    }
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?
+        .insert(
+            record_key(message.account_id, message.archive_seq).as_slice(),
+            encoded,
+        )
+        .map_err(StoreError::from)?;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_CONVERSATIONS)
+        .map_err(StoreError::from)?
+        .insert(
+            conversation_index_key(
+                message.account_id,
+                message.peer_account_id,
+                message.archive_seq,
+            )
+            .as_slice(),
+            message.delivery_id.as_bytes().as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?
+        .insert(
+            delivery_index_key(message.account_id, message.delivery_id).as_slice(),
+            message.archive_seq.to_be_bytes().as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    global.next_seq = next_seq;
+    global.last_admitted_at_ms = message.admitted_at_ms;
+    global.add(encoded_bytes)?;
+    conversation_updates
+        .get_mut(&conversation_key(
+            message.account_id,
+            message.peer_account_id,
+        ))
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "target conversation usage update is missing",
+        ))?
+        .add(encoded_bytes)?;
+    persist_conversation_updates(write, conversation_updates)?;
+    persist_global_usage(write, global)?;
+    Ok(MessageArchiveInsertOutcome::Inserted {
+        archive_seq: message.archive_seq,
+    })
+}
+
+fn apply_prepared_existing_in_write(
+    write: &redb::WriteTransaction,
+    expected: &ArchivedMessage,
+    expected_encoded: &[u8],
+) -> Result<MessageArchiveInsertOutcome, MessageArchiveStoreError> {
+    let delivery_key = delivery_index_key(expected.account_id, expected.delivery_id);
+    let deliveries = write
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?;
+    let Some(sequence) = deliveries
+        .get(delivery_key.as_slice())
+        .map_err(StoreError::from)?
+    else {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    };
+    let archive_seq = decode_sequence(sequence.value())?;
+    drop(sequence);
+    drop(deliveries);
+    if archive_seq != expected.archive_seq {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    let key = record_key(expected.account_id, archive_seq);
+    let records = write
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let value = records
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(MessageArchiveStoreError::PreparedStateChanged)?;
+    if value.value() != expected_encoded {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    let existing = decode_record(expected.account_id, archive_seq, value.value())?;
+    if existing != *expected {
+        return Err(MessageArchiveStoreError::PreparedStateChanged);
+    }
+    Ok(MessageArchiveInsertOutcome::AlreadyPresent { archive_seq })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn duplicate_prepared_in_read(
+    read: &redb::ReadTransaction,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    direction: LocalMessageDirection,
+    peer_account_id: AccountId,
+    envelope: &PacketEnvelope,
+    plaintext: &[u8],
+) -> Result<Option<PreparedMessageArchiveInsert>, MessageArchiveStoreError> {
+    let delivery_key = delivery_index_key(account_id, envelope.delivery_id);
+    let deliveries = read
+        .open_table(schema::MESSAGE_ARCHIVE_DELIVERIES)
+        .map_err(StoreError::from)?;
+    let Some(sequence) = deliveries
+        .get(delivery_key.as_slice())
+        .map_err(StoreError::from)?
+    else {
+        return Ok(None);
+    };
+    let archive_seq = decode_sequence(sequence.value())?;
+    drop(sequence);
+    drop(deliveries);
+    let key = record_key(account_id, archive_seq);
+    let records = read
+        .open_table(schema::MESSAGE_ARCHIVE_RECORDS)
+        .map_err(StoreError::from)?;
+    let value = records
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(MessageArchiveStoreError::Corrupt(
+            "delivery index record is missing",
+        ))?;
+    let encoded = value.value().to_vec();
+    let existing = decode_record(account_id, archive_seq, &encoded)?;
+    let selectors_match = existing.device_id == device.device_id()
+        && existing.device_generation == device.generation()
+        && existing.peer_account_id == peer_account_id
+        && existing.direction == direction
+        && existing.delivery_id == envelope.delivery_id
+        && existing.packet_id == envelope.packet_id
+        && existing.created_at_ms == envelope.created_at_ms;
+    if !selectors_match {
+        return Err(MessageArchiveStoreError::DeliveryConflict);
+    }
+    let binding = existing.binding(device)?;
+    let opened = open_local_message(device, &binding, &existing.sealed)?;
+    if opened.as_bytes() != plaintext {
+        return Err(MessageArchiveStoreError::DeliveryConflict);
+    }
+    Ok(Some(PreparedMessageArchiveInsert::existing(
+        existing, encoded,
+    )))
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_in_write(
@@ -287,4 +568,21 @@ fn duplicate_outcome(
     Ok(Some(MessageArchiveInsertOutcome::AlreadyPresent {
         archive_seq,
     }))
+}
+
+#[cfg(test)]
+mod prepared_apply_source_guards {
+    #[test]
+    fn prepared_apply_does_not_run_local_message_crypto() {
+        let source = include_str!("admission.rs");
+        let start = source
+            .find("pub(crate) fn apply_prepared_in_write(")
+            .expect("prepared apply must exist");
+        let end = source[start..]
+            .find("\nfn apply_prepared_existing_in_write(")
+            .expect("prepared apply boundary must exist");
+        let body = &source[start..start + end];
+        assert!(!body.contains("seal_local_message"));
+        assert!(!body.contains("open_local_message"));
+    }
 }

@@ -1,15 +1,14 @@
 use hub_core::{
     codec::encode_canonical_body,
-    ids::{AccountId, GovernanceOpId, IrohEndpointId},
+    ids::{AccountId, IrohEndpointId},
     packet::PacketEnvelope,
     receipt::Receipt,
     sender_authority::ArtifactSubject,
 };
 use hub_viewbase::{
-    ArtifactAuthorityEvaluationError, CompleteGovernance, GovernanceCasSnapshot,
-    PacketCarriagePolicy, PreparedArtifactAuthorityEvaluation, ValidatedArtifactGovernance,
-    ValidatedGovernanceClosure, evaluate_packet_artifact_authority,
-    evaluate_standalone_receipt_authorship,
+    ArtifactAuthorityEvaluationError, GovernanceCasSnapshot, PacketCarriagePolicy,
+    PreparedArtifactAuthorityEvaluation, ValidatedArtifactGovernance, ValidatedGovernanceClosure,
+    evaluate_packet_artifact_authority, evaluate_standalone_receipt_authorship,
 };
 use redb::WriteTransaction;
 
@@ -39,19 +38,6 @@ pub struct PreparedArtifactAuthorityIngress {
 #[derive(Debug)]
 struct PreparedArtifactAuthorityIngressSeal;
 
-/// Content-only authority view held by a prepared artifact ingress.
-///
-/// `historical_governance_heads` is the immutable M0 authorization basis for
-/// content signatures. `proposed_frontier` is the M1 peer-governance state
-/// that must be installed and asserted in the same durable write.
-pub(crate) struct PreparedContentAuthority<'a> {
-    local_account: AccountId,
-    peer_account: AccountId,
-    historical_governance: &'a CompleteGovernance,
-    historical_governance_heads: &'a [GovernanceOpId],
-    proposed_frontier: &'a hub_core::peer_governance::PeerGovernanceFrontier,
-}
-
 impl PreparedArtifactAuthorityIngress {
     #[must_use]
     pub const fn evaluation(&self) -> &PreparedArtifactAuthorityEvaluation {
@@ -72,16 +58,6 @@ impl PreparedArtifactAuthorityIngress {
     }
 
     #[must_use]
-    pub fn historical_governance_heads(&self) -> &[GovernanceOpId] {
-        self.evaluation
-            .historical()
-            .complete_governance()
-            .reduction()
-            .governance_heads
-            .as_slice()
-    }
-
-    #[must_use]
     pub const fn artifact_subject(&self) -> ArtifactSubject {
         self.artifact_subject
     }
@@ -97,17 +73,6 @@ impl PreparedArtifactAuthorityIngress {
     }
 
     #[must_use]
-    pub(crate) fn content_authority(&self) -> PreparedContentAuthority<'_> {
-        PreparedContentAuthority {
-            local_account: self.local_account,
-            peer_account: self.peer_account,
-            historical_governance: self.evaluation.historical().complete_governance(),
-            historical_governance_heads: self.historical_governance_heads(),
-            proposed_frontier: &self.proposed_frontier,
-        }
-    }
-
-    #[must_use]
     pub fn projected_peer_governance_evidence(&self) -> crate::AccountViewPeerGovernanceEvidence {
         let current = self
             .evaluation
@@ -119,29 +84,6 @@ impl PreparedArtifactAuthorityIngress {
             operations: current.operations().to_vec(),
             manifests: vec![current.manifest().clone()],
         }
-    }
-}
-
-impl PreparedContentAuthority<'_> {
-    #[must_use]
-    pub(crate) fn historical_governance(&self) -> &CompleteGovernance {
-        self.historical_governance
-    }
-
-    #[must_use]
-    pub(crate) fn room_authority_guard(&self) -> Option<crate::RoomAccountAuthorityGuard> {
-        if self.historical_governance.reduction().account_id != self.peer_account
-            || self.proposed_frontier.local_account != self.local_account
-            || self.proposed_frontier.peer_account != self.peer_account
-        {
-            return None;
-        }
-        Some(crate::RoomAccountAuthorityGuard::peer(
-            self.local_account,
-            self.peer_account,
-            self.historical_governance_heads.to_vec(),
-            self.proposed_frontier.clone(),
-        ))
     }
 }
 

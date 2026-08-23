@@ -19,8 +19,10 @@ pub use model::{
     MessageArchiveRepository, MessageArchiveStoreError, MessageArchiveUsage,
 };
 
-#[allow(unused_imports)]
+#[cfg(test)]
 pub(crate) use admission::insert_in_write;
+#[allow(unused_imports)]
+pub(crate) use admission::{apply_prepared_in_write_default, prepare_insert};
 pub(crate) use audit::audit;
 pub(crate) use retention::initialize_or_audit_usage;
 

@@ -255,7 +255,10 @@ impl FriendPacketIngress {
                 match duplicate_dispatch {
                     Ok(outcome) => break outcome,
                     Err(FriendPacketIngressError::Inbox(
-                        hub_store::InboxStoreError::PreparedReceiptStateChanged,
+                        hub_store::InboxStoreError::PreparedReceiptStateChanged
+                        | hub_store::InboxStoreError::MessageArchive(
+                            hub_store::MessageArchiveStoreError::PreparedStateChanged,
+                        ),
                     )) if receipt_prepare_attempts < MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS => {
                         continue;
                     }
@@ -474,7 +477,10 @@ impl FriendPacketIngress {
             match dispatch {
                 Ok(outcome) => break outcome,
                 Err(FriendPacketIngressError::Inbox(
-                    hub_store::InboxStoreError::PreparedReceiptStateChanged,
+                    hub_store::InboxStoreError::PreparedReceiptStateChanged
+                    | hub_store::InboxStoreError::MessageArchive(
+                        hub_store::MessageArchiveStoreError::PreparedStateChanged,
+                    ),
                 )) if receipt_prepare_attempts < MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS => continue,
                 Err(error) => return Err(error),
             }
@@ -741,6 +747,18 @@ fn receipt_crypto_is_prepared_before_typed_store_dispatch() {
     assert!(
         ingress[authoritative_lookup..content_match]
             .contains("receive_authoritative_duplicate_with_prepared_accepted_artifact_ingress")
+    );
+    let receive_loop_end = ingress[content_match..]
+        .find("// Receipt and envelope are durable")
+        .map(|offset| content_match + offset)
+        .expect("receipt loop end exists");
+    let receipt_loop = &ingress[sequence..receive_loop_end];
+    let archive_prepared_state = receipt_loop
+        .find("MessageArchiveStoreError::PreparedStateChanged")
+        .expect("archive prepared-state retry exists");
+    assert!(
+        receipt_loop[archive_prepared_state..]
+            .contains("receipt_prepare_attempts < MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS")
     );
     assert!(!ingress.contains(&secondary_lookup));
 }
