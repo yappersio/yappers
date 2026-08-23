@@ -34,13 +34,15 @@ use hub_net::{
     PreparedFriendReceipt,
 };
 use hub_store::{
-    InboxReceiveKind, LocalDiagnosticDirection, LocalDiagnosticFriendPacketFailure,
-    LocalDiagnosticObservation, LocalDiagnosticOutcome, LocalDiagnosticProtocol,
-    MESSAGE_ARCHIVE_CONTENT_TYPE,
+    InboxReceiveKind, InboxReceiveOutcome, LocalDiagnosticDirection,
+    LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
+    LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
 };
 use hub_viewbase::ValidatedArtifactGovernance;
 
 type Clock = fn() -> u64;
+
+const MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS: usize = 8;
 
 pub struct FriendPacketIngress {
     app: Arc<HubApp>,
@@ -229,203 +231,253 @@ impl FriendPacketIngress {
         if let Some(hook) = &self.before_store_receive {
             hook();
         }
-        let build_receipt = |context: hub_store::InboxReceiveContext<'_>| {
+        let mut receipt_prepare_attempts = 0;
+        let outcome = loop {
+            receipt_prepare_attempts += 1;
+            if let Some(receipt) = self
+                .app
+                .store()
+                .inbox()
+                .lookup_authoritative_receipt(&verified_packet)?
+            {
+                let verified_persisted_receipt =
+                    verify_receipt_for_manifest(&receipt, &self.recipient_manifest)?;
+                let duplicate_dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> =
+                    self.app
+                        .store()
+                        .inbox()
+                        .receive_authoritative_duplicate_with_prepared_accepted_artifact_ingress(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &verified_persisted_receipt,
+                        )
+                        .map_err(FriendPacketIngressError::from);
+                match duplicate_dispatch {
+                    Ok(outcome) => break outcome,
+                    Err(FriendPacketIngressError::Inbox(
+                        hub_store::InboxStoreError::PreparedReceiptStateChanged,
+                    )) if receipt_prepare_attempts < MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS => {
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            let receipt_seq = self
+                .app
+                .store()
+                .inbox()
+                .next_receipt_sequence(&verified_packet)?;
             let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
                 version: WireVersion::new(),
-                delivery_id: context.envelope.delivery_id,
-                delivery_revision: context.envelope.delivery_revision,
-                packet_id: context.envelope.packet_id,
-                sender_account: context.envelope.from_account,
-                receiver_account: context.envelope.to_account,
+                delivery_id: envelope.delivery_id,
+                delivery_revision: envelope.delivery_revision,
+                packet_id: envelope.packet_id,
+                sender_account: envelope.from_account,
+                receiver_account: envelope.to_account,
                 receiving_device: self.recipient.device_id(),
                 receiving_device_generation: self.recipient.generation(),
-                recipient_manifest_id: context.envelope.recipient_manifest_id,
-                receipt_seq: context.receipt_seq,
+                recipient_manifest_id: envelope.recipient_manifest_id,
+                receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: now_ms,
             })?;
-            verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
-                .map_err(hub_store::InboxStoreError::from)
-        };
-        let outcome = match envelope.content_type.as_str() {
-            MESSAGE_ARCHIVE_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_text_message_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &self.recipient,
-                    &plaintext,
-                    now_ms,
-                    &mut OsEntropy,
-                    build_receipt,
-                )?,
-            ROOM_JOIN_REQUEST_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_room_join_request_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    build_receipt,
-                )?,
-            ROOM_JOIN_GRANTED_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_room_join_granted_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            ROOM_INVITE_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_room_invite_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            CONTENT_OFFER_CONTENT_TYPE => {
-                let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
-                open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
-                self.app
-                    .store()
-                    .inbox()
-                    .receive_content_offer_with_prepared_authority(
-                        &verified_packet,
-                        &prepared_accepted,
-                        &plaintext,
-                        now_ms,
-                        build_receipt,
-                    )?
+            let receipt = verify_receipt_for_manifest(&receipt, &self.recipient_manifest)?;
+            let expected_envelope = envelope.clone();
+            let build_receipt = move |context: hub_store::InboxReceiveContext<'_>| {
+                if context.envelope != &expected_envelope || context.receipt_seq != receipt_seq {
+                    return Err(hub_store::InboxStoreError::PreparedReceiptStateChanged);
+                }
+                Ok(receipt)
+            };
+            let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
+                Ok(match envelope.content_type.as_str() {
+                    MESSAGE_ARCHIVE_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_text_message_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &self.recipient,
+                            &plaintext,
+                            now_ms,
+                            &mut OsEntropy,
+                            build_receipt,
+                        )?,
+                    ROOM_JOIN_REQUEST_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_room_join_request_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            build_receipt,
+                        )?,
+                    ROOM_JOIN_GRANTED_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_room_join_granted_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    ROOM_INVITE_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_room_invite_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    CONTENT_OFFER_CONTENT_TYPE => {
+                        let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
+                        open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
+                        self.app
+                            .store()
+                            .inbox()
+                            .receive_content_offer_with_prepared_authority(
+                                &verified_packet,
+                                &prepared_accepted,
+                                &plaintext,
+                                now_ms,
+                                build_receipt,
+                            )?
+                    }
+                    CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_content_provider_claim_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_content_verified_receipt_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    STREAM_OFFER_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_stream_offer_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    STREAM_ACCEPT_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_stream_accept_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    STREAM_REJECT_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_stream_reject_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    STREAM_STOP_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_stream_stop_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    AUDIO_OFFER_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_audio_offer_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    AUDIO_ACCEPT_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_audio_accept_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    AUDIO_REJECT_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_audio_reject_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    AUDIO_STOP_CONTENT_TYPE => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_audio_stop_with_prepared_authority(
+                            &verified_packet,
+                            &prepared_accepted,
+                            &plaintext,
+                            now_ms,
+                            build_receipt,
+                        )?,
+                    _ => self
+                        .app
+                        .store()
+                        .inbox()
+                        .receive_from_accepted_contact_with_prepared_accepted_artifact_ingress(
+                            &verified_packet,
+                            &prepared_accepted,
+                            build_receipt,
+                        )?,
+                })
+            })();
+            match dispatch {
+                Ok(outcome) => break outcome,
+                Err(FriendPacketIngressError::Inbox(
+                    hub_store::InboxStoreError::PreparedReceiptStateChanged,
+                )) if receipt_prepare_attempts < MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS => continue,
+                Err(error) => return Err(error),
             }
-            CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_content_provider_claim_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_content_verified_receipt_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            STREAM_OFFER_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_stream_offer_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            STREAM_ACCEPT_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_stream_accept_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            STREAM_REJECT_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_stream_reject_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            STREAM_STOP_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_stream_stop_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            AUDIO_OFFER_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_audio_offer_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            AUDIO_ACCEPT_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_audio_accept_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            AUDIO_REJECT_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_audio_reject_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            AUDIO_STOP_CONTENT_TYPE => self
-                .app
-                .store()
-                .inbox()
-                .receive_audio_stop_with_prepared_authority(
-                    &verified_packet,
-                    &prepared_accepted,
-                    &plaintext,
-                    now_ms,
-                    build_receipt,
-                )?,
-            _ => self
-                .app
-                .store()
-                .inbox()
-                .receive_from_accepted_contact_with_prepared_accepted_artifact_ingress(
-                    &verified_packet,
-                    &prepared_accepted,
-                    build_receipt,
-                )?,
         };
         // Receipt and envelope are durable; a failed derived publication is restart-recoverable.
         let _ = self.app.activity().publish_received(
@@ -645,6 +697,52 @@ fn accepted_packet_handlers_require_compound_artifact_ingress() {
         let signature = &inbox[start..start + 320];
         assert!(signature.contains("PreparedAcceptedArtifactIngress"));
     }
+}
+
+#[cfg(test)]
+#[test]
+fn receipt_crypto_is_prepared_before_typed_store_dispatch() {
+    let ingress = include_str!("friend_packet_ingress.rs");
+    let sequence = ingress
+        .find("next_receipt_sequence(&verified_packet)")
+        .expect("receipt sequence preparation exists");
+    let signing = ingress[sequence..]
+        .find("self.recipient.sign_receipt")
+        .map(|offset| sequence + offset)
+        .expect("receipt signing exists");
+    let verification = ingress[signing..]
+        .find("verify_receipt_for_manifest")
+        .map(|offset| signing + offset)
+        .expect("receipt verification exists");
+    let dispatch = ingress[verification..]
+        .find("let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError>")
+        .map(|offset| verification + offset)
+        .expect("typed store dispatch exists");
+    let receipt_closure_start = ingress[verification..dispatch]
+        .find("let build_receipt = move")
+        .map(|offset| verification + offset)
+        .expect("prepared receipt closure exists");
+    let receipt_closure = &ingress[receipt_closure_start..dispatch];
+
+    assert!(sequence < signing && signing < verification && verification < dispatch);
+    assert!(!receipt_closure.contains("sign_receipt("));
+    assert!(!receipt_closure.contains("verify_receipt_for_manifest("));
+    assert!(ingress.contains("MAX_RECEIPT_SEQUENCE_PREPARE_ATTEMPTS: usize = 8"));
+    assert!(ingress.contains("InboxStoreError::PreparedReceiptStateChanged"));
+    let authoritative_lookup = ingress
+        .find("lookup_authoritative_receipt(&verified_packet)")
+        .expect("authoritative receipt lookup exists");
+    let content_match = ingress[authoritative_lookup..]
+        .find("match envelope.content_type.as_str()")
+        .map(|offset| authoritative_lookup + offset)
+        .expect("typed content dispatch exists");
+    let secondary_lookup = ["lookup", "_receipt("].concat();
+    assert!(authoritative_lookup < content_match);
+    assert!(
+        ingress[authoritative_lookup..content_match]
+            .contains("receive_authoritative_duplicate_with_prepared_accepted_artifact_ingress")
+    );
+    assert!(!ingress.contains(&secondary_lookup));
 }
 
 const fn friend_ingress_diagnostic_failure(

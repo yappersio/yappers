@@ -310,6 +310,40 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
+        self.receive_from_accepted_contact_with_prepared_accepted_artifact_ingress_with_expected_receipt(
+            verified,
+            prepared,
+            None,
+            build_receipt,
+        )
+    }
+
+    pub fn receive_authoritative_duplicate_with_prepared_accepted_artifact_ingress(
+        &self,
+        verified: &VerifiedPacket,
+        prepared: &crate::PreparedAcceptedArtifactIngress,
+        expected: &VerifiedReceipt,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError> {
+        self.receive_from_accepted_contact_with_prepared_accepted_artifact_ingress_with_expected_receipt(
+            verified,
+            prepared,
+            Some(expected.receipt()),
+            |_| Err(InboxStoreError::PreparedReceiptStateChanged),
+        )
+    }
+
+    fn receive_from_accepted_contact_with_prepared_accepted_artifact_ingress_with_expected_receipt<
+        F,
+    >(
+        &self,
+        verified: &VerifiedPacket,
+        prepared: &crate::PreparedAcceptedArtifactIngress,
+        expected_receipt: Option<&Receipt>,
+        build_receipt: F,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+    {
         let write = durable_write(self.store.database())?;
         validate_prepared_sender_authority(prepared.authority(), verified.envelope())?;
         crate::account_view::check_prepared_accepted_artifact_ingress_in_write(
@@ -344,6 +378,9 @@ impl<'store> InboxRepository<'store> {
         )?;
         let outcome =
             self.receive_with_kind_hook_in_write(&write, verified, build_receipt, |_, _| Ok(()))?;
+        if expected_receipt.is_some_and(|expected_receipt| &outcome.receipt != expected_receipt) {
+            return Err(InboxStoreError::ReceiptMismatch);
+        }
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -1300,6 +1337,34 @@ impl<'store> InboxRepository<'store> {
         }))
     }
 
+    pub fn next_receipt_sequence(&self, verified: &VerifiedPacket) -> Result<u64, InboxStoreError> {
+        let receiver = InboxReceiverSelector {
+            account_id: verified.receiver_account(),
+            device_id: verified.receiving_device(),
+            device_generation: verified.receiving_device_generation(),
+        };
+        let envelope = verified.envelope();
+        validate_receiver(envelope, receiver)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let allocators = read
+            .open_table(schema::RECEIPT_ALLOCATORS)
+            .map_err(StoreError::from)?;
+        let key = receiver_key(receiver);
+        let allocated = allocators
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_allocator(value.value()))
+            .transpose()?
+            .unwrap_or(0);
+        allocated
+            .checked_add(1)
+            .ok_or(InboxStoreError::ReceiptSequenceExhausted)
+    }
+
     pub(super) fn receive_with_kind_hook<F, P, H>(
         &self,
         verified: &VerifiedPacket,
@@ -1515,6 +1580,39 @@ impl<'store> InboxRepository<'store> {
             .map_err(StoreError::from)?
             .map(|value| decode_receipt(value.value()))
             .transpose()
+    }
+
+    pub fn lookup_authoritative_receipt(
+        &self,
+        verified: &VerifiedPacket,
+    ) -> Result<Option<Receipt>, InboxStoreError> {
+        let receiver = InboxReceiverSelector {
+            account_id: verified.receiver_account(),
+            device_id: verified.receiving_device(),
+            device_generation: verified.receiving_device_generation(),
+        };
+        let envelope = verified.envelope();
+        validate_receiver(envelope, receiver)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let inbox = read.open_table(schema::INBOX).map_err(StoreError::from)?;
+        let key = packet_key(envelope.packet_id);
+        let Some(record) = inbox
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| decode_inbox_record(value.value()))
+            .transpose()?
+        else {
+            return Ok(None);
+        };
+        if &record.envelope != envelope {
+            return Err(InboxStoreError::PacketConflict);
+        }
+        validate_receipt(envelope, receiver, None, &record.receipt)?;
+        Ok(Some(record.receipt))
     }
 
     pub fn lookup_packet(
@@ -1751,6 +1849,8 @@ pub enum InboxStoreError {
     ReceiptMismatch,
     #[error("receipt sequence allocator is exhausted")]
     ReceiptSequenceExhausted,
+    #[error("prepared receipt sequence changed before inbox commit")]
+    PreparedReceiptStateChanged,
     #[error("inbox packet count quota exceeded")]
     CountQuotaExceeded,
     #[error("inbox byte quota exceeded")]
