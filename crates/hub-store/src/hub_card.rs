@@ -415,7 +415,8 @@ impl<'store> HubCardRepository<'store> {
         verified_card: &CryptographicallyVerifiedHubCard,
     ) -> Result<HubCardPutOutcome, HubCardStoreError> {
         let peer_account = verified_card.card().unsigned.account_id;
-        validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
+        let inline_authority =
+            validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
         let prepared_governance = self
             .store
             .peer_governance()
@@ -431,6 +432,7 @@ impl<'store> HubCardRepository<'store> {
             local_account,
             governance,
             verified_card,
+            inline_authority,
         )?;
         drop(read);
         let mut write = self
@@ -484,7 +486,8 @@ impl<'store> HubCardRepository<'store> {
         verified_card: &CryptographicallyVerifiedHubCard,
     ) -> Result<PreparedHubCardContact, HubCardStoreError> {
         let peer_account = verified_card.card().unsigned.account_id;
-        validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
+        let inline_authority =
+            validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
         let read = self
             .store
             .database()
@@ -495,6 +498,7 @@ impl<'store> HubCardRepository<'store> {
             local_account,
             governance,
             verified_card,
+            inline_authority,
         )?;
         prepare_hub_card_contact(
             local_account,
@@ -1949,7 +1953,7 @@ fn validate_bootstrap_contact_validated(
     local_account: AccountId,
     governance: &ValidatedGovernanceClosure,
     verified_card: &CryptographicallyVerifiedHubCard,
-) -> Result<(), HubCardStoreError> {
+) -> Result<Option<CardAuthority>, HubCardStoreError> {
     let card = verified_card.card();
     let manifest = governance.manifest();
     let signer = manifest
@@ -1964,7 +1968,6 @@ fn validate_bootstrap_contact_validated(
         .ok_or(HubCardStoreError::AuthorityMismatch)?;
     if local_account == card.unsigned.account_id
         || governance.account_id() != card.unsigned.account_id
-        || card.unsigned.inline_manifest_proof.is_some()
         || verified_card.resolved_manifest() != manifest
         || card.unsigned.account_id != manifest.id_body.account_id
         || card.unsigned.manifest_id != manifest.manifest_id
@@ -1974,7 +1977,26 @@ fn validate_bootstrap_contact_validated(
     {
         return Err(HubCardStoreError::AuthorityMismatch);
     }
-    Ok(())
+    let Some(proof_bytes) = &card.unsigned.inline_manifest_proof else {
+        return Ok(None);
+    };
+    let proof = decode_canonical_body::<ManifestGovernanceProof>(proof_bytes.as_slice())
+        .map_err(|_| HubCardStoreError::AuthorityMismatch)?;
+    if encode_canonical_body(&proof)
+        .map_err(HubCardStoreError::from)?
+        .as_slice()
+        != proof_bytes.as_slice()
+        || proof.manifest != *manifest
+        || proof.governance_operations.as_slice() != governance.operations()
+        || proof.checkpoint.is_some()
+    {
+        return Err(HubCardStoreError::AuthorityMismatch);
+    }
+    Ok(Some(CardAuthority {
+        local_account: None,
+        manifest: governance.manifest().clone(),
+        reachable: governance.operation_ids().iter().copied().collect(),
+    }))
 }
 
 fn prepare_bootstrap_contact_validated_in_read(
@@ -1982,12 +2004,18 @@ fn prepare_bootstrap_contact_validated_in_read(
     local_account: AccountId,
     governance: &ValidatedGovernanceClosure,
     verified_card: &CryptographicallyVerifiedHubCard,
+    inline_authority: Option<CardAuthority>,
 ) -> Result<PreparedHubCardMutation, HubCardStoreError> {
-    validate_bootstrap_contact_validated(local_account, governance, verified_card)?;
     let card = verified_card.card();
     let canonical = encode_canonical_body(card)?;
-    let authority = detached_authority_from_validated_closure(local_account, governance)?;
-    let encoded = encode_detached_value(&canonical, &authority)?;
+    let (authority, encoded) = match inline_authority {
+        Some(authority) => (authority, encode_value(&canonical)?),
+        None => {
+            let authority = detached_authority_from_validated_closure(local_account, governance)?;
+            let encoded = encode_detached_value(&canonical, &authority)?;
+            (authority, encoded)
+        }
+    };
     prepare_cross_account(read, card, &authority, &canonical, &encoded)
 }
 
@@ -2847,8 +2875,9 @@ mod tests {
         hub_card::HubCardUnsigned,
         ids::{IrohEndpointId, MailboxInboxId},
         manifest::{
-            DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
-            GovernanceProofOperations, ManifestProofBytes, RelayUrls,
+            DeviceManifestCheckpointUnsigned, DeviceRouteDirectAddresses, DeviceRouteHintMode,
+            DeviceRouteUnsigned, DirectAddresses, GovernanceProofOperations, ManifestProofBytes,
+            RelayUrls,
         },
         wire::{FriendSubmissionSecret, WireVersion},
     };
@@ -3295,6 +3324,159 @@ mod tests {
     }
 
     #[test]
+    fn validated_bootstrap_contact_accepts_matching_inline_proof() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = LocalInstallFixture::new();
+        let local_account = AccountId::from_bytes([208; 32]);
+        let closure =
+            ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
+                .expect("sealed closure");
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: closure.manifest().clone(),
+            governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
+                .expect("proof operations"),
+            checkpoint: None,
+        };
+        let card = fixture
+            .device_a
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: fixture.account_id,
+                rotation_epoch: 1,
+                signer_device_id: fixture.device_a.device_id(),
+                signer_device_generation: fixture.device_a.generation(),
+                signer_public_key: fixture.device_a.signing_key().public_key(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([83; 32]),
+                route: Some(LocalInstallFixture::binding(
+                    &fixture.account_id,
+                    &fixture.device_a,
+                    1,
+                )),
+                manifest_id: closure.manifest().manifest_id,
+                manifest_generation: closure.manifest().id_body.generation,
+                inline_manifest_proof: Some(
+                    ManifestProofBytes::new(encode_canonical_body(&proof).expect("proof bytes"))
+                        .expect("bounded proof"),
+                ),
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([87; 32]),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
+                    .expect("mailbox addresses"),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("mailbox relays"),
+                mailbox_inbox_id: closure.manifest().id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([86; 16]),
+            })
+            .expect("inline card");
+        let card = verify_hub_card(&card, closure.manifest()).expect("verified inline card");
+        let store = Store::open(Some(temp.path())).expect("store");
+
+        assert_eq!(
+            store
+                .hub_cards()
+                .put_bootstrap_contact_validated(local_account, &closure, &card)
+                .expect("inline validated put"),
+            HubCardPutOutcome::Inserted,
+        );
+        assert_eq!(
+            store
+                .hub_cards()
+                .put_bootstrap_contact_validated(local_account, &closure, &card)
+                .expect("inline validated idempotent put"),
+            HubCardPutOutcome::AlreadyPresent,
+        );
+        assert_eq!(
+            store
+                .hub_cards()
+                .current(fixture.account_id)
+                .expect("current")
+                .expect("inline card")
+                .cards()
+                .first(),
+            Some(card.card()),
+        );
+        drop(store);
+
+        let reopened = Store::open(Some(temp.path())).expect("reopen store");
+        assert_eq!(
+            reopened
+                .hub_cards()
+                .current(fixture.account_id)
+                .expect("reopened current")
+                .expect("reopened inline card")
+                .cards()
+                .first(),
+            Some(card.card()),
+        );
+    }
+
+    #[test]
+    fn validated_bootstrap_contact_rejects_inline_checkpoint_not_in_closure() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let fixture = LocalInstallFixture::new();
+        let local_account = AccountId::from_bytes([209; 32]);
+        let closure =
+            ValidatedGovernanceClosure::validate(fixture.account_id, fixture.governance.clone())
+                .expect("sealed closure");
+        let checkpoint = fixture
+            .root
+            .sign_manifest_checkpoint(DeviceManifestCheckpointUnsigned {
+                version: WireVersion::new(),
+                account_id: fixture.account_id,
+                manifest_id: closure.manifest().manifest_id,
+                manifest_generation: closure.manifest().id_body.generation,
+                governance_heads: closure.manifest().id_body.governance_heads.clone(),
+            })
+            .expect("checkpoint");
+        let proof = ManifestGovernanceProof {
+            version: WireVersion::new(),
+            manifest: closure.manifest().clone(),
+            governance_operations: GovernanceProofOperations::new(closure.operations().to_vec())
+                .expect("proof operations"),
+            checkpoint: Some(checkpoint),
+        };
+        let card = fixture
+            .device_a
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id: fixture.account_id,
+                rotation_epoch: 1,
+                signer_device_id: fixture.device_a.device_id(),
+                signer_device_generation: fixture.device_a.generation(),
+                signer_public_key: fixture.device_a.signing_key().public_key(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([83; 32]),
+                route: Some(LocalInstallFixture::binding(
+                    &fixture.account_id,
+                    &fixture.device_a,
+                    1,
+                )),
+                manifest_id: closure.manifest().manifest_id,
+                manifest_generation: closure.manifest().id_body.generation,
+                inline_manifest_proof: Some(
+                    ManifestProofBytes::new(encode_canonical_body(&proof).expect("proof bytes"))
+                        .expect("bounded proof"),
+                ),
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([87; 32]),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new())
+                    .expect("mailbox addresses"),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).expect("mailbox relays"),
+                mailbox_inbox_id: closure.manifest().id_body.mailbox_inbox_id,
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([86; 16]),
+            })
+            .expect("inline checkpoint card");
+        let card = verify_hub_card(&card, closure.manifest()).expect("verified card");
+        let store = Store::open(Some(temp.path())).expect("store");
+
+        assert!(matches!(
+            store.hub_cards().prepare_bootstrap_contact_card_validated(
+                local_account,
+                &closure,
+                &card
+            ),
+            Err(HubCardStoreError::AuthorityMismatch)
+        ));
+    }
+
+    #[test]
     fn validated_bootstrap_contact_paths_do_not_revalidate_raw_authority() {
         fn body<'a>(source: &'a str, marker: &str) -> &'a str {
             let source = source.split_once(marker).expect("function marker").1;
@@ -3318,6 +3500,8 @@ mod tests {
         let source = include_str!("hub_card.rs");
         let put = body(source, "pub fn put_bootstrap_contact_validated(");
         let prepare = body(source, "pub fn prepare_bootstrap_contact_card_validated(");
+        let validate = body(source, "fn validate_bootstrap_contact_validated(");
+        let prepare_in_read = body(source, "fn prepare_bootstrap_contact_validated_in_read(");
         let helper = body(source, "fn detached_authority_from_validated_closure(");
         let validated = [put, prepare, helper].concat();
         for forbidden in [
@@ -3325,7 +3509,7 @@ mod tests {
             "validate_closure",
             "verify_hub_card",
             "ManifestCatalog::validate",
-            "detached_authority",
+            "detached_authority(",
             ".prepare_merge(",
         ] {
             assert!(
@@ -3334,6 +3518,28 @@ mod tests {
             );
         }
         assert!(validated.contains(".prepare_merge_validated("));
+        let inline = [validate, prepare_in_read].concat();
+        for forbidden in [
+            "verify_manifest_governance_proof(",
+            "validate_complete_governance(",
+            "ManifestCatalog::validate",
+            "card_authority(",
+            "detached_authority(",
+        ] {
+            assert!(
+                !inline.contains(forbidden),
+                "validated inline path must not call {forbidden}",
+            );
+        }
+        let inline_branch = prepare_in_read
+            .split_once("Some(authority) =>")
+            .expect("inline authority branch")
+            .1
+            .split_once("None =>")
+            .expect("proofless authority branch")
+            .0;
+        assert!(inline_branch.contains("encode_value(&canonical)?"));
+        assert!(!inline_branch.contains("detached_authority"));
         for forbidden in ["ManifestCatalog", "BTreeMap", "parents", "operations()"] {
             assert!(
                 !helper.contains(forbidden),
