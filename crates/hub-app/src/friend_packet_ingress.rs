@@ -195,10 +195,19 @@ impl FriendPacketIngress {
                     &artifact_governance,
                 )?,
         };
+        let prepared_accepted = self.app.prepare_accepted_artifact_ingress(
+            prepared_authority,
+            envelope.to_account,
+            envelope.from_account,
+        )?;
         let (verified_packet, plaintext) = decrypt_verified_packet(
             &self.recipient,
             &self.recipient_manifest,
-            prepared_authority.evaluation().historical().manifest(),
+            prepared_accepted
+                .authority()
+                .evaluation()
+                .historical()
+                .manifest(),
             envelope,
             now_ms,
         )?;
@@ -235,7 +244,8 @@ impl FriendPacketIngress {
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: now_ms,
             })?;
-            verify_receipt_for_manifest(&receipt, &self.recipient_manifest).map_err(Into::into)
+            verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
+                .map_err(hub_store::InboxStoreError::from)
         };
         let outcome = match envelope.content_type.as_str() {
             MESSAGE_ARCHIVE_CONTENT_TYPE => self
@@ -244,7 +254,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_text_message_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &self.recipient,
                     &plaintext,
                     now_ms,
@@ -257,7 +267,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_room_join_request_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     build_receipt,
                 )?,
@@ -267,7 +277,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_room_join_granted_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -278,7 +288,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_room_invite_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -291,7 +301,7 @@ impl FriendPacketIngress {
                     .inbox()
                     .receive_content_offer_with_prepared_authority(
                         &verified_packet,
-                        &prepared_authority,
+                        &prepared_accepted,
                         &plaintext,
                         now_ms,
                         build_receipt,
@@ -303,7 +313,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_content_provider_claim_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -314,7 +324,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_content_verified_receipt_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -325,7 +335,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_stream_offer_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -336,7 +346,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_stream_accept_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -347,7 +357,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_stream_reject_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -358,7 +368,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_stream_stop_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -369,7 +379,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_audio_offer_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -380,7 +390,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_audio_accept_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -391,7 +401,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_audio_reject_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -402,7 +412,7 @@ impl FriendPacketIngress {
                 .inbox()
                 .receive_audio_stop_with_prepared_authority(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     &plaintext,
                     now_ms,
                     build_receipt,
@@ -411,9 +421,9 @@ impl FriendPacketIngress {
                 .app
                 .store()
                 .inbox()
-                .receive_from_accepted_contact_with_prepared_authority(
+                .receive_from_accepted_contact_with_prepared_accepted_artifact_ingress(
                     &verified_packet,
-                    &prepared_authority,
+                    &prepared_accepted,
                     build_receipt,
                 )?,
         };
@@ -539,6 +549,8 @@ pub enum FriendPacketIngressError {
     #[error(transparent)]
     ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
     #[error(transparent)]
+    AcceptedArtifactIngress(#[from] crate::PrepareAcceptedArtifactIngressError),
+    #[error(transparent)]
     PreparedReceiptAuthority(#[from] crate::PreparedReceiptAuthorityError),
     #[error("local recipient device is not active in proved manifest")]
     RecipientDeviceInactive,
@@ -577,6 +589,7 @@ impl FriendPacketIngressError {
             Self::PeerGovernance(_)
             | Self::ArtifactAuthority(_)
             | Self::ArtifactGovernance(_)
+            | Self::AcceptedArtifactIngress(_)
             | Self::SenderAuthorityUnavailable
             | Self::SenderAuthorityRefreshRequired
             | Self::SenderAuthorityInvalid
@@ -600,6 +613,37 @@ impl FriendPacketIngressError {
             }
             Self::InvalidReceiptCarrier => LocalDiagnosticFriendPacketFailure::Receipt,
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn accepted_packet_handlers_require_compound_artifact_ingress() {
+    let ingress = include_str!("friend_packet_ingress.rs");
+    let inbox = include_str!("../../hub-store/src/inbox/repository.rs");
+    let account_view = include_str!("../../hub-store/src/account_view.rs");
+    assert!(!ingress.contains("prepared_accepted.authority(),"));
+    assert!(account_view.contains("artifact_subject() != ArtifactSubject::packet(packet_id)"));
+    for handler in [
+        "receive_text_message_with_prepared_authority",
+        "receive_room_join_request_with_prepared_authority",
+        "receive_room_join_granted_with_prepared_authority",
+        "receive_room_invite_with_prepared_authority",
+        "receive_content_offer_with_prepared_authority",
+        "receive_content_provider_claim_with_prepared_authority",
+        "receive_content_verified_receipt_with_prepared_authority",
+        "receive_stream_offer_with_prepared_authority",
+        "receive_stream_accept_with_prepared_authority",
+        "receive_stream_reject_with_prepared_authority",
+        "receive_stream_stop_with_prepared_authority",
+        "receive_audio_offer_with_prepared_authority",
+        "receive_audio_accept_with_prepared_authority",
+        "receive_audio_reject_with_prepared_authority",
+        "receive_audio_stop_with_prepared_authority",
+    ] {
+        let start = inbox.find(handler).expect("accepted handler exists");
+        let signature = &inbox[start..start + 320];
+        assert!(signature.contains("PreparedAcceptedArtifactIngress"));
     }
 }
 

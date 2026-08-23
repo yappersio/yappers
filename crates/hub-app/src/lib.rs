@@ -183,7 +183,9 @@ pub use account_sync_runtime::{
     AccountSyncRuntimeError, AccountSyncRuntimeReport, AccountSyncRuntimeSnapshot,
     AccountSyncTrigger, MAX_ACCOUNT_SYNC_ROUTES,
 };
-pub use account_view_publication::{AccountViewPublicationError, RebuildAccountViewError};
+pub use account_view_publication::{
+    AccountViewPublicationError, PrepareAcceptedArtifactIngressError, RebuildAccountViewError,
+};
 pub use activity::{
     ActivityAuthoringError, ActivityPublishKind, ActivityPublishOutcome, ActivityQueryCursor,
     ActivityQueryError, ActivityQueryPage, ActivityRecoveryCursor, ActivityRecoveryError,

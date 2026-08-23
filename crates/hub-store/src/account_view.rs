@@ -18,6 +18,7 @@ use hub_core::{
     },
     room_join::RoomMembershipWitness,
     room_sibling_session::{RoomSiblingAuthorityReference, RoomSiblingAuthorityReferenceKind},
+    sender_authority::ArtifactSubject,
     view::TrustedSourceHeads,
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
@@ -83,6 +84,69 @@ pub(crate) struct PreparedCurrentAcceptedContact {
     evidence: PreparedAccountEvidenceCas,
     digest: [u8; 32],
     _seal: PreparedCurrentAcceptedContactSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PreparedProjectedAcceptedContact {
+    local_account: AccountId,
+    peer_account: AccountId,
+    evidence: PreparedAccountEvidenceCas,
+    evidence_token: [u8; 32],
+    checkpoint: AccountViewCheckpoint,
+    projected_peer_frontier: PeerGovernanceFrontier,
+    projected_peer_evidence: AccountViewPeerGovernanceEvidence,
+    digest: [u8; 32],
+    _seal: PreparedProjectedAcceptedContactSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PreparedProjectedAcceptedContactSeal;
+
+/// Sealed authority plus account-contact proof for generic accepted packets.
+#[derive(Debug)]
+pub struct PreparedAcceptedArtifactIngress {
+    authority: crate::PreparedArtifactAuthorityIngress,
+    contact: PreparedAcceptedArtifactContact,
+    digest: [u8; 32],
+    _seal: PreparedAcceptedArtifactIngressSeal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreparedAcceptedArtifactContact {
+    Current(PreparedCurrentAcceptedContact),
+    Projected(PreparedProjectedAcceptedContact),
+}
+
+#[derive(Debug)]
+struct PreparedAcceptedArtifactIngressSeal;
+
+#[derive(Debug, thiserror::Error)]
+pub enum PreparedAcceptedArtifactIngressError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error(transparent)]
+    Evidence(#[from] AccountViewEvidenceStoreError),
+    #[error(transparent)]
+    Checkpoint(#[from] AccountViewCheckpointStoreError),
+    #[error(transparent)]
+    ActivityPublication(#[from] crate::ActivityPublicationStoreError),
+    #[error("current account-view checkpoint is unavailable")]
+    AccountViewUnavailable,
+    #[error("current account-view checkpoint is invalid")]
+    InvalidAccountView,
+    #[error("peer is not an accepted contact in the current account view")]
+    ContactNotAccepted,
+    #[error("account-view evidence changed before accepted artifact ingress committed")]
+    AccountEvidenceCasChanged,
+    #[error("prepared accepted artifact ingress is invalid")]
+    InvalidPrepared,
+}
+
+impl PreparedAcceptedArtifactIngress {
+    #[must_use]
+    pub const fn authority(&self) -> &crate::PreparedArtifactAuthorityIngress {
+        &self.authority
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,6 +296,112 @@ impl UntrustedAccountViewEvidence {
     }
     pub fn reservations(&self) -> &[AccountViewRelationshipReservation] {
         &self.reservations
+    }
+
+    /// Projects one peer's proposed validated closure over complete pre-M2
+    /// evidence. The sealed evidence CAS intentionally remains pre-M2.
+    pub fn with_projected_peer_governance(
+        mut self,
+        mut projected: AccountViewPeerGovernanceEvidence,
+    ) -> Result<Self, AccountViewEvidenceStoreError> {
+        if self.publication.is_some()
+            || projected.peer_account == self.account_id
+            || projected.frontier.as_ref().is_none_or(|frontier| {
+                frontier.local_account != self.account_id
+                    || frontier.peer_account != projected.peer_account
+            })
+        {
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+        }
+        match self
+            .peer_governance
+            .binary_search_by_key(&projected.peer_account, |peer| peer.peer_account)
+        {
+            Ok(index) => {
+                projected
+                    .manifests
+                    .extend(std::mem::take(&mut self.peer_governance[index].manifests));
+                projected
+                    .manifests
+                    .sort_by_key(|manifest| manifest.manifest_id);
+                projected
+                    .manifests
+                    .dedup_by_key(|manifest| manifest.manifest_id);
+                self.peer_governance[index] = projected;
+            }
+            Err(index) => self.peer_governance.insert(index, projected),
+        }
+        validate_cross_evidence(
+            self.account_id,
+            self.publication.as_ref(),
+            &self.documents,
+            &self.peer_governance,
+            &self.reservations,
+        )?;
+        self.evidence_token = derive_evidence_token(&self)?;
+        Ok(self)
+    }
+
+    pub(crate) fn into_prepared_projected_accepted_contact(
+        mut self,
+        validated: &ValidatedAccountViewCheckpoint,
+        peer_account: AccountId,
+    ) -> Result<PreparedProjectedAcceptedContact, AccountViewEvidenceStoreError> {
+        let checkpoint = validated.checkpoint();
+        let projected_peer_evidence = self
+            .peer_governance
+            .binary_search_by_key(&peer_account, |peer| peer.peer_account)
+            .ok()
+            .and_then(|index| self.peer_governance.get(index))
+            .cloned()
+            .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let projected_peer_frontier = projected_peer_evidence
+            .frontier
+            .clone()
+            .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let accepted = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+            .ok()
+            .is_some_and(|index| {
+                checkpoint.snapshot.id_body.contacts.as_slice()[index].state
+                    == ContactState::ACCEPTED
+            });
+        if self.publication.is_some()
+            || self.account_id == peer_account
+            || !accepted
+            || projected_peer_frontier.local_account != self.account_id
+            || projected_peer_frontier.peer_account != peer_account
+            || checkpoint.account_id != self.account_id
+            || checkpoint.frontier.account_id != self.account_id
+            || checkpoint.frontier.quarantine != self.quarantine_frontier
+            || validated.evidence_token() != self.evidence_token
+            || checkpoint.validate_integrity().is_err()
+            || validate_checkpoint_candidate_shape(checkpoint, &self).is_err()
+        {
+            return Err(AccountViewEvidenceStoreError::InvalidCrossEvidence);
+        }
+        let evidence = self
+            .prepared_cas
+            .take()
+            .ok_or(AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        let mut prepared = PreparedProjectedAcceptedContact {
+            local_account: self.account_id,
+            peer_account,
+            evidence,
+            evidence_token: self.evidence_token,
+            checkpoint: checkpoint.clone(),
+            projected_peer_frontier,
+            projected_peer_evidence,
+            digest: [0; 32],
+            _seal: PreparedProjectedAcceptedContactSeal,
+        };
+        prepared.digest = derive_prepared_projected_accepted_contact_digest(&prepared)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        Ok(prepared)
     }
 
     /// Consumes one store-created checkpoint candidate and its opaque validated
@@ -553,6 +723,75 @@ impl<'store> AccountViewRepository<'store> {
             .begin_read()
             .map_err(StoreError::from)?;
         load_evidence_in_read(&read, account_id, None)
+    }
+
+    pub fn prepare_current_accepted_artifact_ingress(
+        &self,
+        authority: crate::PreparedArtifactAuthorityIngress,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError> {
+        if authority.peer_delta().is_some()
+            || authority.proposed_governance_frontier().local_account != local_account
+            || authority.proposed_governance_frontier().peer_account != peer_account
+        {
+            return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+        }
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        let current = prepare_current_accepted_contact_in_read(&read, local_account, peer_account)
+            .map_err(map_prepared_current_accepted_contact_error)?;
+        prepare_accepted_artifact_ingress(
+            authority,
+            PreparedAcceptedArtifactContact::Current(current),
+        )
+    }
+
+    pub(crate) fn bind_projected_accepted_artifact_ingress(
+        &self,
+        authority: crate::PreparedArtifactAuthorityIngress,
+        projected: PreparedProjectedAcceptedContact,
+    ) -> Result<PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError> {
+        let Some(delta) = authority.peer_delta() else {
+            return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+        };
+        let governance_cas = authority.evaluation().governance_cas();
+        if delta.local_account() != projected.local_account
+            || delta.peer_account() != projected.peer_account
+            || delta.expected_cas() != governance_cas.expected()
+            || delta.proposed_cas() != governance_cas.proposed()
+            || authority.proposed_governance_frontier() != &projected.projected_peer_frontier
+            || projected.projected_peer_evidence.frontier.as_ref()
+                != Some(&projected.projected_peer_frontier)
+            || projected.projected_peer_evidence.operations
+                != delta.proposed_governance().operations()
+            || !projected
+                .projected_peer_evidence
+                .manifests
+                .iter()
+                .any(|manifest| manifest == delta.proposed_manifest())
+        {
+            return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+        }
+        prepare_accepted_artifact_ingress(
+            authority,
+            PreparedAcceptedArtifactContact::Projected(projected),
+        )
+    }
+
+    pub fn prepare_projected_accepted_artifact_ingress(
+        &self,
+        authority: crate::PreparedArtifactAuthorityIngress,
+        evidence: UntrustedAccountViewEvidence,
+        validated: &ValidatedAccountViewCheckpoint,
+        peer_account: AccountId,
+    ) -> Result<PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError> {
+        let projected =
+            evidence.into_prepared_projected_accepted_contact(validated, peer_account)?;
+        self.bind_projected_accepted_artifact_ingress(authority, projected)
     }
 
     pub fn load_current_checkpoint(
@@ -1840,6 +2079,179 @@ fn derive_prepared_current_accepted_contact_digest(
     hasher.update(prepared.peer_account.as_bytes());
     hasher.update(&prepared.evidence.digest());
     *hasher.finalize().as_bytes()
+}
+
+fn prepare_accepted_artifact_ingress(
+    authority: crate::PreparedArtifactAuthorityIngress,
+    contact: PreparedAcceptedArtifactContact,
+) -> Result<PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError> {
+    let (local_account, peer_account, contact_digest) = match &contact {
+        PreparedAcceptedArtifactContact::Current(current) => {
+            (current.local_account, current.peer_account, current.digest)
+        }
+        PreparedAcceptedArtifactContact::Projected(projected) => (
+            projected.local_account,
+            projected.peer_account,
+            projected.digest,
+        ),
+    };
+    if authority.proposed_governance_frontier().local_account != local_account
+        || authority.proposed_governance_frontier().peer_account != peer_account
+    {
+        return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+    }
+    let mut prepared = PreparedAcceptedArtifactIngress {
+        authority,
+        contact,
+        digest: [0; 32],
+        _seal: PreparedAcceptedArtifactIngressSeal,
+    };
+    prepared.digest = derive_prepared_accepted_artifact_ingress_digest(
+        prepared.authority.proposed_governance_frontier(),
+        prepared.authority.digest(),
+        contact_digest,
+    )?;
+    Ok(prepared)
+}
+
+pub(crate) fn check_prepared_accepted_artifact_ingress_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedAcceptedArtifactIngress,
+    local_account: AccountId,
+    peer_account: AccountId,
+    packet_id: PacketId,
+) -> Result<(), PreparedAcceptedArtifactIngressError> {
+    if prepared.authority.packet_id() != packet_id
+        || prepared.authority.artifact_subject() != ArtifactSubject::packet(packet_id)
+    {
+        return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+    }
+    let contact_digest = match &prepared.contact {
+        PreparedAcceptedArtifactContact::Current(current) => {
+            if current.local_account != local_account || current.peer_account != peer_account {
+                return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+            }
+            check_prepared_current_accepted_contact_in_write(write, current)
+                .map_err(map_prepared_current_accepted_contact_error)?;
+            current.digest
+        }
+        PreparedAcceptedArtifactContact::Projected(projected) => {
+            if projected.local_account != local_account || projected.peer_account != peer_account {
+                return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+            }
+            if projected.digest != derive_prepared_projected_accepted_contact_digest(projected)? {
+                return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+            }
+            prepared_cas::check_sealed_in_write(write, &projected.evidence).map_err(|error| {
+                match error {
+                    AccountViewCheckpointStoreError::Store(error) => {
+                        PreparedAcceptedArtifactIngressError::Store(error)
+                    }
+                    AccountViewCheckpointStoreError::CandidateChanged => {
+                        PreparedAcceptedArtifactIngressError::AccountEvidenceCasChanged
+                    }
+                    error => PreparedAcceptedArtifactIngressError::Checkpoint(error),
+                }
+            })?;
+            projected.digest
+        }
+    };
+    if prepared.digest
+        != derive_prepared_accepted_artifact_ingress_digest(
+            prepared.authority.proposed_governance_frontier(),
+            prepared.authority.digest(),
+            contact_digest,
+        )?
+    {
+        return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+    }
+    Ok(())
+}
+
+pub(crate) fn install_prepared_projected_accepted_contact_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedAcceptedArtifactIngress,
+) -> Result<(), PreparedAcceptedArtifactIngressError> {
+    let PreparedAcceptedArtifactContact::Projected(projected) = &prepared.contact else {
+        return Ok(());
+    };
+    if prepared.authority.proposed_governance_frontier() != &projected.projected_peer_frontier {
+        return Err(PreparedAcceptedArtifactIngressError::InvalidPrepared);
+    }
+    let checkpoint_bytes = encode_canonical_body(&projected.checkpoint)
+        .map_err(|_| PreparedAcceptedArtifactIngressError::InvalidPrepared)?;
+    write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?
+        .insert(
+            projected.local_account.as_bytes().as_slice(),
+            checkpoint_bytes.as_slice(),
+        )
+        .map_err(StoreError::from)?;
+    persist_validated_evidence_token_in_write(
+        write,
+        projected.local_account,
+        projected.evidence_token,
+        &projected.checkpoint,
+    )?;
+    crate::activity_retention::publish_ready_in_write(write, &projected.checkpoint)?;
+    Ok(())
+}
+
+fn derive_prepared_projected_accepted_contact_digest(
+    prepared: &PreparedProjectedAcceptedContact,
+) -> Result<[u8; 32], PreparedAcceptedArtifactIngressError> {
+    let checkpoint = encode_canonical_body(&prepared.checkpoint)
+        .map_err(|_| PreparedAcceptedArtifactIngressError::InvalidPrepared)?;
+    let frontier = encode_canonical_body(&prepared.projected_peer_frontier)
+        .map_err(|_| PreparedAcceptedArtifactIngressError::InvalidPrepared)?;
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-projected-accepted-contact.v1");
+    hasher.update(prepared.local_account.as_bytes());
+    hasher.update(prepared.peer_account.as_bytes());
+    hasher.update(&prepared.evidence.digest());
+    hasher.update(&prepared.evidence_token);
+    hasher.update(&checkpoint);
+    hasher.update(&frontier);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn derive_prepared_accepted_artifact_ingress_digest(
+    frontier: &PeerGovernanceFrontier,
+    authority_digest: [u8; 32],
+    contact_digest: [u8; 32],
+) -> Result<[u8; 32], PreparedAcceptedArtifactIngressError> {
+    let frontier = encode_canonical_body(frontier)
+        .map_err(|_| PreparedAcceptedArtifactIngressError::InvalidPrepared)?;
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-accepted-artifact-ingress.v1");
+    hasher.update(&frontier);
+    hasher.update(&authority_digest);
+    hasher.update(&contact_digest);
+    Ok(*hasher.finalize().as_bytes())
+}
+
+fn map_prepared_current_accepted_contact_error(
+    error: PreparedCurrentAcceptedContactError,
+) -> PreparedAcceptedArtifactIngressError {
+    match error {
+        PreparedCurrentAcceptedContactError::Store(error) => {
+            PreparedAcceptedArtifactIngressError::Store(error)
+        }
+        PreparedCurrentAcceptedContactError::AccountViewUnavailable => {
+            PreparedAcceptedArtifactIngressError::AccountViewUnavailable
+        }
+        PreparedCurrentAcceptedContactError::InvalidAccountView => {
+            PreparedAcceptedArtifactIngressError::InvalidAccountView
+        }
+        PreparedCurrentAcceptedContactError::ContactNotAccepted => {
+            PreparedAcceptedArtifactIngressError::ContactNotAccepted
+        }
+        PreparedCurrentAcceptedContactError::PreparedStateChanged => {
+            PreparedAcceptedArtifactIngressError::AccountEvidenceCasChanged
+        }
+        PreparedCurrentAcceptedContactError::InvalidPrepared => {
+            PreparedAcceptedArtifactIngressError::InvalidPrepared
+        }
+    }
 }
 
 fn map_current_accepted_contact_evidence_error(

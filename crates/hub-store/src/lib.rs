@@ -524,6 +524,7 @@ pub use account_view::{
     AccountViewCheckpointStoreError, AccountViewDocumentEvidence, AccountViewEvidenceStoreError,
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource, CurrentSiblingRoomIntentInput,
+    PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
     PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError,
     PreparedRevokeAccountEvidence, UntrustedAccountViewEvidence,
 };

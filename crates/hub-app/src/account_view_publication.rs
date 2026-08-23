@@ -51,7 +51,57 @@ pub(crate) struct PreparedAccountViewPublication {
     pub(crate) used_cached_authority: bool,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum PrepareAcceptedArtifactIngressError {
+    #[error(transparent)]
+    Store(#[from] hub_store::PreparedAcceptedArtifactIngressError),
+    #[error(transparent)]
+    Evidence(#[from] AccountViewEvidenceStoreError),
+    #[error(transparent)]
+    Publication(#[from] AccountViewPublicationError),
+}
+
 impl HubApp {
+    pub(crate) fn prepare_accepted_artifact_ingress(
+        &self,
+        authority: hub_store::PreparedArtifactAuthorityIngress,
+        local_account: AccountId,
+        peer_account: AccountId,
+    ) -> Result<hub_store::PreparedAcceptedArtifactIngress, PrepareAcceptedArtifactIngressError>
+    {
+        if authority.peer_delta().is_none() {
+            return Ok(self
+                .store()
+                .account_views()
+                .prepare_current_accepted_artifact_ingress(
+                    authority,
+                    local_account,
+                    peer_account,
+                )?);
+        }
+        let projected_peer = authority.projected_peer_governance_evidence();
+        let evidence = self
+            .store()
+            .account_views()
+            .load_checkpoint_candidate(local_account)?
+            .with_projected_peer_governance(projected_peer)?;
+        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
+        let PreparedAccountViewPublication {
+            evidence,
+            checkpoint,
+            ..
+        } = prepared;
+        self.store()
+            .account_views()
+            .prepare_projected_accepted_artifact_ingress(
+                authority,
+                evidence,
+                &checkpoint,
+                peer_account,
+            )
+            .map_err(Into::into)
+    }
+
     pub fn rebuild_account_view(
         &self,
         account_id: AccountId,
