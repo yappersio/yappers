@@ -101,6 +101,35 @@ fn assert_pending_receipt_state(
     );
 }
 
+struct CapturingFriendRequestIngress {
+    inner: FriendRequestIngress,
+    inner_error: Arc<Mutex<Option<String>>>,
+}
+
+impl std::fmt::Debug for CapturingFriendRequestIngress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CapturingFriendRequestIngress")
+            .finish()
+    }
+}
+
+impl hub_net::FriendRequestService for CapturingFriendRequestIngress {
+    async fn handle(
+        &self,
+        peer: AuthenticatedTransportPeer,
+        body: FriendControlBody,
+        authority: FinalizedArtifactAuthorityEvidence,
+    ) -> Result<PreparedFriendReceipt, hub_net::FriendRequestServiceError> {
+        self.inner
+            .receive_with_finalized_authority(peer, body, &authority)
+            .map_err(|error| {
+                *self.inner_error.lock().unwrap() = Some(format!("{error:?}"));
+                hub_net::FriendRequestServiceError::Rejected("invalid friend control")
+            })
+    }
+}
+
 #[tokio::test]
 async fn initial_friend_request_recaptures_guard_after_hub_card_authority_import() {
     let sender = AccountFixture::new(SENDER_MNEMONIC, 22);
@@ -844,10 +873,17 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
     let error = ingress
         .receive_test(sender_live.peer(), invalid_payload)
         .unwrap_err();
-    assert!(matches!(
-        error,
-        FriendPacketIngressError::SenderManifestNotCurrent
-    ));
+    assert!(
+        matches!(
+            &error,
+            FriendPacketIngressError::ArtifactAuthority(
+                hub_store::ArtifactAuthorityIngressPrepareError::Evaluation(
+                    hub_viewbase::ArtifactAuthorityEvaluationError::AuthorityRefreshRequired
+                )
+            )
+        ),
+        "unexpected revoked-sender error: {error:?}"
+    );
 
     let alternate_receiver = AccountFixture::new(RECEIVER_MNEMONIC, 55);
     let undecryptable = packet_body(
@@ -862,10 +898,17 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
     let error = ingress
         .receive_from_mailbox_test(undecryptable)
         .unwrap_err();
-    assert!(matches!(
-        error,
-        FriendPacketIngressError::SenderManifestNotCurrent
-    ));
+    assert!(
+        matches!(
+            &error,
+            FriendPacketIngressError::ArtifactAuthority(
+                hub_store::ArtifactAuthorityIngressPrepareError::Evaluation(
+                    hub_viewbase::ArtifactAuthorityEvaluationError::AuthorityRefreshRequired
+                )
+            )
+        ),
+        "unexpected revoked-sender mailbox error: {error:?}"
+    );
 
     for packet_id in [invalid_payload_id, undecryptable_id] {
         assert_eq!(app.store().inbox().lookup_packet(packet_id).unwrap(), None);
@@ -878,6 +921,940 @@ async fn revoked_sender_is_rejected_before_decrypt_or_payload_effects() {
             .unwrap()
             .messages
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 16);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 37);
+    let sender_account = sender.root.account_id();
+    let receiver_account = receiver.root.account_id();
+    let sender_proof = sender.proof_bytes();
+    let receiver_proof = receiver.proof_bytes();
+    let sender_card = sender.card();
+    let receiver_card = receiver.card();
+    let (sender_advanced_governance, sender_advanced_manifest) =
+        governance_after_additional_device(&sender);
+    let (receiver_benign_governance, receiver_final_governance) =
+        governance_after_additional_device_then_revoke_original(&receiver);
+    let sender_directory = tempfile::tempdir().unwrap();
+    let receiver_directory = tempfile::tempdir().unwrap();
+    let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
+    install_local_account(&sender_app, &sender);
+    install_local_account(&receiver_app, &receiver);
+    let sender_device = Arc::new(sender.device);
+    let receiver_device = Arc::new(receiver.device);
+
+    let sender_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&sender_app),
+        Arc::clone(&sender_device),
+        sender_proof.clone(),
+        activity_later_time,
+    )
+    .unwrap();
+    let receiver_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_proof.clone(),
+        activity_receive_time,
+    )
+    .unwrap();
+    let sender_endpoint =
+        EndpointConfig::new(sender.endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let receiver_endpoint =
+        EndpointConfig::new(receiver.endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let sender_router = HubRouterBuilder::new(sender_endpoint)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(sender_ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let receiver_request_error = Arc::new(Mutex::new(None));
+    let receiver_router = HubRouterBuilder::new(receiver_endpoint)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(CapturingFriendRequestIngress {
+                inner: receiver_ingress,
+                inner_error: Arc::clone(&receiver_request_error),
+            }),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let control_client = FriendRequestClient::new();
+    let authored = sender_app
+        .friend_authoring()
+        .request(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            &sender_card,
+            &receiver_card,
+            FriendDisplayName::new("Sender".to_owned()).unwrap(),
+            None,
+            ACTIVITY_BASE_MS + 1_000,
+            &mut PatternEntropy(230),
+        )
+        .unwrap();
+    let sender_historical_manifest = &sender.proof.manifest;
+    let sender_historical_device = sender_historical_manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| entry.device_id == authored.request.packet.from_device)
+        .unwrap();
+    assert_eq!(
+        sender_card.unsigned.account_id,
+        authored.request.packet.from_account
+    );
+    assert_eq!(
+        sender_card.unsigned.manifest_id,
+        authored.request.packet.sender_manifest_id
+    );
+    assert_eq!(
+        sender_card.unsigned.manifest_generation,
+        sender_historical_manifest.id_body.generation
+    );
+    assert_eq!(
+        sender_card.unsigned.signer_device_id,
+        authored.request.packet.from_device
+    );
+    assert_eq!(
+        sender_card.unsigned.signer_device_generation,
+        authored.request.packet.from_device_generation
+    );
+    assert_eq!(
+        sender_card.unsigned.signer_public_key,
+        sender_historical_device.signing_public_key
+    );
+    assert_eq!(
+        sender_card.unsigned.iroh_endpoint_id,
+        sender_historical_device.iroh_endpoint_id
+    );
+    assert_eq!(
+        sender_card.unsigned.mailbox_inbox_id,
+        sender_historical_manifest.id_body.mailbox_inbox_id
+    );
+    let request_result = control_client
+        .send(
+            sender_router.endpoint(),
+            receiver_router.endpoint().addr(),
+            &FriendControlBody::Request(authored.request.clone()),
+            &authored.authority_plan,
+        )
+        .await;
+    let request_error = receiver_request_error.lock().unwrap().clone();
+    let request_receipt = request_result.unwrap_or_else(|error| {
+        panic!(
+            "friend request transport error: {error:?}; receiver ingress error: {request_error:?}"
+        )
+    });
+    sender_app
+        .deliveries()
+        .apply_receipt_exchange(&request_receipt, ACTIVITY_BASE_MS + 2_100)
+        .unwrap();
+    let accepted = receiver_app
+        .friend_authoring()
+        .accept(
+            Arc::clone(&receiver_device),
+            receiver_proof.clone(),
+            &receiver_card,
+            sender_account,
+            authored.request_id,
+            ACTIVITY_BASE_MS + 2_500,
+            &mut PatternEntropy(231),
+        )
+        .unwrap();
+    let decision_receipt = control_client
+        .send(
+            receiver_router.endpoint(),
+            sender_router.endpoint().addr(),
+            &FriendControlBody::Decision(accepted.decision),
+            &accepted.authority_plan,
+        )
+        .await
+        .unwrap();
+    receiver_app
+        .deliveries()
+        .apply_receipt_exchange(&decision_receipt, ACTIVITY_BASE_MS + 3_100)
+        .unwrap();
+    let sender_checkpoint = sender_app.rebuild_account_view(sender_account).unwrap();
+    assert!(
+        sender_checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| {
+                contact.peer_account == receiver_account
+                    && contact.state == hub_core::wire::ContactState::ACCEPTED
+            })
+    );
+    let receiver_checkpoint = receiver_app.rebuild_account_view(receiver_account).unwrap();
+    assert!(
+        receiver_checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| {
+                contact.peer_account == sender_account
+                    && contact.state == hub_core::wire::ContactState::ACCEPTED
+            })
+    );
+
+    let authored_packet = sender_app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            receiver_account,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"immutable direct archived message",
+            ACTIVITY_BASE_MS + 3_200,
+            &mut PatternEntropy(232),
+        )
+        .unwrap();
+    let envelope = authored_packet.packet.packet.clone();
+    let packet_id = envelope.packet_id;
+    let delivery_id = envelope.delivery_id;
+    let delivery_revision = envelope.delivery_revision;
+    let ciphertext = envelope.ciphertext.clone();
+    let canonical_envelope = encode_canonical_body(&envelope).unwrap();
+    let original_sender_manifest = envelope.sender_manifest_id;
+    assert_eq!(original_sender_manifest, sender.proof.manifest.manifest_id);
+    assert_eq!(envelope.from_device, sender_device.device_id());
+
+    let sender_advanced =
+        validate_complete_governance(sender_account, &sender_advanced_governance).unwrap();
+    sender_app
+        .store()
+        .governance()
+        .merge_closure(
+            &sender_advanced_governance,
+            sender_advanced.reduction().governance_heads.as_slice(),
+        )
+        .unwrap();
+    sender_app
+        .rebuild_current_account_authority(sender_account)
+        .unwrap();
+    let sender_current_m2 = sender_app
+        .current_manifest_authority(sender_account)
+        .unwrap();
+    assert_ne!(
+        sender_advanced_manifest.manifest_id,
+        original_sender_manifest
+    );
+    assert_eq!(sender_current_m2.manifest(), &sender_advanced_manifest);
+    assert_eq!(
+        sender_current_m2.operations(),
+        sender_advanced_governance.as_slice()
+    );
+    assert_eq!(
+        sender_current_m2
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice(),
+        sender_advanced.reduction().governance_heads.as_slice()
+    );
+
+    sender_router.shutdown().await.unwrap();
+    receiver_router.shutdown().await.unwrap();
+    drop(sender_router);
+    drop(receiver_router);
+    drop(sender_app);
+    drop(receiver_app);
+
+    let sender_app = Arc::new(HubApp::open(Some(sender_directory.path())).unwrap());
+    let receiver_app = Arc::new(HubApp::open(Some(receiver_directory.path())).unwrap());
+    sender_app
+        .rebuild_current_account_authority(sender_account)
+        .unwrap();
+    let sender_current_m2 = sender_app
+        .current_manifest_authority(sender_account)
+        .unwrap();
+    assert_eq!(sender_current_m2.manifest(), &sender_advanced_manifest);
+    assert_eq!(
+        sender_current_m2.operations(),
+        sender_advanced_governance.as_slice()
+    );
+    assert_eq!(
+        sender_current_m2
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice(),
+        sender_advanced.reduction().governance_heads.as_slice()
+    );
+    let sender_checkpoint = sender_app.rebuild_account_view(sender_account).unwrap();
+    assert!(
+        sender_checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| {
+                contact.peer_account == receiver_account
+                    && contact.state == hub_core::wire::ContactState::ACCEPTED
+            })
+    );
+    receiver_app
+        .rebuild_current_account_authority(receiver_account)
+        .unwrap();
+    let receiver_checkpoint = receiver_app.rebuild_account_view(receiver_account).unwrap();
+    assert!(
+        receiver_checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .any(|contact| {
+                contact.peer_account == sender_account
+                    && contact.state == hub_core::wire::ContactState::ACCEPTED
+            })
+    );
+    let sender_ingress = FriendRequestIngress::with_clock(
+        Arc::clone(&sender_app),
+        Arc::clone(&sender_device),
+        sender_proof,
+        activity_later_time,
+    )
+    .unwrap();
+    let receiver_packet_ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&receiver_app),
+        Arc::clone(&receiver_device),
+        receiver_proof,
+        activity_later_time,
+    )
+    .unwrap();
+    let sender_endpoint =
+        EndpointConfig::new(sender.endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let receiver_endpoint =
+        EndpointConfig::new(receiver.endpoint_secret.clone(), EndpointMode::LocalOnly)
+            .bind()
+            .await
+            .unwrap();
+    let sender_router = HubRouterBuilder::new(sender_endpoint)
+        .accept_handler(
+            HubProtocol::FriendRequest,
+            FriendRequestHandler::new(sender_ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let post_commit = Arc::new(AtomicBool::new(false));
+    let packet_inner_error = Arc::new(Mutex::new(None));
+    let receiver_router = HubRouterBuilder::new(receiver_endpoint)
+        .accept_handler(
+            HubProtocol::FriendPacket,
+            FriendPacketHandler::new(DropFirstPacketReceipt {
+                inner: receiver_packet_ingress,
+                drop_next: AtomicBool::new(true),
+                post_commit: Arc::clone(&post_commit),
+                inner_error: Arc::clone(&packet_inner_error),
+            }),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let refreshed_receiver_card = card_for_endpoint_route(
+        &receiver.root,
+        receiver_device.as_ref(),
+        &receiver.proof,
+        &receiver_router.endpoint().addr(),
+        2,
+        1,
+        ACTIVITY_BASE_MS + 3_200,
+    );
+    sender_app
+        .import_hub_card(&refreshed_receiver_card)
+        .unwrap();
+    assert_eq!(
+        sender_app
+            .deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .len(),
+        1
+    );
+    let route_generic_due = sender_app
+        .store()
+        .outbox()
+        .pending_generic_due_for_route(u64::MAX, sender_account, receiver_account, 10)
+        .unwrap();
+    assert_eq!(
+        route_generic_due.len(),
+        1,
+        "expected one generic owner for sender-to-receiver route; got {}",
+        route_generic_due.len()
+    );
+    assert_eq!(
+        route_generic_due[0].envelope.delivery_id, delivery_id,
+        "generic owner selected a different delivery"
+    );
+    let scheduled_retry = sender_app
+        .store()
+        .outbox()
+        .get(delivery_id)
+        .unwrap()
+        .unwrap();
+    let retry_now = scheduled_retry.next_retry_at_ms;
+    if let Some(expires_at_ms) = scheduled_retry.envelope.expires_at_ms {
+        assert!(retry_now <= expires_at_ms);
+    }
+    let retry_route = DeliveryRetryRoute::new(
+        &sender_app,
+        Arc::clone(&sender_device),
+        sender_account,
+        receiver_account,
+        retry_now,
+    )
+    .unwrap();
+    let mut retry_runtime = DeliveryRetryRuntime::spawn_generic_only(
+        Arc::clone(&sender_app),
+        sender_router.endpoint().clone(),
+        Vec::new(),
+        DeliveryRetryRuntimeConfig::new(
+            Duration::from_secs(3_600),
+            10,
+            RetryPolicy::new(60_000, 60_000).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let startup = retry_runtime.wait_startup().await.unwrap();
+    assert_eq!(startup.routes_considered, 0);
+    assert_eq!(startup.attempted, 0);
+    retry_runtime.upsert_route(retry_route).await.unwrap();
+    let first_retry = retry_runtime.flush_now(retry_now).await.unwrap();
+    retry_runtime.shutdown().await.unwrap();
+    let post_retry_status = sender_app.store().outbox().status(delivery_id).unwrap();
+    let sender_contact_state = sender_app
+        .store()
+        .account_views()
+        .load_current_checkpoint(sender_account)
+        .ok()
+        .flatten()
+        .and_then(|checkpoint| {
+            checkpoint
+                .snapshot
+                .id_body
+                .contacts
+                .as_slice()
+                .iter()
+                .find(|contact| contact.peer_account == receiver_account)
+                .map(|contact| format!("{:?}", contact.state))
+        });
+    assert_eq!(
+        first_retry.attempted, 1,
+        "retry report: {first_retry:?}; post-flush outbox status: {post_retry_status:?}; sender contact state: {sender_contact_state:?}"
+    );
+    assert_eq!(first_retry.deferred, 1);
+    let receiver_packet_after_retry = receiver_app
+        .store()
+        .inbox()
+        .lookup_packet(packet_id)
+        .unwrap();
+    let receiver_receipt_after_retry = receiver_app
+        .store()
+        .inbox()
+        .lookup_receipt(packet_id)
+        .unwrap();
+    let packet_inner_error = packet_inner_error.lock().unwrap().clone();
+    assert!(
+        post_commit.load(Ordering::Acquire),
+        "retry report: {first_retry:?}; receiver packet: {receiver_packet_after_retry:?}; receiver receipt: {receiver_receipt_after_retry:?}; packet ingress error: {packet_inner_error:?}"
+    );
+    let receiver_peer_m2 = receiver_app
+        .store()
+        .peer_governance()
+        .snapshot(receiver_account, sender_account)
+        .unwrap()
+        .unwrap();
+    assert!(!receiver_peer_m2.frontier.refresh_required);
+    assert_eq!(receiver_peer_m2.frontier.local_account, receiver_account);
+    assert_eq!(receiver_peer_m2.frontier.peer_account, sender_account);
+    assert_eq!(receiver_peer_m2.frontier.record_count, 2);
+    assert_eq!(
+        receiver_peer_m2.operations,
+        sender_advanced_governance.as_slice()
+    );
+    let receiver_checkpoint_after_ingress = receiver_app
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        receiver_checkpoint_after_ingress
+            .frontier
+            .peer_governance
+            .as_slice(),
+        std::slice::from_ref(&receiver_peer_m2.frontier)
+    );
+
+    let pending = sender_app
+        .store()
+        .outbox()
+        .get(delivery_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(pending.envelope.packet_id, packet_id);
+    assert_eq!(pending.envelope.delivery_revision, delivery_revision);
+    assert_eq!(
+        pending.envelope.sender_manifest_id,
+        original_sender_manifest
+    );
+    assert_eq!(pending.envelope.ciphertext, ciphertext);
+    assert_eq!(
+        encode_canonical_body(&pending.envelope).unwrap(),
+        canonical_envelope
+    );
+    let stored_receipt = receiver_app
+        .store()
+        .inbox()
+        .lookup_receipt(packet_id)
+        .unwrap()
+        .unwrap();
+    let receiver_packet_before_replay = receiver_app
+        .store()
+        .inbox()
+        .lookup_packet(packet_id)
+        .unwrap();
+    assert_eq!(receiver_packet_before_replay, Some(envelope.clone()));
+    let receiver_receipt_before_replay = receiver_app
+        .store()
+        .inbox()
+        .lookup_receipt(packet_id)
+        .unwrap();
+    assert_eq!(receiver_receipt_before_replay, Some(stored_receipt.clone()));
+    let receiver_archive_before_replay = receiver_app
+        .store()
+        .message_archive()
+        .page(receiver_account, sender_account, None, 10)
+        .unwrap();
+    assert_eq!(receiver_archive_before_replay.messages.len(), 1);
+    assert_eq!(
+        receiver_archive_before_replay.messages[0].packet_id(),
+        packet_id
+    );
+    let receiver_checkpoint_before_replay = receiver_app
+        .store()
+        .account_views()
+        .load_current_checkpoint(receiver_account)
+        .unwrap()
+        .unwrap();
+    let receiver_peer_before_replay = receiver_app
+        .store()
+        .peer_governance()
+        .snapshot(receiver_account, sender_account)
+        .unwrap();
+
+    let retry_authority = sender_app
+        .prepare_packet_authority(&pending.envelope, sender_device.as_ref())
+        .unwrap();
+    let retried_body = FriendPacketBody {
+        version: WireVersion::new(),
+        authority: retry_authority.carrier,
+        packet: pending.envelope.clone(),
+    };
+    assert_eq!(retried_body.packet.packet_id, packet_id);
+    assert_eq!(retried_body.packet.ciphertext, ciphertext);
+    assert_eq!(
+        encode_canonical_body(&retried_body.packet).unwrap(),
+        canonical_envelope
+    );
+    let held_receipt = FriendPacketClient::new()
+        .send(
+            sender_router.endpoint(),
+            receiver_router.endpoint().addr(),
+            &retried_body,
+            &retry_authority.page_plan,
+        )
+        .await
+        .unwrap();
+    assert_eq!(held_receipt.body.receipt, stored_receipt);
+    assert_eq!(
+        receiver_app
+            .store()
+            .inbox()
+            .lookup_packet(packet_id)
+            .unwrap(),
+        receiver_packet_before_replay
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .inbox()
+            .lookup_receipt(packet_id)
+            .unwrap(),
+        receiver_receipt_before_replay
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .message_archive()
+            .page(receiver_account, sender_account, None, 10)
+            .unwrap(),
+        receiver_archive_before_replay
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .account_views()
+            .load_current_checkpoint(receiver_account)
+            .unwrap()
+            .unwrap(),
+        receiver_checkpoint_before_replay
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .peer_governance()
+            .snapshot(receiver_account, sender_account)
+            .unwrap(),
+        receiver_peer_before_replay
+    );
+
+    sender_router.shutdown().await.unwrap();
+    receiver_router.shutdown().await.unwrap();
+    drop(sender_router);
+    drop(receiver_router);
+
+    let receiver_benign =
+        validate_complete_governance(receiver_account, &receiver_benign_governance).unwrap();
+    receiver_app
+        .store()
+        .governance()
+        .merge_closure(
+            &receiver_benign_governance,
+            receiver_benign.reduction().governance_heads.as_slice(),
+        )
+        .unwrap();
+    receiver_app
+        .rebuild_current_account_authority(receiver_account)
+        .unwrap();
+    let receiver_current_m2 = receiver_app
+        .current_manifest_authority(receiver_account)
+        .unwrap();
+    let receiver_m2_manifest = receiver_benign
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    assert_eq!(receiver_current_m2.manifest(), &receiver_m2_manifest);
+    assert_eq!(
+        receiver_current_m2.operations(),
+        receiver_benign_governance.as_slice()
+    );
+    assert_eq!(
+        receiver_current_m2
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice(),
+        receiver_benign.reduction().governance_heads.as_slice()
+    );
+    assert!(
+        receiver_current_m2
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == receiver_device.device_id()
+                    && entry.device_generation == receiver_device.generation()
+            })
+    );
+    let receiver_survivor = receiver_current_m2
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id != receiver_device.device_id()
+                || entry.device_generation != receiver_device.generation()
+        })
+        .unwrap();
+    let receiver_survivor_id = receiver_survivor.device_id;
+    let receiver_survivor_generation = receiver_survivor.device_generation;
+    let receiver_final =
+        validate_complete_governance(receiver_account, &receiver_final_governance).unwrap();
+    receiver_app
+        .store()
+        .governance()
+        .merge_closure(
+            &receiver_final_governance,
+            receiver_final.reduction().governance_heads.as_slice(),
+        )
+        .unwrap();
+    receiver_app
+        .rebuild_current_account_authority(receiver_account)
+        .unwrap();
+    let receiver_current_m3 = receiver_app
+        .current_manifest_authority(receiver_account)
+        .unwrap();
+    let receiver_m3_manifest = receiver_final
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    assert_eq!(receiver_current_m3.manifest(), &receiver_m3_manifest);
+    assert_eq!(
+        receiver_current_m3.operations(),
+        receiver_final_governance.as_slice()
+    );
+    assert_eq!(
+        receiver_current_m3
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice(),
+        receiver_final.reduction().governance_heads.as_slice()
+    );
+    assert!(
+        receiver_current_m3
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|entry| {
+                entry.device_id != receiver_device.device_id()
+                    || entry.device_generation != receiver_device.generation()
+            })
+    );
+    assert!(
+        receiver_current_m3
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == receiver_survivor_id
+                    && entry.device_generation == receiver_survivor_generation
+            })
+    );
+    sender_app
+        .store()
+        .peer_governance()
+        .merge_verified_closure(sender_account, receiver_account, &receiver_final_governance)
+        .unwrap();
+    let sender_peer_m3 = sender_app
+        .store()
+        .peer_governance()
+        .snapshot(sender_account, receiver_account)
+        .unwrap()
+        .unwrap();
+    assert!(!sender_peer_m3.frontier.refresh_required);
+    assert_eq!(sender_peer_m3.frontier.local_account, sender_account);
+    assert_eq!(sender_peer_m3.frontier.peer_account, receiver_account);
+    assert_eq!(sender_peer_m3.frontier.record_count, 3);
+    assert_eq!(
+        sender_peer_m3.operations,
+        receiver_final_governance.as_slice()
+    );
+    drop(sender_app);
+    drop(receiver_app);
+
+    let sender_app = HubApp::open(Some(sender_directory.path())).unwrap();
+    let receiver_app = HubApp::open(Some(receiver_directory.path())).unwrap();
+    sender_app
+        .rebuild_current_account_authority(sender_account)
+        .unwrap();
+    let sender_current_m2 = sender_app
+        .current_manifest_authority(sender_account)
+        .unwrap();
+    assert_eq!(sender_current_m2.manifest(), &sender_advanced_manifest);
+    assert_eq!(
+        sender_current_m2.operations(),
+        sender_advanced_governance.as_slice()
+    );
+    assert_eq!(
+        sender_current_m2
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice(),
+        sender_advanced.reduction().governance_heads.as_slice()
+    );
+    receiver_app
+        .rebuild_current_account_authority(receiver_account)
+        .unwrap();
+    let receiver_current_m3 = receiver_app
+        .current_manifest_authority(receiver_account)
+        .unwrap();
+    assert_eq!(receiver_current_m3.manifest(), &receiver_m3_manifest);
+    assert_eq!(
+        receiver_current_m3.operations(),
+        receiver_final_governance.as_slice()
+    );
+    assert_eq!(
+        receiver_current_m3
+            .manifest()
+            .id_body
+            .governance_heads
+            .as_slice(),
+        receiver_final.reduction().governance_heads.as_slice()
+    );
+    assert!(
+        receiver_current_m3
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .all(|entry| {
+                entry.device_id != receiver_device.device_id()
+                    || entry.device_generation != receiver_device.generation()
+            })
+    );
+    assert!(
+        receiver_current_m3
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == receiver_survivor_id
+                    && entry.device_generation == receiver_survivor_generation
+            })
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .peer_governance()
+            .snapshot(sender_account, receiver_account)
+            .unwrap(),
+        Some(sender_peer_m3)
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .peer_governance()
+            .snapshot(receiver_account, sender_account)
+            .unwrap(),
+        Some(receiver_peer_m2.clone())
+    );
+    let receiver_checkpoint_after_reopen =
+        receiver_app.rebuild_account_view(receiver_account).unwrap();
+    assert_eq!(
+        receiver_checkpoint_after_reopen
+            .frontier
+            .peer_governance
+            .as_slice(),
+        std::slice::from_ref(&receiver_peer_m2.frontier)
+    );
+    assert_eq!(
+        sender_app
+            .deliveries()
+            .apply_receipt_exchange(&held_receipt, ACTIVITY_BASE_MS + 4_000)
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    let settled_delivery = sender_app.store().outbox().get(delivery_id).unwrap();
+    let settled_status = sender_app.store().outbox().status(delivery_id).unwrap();
+    let settled_payload = sender_app
+        .store()
+        .outbox()
+        .payload_source(delivery_id)
+        .unwrap();
+    let settled_receipt_identity = sender_app
+        .store()
+        .outbox()
+        .archived_received_receipt_identity(delivery_id)
+        .unwrap();
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .payload_source(delivery_id)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(delivery_id)
+            .unwrap(),
+        Some(hub_store::OutboxReceivedReceiptIdentity {
+            delivery_revision,
+            packet_id,
+        })
+    );
+    assert_eq!(
+        sender_app
+            .deliveries()
+            .apply_receipt_exchange(&held_receipt, ACTIVITY_BASE_MS + 4_100)
+            .unwrap()
+            .state,
+        OutboxState::Delivered
+    );
+    assert_eq!(
+        sender_app.store().outbox().get(delivery_id).unwrap(),
+        settled_delivery
+    );
+    assert_eq!(
+        sender_app.store().outbox().status(delivery_id).unwrap(),
+        settled_status
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .payload_source(delivery_id)
+            .unwrap(),
+        settled_payload
+    );
+    assert_eq!(
+        sender_app
+            .store()
+            .outbox()
+            .archived_received_receipt_identity(delivery_id)
+            .unwrap(),
+        settled_receipt_identity
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .inbox()
+            .lookup_packet(packet_id)
+            .unwrap(),
+        Some(envelope)
+    );
+    assert_eq!(
+        receiver_app
+            .store()
+            .message_archive()
+            .page(receiver_account, sender_account, None, 10)
+            .unwrap()
+            .messages
+            .len(),
+        1
     );
 }
 
@@ -943,6 +1920,114 @@ fn governance_after_additional_device(
         .manifest()
         .clone();
     (governance, manifest)
+}
+
+fn governance_after_additional_device_then_revoke_original(
+    account: &AccountFixture,
+) -> (
+    Vec<hub_core::governance::RootGovernanceEnvelope>,
+    Vec<hub_core::governance::RootGovernanceEnvelope>,
+) {
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(222)).unwrap();
+    let endpoint_secret = SecretKey::from_bytes(&[223; 32]);
+    let endpoint_id = IrohEndpointId::from_bytes(*endpoint_secret.public().as_bytes());
+    let initial = account.proof.governance_operations.as_slice()[0].clone();
+    let authorize = account
+        .root
+        .authorize_device(
+            &device,
+            endpoint_id,
+            account.proof.manifest.id_body.mailbox_inbox_id,
+            GovernanceRefs::new(vec![initial.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let mut benign = vec![initial.clone(), authorize.clone()];
+    benign.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
+    let revoke = account
+        .root
+        .revoke_device(
+            account.device.device_id(),
+            account.device.generation(),
+            0,
+            None,
+            GovernanceRefs::new(vec![authorize.unsigned.governance_op_id]).unwrap(),
+            2,
+        )
+        .unwrap();
+    let mut final_closure = vec![initial, authorize, revoke];
+    final_closure.sort_unstable_by_key(|operation| operation.unsigned.governance_op_id);
+    (benign, final_closure)
+}
+
+fn card_for_endpoint_route(
+    root: &RootSigningKey,
+    device: &DeviceKeyBundle,
+    proof: &ManifestGovernanceProof,
+    endpoint: &iroh::EndpointAddr,
+    rotation_epoch: u32,
+    route_generation: u64,
+    issued_at_ms: u64,
+) -> hub_core::hub_card::HubCard {
+    let direct_addresses = endpoint
+        .ip_addrs()
+        .map(|address| match address {
+            std::net::SocketAddr::V4(address) => hub_core::manifest::DirectRouteAddress::Ipv4 {
+                octets: address.ip().octets(),
+                port: address.port(),
+            },
+            std::net::SocketAddr::V6(address) => hub_core::manifest::DirectRouteAddress::Ipv6 {
+                octets: address.ip().octets(),
+                port: address.port(),
+            },
+        })
+        .collect();
+    let route = device
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            route_generation,
+            issued_at_ms,
+            expires_at_ms: issued_at_ms + 600_000,
+            hint_mode: DeviceRouteHintMode::DIRECT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(direct_addresses).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    let entry = proof
+        .manifest
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == device.device_id() && entry.device_generation == device.generation()
+        })
+        .unwrap();
+    device
+        .sign_hub_card(HubCardUnsigned {
+            version: WireVersion::new(),
+            account_id: root.account_id(),
+            rotation_epoch,
+            signer_device_id: device.device_id(),
+            signer_device_generation: device.generation(),
+            signer_public_key: device.signing_key().public_key(),
+            iroh_endpoint_id: entry.iroh_endpoint_id,
+            route: Some(route),
+            manifest_id: proof.manifest.manifest_id,
+            manifest_generation: proof.manifest.id_body.generation,
+            inline_manifest_proof: Some(
+                ManifestProofBytes::new(encode_canonical_body(proof).unwrap()).unwrap(),
+            ),
+            mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
+            mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+            mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            mailbox_inbox_id: proof.manifest.id_body.mailbox_inbox_id,
+            friend_submission_secret: FriendSubmissionSecret::from_bytes([91; 16]),
+        })
+        .unwrap()
 }
 
 fn packet_body(
