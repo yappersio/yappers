@@ -123,6 +123,12 @@ pub(super) enum ProcessingState {
     Processed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InboxReceiveDisposition {
+    Pending,
+    Processed,
+}
+
 pub struct InboxRepository<'store> {
     store: &'store Store,
 }
@@ -298,7 +304,16 @@ impl<'store> InboxRepository<'store> {
     where
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
     {
-        self.receive_with_hook(verified, build_receipt, |_| Ok(()), |_| Ok(()))
+        let write = durable_write(self.store.database())?;
+        let outcome = self.receive_with_kind_hook_in_write_with_disposition(
+            &write,
+            verified,
+            build_receipt,
+            InboxReceiveDisposition::Pending,
+            |_, _| Ok(()),
+        )?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcome)
     }
 
     pub fn receive_from_accepted_contact_with_prepared_accepted_artifact_ingress<F>(
@@ -376,8 +391,13 @@ impl<'store> InboxRepository<'store> {
             verified.envelope().to_account,
             verified.envelope().from_account,
         )?;
-        let outcome =
-            self.receive_with_kind_hook_in_write(&write, verified, build_receipt, |_, _| Ok(()))?;
+        let outcome = self.receive_with_kind_hook_in_write_with_disposition(
+            &write,
+            verified,
+            build_receipt,
+            InboxReceiveDisposition::Pending,
+            |_, _| Ok(()),
+        )?;
         if expected_receipt.is_some_and(|expected_receipt| &outcome.receipt != expected_receipt) {
             return Err(InboxStoreError::ReceiptMismatch);
         }
@@ -1233,8 +1253,11 @@ impl<'store> InboxRepository<'store> {
         P: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
         H: FnOnce(&WriteTransaction) -> Result<(), InboxStoreError>,
     {
-        self.receive_with_kind_hook(verified, build_receipt, precondition, |write, _| {
-            hook(write)
+        self.receive_with_kind_hook(verified, build_receipt, precondition, |write, kind| {
+            if kind == InboxReceiveKind::NewDelivery {
+                hook(write)?;
+            }
+            Ok(())
         })
     }
 
@@ -1253,7 +1276,12 @@ impl<'store> InboxRepository<'store> {
             verified,
             prepared_authority,
             build_receipt,
-            |write, _| hook(write),
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    hook(write)?;
+                }
+                Ok(())
+            },
         )
     }
 
@@ -1407,6 +1435,74 @@ impl<'store> InboxRepository<'store> {
         F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
         H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
     {
+        self.receive_with_kind_effect_in_write(
+            write,
+            verified,
+            build_receipt,
+            |_, _| Ok(()),
+            |write, kind, ()| hook(write, kind),
+        )
+    }
+
+    pub(crate) fn receive_with_kind_effect_in_write<'write, T, F, P, A>(
+        &self,
+        write: &'write WriteTransaction,
+        verified: &VerifiedPacket,
+        build_receipt: F,
+        prepare_effect: P,
+        apply_effect: A,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        P: FnOnce(&'write WriteTransaction, InboxReceiveKind) -> Result<T, InboxStoreError>,
+        A: FnOnce(&'write WriteTransaction, InboxReceiveKind, T) -> Result<(), InboxStoreError>,
+    {
+        self.receive_with_kind_effect_in_write_with_disposition(
+            write,
+            verified,
+            build_receipt,
+            InboxReceiveDisposition::Processed,
+            prepare_effect,
+            apply_effect,
+        )
+    }
+
+    fn receive_with_kind_hook_in_write_with_disposition<F, H>(
+        &self,
+        write: &WriteTransaction,
+        verified: &VerifiedPacket,
+        build_receipt: F,
+        disposition: InboxReceiveDisposition,
+        hook: H,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        H: FnOnce(&WriteTransaction, InboxReceiveKind) -> Result<(), InboxStoreError>,
+    {
+        self.receive_with_kind_effect_in_write_with_disposition(
+            write,
+            verified,
+            build_receipt,
+            disposition,
+            |_, _| Ok(()),
+            |write, kind, ()| hook(write, kind),
+        )
+    }
+
+    fn receive_with_kind_effect_in_write_with_disposition<'write, T, F, P, A>(
+        &self,
+        write: &'write WriteTransaction,
+        verified: &VerifiedPacket,
+        build_receipt: F,
+        disposition: InboxReceiveDisposition,
+        prepare_effect: P,
+        apply_effect: A,
+    ) -> Result<InboxReceiveOutcome, InboxStoreError>
+    where
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        P: FnOnce(&'write WriteTransaction, InboxReceiveKind) -> Result<T, InboxStoreError>,
+        A: FnOnce(&'write WriteTransaction, InboxReceiveKind, T) -> Result<(), InboxStoreError>,
+    {
         let receiver = InboxReceiverSelector {
             account_id: verified.receiver_account(),
             device_id: verified.receiving_device(),
@@ -1429,6 +1525,7 @@ impl<'store> InboxRepository<'store> {
                 return Err(InboxStoreError::PacketConflict);
             }
             validate_receipt(envelope, receiver, None, &record.receipt)?;
+            let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
             repair_receipt_index(&write, envelope.packet_id, &record.receipt)?;
             return Ok(InboxReceiveOutcome {
                 receipt: record.receipt,
@@ -1453,6 +1550,7 @@ impl<'store> InboxRepository<'store> {
             if existing_binding != packet_binding {
                 return Err(InboxStoreError::ReplayConflict);
             }
+            let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
             if let Some(receipt) = lookup_indexed_receipt(&write, envelope.packet_id)? {
                 validate_receipt(envelope, receiver, None, &receipt)?;
                 return Ok(InboxReceiveOutcome {
@@ -1491,12 +1589,13 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::DeliveryConflict);
         }
 
-        let replay = prepare_replay_update(&write, envelope, packet_binding)?;
         let kind = if prior_delivery.is_some() {
             InboxReceiveKind::DuplicateDelivery
         } else {
             InboxReceiveKind::NewDelivery
         };
+        let prepared_effect = prepare_effect(write, kind)?;
+        let replay = prepare_replay_update(&write, envelope, packet_binding)?;
         let receipt_seq = allocate_receipt_sequence(&write, receiver)?;
         let verified_receipt = build_receipt(InboxReceiveContext {
             envelope,
@@ -1512,7 +1611,10 @@ impl<'store> InboxRepository<'store> {
             if kind == InboxReceiveKind::DuplicateDelivery {
                 ProcessingState::Processed
             } else {
-                ProcessingState::Pending
+                match disposition {
+                    InboxReceiveDisposition::Pending => ProcessingState::Pending,
+                    InboxReceiveDisposition::Processed => ProcessingState::Processed,
+                }
             },
         )?;
         let encoded_receipt = encode_receipt_bytes(&canonical_receipt)?;
@@ -1573,7 +1675,7 @@ impl<'store> InboxRepository<'store> {
             envelope,
             &receipt,
         )?;
-        hook(&write, kind)?;
+        apply_effect(write, kind, prepared_effect)?;
         Ok(InboxReceiveOutcome { receipt, kind })
     }
 
@@ -1847,6 +1949,8 @@ pub enum InboxStoreError {
     #[error(transparent)]
     MessageArchive(#[from] crate::MessageArchiveStoreError),
     #[error(transparent)]
+    HubCard(Box<crate::HubCardStoreError>),
+    #[error(transparent)]
     PreparedAcceptedArtifact(#[from] crate::PreparedAcceptedArtifactIngressError),
     #[error("packet id is already bound to different envelope bytes")]
     PacketConflict,
@@ -1936,4 +2040,10 @@ pub enum InboxStoreError {
     AudioControlPlaintextMismatch,
     #[error("audio control is expired")]
     AudioControlExpired,
+}
+
+impl From<crate::HubCardStoreError> for InboxStoreError {
+    fn from(error: crate::HubCardStoreError) -> Self {
+        Self::HubCard(Box::new(error))
+    }
 }

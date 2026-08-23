@@ -33,9 +33,9 @@ use hub_viewbase::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
 
 use crate::{
-    HubCardPutOutcome, InboxReceiveContext, InboxReceiveOutcome, InboxRepository, InboxStoreError,
-    PeerGovernanceSnapshot, PreparedHubCardContact, RelationshipDocumentDescriptor,
-    RelationshipDocumentSnapshot, Store, StoreError,
+    HubCardPutOutcome, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome, InboxRepository,
+    InboxStoreError, PeerGovernanceSnapshot, PreparedHubCardContact,
+    RelationshipDocumentDescriptor, RelationshipDocumentSnapshot, Store, StoreError,
     documents::{account_document_count, load_relationship_document_in_read},
     schema,
 };
@@ -987,10 +987,13 @@ impl RelationshipRepository<'_> {
             &write,
             verified_packet,
             build_receipt,
-            |write, _| {
-                stage_in_write(write, staging)
-                    .map(|_| ())
-                    .map_err(Into::into)
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    stage_in_write(write, staging)
+                        .map(|_| ())
+                        .map_err(InboxStoreError::from)?;
+                }
+                Ok(())
             },
         )?;
         write.commit().map_err(StoreError::from)?;
@@ -1040,24 +1043,42 @@ impl RelationshipRepository<'_> {
             .map_err(StoreError::from)?;
         super::repository::durable_write(&mut write).map_err(InboxStoreError::from)?;
         apply_prepared_sender_authority_in_write(self.store, &write, prepared_authority, envelope)?;
-        let checked_hub_card = crate::hub_card::check_prepared_bootstrap_contact_card_in_write(
-            &write,
-            prepared_hub_card,
-            envelope.to_account,
-            envelope.from_account,
-        )?;
-        let inbox_outcome = inbox.receive_with_kind_hook_in_write(
+        let mut hub_card_outcome = HubCardPutOutcome::AlreadyPresent;
+        let inbox_outcome = inbox.receive_with_kind_effect_in_write(
             &write,
             verified_packet,
             build_receipt,
-            |write, _| {
-                stage_in_write(write, staging)
-                    .map(|_| ())
-                    .map_err(Into::into)
+            |write, kind| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    return crate::hub_card::check_prepared_bootstrap_contact_card_in_write(
+                        write,
+                        prepared_hub_card,
+                        envelope.to_account,
+                        envelope.from_account,
+                    )
+                    .map(Some)
+                    .map_err(InboxStoreError::from);
+                }
+                Ok(None)
+            },
+            |write, kind, checked_hub_card| {
+                if kind == InboxReceiveKind::NewDelivery {
+                    stage_in_write(write, staging)
+                        .map(|_| ())
+                        .map_err(InboxStoreError::from)?;
+                    let checked_hub_card = checked_hub_card.ok_or(InboxStoreError::Corrupt(
+                        "missing prepared HubCard mutation for new relationship delivery",
+                    ))?;
+                    hub_card_outcome =
+                        crate::hub_card::apply_checked_bootstrap_contact_card_in_write(
+                            checked_hub_card,
+                        )?;
+                } else {
+                    debug_assert!(checked_hub_card.is_none());
+                }
+                Ok(())
             },
         )?;
-        let hub_card_outcome =
-            crate::hub_card::apply_checked_bootstrap_contact_card_in_write(checked_hub_card)?;
         write.commit().map_err(StoreError::from)?;
         Ok((inbox_outcome, hub_card_outcome))
     }
@@ -2353,15 +2374,80 @@ mod prepared_authority_source_tests {
                 "composite HubCard writer must perform {required} before write",
             );
         }
-        let hub_card_guard_at = card_writer
-            .find("check_prepared_bootstrap_contact_card_in_write(")
-            .expect("composite HubCard point guard");
         let inbox_at = card_writer
-            .find("receive_with_kind_hook_in_write(")
+            .find("receive_with_kind_effect_in_write(")
             .expect("composite inbox mutation");
         assert!(
-            hub_card_guard_at > write_at && hub_card_guard_at < inbox_at,
-            "composite HubCard point guard must run inside write before mutations",
+            card_writer.contains("check_prepared_bootstrap_contact_card_in_write(")
+                && card_writer.contains("HubCardPutOutcome::AlreadyPresent"),
+            "composite HubCard writer must prepare new effects and leave duplicates present",
+        );
+        let inbox_source = include_str!("../inbox/repository.rs");
+        let receive = body(
+            inbox_source,
+            "fn receive_with_kind_effect_in_write_with_disposition<",
+        );
+        let exact_duplicate_start = receive
+            .find("if let Some(record) = existing {")
+            .expect("exact packet duplicate branch");
+        let sequence_start = receive
+            .find("if let Some(existing_binding) = existing_sequence {")
+            .expect("sequence duplicate branch");
+        let delivery_start = receive
+            .find("let delivery_key = delivery_key(envelope.delivery_id);")
+            .expect("delivery classification");
+        let exact_duplicate = &receive[exact_duplicate_start..sequence_start];
+        let sequence_duplicate = &receive[sequence_start..delivery_start];
+        let exact_prepare_at = exact_duplicate
+            .find("prepare_effect(write, InboxReceiveKind::DuplicateDelivery)")
+            .expect("exact duplicate preparation");
+        let exact_repair_at = exact_duplicate
+            .find("repair_receipt_index")
+            .expect("exact duplicate receipt repair");
+        let sequence_prepare_at = sequence_duplicate
+            .find("prepare_effect(write, InboxReceiveKind::DuplicateDelivery)")
+            .expect("sequence duplicate preparation");
+        let sequence_lookup_at = sequence_duplicate
+            .find("lookup_indexed_receipt")
+            .expect("sequence duplicate receipt lookup");
+        let sequence_receipt_at = sequence_duplicate
+            .find("allocate_receipt_sequence")
+            .expect("sequence duplicate receipt allocation");
+        let prepared_start = receive
+            .find("let prepared_effect = prepare_effect(write, kind)")
+            .expect("new or delivery-duplicate preparation");
+        let prepared_path = &receive[prepared_start..];
+        let prepare_at = prepared_path
+            .find("prepare_effect(write, kind)")
+            .expect("new or delivery-duplicate effect preparation");
+        let receipt_at = prepared_path
+            .find("allocate_receipt_sequence")
+            .expect("receipt allocation");
+        let inbox_mutation_at = prepared_path
+            .find("packet_key.as_slice(), complete.as_slice()")
+            .expect("inbox mutation");
+        let apply_at = prepared_path
+            .find("apply_effect(write, kind, prepared_effect)")
+            .expect("two-phase effect application");
+        assert!(
+            exact_prepare_at < exact_repair_at,
+            "exact duplicate must prepare before receipt repair",
+        );
+        assert!(
+            sequence_prepare_at < sequence_lookup_at && sequence_prepare_at < sequence_receipt_at,
+            "sequence duplicate must prepare before receipt lookup or allocation",
+        );
+        assert!(
+            prepare_at < receipt_at
+                && receipt_at < inbox_mutation_at
+                && inbox_mutation_at < apply_at,
+            "new and delivery-duplicate effects must prepare before receipt allocation, then apply after inbox mutation",
+        );
+        assert!(
+            inbox_at
+                < card_writer
+                    .find("check_prepared_bootstrap_contact_card_in_write(")
+                    .expect("HubCard prepare")
         );
         assert!(card_writer.contains("apply_prepared_sender_authority_in_write("));
     }
