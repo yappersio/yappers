@@ -195,7 +195,7 @@ impl ValidatedGovernanceClosure {
             .ok_or(ValidatedGovernanceClosureError::DerivedManifestMissing)?;
         let trusted_manifest_anchor =
             manifest_catalog.trusted_manifest_anchor(manifest.manifest_id)?;
-        let governance_cas_snapshot = governance_cas_snapshot(&manifest);
+        let governance_cas_snapshot = governance_cas_snapshot(&manifest_authority_commitment);
 
         Ok(Self(Arc::new(ValidatedGovernanceClosureInner {
             account_id,
@@ -351,12 +351,12 @@ fn reject_duplicate_ids(
     }
 }
 
-fn governance_cas_snapshot(manifest: &DeviceManifest) -> GovernanceCasSnapshot {
-    let bytes = encode_canonical_body(manifest).expect("validated manifest is canonical");
+fn governance_cas_snapshot(commitment: &ManifestAuthorityCommitment) -> GovernanceCasSnapshot {
+    let bytes = encode_canonical_body(commitment).expect("validated commitment is canonical");
     GovernanceCasSnapshot::Current {
-        manifest_id: manifest.manifest_id,
-        manifest_generation: manifest.id_body.generation,
-        governance_heads: manifest.id_body.governance_heads.clone(),
+        manifest_id: commitment.target_manifest_id,
+        manifest_generation: commitment.target_manifest_generation,
+        governance_heads: commitment.target_governance_heads.clone(),
         commitment_fingerprint: blake3::derive_key(GOVERNANCE_CAS_FINGERPRINT_DOMAIN, &bytes),
     }
 }
@@ -410,7 +410,24 @@ mod tests {
         );
         assert_eq!(
             closure.governance_cas_snapshot(),
-            &governance_cas_snapshot(closure.manifest())
+            &governance_cas_snapshot(closure.manifest_authority_commitment())
+        );
+        assert_eq!(
+            closure.governance_cas_snapshot(),
+            &GovernanceCasSnapshot::Current {
+                manifest_id: closure.manifest_authority_commitment().target_manifest_id,
+                manifest_generation: closure
+                    .manifest_authority_commitment()
+                    .target_manifest_generation,
+                governance_heads: closure
+                    .manifest_authority_commitment()
+                    .target_governance_heads
+                    .clone(),
+                commitment_fingerprint: blake3::derive_key(
+                    GOVERNANCE_CAS_FINGERPRINT_DOMAIN,
+                    &encode_canonical_body(closure.manifest_authority_commitment()).unwrap(),
+                ),
+            }
         );
     }
 

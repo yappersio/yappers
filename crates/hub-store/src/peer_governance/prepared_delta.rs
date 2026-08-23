@@ -13,9 +13,7 @@ use hub_core::{
     },
     wire::WireVersion,
 };
-use hub_viewbase::{
-    GovernanceCas, GovernanceCasSnapshot, ValidatedGovernanceClosure, ValidatedManifest,
-};
+use hub_viewbase::{GovernanceCasSnapshot, ValidatedGovernanceClosure, ValidatedManifest};
 use redb::{ReadableDatabase, ReadableTable, WriteTransaction};
 
 use crate::{ManifestStoreError, StoreError, repository_usage, schema};
@@ -27,7 +25,6 @@ use super::{
 };
 
 const PREPARED_DELTA_DIGEST_DOMAIN: &str = "hub.prepared-peer-governance-delta.v1";
-const GOVERNANCE_CAS_FINGERPRINT_DOMAIN: &str = "hub.sender-authority-governance-cas.v1";
 const GOVERNANCE_ENVELOPE_DIGEST_DOMAIN: &str = "hub.peer-governance-envelope-digest.v1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,65 +259,6 @@ impl PeerGovernanceRepository<'_> {
         )
     }
 
-    pub fn prepare_delta(
-        &self,
-        local_account: AccountId,
-        peer_account: AccountId,
-        proposed_governance: &[RootGovernanceEnvelope],
-        governance_cas: &GovernanceCas,
-    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        self.prepare_delta_from_snapshots(
-            local_account,
-            peer_account,
-            proposed_governance,
-            governance_cas.expected(),
-            governance_cas.proposed(),
-            false,
-        )
-    }
-
-    pub(crate) fn prepare_delta_from_snapshots(
-        &self,
-        local_account: AccountId,
-        peer_account: AccountId,
-        proposed_governance: &[RootGovernanceEnvelope],
-        expected_cas: &GovernanceCasSnapshot,
-        proposed_cas: &GovernanceCasSnapshot,
-        allow_refresh: bool,
-    ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-        let proposed_governance = validate_governance_closure(peer_account, proposed_governance)?;
-        let read = self
-            .store
-            .database()
-            .begin_read()
-            .map_err(StoreError::from)?;
-        let current = pair_snapshot_in_read(&read, local_account, peer_account)
-            .map_err(map_prepare_repository_error)?;
-        let expected_governance = current
-            .as_ref()
-            .map(|snapshot| validate_durable_governance(peer_account, &snapshot.operations))
-            .transpose()?;
-        let derived_expected = expected_governance
-            .as_ref()
-            .map_or(GovernanceCasSnapshot::Absent, |closure| {
-                closure.governance_cas_snapshot().clone()
-            });
-        let derived_proposed =
-            commitment_snapshot(proposed_governance.manifest_authority_commitment())?;
-        if &derived_expected != expected_cas || &derived_proposed != proposed_cas {
-            return Err(PeerGovernanceDeltaPrepareError::CurrentConflict);
-        }
-        self.prepare_delta_from_capabilities_in_read(
-            &read,
-            local_account,
-            peer_account,
-            current,
-            expected_governance,
-            proposed_governance,
-            allow_refresh,
-        )
-    }
-
     fn prepare_delta_from_capabilities_in_read(
         &self,
         read: &redb::ReadTransaction,
@@ -352,7 +290,7 @@ impl PeerGovernanceRepository<'_> {
             .map_or(GovernanceCasSnapshot::Absent, |closure| {
                 closure.governance_cas_snapshot().clone()
             });
-        let proposed_cas = commitment_snapshot(&proposed_commitment)?;
+        let proposed_cas = proposed_governance.governance_cas_snapshot().clone();
 
         let (expected, expected_ids) = match snapshot {
             None => {
@@ -887,9 +825,13 @@ fn verify_prepared(
                 .manifest()
                 .id_body
                 .governance_heads
-        || commitment_snapshot(&prepared.proposed_commitment)
-            .map_err(|_| PeerGovernanceDeltaApplyError::InvalidPrepared)?
-            != prepared.proposed_cas
+        || prepared.proposed_commitment
+            != *prepared.proposed_governance.manifest_authority_commitment()
+        || prepared.proposed_cas != *prepared.proposed_governance.governance_cas_snapshot()
+        || !governance_cas_matches(
+            prepared.expected_governance.as_ref(),
+            &prepared.expected_cas,
+        )
     {
         return Err(PeerGovernanceDeltaApplyError::InvalidPrepared);
     }
@@ -965,31 +907,14 @@ fn verify_prepared(
     Ok(())
 }
 
-#[cfg(test)]
-pub(crate) fn manifest_snapshot(
-    manifest: &DeviceManifest,
-) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaPrepareError> {
-    let bytes = encode_canonical_body(manifest)
-        .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-    Ok(GovernanceCasSnapshot::Current {
-        manifest_id: manifest.manifest_id,
-        manifest_generation: manifest.id_body.generation,
-        governance_heads: manifest.id_body.governance_heads.clone(),
-        commitment_fingerprint: blake3::derive_key(GOVERNANCE_CAS_FINGERPRINT_DOMAIN, &bytes),
-    })
-}
-
-pub(crate) fn commitment_snapshot(
-    commitment: &ManifestAuthorityCommitment,
-) -> Result<GovernanceCasSnapshot, PeerGovernanceDeltaPrepareError> {
-    let bytes = encode_canonical_body(commitment)
-        .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
-    Ok(GovernanceCasSnapshot::Current {
-        manifest_id: commitment.target_manifest_id,
-        manifest_generation: commitment.target_manifest_generation,
-        governance_heads: commitment.target_governance_heads.clone(),
-        commitment_fingerprint: blake3::derive_key(GOVERNANCE_CAS_FINGERPRINT_DOMAIN, &bytes),
-    })
+fn governance_cas_matches(
+    governance: Option<&ValidatedGovernanceClosure>,
+    snapshot: &GovernanceCasSnapshot,
+) -> bool {
+    match governance {
+        None => *snapshot == GovernanceCasSnapshot::Absent,
+        Some(governance) => snapshot == governance.governance_cas_snapshot(),
+    }
 }
 
 fn prepared_digest(prepared: &PreparedPeerGovernanceDelta) -> Result<[u8; 32], ()> {

@@ -210,36 +210,18 @@ fn manifest(operations: &[RootGovernanceEnvelope]) -> DeviceManifest {
         .clone()
 }
 
-fn snapshots(
-    current: Option<&[RootGovernanceEnvelope]>,
-    proposed: &[RootGovernanceEnvelope],
-) -> (GovernanceCasSnapshot, GovernanceCasSnapshot) {
-    let expected = current.map_or(GovernanceCasSnapshot::Absent, |operations| {
-        manifest_snapshot(&manifest(operations)).unwrap()
-    });
-    let proposed_manifest = manifest(proposed);
-    let commitment =
-        ManifestAuthorityCommitment::from_manifest_and_envelopes(&proposed_manifest, proposed)
-            .unwrap();
-    (expected, commitment_snapshot(&commitment).unwrap())
-}
-
 fn prepare(
     store: &Store,
     local_account: AccountId,
     peer_account: AccountId,
-    current: Option<&[RootGovernanceEnvelope]>,
+    _current: Option<&[RootGovernanceEnvelope]>,
     proposed: &[RootGovernanceEnvelope],
 ) -> Result<PreparedPeerGovernanceDelta, PeerGovernanceDeltaPrepareError> {
-    let (expected, proposed_cas) = snapshots(current, proposed);
-    store.peer_governance().prepare_delta_from_snapshots(
-        local_account,
-        peer_account,
-        proposed,
-        &expected,
-        &proposed_cas,
-        false,
-    )
+    let proposed = ValidatedGovernanceClosure::validate(peer_account, proposed.to_vec())
+        .map_err(|_| PeerGovernanceDeltaPrepareError::InvalidEvidence)?;
+    store
+        .peer_governance()
+        .prepare_merge_validated(local_account, peer_account, &proposed)
 }
 
 fn evidence_bytes(
@@ -532,6 +514,32 @@ fn validated_incoming_ancestor_is_a_noop() {
         .prepare_merge_validated(local, fixture.peer_account(), &ancestor)
         .unwrap();
     assert!(prepared.operations().is_empty());
+    assert_eq!(
+        store.peer_governance().apply_prepared(&prepared).unwrap(),
+        PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
+    );
+}
+
+#[test]
+fn exact_durable_and_current_share_closure_cas_and_apply_already_current() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let fixture = Fixture::new();
+    let local = AccountId::from_bytes([84; 32]);
+    let closure = fixture.descendant();
+    store
+        .peer_governance()
+        .merge_verified_closure(local, fixture.peer_account(), &closure)
+        .unwrap();
+    let incoming = ValidatedGovernanceClosure::validate(fixture.peer_account(), closure).unwrap();
+
+    let prepared = store
+        .peer_governance()
+        .prepare_merge_validated(local, fixture.peer_account(), &incoming)
+        .unwrap();
+    assert!(prepared.operations().is_empty());
+    assert_eq!(prepared.expected_cas(), incoming.governance_cas_snapshot());
+    assert_eq!(prepared.proposed_cas(), incoming.governance_cas_snapshot());
     assert_eq!(
         store.peer_governance().apply_prepared(&prepared).unwrap(),
         PeerGovernanceDeltaApplyOutcome::AlreadyCurrent
@@ -1010,11 +1018,10 @@ fn malformed_digest_and_scope_tampering_are_denied_before_write() {
 }
 
 #[test]
-fn preparation_rejects_scope_and_stale_expected_facts() {
+fn preparation_rejects_invalid_scope() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let fixture = Fixture::new();
-    let local = AccountId::from_bytes([68; 32]);
     let closure = fixture.base();
     assert!(matches!(
         prepare(
@@ -1025,23 +1032,6 @@ fn preparation_rejects_scope_and_stale_expected_facts() {
             &closure
         ),
         Err(PeerGovernanceDeltaPrepareError::InvalidScope)
-    ));
-
-    store
-        .peer_governance()
-        .merge_verified_closure(local, fixture.peer_account(), &closure)
-        .unwrap();
-    let (_, proposed) = snapshots(Some(&closure), &closure);
-    assert!(matches!(
-        store.peer_governance().prepare_delta_from_snapshots(
-            local,
-            fixture.peer_account(),
-            &closure,
-            &GovernanceCasSnapshot::Absent,
-            &proposed,
-            false,
-        ),
-        Err(PeerGovernanceDeltaPrepareError::CurrentConflict)
     ));
 }
 

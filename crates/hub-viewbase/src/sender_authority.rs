@@ -20,12 +20,7 @@ use hub_crypto::{
     verify_current_carriage_proof_signature, verify_packet_signature, verify_receipt_for_manifest,
 };
 
-use crate::{
-    GovernanceCas, GovernanceCasSnapshot, ManifestCatalog, TrustedManifestAnchor,
-    ValidatedGovernanceClosure, ValidatedGovernanceClosureError,
-};
-
-const GOVERNANCE_CAS_FINGERPRINT_DOMAIN: &str = "hub.sender-authority-governance-cas.v1";
+use crate::{GovernanceCas, ValidatedGovernanceClosure, ValidatedGovernanceClosureError};
 
 /// Carrier-bound validated governance closures for one finalized artifact proof.
 #[derive(Clone, Debug)]
@@ -267,27 +262,16 @@ pub enum ArtifactAuthorityEvaluationError {
 pub fn evaluate_packet_artifact_authority(
     packet: &PacketEnvelope,
     validated: &ValidatedArtifactGovernance,
-    catalog: &ManifestCatalog,
-    durable_frontier: &GovernanceCasSnapshot,
-    current_anchor: &TrustedManifestAnchor,
+    durable_governance: Option<&ValidatedGovernanceClosure>,
     policy: PacketCarriagePolicy,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
-    evaluate_packet_ingress(
-        packet,
-        validated,
-        catalog,
-        durable_frontier,
-        current_anchor,
-        policy,
-    )
+    evaluate_packet_ingress(packet, validated, durable_governance, policy)
 }
 
 fn evaluate_packet_ingress(
     packet: &PacketEnvelope,
     validated: &ValidatedArtifactGovernance,
-    catalog: &ManifestCatalog,
-    durable_frontier: &GovernanceCasSnapshot,
-    current_anchor: &TrustedManifestAnchor,
+    durable_governance: Option<&ValidatedGovernanceClosure>,
     policy: PacketCarriagePolicy,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
     packet
@@ -320,7 +304,7 @@ fn evaluate_packet_ingress(
         .current_proof()
         .ok_or(ArtifactAuthorityEvaluationError::MissingCurrentCarriage)?;
     let current_commitment = current_closure.manifest_authority_commitment();
-    if !commitment_matches_manifest(current_commitment, current_anchor.manifest()) {
+    if !commitment_matches_manifest(current_commitment, current_closure.manifest()) {
         return Err(ArtifactAuthorityEvaluationError::CurrentCommitmentMismatch);
     }
     let current = current_closure.clone();
@@ -341,14 +325,7 @@ fn evaluate_packet_ingress(
     verify_current_carriage_proof_signature(current_signer.signing_public_key, current_proof)
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
     validate_packet_carriage_endpoint(policy, current_signer.iroh_endpoint_id)?;
-    prepare_evaluation(
-        historical,
-        Some(current),
-        current_commitment,
-        catalog,
-        durable_frontier,
-        current_anchor,
-    )
+    prepare_evaluation(historical, current, durable_governance)
 }
 
 fn validate_packet_carriage_endpoint(
@@ -401,21 +378,13 @@ pub fn evaluate_standalone_receipt_authorship(
 
 fn prepare_evaluation(
     historical: ValidatedGovernanceClosure,
-    current: Option<ValidatedGovernanceClosure>,
-    current_commitment: &ManifestAuthorityCommitment,
-    catalog: &ManifestCatalog,
-    durable_frontier: &GovernanceCasSnapshot,
-    current_anchor: &TrustedManifestAnchor,
+    current: ValidatedGovernanceClosure,
+    durable_governance: Option<&ValidatedGovernanceClosure>,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
     Ok(PreparedArtifactAuthorityEvaluation {
         historical,
-        current,
-        governance_cas: prepare_governance_cas(
-            catalog,
-            durable_frontier,
-            current_anchor,
-            current_commitment,
-        )?,
+        governance_cas: prepare_governance_cas(durable_governance, &current)?,
+        current: Some(current),
     })
 }
 
@@ -450,86 +419,42 @@ fn stable_device_authority_eq(
 }
 
 fn prepare_governance_cas(
-    catalog: &ManifestCatalog,
-    durable: &GovernanceCasSnapshot,
-    current: &TrustedManifestAnchor,
-    current_commitment: &ManifestAuthorityCommitment,
+    durable: Option<&ValidatedGovernanceClosure>,
+    current: &ValidatedGovernanceClosure,
 ) -> Result<GovernanceCas, ArtifactAuthorityEvaluationError> {
-    let current_manifest_snapshot = snapshot_for_manifest(current.manifest());
-    let current_commitment_snapshot = snapshot_for_commitment(current_commitment);
-    let GovernanceCasSnapshot::Current {
-        manifest_id,
-        manifest_generation,
-        governance_heads,
-        commitment_fingerprint,
-    } = durable
-    else {
+    let proposed = current.governance_cas_snapshot().clone();
+    let Some(durable) = durable else {
         return Ok(GovernanceCas::new(
-            GovernanceCasSnapshot::Absent,
-            current_commitment_snapshot,
+            crate::GovernanceCasSnapshot::Absent,
+            proposed,
         ));
     };
-    let Some(durable_manifest) = catalog.manifest(*manifest_id) else {
-        return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
-    };
-    let durable_snapshot = snapshot_for_manifest(durable_manifest);
-    let stored_snapshot = GovernanceCasSnapshot::Current {
-        manifest_id: *manifest_id,
-        manifest_generation: *manifest_generation,
-        governance_heads: governance_heads.clone(),
-        commitment_fingerprint: *commitment_fingerprint,
-    };
-    if durable_snapshot != stored_snapshot {
-        return Err(ArtifactAuthorityEvaluationError::AuthorityIdentifierCollision);
+    let expected = durable.governance_cas_snapshot().clone();
+    if durable.account_id() != current.account_id() {
+        return Err(ArtifactAuthorityEvaluationError::AuthorityFork);
     }
-    if current_manifest_snapshot == durable_snapshot {
-        return Ok(GovernanceCas::new(
-            stored_snapshot,
-            current_commitment_snapshot,
-        ));
+    if durable.manifest().manifest_id == current.manifest().manifest_id {
+        if expected != proposed {
+            return Err(ArtifactAuthorityEvaluationError::AuthorityIdentifierCollision);
+        }
+        return Ok(GovernanceCas::new(expected, proposed));
     }
-    if current.manifest_id() == *manifest_id {
-        return Err(ArtifactAuthorityEvaluationError::AuthorityIdentifierCollision);
-    }
-    let durable_anchor = catalog
-        .trusted_manifest_anchor(*manifest_id)
-        .map_err(|_| ArtifactAuthorityEvaluationError::AuthorityRefreshRequired)?;
+    let catalog = current.manifest_catalog();
+    let current_anchor = current.trusted_manifest_anchor();
     if catalog
-        .validate_historical_manifest(durable_anchor.manifest(), current)
+        .validate_historical_manifest(durable.manifest(), current_anchor)
         .is_ok()
     {
-        return Ok(GovernanceCas::new(
-            stored_snapshot,
-            current_commitment_snapshot,
-        ));
+        return Ok(GovernanceCas::new(expected, proposed));
     }
-    if catalog
-        .validate_historical_manifest(current.manifest(), &durable_anchor)
+    if durable
+        .manifest_catalog()
+        .validate_historical_manifest(current.manifest(), durable.trusted_manifest_anchor())
         .is_ok()
     {
         return Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired);
     }
     Err(ArtifactAuthorityEvaluationError::AuthorityFork)
-}
-
-fn snapshot_for_manifest(manifest: &DeviceManifest) -> GovernanceCasSnapshot {
-    let bytes = encode_canonical_body(manifest).expect("validated manifest is canonical");
-    GovernanceCasSnapshot::Current {
-        manifest_id: manifest.manifest_id,
-        manifest_generation: manifest.id_body.generation,
-        governance_heads: manifest.id_body.governance_heads.clone(),
-        commitment_fingerprint: blake3::derive_key(GOVERNANCE_CAS_FINGERPRINT_DOMAIN, &bytes),
-    }
-}
-
-fn snapshot_for_commitment(commitment: &ManifestAuthorityCommitment) -> GovernanceCasSnapshot {
-    let bytes = encode_canonical_body(commitment).expect("validated commitment is canonical");
-    GovernanceCasSnapshot::Current {
-        manifest_id: commitment.target_manifest_id,
-        manifest_generation: commitment.target_manifest_generation,
-        governance_heads: commitment.target_governance_heads.clone(),
-        commitment_fingerprint: blake3::derive_key(GOVERNANCE_CAS_FINGERPRINT_DOMAIN, &bytes),
-    }
 }
 
 #[cfg(test)]
@@ -775,6 +700,46 @@ mod tests {
         assert!(matches!(
             ValidatedArtifactGovernance::validate(&carrier, &finalized),
             Err(ValidatedArtifactGovernanceError::AccountMismatch)
+        ));
+    }
+
+    #[test]
+    fn governance_cas_classifies_equal_descendant_ancestor_and_fork() {
+        let fixture = Fixture::new(MNEMONIC);
+        let base_operation = fixture.authorize(1, refs([]), 0);
+        let base = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            std::slice::from_ref(&base_operation).to_vec(),
+        )
+        .unwrap();
+        let descendant_operation =
+            fixture.authorize(2, refs([base_operation.unsigned.governance_op_id]), 1);
+        let descendant = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            vec![base_operation.clone(), descendant_operation],
+        )
+        .unwrap();
+        let sibling_operation =
+            fixture.authorize(3, refs([base_operation.unsigned.governance_op_id]), 1);
+        let sibling = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            vec![base_operation, sibling_operation],
+        )
+        .unwrap();
+
+        let exact = prepare_governance_cas(Some(&base), &base).unwrap();
+        assert_eq!(exact.expected(), base.governance_cas_snapshot());
+        assert_eq!(exact.proposed(), base.governance_cas_snapshot());
+        let advance = prepare_governance_cas(Some(&base), &descendant).unwrap();
+        assert_eq!(advance.expected(), base.governance_cas_snapshot());
+        assert_eq!(advance.proposed(), descendant.governance_cas_snapshot());
+        assert!(matches!(
+            prepare_governance_cas(Some(&descendant), &base),
+            Err(ArtifactAuthorityEvaluationError::AuthorityRefreshRequired)
+        ));
+        assert!(matches!(
+            prepare_governance_cas(Some(&descendant), &sibling),
+            Err(ArtifactAuthorityEvaluationError::AuthorityFork)
         ));
     }
 
