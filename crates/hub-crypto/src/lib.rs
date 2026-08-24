@@ -61,6 +61,8 @@ pub use device::{
 };
 pub use endpoint_secret::IrohEndpointSecret;
 pub use entropy::{EntropySource, OsEntropy};
+#[cfg(feature = "internal-test-hooks")]
+pub use envelope::encrypt_packet_with_recipient_wrap_key_override_for_test;
 pub use envelope::{
     PacketMetadata, VerifiedPacket, decrypt_packet, decrypt_verified_packet, encrypt_packet,
     encrypt_packet_with_nonce,

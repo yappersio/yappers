@@ -29,5 +29,6 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 hub-app = { path = "../../crates/hub-app" }
+hub-crypto = { path = "../../crates/hub-crypto", features = ["internal-test-hooks"] }
 hub-store.workspace = true
 tempfile = "=3.20.0"

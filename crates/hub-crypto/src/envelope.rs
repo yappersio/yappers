@@ -67,6 +67,7 @@ pub fn encrypt_packet(
         sender,
         sender_manifest,
         recipient_manifest,
+        recipient_manifest.id_body.active_devices.as_slice(),
         metadata,
         PacketNonce::from_bytes(nonce),
         plaintext,
@@ -94,8 +95,50 @@ pub fn encrypt_packet_with_nonce(
         sender,
         sender_manifest,
         recipient_manifest,
+        recipient_manifest.id_body.active_devices.as_slice(),
         metadata,
         nonce,
+        plaintext,
+        entropy,
+    )
+}
+
+/// Test-only packet construction with real recipient selectors and one wrong wrap key.
+#[cfg(feature = "internal-test-hooks")]
+pub fn encrypt_packet_with_recipient_wrap_key_override_for_test(
+    sender: &DeviceKeyBundle,
+    sender_manifest: &DeviceManifest,
+    recipient_manifest: &DeviceManifest,
+    alternate_recipient: &DeviceKeyBundle,
+    metadata: PacketMetadata,
+    plaintext: &[u8],
+    entropy: &mut impl EntropySource,
+) -> Result<PacketEnvelope, CryptoError> {
+    validate_encrypt_inputs(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        &metadata,
+        plaintext,
+    )?;
+    let [recipient] = recipient_manifest.id_body.active_devices.as_slice() else {
+        return Err(CryptoError::InvalidProtocolBody);
+    };
+    let alternate_key = alternate_recipient.encryption_key().public_key();
+    if alternate_key == recipient.encryption_public_key {
+        return Err(CryptoError::InvalidProtocolBody);
+    }
+    let mut overridden = recipient.clone();
+    overridden.encryption_public_key = alternate_key;
+    let mut nonce = [0_u8; 24];
+    entropy.fill(&mut nonce)?;
+    encrypt_packet_prevalidated(
+        sender,
+        sender_manifest,
+        recipient_manifest,
+        std::slice::from_ref(&overridden),
+        metadata,
+        PacketNonce::from_bytes(nonce),
         plaintext,
         entropy,
     )
@@ -125,6 +168,7 @@ fn encrypt_packet_prevalidated(
     sender: &DeviceKeyBundle,
     sender_manifest: &DeviceManifest,
     recipient_manifest: &DeviceManifest,
+    recipient_entries: &[hub_core::manifest::ActiveDeviceEntry],
     metadata: PacketMetadata,
     nonce: PacketNonce,
     plaintext: &[u8],
@@ -165,12 +209,8 @@ fn encrypt_packet_prevalidated(
     )?;
     let ciphertext =
         PacketCiphertext::new(encrypted_payload).map_err(|_| CryptoError::PayloadTooLarge)?;
-    let recipient_key_slots = build_recipient_slots(
-        &packet_aad,
-        recipient_manifest.id_body.active_devices.as_slice(),
-        &content_key,
-        entropy,
-    )?;
+    let recipient_key_slots =
+        build_recipient_slots(&packet_aad, recipient_entries, &content_key, entropy)?;
     let packet_id_body = PacketIdBody {
         version: WireVersion::new(),
         packet_aad: packet_aad.clone(),
