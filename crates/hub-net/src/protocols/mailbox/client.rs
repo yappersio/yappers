@@ -802,14 +802,7 @@ async fn read_fetch_wire_body<T: WireBody>(
     phase_deadline: tokio::time::Instant,
     budget: &mut AuthorityExchangeFrameBudget,
 ) -> Result<T, MailboxClientError> {
-    let header_deadline = deadline
-        .frame_deadline(
-            tokio::time::Instant::now(),
-            FRAME_HEADER_LEN as u64,
-            ARTIFACT_AUTHORITY_SESSION_BYTES as u64,
-            phase_deadline,
-        )
-        .map_err(FrameIoError::from)?;
+    let header_deadline = response_header_deadline(deadline, phase_deadline);
     read_frame_with_authority_exchange_budget(
         stream.recv_mut(),
         &[T::MESSAGE_TYPE],
@@ -1071,14 +1064,7 @@ async fn read_response_wire_body<T: WireBody>(
     phase_deadline: tokio::time::Instant,
     budget: &mut AuthorityExchangeFrameBudget,
 ) -> Result<T, MailboxClientError> {
-    let header_deadline = deadline
-        .frame_deadline(
-            tokio::time::Instant::now(),
-            FRAME_HEADER_LEN as u64,
-            ARTIFACT_AUTHORITY_SESSION_BYTES as u64,
-            phase_deadline,
-        )
-        .map_err(FrameIoError::from)?;
+    let header_deadline = response_header_deadline(deadline, phase_deadline);
     read_frame_with_authority_exchange_budget(
         stream.recv_mut(),
         &[T::MESSAGE_TYPE],
@@ -1091,6 +1077,13 @@ async fn read_response_wire_body<T: WireBody>(
     .map_err(map_response_frame_error)?
     .decode()
     .map_err(map_response_frame_error)
+}
+
+fn response_header_deadline(
+    deadline: AuthorityExchangeDeadline,
+    phase_deadline: tokio::time::Instant,
+) -> tokio::time::Instant {
+    phase_deadline.min(deadline.hard_deadline())
 }
 
 fn map_response_frame_error(error: FrameIoError) -> MailboxClientError {
@@ -1330,4 +1323,38 @@ pub enum MailboxClientError {
     InvalidResponse,
     #[error("mailbox exchange deadline elapsed")]
     Timeout,
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use std::time::Duration;
+
+    use super::response_header_deadline;
+    use crate::{
+        AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND, AuthorityExchangeDeadline,
+        AuthorityExchangePolicy,
+    };
+
+    #[test]
+    fn response_header_deadline_never_exceeds_fixed_phase_or_hard_cap() {
+        let started = tokio::time::Instant::now();
+        let policy = AuthorityExchangePolicy::new(
+            AUTHORITY_TRANSFER_MIN_RATE_BYTES_PER_SECOND,
+            Duration::from_secs(1),
+            Duration::from_secs(4),
+            Duration::from_secs(5),
+        )
+        .unwrap();
+        let exchange = AuthorityExchangeDeadline::from_start(started, policy).unwrap();
+        let phase_before_hard = started + Duration::from_secs(3);
+        assert_eq!(
+            response_header_deadline(exchange, phase_before_hard),
+            phase_before_hard
+        );
+        let phase_after_hard = started + Duration::from_secs(6);
+        assert_eq!(
+            response_header_deadline(exchange, phase_after_hard),
+            exchange.hard_deadline()
+        );
+    }
 }

@@ -1542,7 +1542,10 @@ impl From<HubStreamError> for MailboxProtocolServiceError {
 
 #[cfg(test)]
 mod resolver_governance_tests {
-    use std::sync::{Arc, Mutex};
+    use std::{
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
 
     use hub_core::{
         bounded::{BoundedBytes, BoundedVec},
@@ -1562,9 +1565,9 @@ mod resolver_governance_tests {
         },
         mailbox::{
             MailboxAuthorizedRequest, MailboxDeviceCommand, MailboxDeviceCommandUnsigned,
-            MailboxResolverAuthority, MailboxResolverGovernancePage,
-            MailboxResolverGovernancePageEnvelopes, MailboxResolverUpdateIntent,
-            derive_mailbox_payload_hash,
+            MailboxFetchComplete, MailboxFetchIntent, MailboxResolverAuthority,
+            MailboxResolverGovernancePage, MailboxResolverGovernancePageEnvelopes,
+            MailboxResolverUpdateIntent, derive_mailbox_payload_hash,
         },
         manifest::{DirectAddresses, RelayUrls},
         wire::{
@@ -1835,6 +1838,139 @@ mod resolver_governance_tests {
         assert_eq!(outcome.outcome, hub_core::wire::MailboxOutcome::ACCEPTED);
         assert_eq!(*observed.lock().unwrap(), Some(2));
 
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[derive(Debug)]
+    struct DelayedResponseService {
+        delay: Duration,
+    }
+
+    impl MailboxProtocolService for DelayedResponseService {
+        async fn handle(
+            &self,
+            _peer: MailboxPeer,
+            request: MailboxProtocolRequest,
+        ) -> Result<MailboxProtocolResponse, MailboxProtocolServiceError> {
+            tokio::time::sleep(self.delay).await;
+            let request_id = request.request_id();
+            match request {
+                MailboxProtocolRequest::ResolverUpdate { .. } => {
+                    Ok(MailboxProtocolResponse::Outcome {
+                        operation: MailboxOperation::RESOLVER_UPDATE,
+                        request_id,
+                        response: hub_core::mailbox::MailboxOutcomeResponse {
+                            version: WireVersion::new(),
+                            outcome: hub_core::wire::MailboxOutcome::ACCEPTED,
+                        },
+                    })
+                }
+                MailboxProtocolRequest::Authorized {
+                    operation: MailboxOperation::FETCH,
+                    ..
+                } => Ok(MailboxProtocolResponse::Fetch {
+                    request_id,
+                    items: BoundedVec::new(Vec::new()).unwrap(),
+                    complete: MailboxFetchComplete {
+                        version: WireVersion::new(),
+                        outcome: hub_core::wire::MailboxOutcome::ACCEPTED,
+                        lease_id: None,
+                        item_count: 0,
+                    },
+                }),
+                _ => Err(MailboxProtocolServiceError::Rejected("wrong request")),
+            }
+        }
+    }
+
+    fn fetch_request() -> MailboxAuthorizedRequest {
+        let intent = MailboxFetchIntent {
+            version: WireVersion::new(),
+            max_items: 16,
+            lease_duration_ms: hub_core::mailbox::MAX_MAILBOX_LEASE_MS,
+        };
+        let payload = encode_canonical_body(&intent).unwrap();
+        let command = MailboxDeviceCommand {
+            version: WireVersion::new(),
+            unsigned: MailboxDeviceCommandUnsigned {
+                version: WireVersion::new(),
+                operation: MailboxOperation::FETCH,
+                request_id: MailboxRequestId::from_bytes([72; 16]),
+                account_id: ACCOUNT,
+                device_id: DEVICE,
+                device_generation: 1,
+                manifest_id: MANIFEST,
+                client_endpoint_id: ENDPOINT,
+                mailbox_inbox_id: INBOX,
+                issued_at_ms: 1_000,
+                expires_at_ms: 2_000,
+                payload_hash: derive_mailbox_payload_hash(&payload),
+            },
+            device_signature: Ed25519Signature::from_bytes([73; 64]),
+        };
+        MailboxAuthorizedRequest::new_without_manifest_proof(command, &intent).unwrap()
+    }
+
+    async fn delayed_mailbox_endpoints(
+        server_marker: u8,
+        client_marker: u8,
+    ) -> (iroh::protocol::Router, crate::IrohEndpoint) {
+        let server = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[server_marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let router = HubRouterBuilder::new(server)
+            .accept_handler(
+                HubProtocol::Mailbox,
+                MailboxProtocolHandler::new(DelayedResponseService {
+                    delay: Duration::from_millis(1_200),
+                }),
+            )
+            .unwrap()
+            .spawn()
+            .unwrap();
+        let client = EndpointConfig::new(
+            IrohSecretKey::from_bytes(&[client_marker; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        (router, client)
+    }
+
+    #[tokio::test]
+    async fn outcome_response_can_start_after_legacy_one_second_header_window() {
+        let (request, card, pages) = fixture();
+        let (router, client) = delayed_mailbox_endpoints(74, 75).await;
+        let outcome = MailboxClient::new()
+            .resolver_update_with_governance(
+                &client,
+                router.endpoint().addr(),
+                &request,
+                &card,
+                &pages,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.outcome, hub_core::wire::MailboxOutcome::ACCEPTED);
+        client.close().await;
+        router.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_response_can_start_after_legacy_one_second_header_window() {
+        let (router, client) = delayed_mailbox_endpoints(76, 77).await;
+        let response = MailboxClient::new()
+            .fetch(&client, router.endpoint().addr(), &fetch_request())
+            .await
+            .unwrap();
+        assert!(response.items.is_empty());
+        assert_eq!(response.complete.item_count, 0);
         client.close().await;
         router.shutdown().await.unwrap();
     }
