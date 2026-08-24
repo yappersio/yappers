@@ -85,31 +85,41 @@ pub struct FriendDecisionPayload {
 }
 
 impl FriendRequestBody {
-    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
-        validate_sender_body(
-            &self.authority,
+    pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
+        validate_sender_packet(
+            self.version,
             &self.packet,
             PacketKind::FRIEND_REQUEST,
             Some(FRIEND_REQUEST_CONTENT_TYPE),
             PayloadClass::INLINE,
         )
     }
+
+    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
+        self.validate_immutable_shape()?;
+        validate_sender_authority(&self.authority, &self.packet)
+    }
 }
 
 impl FriendDecisionBody {
-    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
-        validate_sender_body(
-            &self.authority,
+    pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
+        validate_sender_packet(
+            self.version,
             &self.packet,
             PacketKind::FRIEND_DECISION,
             Some(FRIEND_DECISION_CONTENT_TYPE),
             PayloadClass::INLINE,
         )
     }
+
+    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
+        self.validate_immutable_shape()?;
+        validate_sender_authority(&self.authority, &self.packet)
+    }
 }
 
 impl FriendPacketBody {
-    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
+    pub fn validate_immutable_shape(&self) -> Result<(), FriendCarrierError> {
         let payload_class = if self.packet.content_type.as_str() == CONTENT_OFFER_CONTENT_TYPE {
             PayloadClass::CONTENT_REF
         } else if is_stream_control_content_type(self.packet.content_type.as_str())
@@ -119,13 +129,18 @@ impl FriendPacketBody {
         } else {
             PayloadClass::INLINE
         };
-        validate_sender_body(
-            &self.authority,
+        validate_sender_packet(
+            self.version,
             &self.packet,
             PacketKind::GENERIC,
             None,
             payload_class,
         )
+    }
+
+    pub fn validate_shape(&self) -> Result<(), FriendCarrierError> {
+        self.validate_immutable_shape()?;
+        validate_sender_authority(&self.authority, &self.packet)
     }
 }
 
@@ -155,8 +170,8 @@ impl ReceiptBody {
     }
 }
 
-fn validate_sender_body(
-    authority: &ArtifactAuthorityCarrier,
+fn validate_sender_packet(
+    version: WireVersion,
     packet: &PacketEnvelope,
     expected_kind: PacketKind,
     expected_content_type: Option<&str>,
@@ -165,13 +180,21 @@ fn validate_sender_body(
     packet
         .validate_integrity()
         .map_err(|_| FriendCarrierError::InvalidPacket)?;
-    if packet.kind != expected_kind
+    if version != WireVersion::new()
+        || packet.kind != expected_kind
         || packet.payload_class != expected_payload_class
         || packet.schema_version != 1
         || expected_content_type.is_some_and(|expected| packet.content_type.as_str() != expected)
     {
         return Err(FriendCarrierError::PacketRoleMismatch);
     }
+    Ok(())
+}
+
+fn validate_sender_authority(
+    authority: &ArtifactAuthorityCarrier,
+    packet: &PacketEnvelope,
+) -> Result<(), FriendCarrierError> {
     authority
         .validate_shape()
         .map_err(|_| FriendCarrierError::InvalidManifestAuthority)?;

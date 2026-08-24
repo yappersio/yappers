@@ -7,6 +7,7 @@ use hub_core::{
         DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
         RootGovernanceUnsigned, derive_governance_op_id,
     },
+    friend::{FriendCarrierError, FriendPacketBody},
     ids::{
         AccountId, ArtifactSubjectId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId,
         IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
@@ -695,6 +696,43 @@ fn packet_preparer_binds_exact_packet_subject_account_and_sender_manifest() {
     assert_eq!(
         prepare_packet_authority(&wrong_manifest, source, None).unwrap_err(),
         ArtifactAuthorityShapeError::HistoricalArtifactMismatch
+    );
+}
+
+#[test]
+fn immutable_friend_wrapper_ignores_current_shape_but_rejects_wrong_role() {
+    let operation = operation(63);
+    let (source, manifest) = authority_source(ACCOUNT, &[operation]);
+    let packet = packet(ACCOUNT, manifest.manifest_id);
+    let prepared = prepare_packet_authority(&packet, source, None).unwrap();
+    let mut malformed_current = prepared.carrier().clone();
+    malformed_current.current = Some(CurrentCarriageSlot {
+        version: WireVersion::new(),
+        proof: proof(malformed_current.evidence.as_slice()[0].commitment.clone()),
+        evidence_ref: 1,
+    });
+    let body = FriendPacketBody {
+        version: WireVersion::new(),
+        authority: malformed_current,
+        packet: packet.clone(),
+    };
+    assert_eq!(body.validate_immutable_shape(), Ok(()));
+    assert_eq!(
+        body.validate_shape(),
+        Err(FriendCarrierError::InvalidManifestAuthority)
+    );
+
+    let mut wrong_role = packet;
+    wrong_role.kind = PacketKind::FRIEND_REQUEST;
+    wrong_role.packet_id = derive_packet_id(&wrong_role.packet_id_body()).unwrap();
+    let wrong_role = FriendPacketBody {
+        version: WireVersion::new(),
+        authority: prepared.carrier().clone(),
+        packet: wrong_role,
+    };
+    assert_eq!(
+        wrong_role.validate_immutable_shape(),
+        Err(FriendCarrierError::PacketRoleMismatch)
     );
 }
 

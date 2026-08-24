@@ -20,6 +20,18 @@ use hub_net::{
     FriendControlBody, IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxItemFrame,
     UnverifiedMailboxFetchFrame, endpoint_addr_from_hints,
 };
+mod terminal;
+
+use terminal::{
+    ItemOutcome, MailboxFailureDisposition, MailboxItemResult, ReceiptOutcome,
+    classify_apply_receipt_error, classify_mailbox_ingress_error, is_terminal_obsolete_receipt,
+    mailbox_terminal_fingerprint, record_item_result,
+};
+#[cfg(test)]
+use terminal::{
+    classify_artifact_evaluation_error, classify_friend_packet_ingress_error,
+    classify_inbox_store_error, derive_mailbox_terminal_fingerprint,
+};
 
 use crate::{
     FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
@@ -231,19 +243,14 @@ impl MailboxInbox {
                 report.rejected = report.rejected.saturating_add(1);
                 continue;
             }
-            match self.process_item(endpoint, frame, now_ms).await {
-                Ok(outcome) => {
-                    let terminal_obsolete = record_item_outcome(
-                        &mut report,
-                        &mut acknowledged,
-                        frame.header.item_id,
-                        outcome,
-                    );
-                    if terminal_obsolete {
-                        obsolete_receipts = obsolete_receipts.saturating_add(1);
-                    }
-                }
-                Err(_) => report.rejected = report.rejected.saturating_add(1),
+            let terminal_obsolete = record_item_result(
+                &mut report,
+                &mut acknowledged,
+                frame.header.item_id,
+                self.process_item(endpoint, frame, now_ms).await,
+            );
+            if terminal_obsolete {
+                obsolete_receipts = obsolete_receipts.saturating_add(1);
             }
         }
         if acknowledged.is_empty() {
@@ -289,7 +296,35 @@ impl MailboxInbox {
         endpoint: &IrohEndpoint,
         frame: &UnverifiedMailboxFetchFrame,
         now_ms: u64,
-    ) -> Result<ItemOutcome, MailboxInboxError> {
+    ) -> MailboxItemResult {
+        let fingerprint = match mailbox_terminal_fingerprint(frame) {
+            Ok(fingerprint) => fingerprint,
+            Err(_) => return MailboxItemResult::TransientRetry,
+        };
+        let item_kind = frame.item.kind();
+        let item_id = frame.header.item_id;
+        let inbox_id = match self.local_mailbox_inbox_id() {
+            Ok(inbox_id) => inbox_id,
+            Err(_) => return MailboxItemResult::TransientRetry,
+        };
+        terminal::dispatch_with_terminal_policy(
+            self.app.store(),
+            inbox_id,
+            item_kind,
+            item_id,
+            fingerprint,
+            now_ms,
+            || self.process_untombstoned_item(endpoint, frame, now_ms),
+        )
+        .await
+    }
+
+    async fn process_untombstoned_item(
+        &self,
+        endpoint: &IrohEndpoint,
+        frame: &UnverifiedMailboxFetchFrame,
+        now_ms: u64,
+    ) -> MailboxItemResult {
         match &frame.item {
             MailboxItemFrame::Packet(packet) => {
                 let receipt = match packet.kind {
@@ -303,7 +338,7 @@ impl MailboxInbox {
                             }),
                             &frame.authority,
                         )
-                        .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
+                        .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error))),
                     PacketKind::FRIEND_DECISION => self
                         .friend_control
                         .receive_from_mailbox_with_finalized_authority(
@@ -314,7 +349,7 @@ impl MailboxInbox {
                             }),
                             &frame.authority,
                         )
-                        .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error)))?,
+                        .map_err(|error| MailboxInboxError::FriendIngress(Box::new(error))),
                     PacketKind::GENERIC => self
                         .friend_packet
                         .receive_from_mailbox_with_finalized_authority(
@@ -325,11 +360,26 @@ impl MailboxInbox {
                             },
                             &frame.authority,
                         )
-                        .map_err(|error| MailboxInboxError::FriendPacketIngress(Box::new(error)))?,
-                    _ => return Err(MailboxInboxError::UnsupportedPacketKind),
+                        .map_err(|error| MailboxInboxError::FriendPacketIngress(Box::new(error))),
+                    _ => {
+                        return MailboxItemResult::TerminalInvalid;
+                    }
                 };
-                let receipt_return = self.submit_receipt(endpoint, &receipt, now_ms).await;
-                Ok(ItemOutcome::Packet { receipt_return })
+                let receipt = match receipt {
+                    Ok(receipt) => receipt,
+                    Err(error) => {
+                        let disposition = classify_mailbox_ingress_error(&error);
+                        if disposition == MailboxFailureDisposition::TerminalInvalid {
+                            return MailboxItemResult::TerminalInvalid;
+                        }
+                        return disposition.with_error(error);
+                    }
+                };
+                match self.submit_receipt(endpoint, &receipt, now_ms).await {
+                    Ok(true) => MailboxItemResult::Success(ItemOutcome::Packet),
+                    Ok(false) => MailboxItemResult::AdmittedNeedsReceiptRetry,
+                    Err(_) => MailboxItemResult::AdmittedNeedsReceiptRetry,
+                }
             }
             MailboxItemFrame::Receipt(receipt) => {
                 match self
@@ -342,15 +392,26 @@ impl MailboxInbox {
                         now_ms,
                     ) {
                     Ok(hub_store::OutboxReceiptApplyOutcome::Applied { .. }) => {
-                        Ok(ItemOutcome::Receipt(ReceiptOutcome::Applied))
+                        MailboxItemResult::Success(ItemOutcome::Receipt(ReceiptOutcome::Applied))
                     }
                     Ok(hub_store::OutboxReceiptApplyOutcome::AlreadyDelivered { .. }) => {
-                        Ok(ItemOutcome::Receipt(ReceiptOutcome::AlreadyDelivered))
+                        MailboxItemResult::Success(ItemOutcome::Receipt(
+                            ReceiptOutcome::AlreadyDelivered,
+                        ))
                     }
                     Err(error) if is_terminal_obsolete_receipt(&error) => {
-                        Ok(ItemOutcome::Receipt(ReceiptOutcome::TerminalObsolete))
+                        MailboxItemResult::Success(ItemOutcome::Receipt(
+                            ReceiptOutcome::TerminalObsolete,
+                        ))
                     }
-                    Err(error) => Err(error.into()),
+                    Err(error) => {
+                        let error = MailboxInboxError::from(error);
+                        let disposition = classify_apply_receipt_error(&error);
+                        if disposition == MailboxFailureDisposition::TerminalInvalid {
+                            return MailboxItemResult::TerminalInvalid;
+                        }
+                        disposition.with_error(error)
+                    }
                 }
             }
         }
@@ -475,63 +536,6 @@ impl MailboxInbox {
     }
 }
 
-enum ItemOutcome {
-    Packet {
-        receipt_return: Result<bool, MailboxInboxError>,
-    },
-    Receipt(ReceiptOutcome),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReceiptOutcome {
-    Applied,
-    AlreadyDelivered,
-    TerminalObsolete,
-}
-
-fn is_terminal_obsolete_receipt(error: &crate::ApplyReceiptError) -> bool {
-    matches!(
-        error,
-        crate::ApplyReceiptError::Store(
-            hub_store::OutboxStoreError::DeliveryNotFound | hub_store::OutboxStoreError::NotPending
-        )
-    )
-}
-
-fn record_item_outcome(
-    report: &mut MailboxPollReport,
-    acknowledged: &mut Vec<hub_core::ids::MailboxItemId>,
-    item_id: hub_core::ids::MailboxItemId,
-    outcome: ItemOutcome,
-) -> bool {
-    match outcome {
-        ItemOutcome::Packet { receipt_return } => {
-            report.packets_admitted = report.packets_admitted.saturating_add(1);
-            match receipt_return {
-                Ok(true) => {
-                    report.receipt_returns_acknowledged =
-                        report.receipt_returns_acknowledged.saturating_add(1);
-                    acknowledged.push(item_id);
-                }
-                Ok(false) | Err(_) => {
-                    report.receipt_returns_failed = report.receipt_returns_failed.saturating_add(1);
-                }
-            }
-            false
-        }
-        ItemOutcome::Receipt(outcome) => {
-            match outcome {
-                ReceiptOutcome::Applied => {
-                    report.receipts_applied = report.receipts_applied.saturating_add(1);
-                }
-                ReceiptOutcome::AlreadyDelivered | ReceiptOutcome::TerminalObsolete => {}
-            }
-            acknowledged.push(item_id);
-            outcome == ReceiptOutcome::TerminalObsolete
-        }
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum MailboxInboxError {
     #[error("mailbox recipient manifest proof is invalid: {0}")]
@@ -552,6 +556,12 @@ pub enum MailboxInboxError {
     InvalidFetchResult,
     #[error("mailbox packet kind is unsupported")]
     UnsupportedPacketKind,
+    #[error("mailbox terminal tombstone fingerprint mismatches fetched item")]
+    TerminalFingerprintMismatch,
+    #[error("mailbox item authority historical evidence reference is invalid")]
+    InvalidHistoricalAuthorityReference,
+    #[error(transparent)]
+    TerminalStore(#[from] hub_store::MailboxTerminalStoreError),
     #[error("sender mailbox route is unavailable for receipt return")]
     ReceiptRouteUnavailable,
     #[error("mailbox clock arithmetic overflow")]
@@ -581,23 +591,37 @@ pub enum MailboxInboxError {
 #[cfg(test)]
 mod tests {
     use super::{
-        ItemOutcome, MailboxInboxError, MailboxPollReport, ReceiptOutcome,
-        is_terminal_obsolete_receipt, record_item_outcome,
+        ItemOutcome, MailboxFailureDisposition, MailboxInboxError, MailboxItemResult,
+        MailboxPollReport, ReceiptOutcome, classify_apply_receipt_error,
+        classify_artifact_evaluation_error, classify_friend_packet_ingress_error,
+        classify_inbox_store_error, derive_mailbox_terminal_fingerprint,
+        is_terminal_obsolete_receipt, record_item_result,
     };
-    use hub_core::ids::MailboxItemId;
+    use hub_core::{
+        governance::GovernanceRefs,
+        ids::{
+            AccountId, DeviceId, GovernanceOpId, MailboxItemId,
+            ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
+        },
+        manifest_authority::ManifestAuthorityCommitment,
+        sender_authority::{
+            ArtifactAuthorityCarrier, ArtifactAuthorityEvidence, ArtifactAuthorityEvidenceSlots,
+            ArtifactSubject, CurrentCarriageProof, CurrentCarriageProofUnsigned,
+            CurrentCarriageSlot,
+        },
+        wire::{Ed25519Signature, MailboxItemKind, WireVersion},
+    };
     use hub_store::OutboxStoreError;
 
     #[test]
     fn admitted_packet_survives_receipt_return_failure_without_lease_ack() {
         let mut report = MailboxPollReport::default();
         let mut acknowledged = Vec::new();
-        record_item_outcome(
+        record_item_result(
             &mut report,
             &mut acknowledged,
             MailboxItemId::from_bytes([7; 32]),
-            ItemOutcome::Packet {
-                receipt_return: Err(MailboxInboxError::ReceiptRouteUnavailable),
-            },
+            MailboxItemResult::AdmittedNeedsReceiptRetry,
         );
         assert_eq!(report.packets_admitted, 1);
         assert_eq!(report.receipt_returns_failed, 1);
@@ -629,11 +653,11 @@ mod tests {
     fn terminal_obsolete_receipt_is_acknowledged_without_applied_count() {
         let mut report = MailboxPollReport::default();
         let mut acknowledged = Vec::new();
-        assert!(record_item_outcome(
+        assert!(record_item_result(
             &mut report,
             &mut acknowledged,
             MailboxItemId::from_bytes([8; 32]),
-            ItemOutcome::Receipt(ReceiptOutcome::TerminalObsolete),
+            MailboxItemResult::Success(ItemOutcome::Receipt(ReceiptOutcome::TerminalObsolete)),
         ));
         assert_eq!(report.receipts_applied, 0);
         assert_eq!(acknowledged, vec![MailboxItemId::from_bytes([8; 32])]);
@@ -643,13 +667,178 @@ mod tests {
     fn replayed_receipt_is_acknowledged_without_applied_count() {
         let mut report = MailboxPollReport::default();
         let mut acknowledged = Vec::new();
-        assert!(!record_item_outcome(
+        assert!(!record_item_result(
             &mut report,
             &mut acknowledged,
             MailboxItemId::from_bytes([9; 32]),
-            ItemOutcome::Receipt(ReceiptOutcome::AlreadyDelivered),
+            MailboxItemResult::Success(ItemOutcome::Receipt(ReceiptOutcome::AlreadyDelivered)),
         ));
         assert_eq!(report.receipts_applied, 0);
         assert_eq!(acknowledged, vec![MailboxItemId::from_bytes([9; 32])]);
     }
+
+    #[test]
+    fn terminal_and_transient_results_have_exact_ack_state() {
+        let mut report = MailboxPollReport::default();
+        let mut acknowledged = Vec::new();
+        let terminal = MailboxItemId::from_bytes([10; 32]);
+        let transient = MailboxItemId::from_bytes([11; 32]);
+        record_item_result(
+            &mut report,
+            &mut acknowledged,
+            terminal,
+            MailboxItemResult::TerminalInvalid,
+        );
+        record_item_result(
+            &mut report,
+            &mut acknowledged,
+            transient,
+            MailboxItemResult::TransientRetry,
+        );
+        assert_eq!(report.rejected, 2);
+        assert_eq!(acknowledged, vec![terminal]);
+    }
+
+    #[test]
+    fn terminal_fingerprint_uses_only_historical_authority_projection() {
+        let item_id = MailboxItemId::from_bytes([12; 32]);
+        let historical = commitment(1);
+        let refreshed = commitment(2);
+        let refreshed_again = commitment(3);
+        let first_carrier = carrier(historical.clone(), refreshed, false);
+        let reordered_carrier = carrier(historical, refreshed_again, true);
+        let first = derive_mailbox_terminal_fingerprint(
+            MailboxItemKind::PACKET,
+            item_id,
+            b"canonical-item",
+            &first_carrier,
+        )
+        .unwrap();
+        let redelivered = derive_mailbox_terminal_fingerprint(
+            MailboxItemKind::PACKET,
+            item_id,
+            b"canonical-item",
+            &reordered_carrier,
+        )
+        .unwrap();
+        let different_historical = carrier(commitment(4), commitment(5), false);
+        let substituted = derive_mailbox_terminal_fingerprint(
+            MailboxItemKind::PACKET,
+            item_id,
+            b"canonical-item",
+            &different_historical,
+        )
+        .unwrap();
+        assert_eq!(first, redelivered);
+        assert_ne!(first, substituted);
+    }
+
+    fn commitment(marker: u8) -> ManifestAuthorityCommitment {
+        ManifestAuthorityCommitment {
+            version: WireVersion::new(),
+            account_id: AccountId::from_bytes([marker; 32]),
+            target_manifest_id: ManifestId::from_bytes([marker.wrapping_add(10); 32]),
+            target_manifest_generation: u32::from(marker),
+            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([
+                marker.wrapping_add(20);
+                32
+            ])])
+            .unwrap(),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([
+                marker.wrapping_add(30);
+                32
+            ]),
+            operation_count: 1,
+            aggregate_closure_byte_count: 1,
+        }
+    }
+
+    fn carrier(
+        historical: ManifestAuthorityCommitment,
+        current: ManifestAuthorityCommitment,
+        historical_second: bool,
+    ) -> ArtifactAuthorityCarrier {
+        let subject = ArtifactSubject::packet(PacketId::from_bytes([12; 32]));
+        let historical_ref = u8::from(historical_second);
+        let current_ref = u8::from(!historical_second);
+        let evidence = if historical_second {
+            vec![current.clone(), historical]
+        } else {
+            vec![historical, current.clone()]
+        }
+        .into_iter()
+        .map(|commitment| ArtifactAuthorityEvidence {
+            version: WireVersion::new(),
+            commitment,
+            inline_manifest_proof: None,
+        })
+        .collect();
+        ArtifactAuthorityCarrier {
+            version: WireVersion::new(),
+            subject,
+            historical_evidence_ref: historical_ref,
+            current: Some(CurrentCarriageSlot {
+                version: WireVersion::new(),
+                proof: CurrentCarriageProof {
+                    version: WireVersion::new(),
+                    unsigned: CurrentCarriageProofUnsigned {
+                        version: WireVersion::new(),
+                        subject,
+                        signer_device_id: DeviceId::from_bytes([9; 32]),
+                        signer_device_generation: 1,
+                        current_authority: current,
+                    },
+                    device_signature: Ed25519Signature::from_bytes([8; 64]),
+                },
+                evidence_ref: current_ref,
+            }),
+            evidence: ArtifactAuthorityEvidenceSlots::new(evidence).unwrap(),
+        }
+    }
+
+    #[test]
+    fn crypto_provenance_controls_terminal_retirement() {
+        let remote = crate::FriendPacketIngressError::RemoteCrypto(
+            hub_crypto::CryptoError::InvalidSignature,
+        );
+        let local = crate::FriendPacketIngressError::LocalReceiptCrypto(
+            hub_crypto::CryptoError::CanonicalTranscriptFailed,
+        );
+        assert_eq!(
+            classify_friend_packet_ingress_error(&remote),
+            MailboxFailureDisposition::TerminalInvalid
+        );
+        assert_eq!(
+            classify_friend_packet_ingress_error(&local),
+            MailboxFailureDisposition::TransientRetry
+        );
+    }
+
+    #[test]
+    fn mutable_authority_and_guard_failures_remain_retryable() {
+        assert_eq!(
+            classify_artifact_evaluation_error(
+                &hub_viewbase::ArtifactAuthorityEvaluationError::CurrentSignerMissing,
+            ),
+            MailboxFailureDisposition::TransientRetry
+        );
+        assert_eq!(
+            classify_artifact_evaluation_error(
+                &hub_viewbase::ArtifactAuthorityEvaluationError::InvalidArtifact,
+            ),
+            MailboxFailureDisposition::TerminalInvalid
+        );
+        assert_eq!(
+            classify_inbox_store_error(&hub_store::InboxStoreError::SenderManifestStale),
+            MailboxFailureDisposition::TransientRetry
+        );
+        let receipt_guard = MailboxInboxError::Receipt(crate::ApplyReceiptError::Store(
+            hub_store::OutboxStoreError::PeerGovernanceGuardMismatch,
+        ));
+        assert_eq!(
+            classify_apply_receipt_error(&receipt_guard),
+            MailboxFailureDisposition::TransientRetry
+        );
+    }
+
 }

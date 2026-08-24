@@ -163,15 +163,52 @@ impl FriendPacketIngress {
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
     ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
-        body.validate_shape()?;
+        if authenticated_sender.is_some() {
+            body.validate_shape()?;
+        } else {
+            body.validate_immutable_shape()?;
+        }
         let envelope = &body.packet;
+        if authenticated_sender.is_none() {
+            let historical = hub_viewbase::ValidatedHistoricalArtifactGovernance::validate(
+                &body.authority,
+                authority,
+            )?;
+            hub_viewbase::evaluate_historical_packet_artifact_authority(envelope, &historical)
+                .map_err(FriendPacketIngressError::HistoricalArtifactAuthority)?;
+            let persisted = self
+                .app
+                .store()
+                .inbox()
+                .lookup_authoritative_receipt_for_exact_envelope(
+                    envelope,
+                    envelope.to_account,
+                    self.recipient.device_id(),
+                    self.recipient.generation(),
+                );
+            let persisted = match persisted {
+                Ok(persisted) => persisted,
+                Err(hub_store::InboxStoreError::PacketConflict) => {
+                    return Err(FriendPacketIngressError::PersistedPacketConflict);
+                }
+                Err(error) => {
+                    return Err(FriendPacketIngressError::PersistedReceiptLookup(Box::new(error)));
+                }
+            };
+            if let Some(receipt) = persisted {
+                verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
+                    .map_err(FriendPacketIngressError::PersistedReceiptCrypto)?;
+                return self.prepare_durable_receipt(receipt);
+            }
+            body.validate_shape()?;
+        }
+        let artifact_governance =
+            ValidatedArtifactGovernance::validate(&body.authority, authority)?;
         let content = SupportedFriendPacketContent::validate(
             envelope.content_type.as_str(),
             envelope.schema_version,
             envelope.payload_class,
         )?;
-        let artifact_governance =
-            ValidatedArtifactGovernance::validate(&body.authority, authority)?;
         let prepared_authority = match authenticated_sender {
             Some(endpoint) => self
                 .app
@@ -278,7 +315,9 @@ impl FriendPacketIngress {
                 .store()
                 .inbox()
                 .next_receipt_sequence(&verified_packet)?;
-            let receipt = self.recipient.sign_receipt(ReceiptUnsigned {
+            let receipt = self
+                .recipient
+                .sign_receipt(ReceiptUnsigned {
                 version: WireVersion::new(),
                 delivery_id: envelope.delivery_id,
                 delivery_revision: envelope.delivery_revision,
@@ -291,8 +330,10 @@ impl FriendPacketIngress {
                 receipt_seq,
                 status: ReceiptStatus::RECEIVED,
                 received_at_ms: now_ms,
-            })?;
-            let receipt = verify_receipt_for_manifest(&receipt, &self.recipient_manifest)?;
+            })
+                .map_err(FriendPacketIngressError::LocalReceiptCrypto)?;
+            let receipt = verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
+                .map_err(FriendPacketIngressError::LocalReceiptCrypto)?;
             let expected_envelope = envelope.clone();
             let build_receipt = move |context: hub_store::InboxReceiveContext<'_>| {
                 if context.envelope != &expected_envelope || context.receipt_seq != receipt_seq {
@@ -522,13 +563,20 @@ impl FriendPacketIngress {
                 );
             }
         }
+        self.prepare_durable_receipt(outcome.receipt)
+    }
+
+    fn prepare_durable_receipt(
+        &self,
+        receipt: hub_core::receipt::Receipt,
+    ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         let receipt_authority = self
             .app
-            .prepare_receipt_authority(&outcome.receipt, &self.recipient)?;
+            .prepare_receipt_authority(&receipt, &self.recipient)?;
         let receipt = ReceiptBody {
             version: WireVersion::new(),
             authority: receipt_authority.carrier,
-            receipt: outcome.receipt,
+            receipt,
         };
         receipt
             .validate_shape()
@@ -603,7 +651,15 @@ pub enum FriendPacketIngressError {
     #[error(transparent)]
     Outer(#[from] hub_core::friend::FriendCarrierError),
     #[error(transparent)]
-    Crypto(#[from] hub_crypto::CryptoError),
+    RemoteCrypto(#[from] hub_crypto::CryptoError),
+    #[error("local receipt preparation failed: {0}")]
+    LocalReceiptCrypto(hub_crypto::CryptoError),
+    #[error("durable persisted receipt verification failed: {0}")]
+    PersistedReceiptCrypto(hub_crypto::CryptoError),
+    #[error("mailbox redelivery reuses a packet id with different immutable envelope bytes")]
+    PersistedPacketConflict,
+    #[error("durable persisted receipt lookup failed: {0}")]
+    PersistedReceiptLookup(Box<hub_store::InboxStoreError>),
     #[error(transparent)]
     ContentOffer(#[from] ContentOfferError),
     #[error(transparent)]
@@ -616,6 +672,12 @@ pub enum FriendPacketIngressError {
     ArtifactAuthority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
     #[error(transparent)]
     ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
+    #[error(transparent)]
+    HistoricalArtifactGovernance(
+        #[from] hub_viewbase::ValidatedHistoricalArtifactGovernanceError,
+    ),
+    #[error("historical packet authorship validation failed: {0}")]
+    HistoricalArtifactAuthority(hub_viewbase::ArtifactAuthorityEvaluationError),
     #[error(transparent)]
     AcceptedArtifactIngress(#[from] crate::PrepareAcceptedArtifactIngressError),
     #[error(transparent)]
@@ -665,6 +727,8 @@ impl FriendPacketIngressError {
             Self::PeerGovernance(_)
             | Self::ArtifactAuthority(_)
             | Self::ArtifactGovernance(_)
+            | Self::HistoricalArtifactGovernance(_)
+            | Self::HistoricalArtifactAuthority(_)
             | Self::AcceptedArtifactIngress(_)
             | Self::SenderAuthorityUnavailable
             | Self::SenderAuthorityRefreshRequired
@@ -676,7 +740,13 @@ impl FriendPacketIngressError {
                 LocalDiagnosticFriendPacketFailure::SenderAuthority
             }
             Self::DeviceRouteMismatch => LocalDiagnosticFriendPacketFailure::DeviceRoute,
-            Self::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
+            Self::RemoteCrypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
+            Self::LocalReceiptCrypto(_)
+            | Self::PersistedReceiptCrypto(_)
+            | Self::PersistedReceiptLookup(_) => {
+                LocalDiagnosticFriendPacketFailure::Receipt
+            }
+            Self::PersistedPacketConflict => LocalDiagnosticFriendPacketFailure::Carrier,
             Self::FriendIngress(error) => friend_ingress_diagnostic_failure(error),
             Self::UnsupportedFriendPacketContent | Self::ContentOffer(_) | Self::Canonical(_) => {
                 LocalDiagnosticFriendPacketFailure::Payload
@@ -781,6 +851,33 @@ fn receipt_crypto_is_prepared_before_typed_store_dispatch() {
     assert!(!ingress.contains(&secondary_lookup));
 }
 
+#[cfg(test)]
+#[test]
+fn mailbox_durable_receipt_recovery_precedes_content_expiry_decrypt_and_current_authority() {
+    let source = include_str!("friend_packet_ingress.rs");
+    let receive = source.split_once("fn receive_inner(").unwrap().1;
+    let lookup = receive
+        .find("lookup_authoritative_receipt_for_exact_envelope")
+        .unwrap();
+    let immutable = receive.find("body.validate_immutable_shape()").unwrap();
+    let full_after_miss = receive[lookup..]
+        .find("body.validate_shape()")
+        .map(|offset| lookup + offset)
+        .unwrap();
+    let content = receive
+        .find("SupportedFriendPacketContent::validate")
+        .unwrap();
+    let current_authority = receive
+        .find("prepare_mailbox_packet_artifact_authority_ingress")
+        .unwrap();
+    let decrypt = receive.find("decrypt_verified_packet(").unwrap();
+    assert!(immutable < lookup);
+    assert!(lookup < full_after_miss);
+    assert!(lookup < content);
+    assert!(lookup < current_authority);
+    assert!(lookup < decrypt);
+}
+
 const fn friend_ingress_diagnostic_failure(
     error: &crate::FriendIngressError,
 ) -> LocalDiagnosticFriendPacketFailure {
@@ -801,6 +898,7 @@ const fn friend_ingress_diagnostic_failure(
         crate::FriendIngressError::PeerGovernance(_)
         | crate::FriendIngressError::ArtifactAuthority(_)
         | crate::FriendIngressError::ArtifactGovernance(_)
+        | crate::FriendIngressError::HistoricalArtifactGovernance(_)
         | crate::FriendIngressError::PeerAuthorityUnavailable
         | crate::FriendIngressError::PeerAuthorityRefreshRequired
         | crate::FriendIngressError::PeerAuthorityInvalid
@@ -812,7 +910,19 @@ const fn friend_ingress_diagnostic_failure(
         crate::FriendIngressError::DeviceRouteMismatch => {
             LocalDiagnosticFriendPacketFailure::DeviceRoute
         }
-        crate::FriendIngressError::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
+        crate::FriendIngressError::RemoteCrypto(_)
+        | crate::FriendIngressError::HistoricalArtifactAuthority(_) => {
+            LocalDiagnosticFriendPacketFailure::PacketCrypto
+        }
+        crate::FriendIngressError::PersistedReceiptCrypto(_) => {
+            LocalDiagnosticFriendPacketFailure::Receipt
+        }
+        crate::FriendIngressError::PersistedReceiptLookup(_) => {
+            LocalDiagnosticFriendPacketFailure::DurableIngress
+        }
+        crate::FriendIngressError::PersistedPacketConflict => {
+            LocalDiagnosticFriendPacketFailure::Carrier
+        }
         crate::FriendIngressError::Canonical(_)
         | crate::FriendIngressError::Payload(_)
         | crate::FriendIngressError::HubCard(_)
@@ -860,7 +970,7 @@ mod diagnostic_tests {
                 Failure::Carrier,
             ),
             (
-                FriendPacketIngressError::Crypto(hub_crypto::CryptoError::InvalidSignature),
+                FriendPacketIngressError::RemoteCrypto(hub_crypto::CryptoError::InvalidSignature),
                 Failure::PacketCrypto,
             ),
             (
@@ -954,7 +1064,9 @@ mod diagnostic_tests {
                 Failure::Carrier,
             ),
             (
-                crate::FriendIngressError::Crypto(hub_crypto::CryptoError::InvalidSignature),
+                crate::FriendIngressError::RemoteCrypto(
+                    hub_crypto::CryptoError::InvalidSignature,
+                ),
                 Failure::PacketCrypto,
             ),
             (

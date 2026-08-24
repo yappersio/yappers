@@ -162,14 +162,52 @@ impl FriendRequestIngress {
         authority: &FinalizedArtifactAuthorityEvidence,
         now_ms: u64,
     ) -> Result<PreparedFriendReceipt, FriendIngressError> {
-        match &body {
-            FriendControlBody::Request(body) => body.validate_shape()?,
-            FriendControlBody::Decision(body) => body.validate_shape()?,
+        match (&body, authenticated_sender) {
+            (FriendControlBody::Request(body), Some(_)) => body.validate_shape()?,
+            (FriendControlBody::Decision(body), Some(_)) => body.validate_shape()?,
+            (FriendControlBody::Request(body), None) => body.validate_immutable_shape()?,
+            (FriendControlBody::Decision(body), None) => body.validate_immutable_shape()?,
         }
         let (envelope, payload_kind) = match &body {
             FriendControlBody::Request(body) => (&body.packet, PayloadKind::Request),
             FriendControlBody::Decision(body) => (&body.packet, PayloadKind::Decision),
         };
+        if authenticated_sender.is_none() {
+            let historical = hub_viewbase::ValidatedHistoricalArtifactGovernance::validate(
+                body.authority(),
+                authority,
+            )?;
+            hub_viewbase::evaluate_historical_packet_artifact_authority(envelope, &historical)
+                .map_err(FriendIngressError::HistoricalArtifactAuthority)?;
+            let persisted = self
+                .app
+                .store()
+                .inbox()
+                .lookup_authoritative_receipt_for_exact_envelope(
+                    envelope,
+                    envelope.to_account,
+                    self.recipient.device_id(),
+                    self.recipient.generation(),
+                );
+            let persisted = match persisted {
+                Ok(persisted) => persisted,
+                Err(hub_store::InboxStoreError::PacketConflict) => {
+                    return Err(FriendIngressError::PersistedPacketConflict);
+                }
+                Err(error) => {
+                    return Err(FriendIngressError::PersistedReceiptLookup(Box::new(error)));
+                }
+            };
+            if let Some(receipt) = persisted {
+                hub_crypto::verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
+                    .map_err(FriendIngressError::PersistedReceiptCrypto)?;
+                return self.prepare_durable_receipt(receipt);
+            }
+            match &body {
+                FriendControlBody::Request(body) => body.validate_shape()?,
+                FriendControlBody::Decision(body) => body.validate_shape()?,
+            }
+        }
         let artifact_governance =
             ValidatedArtifactGovernance::validate(body.authority(), authority)?;
         let prepared_authority = match authenticated_sender {
@@ -287,13 +325,20 @@ impl FriendRequestIngress {
             envelope,
             &outcome.receipt,
         );
+        self.prepare_durable_receipt(outcome.receipt)
+    }
+
+    fn prepare_durable_receipt(
+        &self,
+        receipt: hub_core::receipt::Receipt,
+    ) -> Result<PreparedFriendReceipt, FriendIngressError> {
         let receipt_authority = self
             .app
-            .prepare_receipt_authority(&outcome.receipt, &self.recipient)?;
+            .prepare_receipt_authority(&receipt, &self.recipient)?;
         let receipt = ReceiptBody {
             version: hub_core::wire::WireVersion::new(),
             authority: receipt_authority.carrier,
-            receipt: outcome.receipt,
+            receipt,
         };
         receipt
             .validate_shape()
@@ -790,7 +835,13 @@ pub enum FriendIngressError {
     #[error("friend ingress canonical body is invalid")]
     Canonical(#[from] hub_core::codec::CanonicalWireError),
     #[error(transparent)]
-    Crypto(#[from] hub_crypto::CryptoError),
+    RemoteCrypto(#[from] hub_crypto::CryptoError),
+    #[error("durable local receipt verification failed: {0}")]
+    PersistedReceiptCrypto(hub_crypto::CryptoError),
+    #[error("mailbox redelivery reuses a packet id with different immutable envelope bytes")]
+    PersistedPacketConflict,
+    #[error("durable persisted receipt lookup failed: {0}")]
+    PersistedReceiptLookup(Box<hub_store::InboxStoreError>),
     #[error(transparent)]
     Governance(#[from] hub_viewbase::CompleteGovernanceError),
     #[error(transparent)]
@@ -825,6 +876,12 @@ pub enum FriendIngressError {
     ArtifactAuthority(#[from] hub_store::ArtifactAuthorityIngressPrepareError),
     #[error(transparent)]
     ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
+    #[error(transparent)]
+    HistoricalArtifactGovernance(
+        #[from] hub_viewbase::ValidatedHistoricalArtifactGovernanceError,
+    ),
+    #[error("historical packet authorship validation failed: {0}")]
+    HistoricalArtifactAuthority(hub_viewbase::ArtifactAuthorityEvaluationError),
     #[error(transparent)]
     PreparedReceiptAuthority(#[from] crate::PreparedReceiptAuthorityError),
     #[error("proved manifest is not current under its complete governance")]
@@ -913,5 +970,27 @@ mod tests {
                 peer_account,
             ));
         }
+    }
+
+    #[test]
+    fn mailbox_durable_receipt_recovery_precedes_decrypt_and_current_authority() {
+        let source = include_str!("friend_ingress.rs");
+        let receive = source.split_once("fn receive_inner(").unwrap().1;
+        let lookup = receive
+            .find("lookup_authoritative_receipt_for_exact_envelope")
+            .unwrap();
+        let immutable = receive.find("body.validate_immutable_shape()").unwrap();
+        let full_after_miss = receive[lookup..]
+            .find("body.validate_shape()")
+            .map(|offset| lookup + offset)
+            .unwrap();
+        let current_authority = receive
+            .find("prepare_mailbox_packet_artifact_authority_ingress")
+            .unwrap();
+        let decrypt = receive.find("decrypt_verified_packet(").unwrap();
+        assert!(immutable < lookup);
+        assert!(lookup < full_after_miss);
+        assert!(lookup < current_authority);
+        assert!(lookup < decrypt);
     }
 }
