@@ -34,6 +34,7 @@ use super::{
         load_processing_cursor_in_write, processing_index_key, processing_index_through_key,
         store_processing_cursor_in_write,
     },
+    replay_usage::store_usage_in_write as store_replay_usage_in_write,
     usage::{
         InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
         store_usage_in_write,
@@ -1760,11 +1761,12 @@ impl<'store> InboxRepository<'store> {
             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
         let usage =
             reserve_inbox_usage_for_new_rows(&write, 1, added_bytes, disposition.capacity_class())?;
-        enforce_replay_quota(
+        let encoded_replay = encode_replay(&replay)?;
+        let replay_usage = enforce_replay_quota(
             &write,
             replay_key(sender).as_slice(),
-            encode_replay(&replay)?.len() as u64,
-            true,
+            u64::try_from(encoded_replay.len())
+                .map_err(|_| InboxStoreError::ReplayByteQuotaExceeded)?,
         )?;
 
         {
@@ -1809,13 +1811,13 @@ impl<'store> InboxRepository<'store> {
                 .map_err(StoreError::from)?;
         }
         {
-            let encoded = encode_replay(&replay)?;
             let key = replay_key(sender);
             let mut states = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
             states
-                .insert(key.as_slice(), encoded.as_slice())
+                .insert(key.as_slice(), encoded_replay.as_slice())
                 .map_err(StoreError::from)?;
         }
+        store_replay_usage_in_write(&write, replay_usage)?;
         persist_preaccounted_new_receipt_bytes(&write, envelope.packet_id, &encoded_receipt)?;
         persist_receipt_sequence(&write, receiver, receipt_seq)?;
         store_usage_in_write(&write, usage)?;

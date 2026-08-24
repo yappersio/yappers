@@ -3,6 +3,7 @@ mod codec;
 pub(crate) mod compaction_index;
 mod persistence;
 pub(crate) mod processing_index;
+pub(crate) mod replay_usage;
 mod repository;
 pub(crate) mod usage;
 

@@ -13,6 +13,7 @@ use super::{
         ProcessingIndexValue, decode_processing_index_key, encode_processing_index_value,
         is_processing_cursor_key, processing_index_key,
     },
+    replay_usage::load_usage_in_read as load_replay_usage_in_read,
     repository::{InboxReceiveDisposition, MAX_INBOX_BYTES, MAX_INBOX_PACKETS},
     usage::{
         InboxCapacityClass, InboxUsage, OPAQUE_INBOX_BYTES, OPAQUE_INBOX_PACKETS,
@@ -64,6 +65,7 @@ use redb::TableDefinition;
 
 const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("inbox_receipts");
 const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_bindings");
+const REPLAY_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_usage");
 
 struct PatternEntropy(u8);
 
@@ -71,6 +73,32 @@ impl EntropySource for PatternEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
         destination.fill(self.0);
         self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+struct ScaleEntropy {
+    sequence: u64,
+    block: u64,
+}
+
+impl ScaleEntropy {
+    fn for_sequence(sequence: u64) -> Self {
+        Self { sequence, block: 0 }
+    }
+}
+
+impl EntropySource for ScaleEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        for chunk in destination.chunks_mut(32) {
+            let mut material = [0_u8; 16];
+            material[..8].copy_from_slice(&self.sequence.to_be_bytes());
+            material[8..].copy_from_slice(&self.block.to_be_bytes());
+            chunk.copy_from_slice(
+                &blake3::derive_key("hub.test.replay-scale.entropy.v1", &material)[..chunk.len()],
+            );
+            self.block = self.block.wrapping_add(1);
+        }
         Ok(())
     }
 }
@@ -131,6 +159,43 @@ impl Fixture {
             "application/octet-stream",
             &[delivery, sequence as u8],
         )
+    }
+
+    fn scale_packet(&self, sequence: u64) -> VerifiedPacket {
+        let mut delivery = [0_u8; 16];
+        delivery[..8].copy_from_slice(&sequence.to_be_bytes());
+        delivery[8..].copy_from_slice(&(!sequence).to_be_bytes());
+        let mut plaintext = [0_u8; 16];
+        plaintext[..8].copy_from_slice(&sequence.to_be_bytes());
+        plaintext[8..].copy_from_slice(&sequence.rotate_left(17).to_be_bytes());
+        let envelope = encrypt_packet(
+            &self.sender,
+            &self.sender_manifest,
+            &self.receiver_manifest,
+            PacketMetadata {
+                delivery_id: DeliveryId::from_bytes(delivery),
+                delivery_revision: 0,
+                packet_seq: sequence,
+                created_at_ms: 1_000,
+                expires_at_ms: None,
+                kind: PacketKind::GENERIC,
+                content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                schema_version: 1,
+                payload_class: PayloadClass::INLINE,
+            },
+            &plaintext,
+            &mut ScaleEntropy::for_sequence(sequence),
+        )
+        .unwrap();
+        decrypt_verified_packet(
+            &self.receiver,
+            &self.receiver_manifest,
+            &self.sender_manifest,
+            &envelope,
+            10_000,
+        )
+        .unwrap()
+        .0
     }
 
     fn packet_with_payload(
@@ -1907,6 +1972,238 @@ fn replay_compaction_restart() {
         .receive(&conflict, |context| Ok(fixture.verified_receipt(context)))
         .unwrap_err();
     assert!(matches!(error, InboxStoreError::ReplayConflict));
+}
+
+fn replay_authoritative_bytes(read: &redb::ReadTransaction) -> u64 {
+    let states = read.open_table(schema::REPLAY).unwrap();
+    let state_bytes = states
+        .iter()
+        .unwrap()
+        .map(|entry| {
+            let (_, value) = entry.unwrap();
+            u64::try_from(value.value().len()).unwrap()
+        })
+        .sum::<u64>();
+    let bindings = read.open_table(REPLAY_BINDINGS).unwrap();
+    let binding_bytes = bindings
+        .iter()
+        .unwrap()
+        .map(|entry| {
+            let (_, value) = entry.unwrap();
+            u64::try_from(value.value().len()).unwrap()
+        })
+        .sum::<u64>();
+    state_bytes + binding_bytes
+}
+
+#[test]
+fn replay_usage_counters_track_exact_sender_binding_and_bytes() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+
+    fixture.receive(&store, &fixture.packet(1, 111, 0));
+    let first = {
+        let read = store.database().begin_read().unwrap();
+        let usage = load_replay_usage_in_read(&read).unwrap();
+        assert_eq!(usage.sender_rows, 1);
+        assert_eq!(usage.binding_rows, 1);
+        assert_eq!(usage.total_bytes, replay_authoritative_bytes(&read));
+        usage
+    };
+
+    fixture.receive(&store, &fixture.packet(2, 112, 0));
+    let read = store.database().begin_read().unwrap();
+    let usage = load_replay_usage_in_read(&read).unwrap();
+    assert_eq!(usage.sender_rows, first.sender_rows);
+    assert_eq!(usage.binding_rows, first.binding_rows + 1);
+    assert!(usage.total_bytes > first.total_bytes);
+    assert_eq!(usage.total_bytes, replay_authoritative_bytes(&read));
+}
+
+#[test]
+fn replay_usage_restart_repairs_stray_and_corrupt_singleton_rows() {
+    for damage in 0..2 {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        fixture.receive(&store, &fixture.packet(1, 113 + damage, 0));
+        let path = store.database_path();
+        drop(store);
+
+        let database = redb::Database::open(&path).unwrap();
+        let write = database.begin_write().unwrap();
+        let mut usage = write.open_table(REPLAY_USAGE).unwrap();
+        match damage {
+            0 => {
+                let stray = [0_u8; 26];
+                usage.insert(b"stray".as_slice(), stray.as_slice()).unwrap();
+            }
+            1 => {
+                usage
+                    .insert(b"global".as_slice(), [0_u8].as_slice())
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        drop(usage);
+        write.commit().unwrap();
+        drop(database);
+
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let read = reopened.database().begin_read().unwrap();
+        let usage = load_replay_usage_in_read(&read).unwrap();
+        assert_eq!(usage.sender_rows, 1);
+        assert_eq!(usage.binding_rows, 1);
+        assert_eq!(usage.total_bytes, replay_authoritative_bytes(&read));
+    }
+}
+
+#[test]
+fn replay_usage_audit_rejects_validly_encoded_counter_mismatch() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.receive(&store, &fixture.packet(1, 115, 0));
+
+    let write = store.database().begin_write().unwrap();
+    let mut usage = write.open_table(REPLAY_USAGE).unwrap();
+    let mut mismatch = [0_u8; 26];
+    mismatch[..2].copy_from_slice(&1_u16.to_be_bytes());
+    usage
+        .insert(b"global".as_slice(), mismatch.as_slice())
+        .unwrap();
+    drop(usage);
+    write.commit().unwrap();
+
+    assert!(matches!(
+        super::audit_inbox(store.database()),
+        Err(StoreError::Corrupt(
+            "replay usage disagrees with authoritative rows"
+        ))
+    ));
+}
+
+fn encode_replay_usage(sender_rows: u64, binding_rows: u64, total_bytes: u64) -> [u8; 26] {
+    let mut encoded = [0_u8; 26];
+    encoded[..2].copy_from_slice(&1_u16.to_be_bytes());
+    encoded[2..10].copy_from_slice(&sender_rows.to_be_bytes());
+    encoded[10..18].copy_from_slice(&binding_rows.to_be_bytes());
+    encoded[18..].copy_from_slice(&total_bytes.to_be_bytes());
+    encoded
+}
+
+fn store_replay_usage(store: &Store, encoded: &[u8]) {
+    let write = store.database().begin_write().unwrap();
+    write
+        .open_table(REPLAY_USAGE)
+        .unwrap()
+        .insert(b"global".as_slice(), encoded)
+        .unwrap();
+    write.commit().unwrap();
+}
+
+fn replay_table_rows(
+    read: &redb::ReadTransaction,
+    table: TableDefinition<&[u8], &[u8]>,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    read.open_table(table)
+        .unwrap()
+        .iter()
+        .unwrap()
+        .map(|entry| {
+            let (key, value) = entry.unwrap();
+            (key.value().to_vec(), value.value().to_vec())
+        })
+        .collect()
+}
+
+fn replay_quota_snapshot(
+    store: &Store,
+) -> (
+    Vec<(Vec<u8>, Vec<u8>)>,
+    Vec<(Vec<u8>, Vec<u8>)>,
+    Vec<(Vec<u8>, Vec<u8>)>,
+) {
+    let read = store.database().begin_read().unwrap();
+    (
+        replay_table_rows(&read, schema::REPLAY),
+        replay_table_rows(&read, REPLAY_BINDINGS),
+        replay_table_rows(&read, REPLAY_USAGE),
+    )
+}
+
+#[test]
+fn replay_usage_sender_count_overflow_rejects_new_binding_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store_replay_usage(&store, &encode_replay_usage(u64::MAX, 0, 0));
+    let before = replay_quota_snapshot(&store);
+
+    let error = store
+        .inbox()
+        .receive(&fixture.packet(1, 116, 0), |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::ReplayCountQuotaExceeded));
+    assert_eq!(replay_quota_snapshot(&store), before);
+}
+
+#[test]
+fn replay_usage_binding_count_overflow_rejects_new_binding_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store_replay_usage(&store, &encode_replay_usage(0, u64::MAX, 0));
+    let before = replay_quota_snapshot(&store);
+
+    let error = store
+        .inbox()
+        .receive(&fixture.packet(1, 117, 0), |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::ReplayBindingQuotaExceeded));
+    assert_eq!(replay_quota_snapshot(&store), before);
+}
+
+#[test]
+fn replay_usage_byte_count_overflow_rejects_new_binding_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    store_replay_usage(&store, &encode_replay_usage(0, 0, u64::MAX));
+    let before = replay_quota_snapshot(&store);
+
+    let error = store
+        .inbox()
+        .receive(&fixture.packet(1, 118, 0), |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::ReplayByteQuotaExceeded));
+    assert_eq!(replay_quota_snapshot(&store), before);
+}
+
+#[test]
+fn replay_usage_underflow_against_existing_state_rejects_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.receive(&store, &fixture.packet(1, 119, 0));
+    store_replay_usage(&store, &encode_replay_usage(1, 1, 0));
+    let before = replay_quota_snapshot(&store);
+
+    let error = store
+        .inbox()
+        .receive(&fixture.packet(2, 120, 0), |context| {
+            Ok(fixture.verified_receipt(context))
+        })
+        .unwrap_err();
+    assert!(matches!(error, InboxStoreError::Corrupt(_)));
+    assert_eq!(replay_quota_snapshot(&store), before);
 }
 
 #[test]

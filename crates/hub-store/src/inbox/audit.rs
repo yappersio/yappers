@@ -21,6 +21,7 @@ use super::{
         decode_processing_index_value, encode_processing_index_value, is_processing_cursor_key,
         processing_cursor_key, processing_index_key,
     },
+    replay_usage::{ReplayUsage, load_usage_in_read as load_replay_usage_in_read},
     repository::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, MAX_INBOX_BYTES, MAX_INBOX_PACKETS,
         MAX_REPLAY_BINDINGS, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, ProcessingState,
@@ -32,17 +33,25 @@ use super::{
 pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     let read = database.begin_read()?;
     let states = read.open_table(schema::REPLAY)?;
-    if states.len()? > MAX_REPLAY_SENDERS {
+    let sender_rows = states.len()?;
+    if sender_rows > MAX_REPLAY_SENDERS {
         return Err(StoreError::Corrupt("replay sender count exceeds quota"));
     }
     let bindings = read.open_table(schema::REPLAY_BINDINGS)?;
-    if bindings.len()? > MAX_REPLAY_BINDINGS {
+    let binding_rows = bindings.len()?;
+    if binding_rows > MAX_REPLAY_BINDINGS {
         return Err(StoreError::Corrupt("replay binding count exceeds quota"));
     }
+    let mut replay_bytes = 0_u64;
     let mut observed = std::collections::BTreeMap::<Vec<u8>, (u64, u64)>::new();
     let mut replay_by_packet = std::collections::BTreeMap::new();
     for entry in bindings.iter()? {
         let (key, value) = entry?;
+        replay_bytes = replay_bytes
+            .checked_add(u64::try_from(value.value().len()).map_err(|_| {
+                StoreError::Corrupt("replay binding length does not fit usage counter")
+            })?)
+            .ok_or(StoreError::Corrupt("replay byte count overflow"))?;
         if key.value().len() != REPLAY_BINDING_KEY_BYTES {
             return Err(StoreError::Corrupt("replay binding key is invalid"));
         }
@@ -77,6 +86,11 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     let mut state_count = 0_usize;
     for entry in states.iter()? {
         let (key, value) = entry?;
+        replay_bytes = replay_bytes
+            .checked_add(u64::try_from(value.value().len()).map_err(|_| {
+                StoreError::Corrupt("replay state length does not fit usage counter")
+            })?)
+            .ok_or(StoreError::Corrupt("replay byte count overflow"))?;
         if key.value().len() != 68 {
             return Err(StoreError::Corrupt("replay sender key is invalid"));
         }
@@ -94,6 +108,18 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     }
     if state_count != observed.len() {
         return Err(StoreError::Corrupt("replay binding has no sender state"));
+    }
+    let replay_usage = load_replay_usage_in_read(&read)?;
+    if replay_usage
+        != (ReplayUsage {
+            sender_rows,
+            binding_rows,
+            total_bytes: replay_bytes,
+        })
+    {
+        return Err(StoreError::Corrupt(
+            "replay usage disagrees with authoritative rows",
+        ));
     }
     let inbox = read.open_table(schema::INBOX)?;
     let receipts = read.open_table(schema::INBOX_RECEIPTS)?;

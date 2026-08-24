@@ -5,7 +5,7 @@ use hub_core::{
     receipt::Receipt,
     wire::ReceiptStatus,
 };
-use redb::{ReadableTable, ReadableTableMetadata};
+use redb::ReadableTable;
 
 use crate::{StoreError, schema};
 
@@ -14,6 +14,7 @@ use super::{
         PACKET_BINDING_BYTES, decode_allocator, decode_receipt, decode_replay, encode_allocator,
         encode_receipt_bytes,
     },
+    replay_usage::{ReplayUsage, load_usage_in_write as load_replay_usage_in_write},
     repository::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, InboxStoreError, MAX_REPLAY_BINDINGS,
         MAX_REPLAY_BYTES, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, PacketBinding,
@@ -189,51 +190,52 @@ pub(super) fn enforce_replay_quota(
     write: &redb::WriteTransaction,
     state_key: &[u8],
     replacement_state_bytes: u64,
-    add_binding: bool,
-) -> Result<(), InboxStoreError> {
-    let replay = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
-    let old_state_bytes = replay
-        .get(state_key)
-        .map_err(StoreError::from)?
-        .map_or(0, |value| value.value().len() as u64);
-    let sender_count = replay.len().map_err(StoreError::from)?;
-    if old_state_bytes == 0 && sender_count >= MAX_REPLAY_SENDERS {
+) -> Result<ReplayUsage, InboxStoreError> {
+    let old_state_bytes = {
+        let replay = write.open_table(schema::REPLAY).map_err(StoreError::from)?;
+        replay
+            .get(state_key)
+            .map_err(StoreError::from)?
+            .map(|value| {
+                u64::try_from(value.value().len()).map_err(|_| {
+                    InboxStoreError::Corrupt("replay state length does not fit usage counter")
+                })
+            })
+            .transpose()?
+    };
+    let usage = load_replay_usage_in_write(write)?;
+    let sender_rows = usage
+        .sender_rows
+        .checked_add(u64::from(old_state_bytes.is_none()))
+        .ok_or(InboxStoreError::ReplayCountQuotaExceeded)?;
+    if sender_rows > MAX_REPLAY_SENDERS {
         return Err(InboxStoreError::ReplayCountQuotaExceeded);
     }
-    let mut total = 0_u64;
-    for entry in replay.iter().map_err(StoreError::from)? {
-        let (_, value) = entry.map_err(StoreError::from)?;
-        total = total
-            .checked_add(value.value().len() as u64)
-            .ok_or(InboxStoreError::ReplayByteQuotaExceeded)?;
-    }
-    let bindings = write
-        .open_table(schema::REPLAY_BINDINGS)
-        .map_err(StoreError::from)?;
-    let binding_count = bindings.len().map_err(StoreError::from)?;
-    if add_binding && binding_count >= MAX_REPLAY_BINDINGS {
+    let binding_rows = usage
+        .binding_rows
+        .checked_add(1)
+        .ok_or(InboxStoreError::ReplayBindingQuotaExceeded)?;
+    if binding_rows > MAX_REPLAY_BINDINGS {
         return Err(InboxStoreError::ReplayBindingQuotaExceeded);
     }
-    for entry in bindings.iter().map_err(StoreError::from)? {
-        let (_, value) = entry.map_err(StoreError::from)?;
-        total = total
-            .checked_add(value.value().len() as u64)
-            .ok_or(InboxStoreError::ReplayByteQuotaExceeded)?;
-    }
-    let binding_bytes = if add_binding {
-        PACKET_BINDING_BYTES as u64
-    } else {
-        0
-    };
-    if total
-        .checked_sub(old_state_bytes)
-        .and_then(|value| value.checked_add(replacement_state_bytes))
-        .and_then(|value| value.checked_add(binding_bytes))
-        .is_none_or(|value| value > MAX_REPLAY_BYTES)
-    {
+    let retained_bytes = usage
+        .total_bytes
+        .checked_sub(old_state_bytes.unwrap_or(0))
+        .ok_or(InboxStoreError::Corrupt(
+            "replay byte usage disagrees with sender state",
+        ))?;
+    let total_bytes = retained_bytes
+        .checked_add(replacement_state_bytes)
+        .and_then(|value| value.checked_add(PACKET_BINDING_BYTES as u64))
+        .ok_or(InboxStoreError::ReplayByteQuotaExceeded)?;
+    if total_bytes > MAX_REPLAY_BYTES {
         return Err(InboxStoreError::ReplayByteQuotaExceeded);
     }
-    Ok(())
+    Ok(ReplayUsage {
+        sender_rows,
+        binding_rows,
+        total_bytes,
+    })
 }
 
 pub(super) fn validate_receiver(

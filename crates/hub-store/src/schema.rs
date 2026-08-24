@@ -48,6 +48,7 @@ pub(crate) const INBOX_COMPACTION: TableDefinition<&[u8], &[u8]> =
 pub(crate) const REPLAY: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay");
 pub(crate) const REPLAY_BINDINGS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("replay_bindings");
+pub(crate) const REPLAY_USAGE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("replay_usage");
 pub(crate) const RECEIPT_ALLOCATORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("receipt_allocators");
 pub(crate) const INBOX_RECEIPTS: TableDefinition<&[u8], &[u8]> =
@@ -311,7 +312,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 147] = [
+pub(crate) const TABLE_NAMES: [&str; 148] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -340,6 +341,7 @@ pub(crate) const TABLE_NAMES: [&str; 147] = [
     "inbox_compaction",
     "replay",
     "replay_bindings",
+    "replay_usage",
     "receipt_allocators",
     "inbox_receipts",
     "outbox_receipts",

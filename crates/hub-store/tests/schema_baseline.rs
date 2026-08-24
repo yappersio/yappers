@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 147] = [
+const EXPECTED_TABLES: [&str; 148] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -44,6 +44,7 @@ const EXPECTED_TABLES: [&str; 147] = [
     "inbox_usage",
     "replay",
     "replay_bindings",
+    "replay_usage",
     "receipt_allocators",
     "inbox_receipts",
     "outbox_receipts",
@@ -167,7 +168,7 @@ const EXPECTED_TABLES: [&str; 147] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 36);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 37);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -190,6 +191,36 @@ fn fresh_baseline_reopens_with_plain_table_names() {
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
+    let start = source.find(signature).unwrap();
+    let body_start = start + source[start..].find('{').unwrap();
+    let mut depth = 0_usize;
+    for (offset, character) in source[body_start..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &source[start..body_start + offset + 1];
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("{signature} has no closing brace");
+}
+
+#[test]
+fn replay_quota_admission_uses_usage_point_load_without_table_scans() {
+    let source = include_str!("../src/inbox/persistence.rs");
+    let body = brace_bounded_function(source, "pub(super) fn enforce_replay_quota(");
+    assert!(body.contains("load_replay_usage_in_write(write)?"));
+    assert!(body.contains("open_table(schema::REPLAY)"));
+    assert!(body.contains(".get(state_key)"));
+    assert!(!body.contains(".iter()"));
+    assert!(!body.contains("schema::REPLAY_BINDINGS"));
 }
 
 #[test]
@@ -258,6 +289,43 @@ fn baseline_thirty_five_without_inbox_compaction_is_archived_before_recreation()
     assert!(
         archive
             .expect("v35 database should be archived")
+            .join("hub.redb")
+            .exists()
+    );
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_thirty_six_without_replay_usage_is_archived_before_recreation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 36)
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new("replay_usage"))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(
+        archive
+            .expect("v36 database should be archived")
             .join("hub.redb")
             .exists()
     );
