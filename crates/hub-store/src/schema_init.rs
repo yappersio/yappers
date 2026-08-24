@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 37;
+pub const CURRENT_SCHEMA_VERSION: u64 = 38;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -108,6 +108,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::HUB_CARDS)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
+    write.open_table(schema::MAILBOX_TERMINAL)?;
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
     }

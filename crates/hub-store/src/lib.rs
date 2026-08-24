@@ -27,6 +27,7 @@ mod hub_card;
 mod identity_init;
 mod inbox;
 mod local_diagnostics;
+mod mailbox_terminal;
 mod manifest;
 mod manifest_adoption;
 mod message_archive;
@@ -158,6 +159,11 @@ pub use identity_init::{InitialIdentity, LocalIdentity, LocalIdentityKind, Paire
 pub use inbox::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
     InboxRepository, InboxStoreError, ReplaySnapshot,
+};
+pub use mailbox_terminal::{
+    MAX_MAILBOX_TERMINAL_ROWS, MAX_MAILBOX_TERMINAL_STORED_BYTES,
+    MailboxTerminalFingerprint, MailboxTerminalLookup, MailboxTerminalRecordOutcome,
+    MailboxTerminalRepository, MailboxTerminalStoreError,
 };
 pub use manifest::{
     MAX_MANIFEST_BYTES_PER_ACCOUNT, MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT,

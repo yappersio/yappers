@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 148] = [
+const EXPECTED_TABLES: [&str; 149] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -63,6 +63,7 @@ const EXPECTED_TABLES: [&str; 148] = [
     "hub_cards",
     "local_mailbox_routes",
     "local_mailbox_route_grace",
+    "mailbox_terminal",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -168,7 +169,7 @@ const EXPECTED_TABLES: [&str; 148] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 37);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 38);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -326,6 +327,44 @@ fn baseline_thirty_six_without_replay_usage_is_archived_before_recreation() {
     assert!(
         archive
             .expect("v36 database should be archived")
+            .join("hub.redb")
+            .exists()
+    );
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_thirty_seven_without_mailbox_terminal_is_archived_before_recreation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 37)
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "mailbox_terminal"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(
+        archive
+            .expect("v37 database should be archived")
             .join("hub.redb")
             .exists()
     );

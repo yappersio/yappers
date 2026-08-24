@@ -63,6 +63,7 @@ impl Store {
         crate::outbox::audit_delivery_history(&store.database)
             .map_err(|_| StoreError::Corrupt("outbox delivery history audit failed"))?;
         crate::inbox::audit_inbox(&store.database)?;
+        crate::mailbox_terminal::audit(&store.database)?;
         crate::hub_card::audit_hub_cards(&store.database)?;
         crate::device_route::audit_device_routes(&store.database)?;
         crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
@@ -311,6 +312,11 @@ impl Store {
     #[must_use]
     pub fn inbox(&self) -> crate::InboxRepository<'_> {
         crate::InboxRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn mailbox_terminal(&self) -> crate::MailboxTerminalRepository<'_> {
+        crate::MailboxTerminalRepository::new(self)
     }
 
     #[must_use]
