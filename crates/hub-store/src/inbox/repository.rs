@@ -30,7 +30,10 @@ use super::{
         load_processing_cursor_in_write, processing_index_key, processing_index_through_key,
         store_processing_cursor_in_write,
     },
-    usage::{apply_usage_delta, enforce_usage_limits, load_usage_in_write, store_usage_in_write},
+    usage::{
+        InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
+        store_usage_in_write,
+    },
 };
 
 #[cfg(test)]
@@ -134,9 +137,18 @@ pub(super) enum ProcessingState {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InboxReceiveDisposition {
+pub(super) enum InboxReceiveDisposition {
     Pending,
     Processed,
+}
+
+impl InboxReceiveDisposition {
+    pub(super) const fn capacity_class(self) -> InboxCapacityClass {
+        match self {
+            Self::Pending => InboxCapacityClass::Opaque,
+            Self::Processed => InboxCapacityClass::Typed,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1452,7 +1464,12 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::PacketConflict);
         }
         validate_receipt(envelope, receiver, None, &record.receipt)?;
-        repair_receipt_index(&write, envelope.packet_id, &record.receipt)?;
+        repair_receipt_index(
+            &write,
+            envelope.packet_id,
+            &record.receipt,
+            InboxCapacityClass::Typed,
+        )?;
         write.commit().map_err(StoreError::from)?;
         Ok(Some(InboxReceiveOutcome {
             receipt: record.receipt,
@@ -1610,7 +1627,12 @@ impl<'store> InboxRepository<'store> {
             }
             validate_receipt(envelope, receiver, None, &record.receipt)?;
             let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
-            repair_receipt_index(&write, envelope.packet_id, &record.receipt)?;
+            repair_receipt_index(
+                &write,
+                envelope.packet_id,
+                &record.receipt,
+                InboxCapacityClass::Typed,
+            )?;
             return Ok(InboxReceiveOutcome {
                 receipt: record.receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1649,7 +1671,12 @@ impl<'store> InboxRepository<'store> {
             })?;
             let receipt = verified_receipt.into_inner();
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
-            persist_missing_receipt(&write, envelope.packet_id, &receipt)?;
+            persist_missing_receipt(
+                &write,
+                envelope.packet_id,
+                &receipt,
+                InboxCapacityClass::Typed,
+            )?;
             persist_receipt_sequence(&write, receiver, receipt_seq)?;
             return Ok(InboxReceiveOutcome {
                 receipt,
@@ -1720,7 +1747,8 @@ impl<'store> InboxRepository<'store> {
                     .map(|delivery| bytes + delivery)
             })
             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
-        let usage = reserve_inbox_usage_for_new_rows(&write, 1, added_bytes)?;
+        let usage =
+            reserve_inbox_usage_for_new_rows(&write, 1, added_bytes, disposition.capacity_class())?;
         enforce_replay_quota(
             &write,
             replay_key(sender).as_slice(),
@@ -2066,7 +2094,7 @@ impl<'store> InboxRepository<'store> {
                 replaced_bytes_added,
                 replaced_bytes_removed,
             )?;
-            enforce_usage_limits(usage)?;
+            enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
             {
                 let mut index = write
                     .open_table(schema::INBOX_PROCESSING)
@@ -2169,7 +2197,7 @@ impl<'store> InboxRepository<'store> {
                         u64::try_from(bytes.len())
                             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
                     )?;
-                    enforce_usage_limits(usage)?;
+                    enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
                     {
                         write
                             .open_table(schema::INBOX_PROCESSING)
@@ -2261,7 +2289,7 @@ impl<'store> InboxRepository<'store> {
             }
         }
         for (_, _, packet_id, receipt) in &keys {
-            repair_receipt_index(&write, *packet_id, receipt)?;
+            repair_receipt_index(&write, *packet_id, receipt, InboxCapacityClass::Typed)?;
         }
         let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
         {

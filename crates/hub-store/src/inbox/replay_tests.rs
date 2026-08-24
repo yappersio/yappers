@@ -6,10 +6,16 @@ use std::sync::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use super::{
+    codec::{DELIVERY_BINDING_BYTES, INBOX_HEADER_BYTES, RECEIPT_HEADER_BYTES},
     persistence::packet_key,
     processing_index::{
         ProcessingIndexValue, decode_processing_index_key, encode_processing_index_value,
         is_processing_cursor_key, processing_index_key,
+    },
+    repository::{InboxReceiveDisposition, MAX_INBOX_BYTES, MAX_INBOX_PACKETS},
+    usage::{
+        InboxCapacityClass, InboxUsage, OPAQUE_INBOX_BYTES, OPAQUE_INBOX_PACKETS,
+        RESERVED_TYPED_BYTES, RESERVED_TYPED_ROWS, admission_limits, enforce_usage_limits,
     },
 };
 use crate::{
@@ -32,6 +38,7 @@ use hub_core::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
         RelationshipEventId, RoomId, RoomOperationId,
     },
+    limits::{PACKET_BODY_BYTES, RECEIPT_BODY_BYTES},
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
@@ -735,6 +742,180 @@ fn inbox_quota_uses_derived_usage_without_scanning_inbox_tables() {
     assert!(!body.contains(".iter()"));
     assert!(!body.contains("open_table(schema::INBOX)"));
     assert!(!body.contains("open_table(schema::INBOX_RECEIPTS)"));
+}
+
+#[test]
+fn opaque_inbox_capacity_allows_exact_reduced_limits_and_rejects_one_more() {
+    let (opaque_rows, opaque_bytes) = admission_limits(InboxCapacityClass::Opaque);
+    assert_eq!(opaque_rows, OPAQUE_INBOX_PACKETS);
+    assert_eq!(opaque_bytes, OPAQUE_INBOX_BYTES);
+    assert_eq!(opaque_rows, MAX_INBOX_PACKETS - RESERVED_TYPED_ROWS);
+    assert_eq!(opaque_bytes, MAX_INBOX_BYTES - RESERVED_TYPED_BYTES);
+
+    assert!(
+        enforce_usage_limits(
+            InboxUsage {
+                packet_rows: opaque_rows,
+                total_bytes: opaque_bytes,
+            },
+            InboxCapacityClass::Opaque,
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        enforce_usage_limits(
+            InboxUsage {
+                packet_rows: opaque_rows + 1,
+                total_bytes: opaque_bytes,
+            },
+            InboxCapacityClass::Opaque,
+        ),
+        Err(InboxStoreError::CountQuotaExceeded)
+    ));
+    assert!(matches!(
+        enforce_usage_limits(
+            InboxUsage {
+                packet_rows: opaque_rows,
+                total_bytes: opaque_bytes + 1,
+            },
+            InboxCapacityClass::Opaque,
+        ),
+        Err(InboxStoreError::ByteQuotaExceeded)
+    ));
+}
+
+#[test]
+fn reserved_typed_bytes_match_one_maximum_typed_row_per_reserved_slot() {
+    let maximum_typed_row_bytes = (INBOX_HEADER_BYTES as u64)
+        + (PACKET_BODY_BYTES as u64)
+        + (RECEIPT_BODY_BYTES as u64)
+        + (RECEIPT_HEADER_BYTES as u64)
+        + (RECEIPT_BODY_BYTES as u64)
+        + (DELIVERY_BINDING_BYTES as u64);
+
+    assert_eq!(
+        RESERVED_TYPED_BYTES,
+        RESERVED_TYPED_ROWS * maximum_typed_row_bytes
+    );
+}
+
+#[test]
+fn typed_capacity_repairs_a_lost_receipt_after_opaque_capacity_is_saturated() {
+    let (opaque_rows, opaque_bytes) = admission_limits(InboxCapacityClass::Opaque);
+    let lost_receipt_bytes = (RECEIPT_HEADER_BYTES as u64) + (RECEIPT_BODY_BYTES as u64);
+    let saturated_with_lost_receipt = InboxUsage {
+        packet_rows: opaque_rows,
+        total_bytes: opaque_bytes + lost_receipt_bytes,
+    };
+
+    assert!(enforce_usage_limits(saturated_with_lost_receipt, InboxCapacityClass::Typed).is_ok());
+    assert!(matches!(
+        enforce_usage_limits(saturated_with_lost_receipt, InboxCapacityClass::Opaque),
+        Err(InboxStoreError::ByteQuotaExceeded)
+    ));
+}
+
+#[test]
+fn typed_inbox_capacity_can_consume_reserved_rows_and_bytes_to_global_limits() {
+    let (opaque_rows, opaque_bytes) = admission_limits(InboxCapacityClass::Opaque);
+    let (typed_rows, typed_bytes) = admission_limits(InboxCapacityClass::Typed);
+    assert_eq!(typed_rows, MAX_INBOX_PACKETS);
+    assert_eq!(typed_bytes, MAX_INBOX_BYTES);
+    assert_eq!(opaque_rows + RESERVED_TYPED_ROWS, typed_rows);
+    assert_eq!(opaque_bytes + RESERVED_TYPED_BYTES, typed_bytes);
+
+    assert!(
+        enforce_usage_limits(
+            InboxUsage {
+                packet_rows: opaque_rows + RESERVED_TYPED_ROWS,
+                total_bytes: opaque_bytes + RESERVED_TYPED_BYTES,
+            },
+            InboxCapacityClass::Typed,
+        )
+        .is_ok()
+    );
+    assert!(matches!(
+        enforce_usage_limits(
+            InboxUsage {
+                packet_rows: typed_rows + 1,
+                total_bytes: typed_bytes,
+            },
+            InboxCapacityClass::Typed,
+        ),
+        Err(InboxStoreError::CountQuotaExceeded)
+    ));
+    assert!(matches!(
+        enforce_usage_limits(
+            InboxUsage {
+                packet_rows: typed_rows,
+                total_bytes: typed_bytes + 1,
+            },
+            InboxCapacityClass::Typed,
+        ),
+        Err(InboxStoreError::ByteQuotaExceeded)
+    ));
+}
+
+#[test]
+fn receive_disposition_assigns_opaque_capacity_to_duplicate_revisions_and_full_to_typed_new_rows() {
+    assert_eq!(
+        InboxReceiveDisposition::Pending.capacity_class(),
+        InboxCapacityClass::Opaque
+    );
+    assert_eq!(
+        InboxReceiveDisposition::Processed.capacity_class(),
+        InboxCapacityClass::Typed
+    );
+}
+
+#[test]
+fn receive_capacity_class_is_disposition_derived_before_quota_reservation() {
+    let source = include_str!("repository.rs");
+    let receive_start = source
+        .find("fn receive_with_kind_effect_in_write_with_disposition")
+        .unwrap();
+    let reservation_start = receive_start
+        + source[receive_start..]
+            .find("reserve_inbox_usage_for_new_rows(")
+            .unwrap();
+    let reservation_end = reservation_start + source[reservation_start..].find(")?;").unwrap() + 3;
+    let reservation = &source[reservation_start..reservation_end];
+
+    assert!(reservation.contains("disposition.capacity_class()"));
+    assert!(!reservation.contains("InboxReceiveKind"));
+    assert!(!reservation.contains("ProcessingState"));
+    assert!(!reservation.contains("content_type"));
+}
+
+#[test]
+fn exact_duplicate_receipt_repair_uses_typed_capacity_without_new_packet_effects() {
+    let source = include_str!("repository.rs");
+    let branch_start = source.find("if let Some(record) = existing {").unwrap();
+    let body_start = branch_start + source[branch_start..].find('{').unwrap();
+    let mut depth = 0_usize;
+    let mut branch_end = None;
+    for (offset, character) in source[body_start..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    branch_end = Some(body_start + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let branch = &source[body_start..branch_end.unwrap()];
+    let repair_start = branch.find("repair_receipt_index(").unwrap();
+    let repair_end = repair_start + branch[repair_start..].find(")?;").unwrap() + 3;
+    let repair = &branch[repair_start..repair_end];
+
+    assert!(repair.contains("InboxCapacityClass::Typed"));
+    assert!(!branch.contains("encode_inbox_record("));
+    assert!(!branch.contains(".insert("));
+    assert!(!branch.contains("apply_effect("));
 }
 
 #[test]

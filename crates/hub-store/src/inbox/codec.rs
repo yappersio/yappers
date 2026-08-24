@@ -11,8 +11,8 @@ use super::repository::{
 
 const VALUE_VERSION: u16 = 1;
 const DELIVERY_BINDING_VERSION: u16 = 2;
-const INBOX_HEADER_BYTES: usize = 2 + 1 + 8 + 8 + 4 + 4;
-const RECEIPT_HEADER_BYTES: usize = 2 + 4;
+pub(super) const INBOX_HEADER_BYTES: usize = 2 + 1 + 8 + 8 + 4 + 4;
+pub(super) const RECEIPT_HEADER_BYTES: usize = 2 + 4;
 pub(super) const DELIVERY_BINDING_BYTES: usize = 2 + 32 + 32 + 4 + 32;
 pub(super) const PACKET_BINDING_BYTES: usize = 2 + 32 + 16 + 4;
 const REPLAY_STATE_BYTES: usize = 2 + 8 + 8;

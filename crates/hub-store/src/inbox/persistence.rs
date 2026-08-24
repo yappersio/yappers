@@ -19,7 +19,10 @@ use super::{
         MAX_REPLAY_BYTES, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, PacketBinding,
         REPLAY_BINDING_KEY_BYTES, ReplayState, SenderSelector,
     },
-    usage::{apply_usage_delta, enforce_usage_limits, load_usage_in_write, store_usage_in_write},
+    usage::{
+        InboxCapacityClass, apply_usage_delta, enforce_usage_limits, load_usage_in_write,
+        store_usage_in_write,
+    },
 };
 
 pub(super) fn durable_write(
@@ -115,6 +118,7 @@ pub(super) fn repair_receipt_index(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
     receipt: &Receipt,
+    capacity_class: InboxCapacityClass,
 ) -> Result<(), InboxStoreError> {
     if let Some(indexed) = lookup_indexed_receipt(write, packet_id)? {
         if indexed != *receipt {
@@ -122,13 +126,14 @@ pub(super) fn repair_receipt_index(
         }
         return Ok(());
     }
-    persist_missing_receipt(write, packet_id, receipt).map(|_| ())
+    persist_missing_receipt(write, packet_id, receipt, capacity_class).map(|_| ())
 }
 
 pub(super) fn persist_missing_receipt(
     write: &redb::WriteTransaction,
     packet_id: PacketId,
     receipt: &Receipt,
+    capacity_class: InboxCapacityClass,
 ) -> Result<bool, InboxStoreError> {
     if let Some(indexed) = lookup_indexed_receipt(write, packet_id)? {
         if indexed != *receipt {
@@ -142,6 +147,7 @@ pub(super) fn persist_missing_receipt(
         write,
         0,
         u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+        capacity_class,
     )?;
     persist_preaccounted_new_receipt_bytes(write, packet_id, &encoded)?;
     store_usage_in_write(write, usage)?;
@@ -166,6 +172,7 @@ pub(super) fn reserve_inbox_usage_for_new_rows(
     write: &redb::WriteTransaction,
     packet_rows_added: u64,
     encoded_new_row_bytes: u64,
+    capacity_class: InboxCapacityClass,
 ) -> Result<super::usage::InboxUsage, InboxStoreError> {
     let usage = apply_usage_delta(
         load_usage_in_write(write)?,
@@ -174,7 +181,7 @@ pub(super) fn reserve_inbox_usage_for_new_rows(
         encoded_new_row_bytes,
         0,
     )?;
-    enforce_usage_limits(usage)?;
+    enforce_usage_limits(usage, capacity_class)?;
     Ok(usage)
 }
 

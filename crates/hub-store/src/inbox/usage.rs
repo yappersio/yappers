@@ -1,12 +1,51 @@
+use hub_core::limits::{PACKET_BODY_BYTES, RECEIPT_BODY_BYTES};
 use redb::{ReadableTable, ReadableTableMetadata};
 
 use crate::{StoreError, StoreResult, schema};
 
-use super::{InboxStoreError, repository::PACKET_KEY_PREFIX};
+use super::{
+    InboxStoreError,
+    codec::{DELIVERY_BINDING_BYTES, INBOX_HEADER_BYTES, RECEIPT_HEADER_BYTES},
+    repository::{MAX_INBOX_BYTES, MAX_INBOX_PACKETS, PACKET_KEY_PREFIX},
+};
 
 const USAGE_KEY: &[u8] = b"global";
 const USAGE_VERSION: u16 = 1;
 const USAGE_ENCODED_BYTES: usize = 2 + 8 + 8;
+pub(super) const RESERVED_TYPED_ROWS: u64 = 256;
+const _: () = assert!(
+    INBOX_HEADER_BYTES as u128
+        + PACKET_BODY_BYTES as u128
+        + RECEIPT_BODY_BYTES as u128
+        + RECEIPT_HEADER_BYTES as u128
+        + RECEIPT_BODY_BYTES as u128
+        + DELIVERY_BINDING_BYTES as u128
+        <= usize::MAX as u128
+);
+const RESERVED_TYPED_ROW_BYTES: usize = INBOX_HEADER_BYTES
+    + PACKET_BODY_BYTES
+    + RECEIPT_BODY_BYTES
+    + RECEIPT_HEADER_BYTES
+    + RECEIPT_BODY_BYTES
+    + DELIVERY_BINDING_BYTES;
+const _: () =
+    assert!(RESERVED_TYPED_ROWS as u128 * RESERVED_TYPED_ROW_BYTES as u128 <= usize::MAX as u128);
+const RESERVED_TYPED_BYTES_USIZE: usize = RESERVED_TYPED_ROWS as usize * RESERVED_TYPED_ROW_BYTES;
+pub(super) const RESERVED_TYPED_BYTES: u64 = RESERVED_TYPED_BYTES_USIZE as u64;
+pub(super) const OPAQUE_INBOX_PACKETS: u64 = MAX_INBOX_PACKETS
+    .checked_sub(RESERVED_TYPED_ROWS)
+    .expect("typed inbox row reservation fits global limit");
+pub(super) const OPAQUE_INBOX_BYTES: u64 = MAX_INBOX_BYTES
+    .checked_sub(RESERVED_TYPED_BYTES)
+    .expect("typed inbox byte reservation fits global limit");
+
+const _: () = assert!(RESERVED_TYPED_BYTES < MAX_INBOX_BYTES);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum InboxCapacityClass {
+    Opaque,
+    Typed,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InboxUsage {
@@ -119,11 +158,22 @@ pub(crate) fn apply_usage_delta(
     })
 }
 
-pub(crate) fn enforce_usage_limits(usage: InboxUsage) -> Result<(), InboxStoreError> {
-    if usage.packet_rows > super::repository::MAX_INBOX_PACKETS {
+pub(super) const fn admission_limits(capacity_class: InboxCapacityClass) -> (u64, u64) {
+    match capacity_class {
+        InboxCapacityClass::Opaque => (OPAQUE_INBOX_PACKETS, OPAQUE_INBOX_BYTES),
+        InboxCapacityClass::Typed => (MAX_INBOX_PACKETS, MAX_INBOX_BYTES),
+    }
+}
+
+pub(super) fn enforce_usage_limits(
+    usage: InboxUsage,
+    capacity_class: InboxCapacityClass,
+) -> Result<(), InboxStoreError> {
+    let (packet_limit, byte_limit) = admission_limits(capacity_class);
+    if usage.packet_rows > packet_limit {
         return Err(InboxStoreError::CountQuotaExceeded);
     }
-    if usage.total_bytes > super::repository::MAX_INBOX_BYTES {
+    if usage.total_bytes > byte_limit {
         return Err(InboxStoreError::ByteQuotaExceeded);
     }
     Ok(())
@@ -197,4 +247,26 @@ fn decode_usage(encoded: &[u8]) -> Result<InboxUsage, InboxStoreError> {
         packet_rows,
         total_bytes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_reservation_arithmetic_matches_capacity_policy() {
+        assert_eq!(
+            RESERVED_TYPED_BYTES,
+            RESERVED_TYPED_ROWS
+                * (INBOX_HEADER_BYTES as u64
+                    + PACKET_BODY_BYTES as u64
+                    + RECEIPT_BODY_BYTES as u64
+                    + RECEIPT_HEADER_BYTES as u64
+                    + RECEIPT_BODY_BYTES as u64
+                    + DELIVERY_BINDING_BYTES as u64)
+        );
+        assert_eq!(OPAQUE_INBOX_PACKETS, 10_000 - RESERVED_TYPED_ROWS);
+        assert_eq!(OPAQUE_INBOX_BYTES, MAX_INBOX_BYTES - RESERVED_TYPED_BYTES);
+        assert!(RESERVED_TYPED_BYTES < MAX_INBOX_BYTES);
+    }
 }
