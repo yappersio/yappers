@@ -11,8 +11,8 @@ use crate::{StoreError, schema};
 
 use super::{
     codec::{
-        PACKET_BINDING_BYTES, decode_allocator, decode_receipt, decode_replay, encode_allocator,
-        encode_receipt_bytes,
+        PACKET_BINDING_BYTES, IndexedReceipt, decode_allocator, decode_indexed_receipt,
+        decode_replay, derive_envelope_commitment, encode_allocator, encode_receipt_bytes,
     },
     replay_usage::{ReplayUsage, load_usage_in_write as load_replay_usage_in_write},
     repository::{
@@ -103,54 +103,67 @@ pub(super) fn persist_receipt_sequence(
 
 pub(super) fn lookup_indexed_receipt(
     write: &redb::WriteTransaction,
-    packet_id: PacketId,
+    envelope: &PacketEnvelope,
 ) -> Result<Option<Receipt>, InboxStoreError> {
+    Ok(lookup_indexed_receipt_evidence(write, envelope)?.map(|indexed| indexed.receipt))
+}
+
+pub(super) fn lookup_indexed_receipt_evidence(
+    write: &redb::WriteTransaction,
+    envelope: &PacketEnvelope,
+) -> Result<Option<IndexedReceipt>, InboxStoreError> {
     let receipts = write
         .open_table(schema::INBOX_RECEIPTS)
         .map_err(StoreError::from)?;
-    receipts
-        .get(packet_id.as_bytes().as_slice())
+    let indexed = receipts
+        .get(envelope.packet_id.as_bytes().as_slice())
         .map_err(StoreError::from)?
-        .map(|value| decode_receipt(value.value()))
-        .transpose()
+        .map(|value| decode_indexed_receipt(value.value()))
+        .transpose()?;
+    if let Some(indexed) = indexed.as_ref() {
+        if derive_envelope_commitment(envelope)? != indexed.envelope_commitment {
+            return Err(InboxStoreError::PacketConflict);
+        }
+    }
+    Ok(indexed)
 }
 
 pub(super) fn repair_receipt_index(
     write: &redb::WriteTransaction,
-    packet_id: PacketId,
+    envelope: &PacketEnvelope,
     receipt: &Receipt,
     capacity_class: InboxCapacityClass,
 ) -> Result<(), InboxStoreError> {
-    if let Some(indexed) = lookup_indexed_receipt(write, packet_id)? {
+    if let Some(indexed) = lookup_indexed_receipt(write, envelope)? {
         if indexed != *receipt {
             return Err(InboxStoreError::Corrupt("receipt indexes disagree"));
         }
         return Ok(());
     }
-    persist_missing_receipt(write, packet_id, receipt, capacity_class).map(|_| ())
+    persist_missing_receipt(write, envelope, receipt, capacity_class).map(|_| ())
 }
 
 pub(super) fn persist_missing_receipt(
     write: &redb::WriteTransaction,
-    packet_id: PacketId,
+    envelope: &PacketEnvelope,
     receipt: &Receipt,
     capacity_class: InboxCapacityClass,
 ) -> Result<bool, InboxStoreError> {
-    if let Some(indexed) = lookup_indexed_receipt(write, packet_id)? {
+    if let Some(indexed) = lookup_indexed_receipt(write, envelope)? {
         if indexed != *receipt {
             return Err(InboxStoreError::Corrupt("receipt indexes disagree"));
         }
         return Ok(false);
     }
     let canonical = encode_canonical_body(receipt)?;
-    let encoded = encode_receipt_bytes(&canonical)?;
+    let encoded = encode_receipt_bytes(&canonical, derive_envelope_commitment(envelope)?)?;
     let usage = reserve_inbox_usage_for_new_rows(
         write,
         0,
         u64::try_from(encoded.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
         capacity_class,
     )?;
-    persist_preaccounted_new_receipt_bytes(write, packet_id, &encoded)?;
+    persist_preaccounted_new_receipt_bytes(write, envelope.packet_id, &encoded)?;
     store_usage_in_write(write, usage)?;
     Ok(true)
 }

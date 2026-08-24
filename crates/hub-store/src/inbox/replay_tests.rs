@@ -59,8 +59,8 @@ use hub_core::{
         RelationshipGovernanceHeads,
     },
     wire::{
-        ContactState, ContentType, PacketKind, PacketNonce, PayloadClass, ReceiptStatus,
-        WireVersion,
+        ContactState, ContentType, Ed25519Signature, PacketKind, PacketNonce, PayloadClass,
+        ReceiptStatus, WireVersion,
     },
 };
 use hub_crypto::{
@@ -740,6 +740,127 @@ fn new_revision_reuses_logical_delivery_and_gets_revision_bound_receipt() {
         .unwrap();
     assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
     assert_eq!(duplicate.receipt, revised_outcome.receipt);
+}
+
+#[test]
+fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substitution() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let packet = fixture.packet(1, 23, 0);
+    let second = fixture.packet(2, 24, 0);
+    let envelope = packet.envelope().clone();
+    let second_envelope = second.envelope().clone();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let expected = fixture.receive(&store, &packet);
+    fixture.receive(&store, &second);
+    let claims = store
+        .inbox()
+        .claim_pending_processing(3_000, 4_000, 2)
+        .unwrap();
+    assert_eq!(claims.len(), 2);
+    for claim in claims {
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+    }
+    assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
+    assert_eq!(store.inbox().lookup_packet(envelope.packet_id).unwrap(), None);
+    drop(store);
+
+    let reopened = Store::open(Some(temp.path())).unwrap();
+    let recovered = reopened
+        .inbox()
+        .lookup_authoritative_receipt_for_exact_envelope(
+            &envelope,
+            fixture.receiver_manifest.id_body.account_id,
+            fixture.receiver.device_id(),
+            fixture.receiver.generation(),
+        )
+        .unwrap();
+    assert_eq!(recovered, Some(expected));
+
+    let mut altered_body = envelope.clone();
+    let mut ciphertext = altered_body.ciphertext.as_slice().to_vec();
+    ciphertext[0] ^= 1;
+    altered_body.ciphertext = PacketCiphertext::new(ciphertext).unwrap();
+    let mut altered_id = envelope.clone();
+    altered_id.packet_id = second_envelope.packet_id;
+    let mut altered_signature = envelope.clone();
+    let mut signature = *altered_signature.device_signature.as_bytes();
+    signature[0] ^= 1;
+    altered_signature.device_signature = Ed25519Signature::from_bytes(signature);
+
+    for (case, altered) in [
+        ("packet-id body", altered_body),
+        ("explicit packet id", altered_id),
+        ("device signature", altered_signature),
+    ] {
+        let error = reopened
+            .inbox()
+            .lookup_authoritative_receipt_for_exact_envelope(
+                &altered,
+                fixture.receiver_manifest.id_body.account_id,
+                fixture.receiver.device_id(),
+                fixture.receiver.generation(),
+            )
+            .expect_err(case);
+        assert!(matches!(error, InboxStoreError::PacketConflict), "{case}");
+    }
+}
+
+#[test]
+fn compacted_receipt_commitment_and_integrity_corruption_never_return_receipt() {
+    // v3 receipt evidence layout: version(2), receipt length(4), commitment(32), digest(32).
+    for (case, corrupt_at) in [("envelope commitment", 6_usize), ("integrity digest", 38)] {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let packet = fixture.packet(1, 25, 0);
+        let envelope = packet.envelope().clone();
+        let store = Store::open(Some(temp.path())).unwrap();
+        fixture.receive(&store, &packet);
+        let claim = store
+            .inbox()
+            .claim_pending_processing(3_000, 4_000, 1)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(
+            store
+                .inbox()
+                .mark_processed(envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+        assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
+
+        let write = store.database().begin_write().unwrap();
+        let mut receipts = write.open_table(INBOX_RECEIPTS).unwrap();
+        let mut encoded = receipts
+            .get(envelope.packet_id.as_bytes().as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        encoded[corrupt_at] ^= 1;
+        receipts
+            .insert(envelope.packet_id.as_bytes().as_slice(), encoded.as_slice())
+            .unwrap();
+        drop(receipts);
+        write.commit().unwrap();
+
+        let error = store
+            .inbox()
+            .lookup_authoritative_receipt_for_exact_envelope(
+                &envelope,
+                fixture.receiver_manifest.id_body.account_id,
+                fixture.receiver.device_id(),
+                fixture.receiver.generation(),
+            )
+            .expect_err(case);
+        assert!(matches!(error, InboxStoreError::Corrupt(_)), "{case}");
+    }
 }
 
 #[test]

@@ -1588,7 +1588,7 @@ impl<'store> InboxRepository<'store> {
         validate_receipt(envelope, receiver, None, &record.receipt)?;
         repair_receipt_index(
             &write,
-            envelope.packet_id,
+            envelope,
             &record.receipt,
             InboxCapacityClass::Typed,
         )?;
@@ -1749,7 +1749,7 @@ impl<'store> InboxRepository<'store> {
             let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
             repair_receipt_index(
                 &write,
-                envelope.packet_id,
+                envelope,
                 &record.receipt,
                 InboxCapacityClass::Typed,
             )?;
@@ -1777,7 +1777,7 @@ impl<'store> InboxRepository<'store> {
                 return Err(InboxStoreError::ReplayConflict);
             }
             let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
-            if let Some(receipt) = lookup_indexed_receipt(&write, envelope.packet_id)? {
+            if let Some(receipt) = lookup_indexed_receipt(&write, envelope)? {
                 validate_receipt(envelope, receiver, None, &receipt)?;
                 return Ok(InboxReceiveOutcome {
                     receipt,
@@ -1793,7 +1793,7 @@ impl<'store> InboxRepository<'store> {
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
             persist_missing_receipt(
                 &write,
-                envelope.packet_id,
+                envelope,
                 &receipt,
                 InboxCapacityClass::Typed,
             )?;
@@ -1863,7 +1863,10 @@ impl<'store> InboxRepository<'store> {
             )
         });
         let complete = encode_inbox_record(&canonical_envelope, &canonical_receipt, processing)?;
-        let encoded_receipt = encode_receipt_bytes(&canonical_receipt)?;
+        let encoded_receipt = encode_receipt_bytes(
+            &canonical_receipt,
+            super::codec::derive_envelope_commitment(envelope)?,
+        )?;
         let encoded_delivery = prior_delivery
             .is_none()
             .then(|| encode_delivery_binding(expected_delivery));
@@ -1976,6 +1979,34 @@ impl<'store> InboxRepository<'store> {
             device_generation: verified.receiving_device_generation(),
         };
         let envelope = verified.envelope();
+        self.lookup_authoritative_receipt_for_receiver(envelope, receiver)
+    }
+
+    /// Recovers the durable receipt for an exact mailbox-redelivered envelope.
+    ///
+    /// Caller must validate the immutable authority carrier against `envelope`
+    /// before using this receipt. No freshness or current-authority check belongs
+    /// here: successful admission already made this exact envelope authoritative.
+    pub fn lookup_authoritative_receipt_for_exact_envelope(
+        &self,
+        envelope: &PacketEnvelope,
+        receiver_account: AccountId,
+        receiving_device: DeviceId,
+        receiving_device_generation: u32,
+    ) -> Result<Option<Receipt>, InboxStoreError> {
+        let receiver = InboxReceiverSelector {
+            account_id: receiver_account,
+            device_id: receiving_device,
+            device_generation: receiving_device_generation,
+        };
+        self.lookup_authoritative_receipt_for_receiver(envelope, receiver)
+    }
+
+    fn lookup_authoritative_receipt_for_receiver(
+        &self,
+        envelope: &PacketEnvelope,
+        receiver: InboxReceiverSelector,
+    ) -> Result<Option<Receipt>, InboxStoreError> {
         validate_receiver(envelope, receiver)?;
         let read = self
             .store
@@ -1984,19 +2015,35 @@ impl<'store> InboxRepository<'store> {
             .map_err(StoreError::from)?;
         let inbox = read.open_table(schema::INBOX).map_err(StoreError::from)?;
         let key = packet_key(envelope.packet_id);
-        let Some(record) = inbox
+        let record = inbox
             .get(key.as_slice())
             .map_err(StoreError::from)?
             .map(|value| decode_inbox_record(value.value()))
+            .transpose()?;
+        if let Some(record) = record {
+            if &record.envelope != envelope {
+                return Err(InboxStoreError::PacketConflict);
+            }
+            validate_receipt(envelope, receiver, None, &record.receipt)?;
+            return Ok(Some(record.receipt));
+        }
+        drop(inbox);
+        let receipts = read
+            .open_table(schema::INBOX_RECEIPTS)
+            .map_err(StoreError::from)?;
+        let Some(indexed) = receipts
+            .get(envelope.packet_id.as_bytes().as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| super::codec::decode_indexed_receipt(value.value()))
             .transpose()?
         else {
             return Ok(None);
         };
-        if &record.envelope != envelope {
+        if indexed.envelope_commitment != super::codec::derive_envelope_commitment(envelope)? {
             return Err(InboxStoreError::PacketConflict);
         }
-        validate_receipt(envelope, receiver, None, &record.receipt)?;
-        Ok(Some(record.receipt))
+        validate_receipt(envelope, receiver, None, &indexed.receipt)?;
+        Ok(Some(indexed.receipt))
     }
 
     pub fn lookup_packet(
@@ -2461,18 +2508,25 @@ impl<'store> InboxRepository<'store> {
                     device_generation: record.receipt.unsigned.receiving_device_generation,
                 };
                 validate_receipt(&record.envelope, receiver, None, &record.receipt)?;
-                candidates.push((index_key, key, bytes, packet_id, record.receipt));
+                candidates.push((
+                    index_key,
+                    key,
+                    bytes,
+                    packet_id,
+                    record.envelope,
+                    record.receipt,
+                ));
             }
             candidates
         };
-        for (_, _, _, packet_id, receipt) in &candidates {
-            repair_receipt_index(&write, *packet_id, receipt, InboxCapacityClass::Typed)?;
+        for (_, _, _, _, envelope, receipt) in &candidates {
+            repair_receipt_index(&write, envelope, receipt, InboxCapacityClass::Typed)?;
         }
         let removed =
             u64::try_from(candidates.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
         let removed_bytes = candidates
             .iter()
-            .try_fold(0_u64, |total, (_, _, bytes, _, _)| {
+            .try_fold(0_u64, |total, (_, _, bytes, _, _, _)| {
                 total
                     .checked_add(
                         u64::try_from(bytes.len())
@@ -2483,7 +2537,7 @@ impl<'store> InboxRepository<'store> {
         let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
         {
             let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-            for (_, packet_key, _, _, _) in &candidates {
+            for (_, packet_key, _, _, _, _) in &candidates {
                 if inbox
                     .remove(packet_key.as_slice())
                     .map_err(StoreError::from)?
@@ -2499,7 +2553,7 @@ impl<'store> InboxRepository<'store> {
             let mut index = write
                 .open_table(schema::INBOX_COMPACTION)
                 .map_err(StoreError::from)?;
-            for (index_key, _, _, _, _) in candidates {
+            for (index_key, _, _, _, _, _) in candidates {
                 if index
                     .remove(index_key.as_slice())
                     .map_err(StoreError::from)?

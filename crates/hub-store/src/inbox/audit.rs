@@ -282,9 +282,15 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
                 if let Some(indexed) =
                     receipts.get(record.envelope.packet_id.as_bytes().as_slice())?
                 {
-                    let indexed = decode_receipt(indexed.value())
+                    let indexed = super::codec::decode_indexed_receipt(indexed.value())
                         .map_err(|_| StoreError::Corrupt("inbox receipt is invalid"))?;
-                    if indexed != record.receipt {
+                    if indexed.receipt != record.receipt
+                        || indexed.envelope_commitment
+                            != super::codec::derive_envelope_commitment(&record.envelope)
+                                .map_err(|_| {
+                                    StoreError::Corrupt("inbox envelope commitment is invalid")
+                                })?
+                    {
                         return Err(StoreError::Corrupt("inbox receipt indexes disagree"));
                     }
                 }
@@ -320,8 +326,9 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         inbox_bytes = inbox_bytes
             .checked_add(value.value().len() as u64)
             .ok_or(StoreError::Corrupt("inbox byte count overflow"))?;
-        let receipt = decode_receipt(value.value())
+        let indexed = super::codec::decode_indexed_receipt(value.value())
             .map_err(|_| StoreError::Corrupt("inbox receipt is invalid"))?;
+        let receipt = indexed.receipt;
         if receipt.unsigned.packet_id.as_bytes() != key.value() {
             return Err(StoreError::Corrupt("inbox receipt key disagrees"));
         }

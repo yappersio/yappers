@@ -169,7 +169,7 @@ const EXPECTED_TABLES: [&str; 149] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 38);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 39);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -365,6 +365,40 @@ fn baseline_thirty_seven_without_mailbox_terminal_is_archived_before_recreation(
     assert!(
         archive
             .expect("v37 database should be archived")
+            .join("hub.redb")
+            .exists()
+    );
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_thirty_eight_same_table_set_is_archived_before_v39_receipt_decode() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 38)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 38,
+            supported: 39,
+        })
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(
+        archive
+            .expect("v38 database should be archived")
             .join("hub.redb")
             .exists()
     );

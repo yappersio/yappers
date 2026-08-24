@@ -1,7 +1,8 @@
 use blake3::Hasher;
 use hub_core::{
-    codec::decode_canonical_body,
+    codec::{decode_canonical_body, encode_canonical_body},
     ids::{AccountId, DeliveryId, DeviceId, PacketId},
+    packet::PacketEnvelope,
     receipt::Receipt,
 };
 
@@ -12,10 +13,11 @@ use super::repository::{
 
 const VALUE_VERSION: u16 = 1;
 const DELIVERY_BINDING_VERSION: u16 = 2;
-const RECEIPT_INDEX_VERSION: u16 = 2;
+const RECEIPT_INDEX_VERSION: u16 = 3;
 const RECEIPT_INDEX_INTEGRITY_DOMAIN: &str = "hub.inbox-receipt-index-integrity.v1";
+const ENVELOPE_COMMITMENT_DOMAIN: &str = "hub.inbox-canonical-envelope-commitment.v1";
 pub(super) const INBOX_HEADER_BYTES: usize = 2 + 1 + 8 + 8 + 4 + 4;
-pub(super) const RECEIPT_HEADER_BYTES: usize = 2 + 4 + 32;
+pub(super) const RECEIPT_HEADER_BYTES: usize = 2 + 4 + 32 + 32;
 pub(super) const DELIVERY_BINDING_BYTES: usize = 2 + 32 + 32 + 4 + 32;
 pub(super) const PACKET_BINDING_BYTES: usize = 2 + 32 + 16 + 4;
 const REPLAY_STATE_BYTES: usize = 2 + 8 + 8;
@@ -98,12 +100,42 @@ pub(super) fn decode_inbox_record(bytes: &[u8]) -> Result<InboxRecord, InboxStor
     })
 }
 
-pub(super) fn encode_receipt_bytes(receipt: &[u8]) -> Result<Vec<u8>, InboxStoreError> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct IndexedReceipt {
+    pub(super) receipt: Receipt,
+    pub(super) envelope_commitment: [u8; 32],
+}
+
+pub(super) fn derive_envelope_commitment(
+    envelope: &PacketEnvelope,
+) -> Result<[u8; 32], InboxStoreError> {
+    // Encode the complete packet-id body canonically without first requiring its
+    // derived id to match. This lets exact-redelivery comparison classify reused
+    // packet ids as PacketConflict before later integrity/receipt validation.
+    let canonical_id_body = encode_canonical_body(&envelope.packet_id_body())?;
+    let mut hasher = Hasher::new_derive_key(ENVELOPE_COMMITMENT_DOMAIN);
+    hasher.update(
+        &u64::try_from(canonical_id_body.len())
+            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?
+            .to_be_bytes(),
+    );
+    hasher.update(&canonical_id_body);
+    hasher.update(envelope.packet_id.as_bytes());
+    hasher.update(envelope.device_signature.as_bytes());
+    Ok(*hasher.finalize().as_bytes())
+}
+
+pub(super) fn encode_receipt_bytes(
+    receipt: &[u8],
+    envelope_commitment: [u8; 32],
+) -> Result<Vec<u8>, InboxStoreError> {
     let length = u32::try_from(receipt.len()).map_err(|_| InboxStoreError::ByteQuotaExceeded)?;
     let mut bytes = Vec::with_capacity(RECEIPT_HEADER_BYTES + receipt.len());
     bytes.extend_from_slice(&RECEIPT_INDEX_VERSION.to_be_bytes());
     bytes.extend_from_slice(&length.to_be_bytes());
+    bytes.extend_from_slice(&envelope_commitment);
     let mut hasher = Hasher::new_derive_key(RECEIPT_INDEX_INTEGRITY_DOMAIN);
+    hasher.update(&envelope_commitment);
     hasher.update(receipt);
     bytes.extend_from_slice(hasher.finalize().as_bytes());
     bytes.extend_from_slice(receipt);
@@ -111,6 +143,10 @@ pub(super) fn encode_receipt_bytes(receipt: &[u8]) -> Result<Vec<u8>, InboxStore
 }
 
 pub(super) fn decode_receipt(bytes: &[u8]) -> Result<Receipt, InboxStoreError> {
+    Ok(decode_indexed_receipt(bytes)?.receipt)
+}
+
+pub(super) fn decode_indexed_receipt(bytes: &[u8]) -> Result<IndexedReceipt, InboxStoreError> {
     if bytes.len() < RECEIPT_HEADER_BYTES
         || u16::from_be_bytes(bytes[..2].try_into().expect("fixed slice")) != RECEIPT_INDEX_VERSION
     {
@@ -120,15 +156,22 @@ pub(super) fn decode_receipt(bytes: &[u8]) -> Result<Receipt, InboxStoreError> {
     if RECEIPT_HEADER_BYTES.checked_add(length) != Some(bytes.len()) {
         return Err(InboxStoreError::Corrupt("receipt bounds are invalid"));
     }
+    let envelope_commitment: [u8; 32] = bytes[6..38]
+        .try_into()
+        .expect("receipt envelope commitment slice is fixed");
     let canonical = &bytes[RECEIPT_HEADER_BYTES..];
     let mut hasher = Hasher::new_derive_key(RECEIPT_INDEX_INTEGRITY_DOMAIN);
+    hasher.update(&envelope_commitment);
     hasher.update(canonical);
-    if hasher.finalize().as_bytes().as_slice() != &bytes[6..RECEIPT_HEADER_BYTES] {
+    if hasher.finalize().as_bytes().as_slice() != &bytes[38..RECEIPT_HEADER_BYTES] {
         return Err(InboxStoreError::Corrupt(
             "receipt integrity digest is invalid",
         ));
     }
-    Ok(decode_canonical_body(canonical)?)
+    Ok(IndexedReceipt {
+        receipt: decode_canonical_body(canonical)?,
+        envelope_commitment,
+    })
 }
 
 pub(super) fn encode_delivery_binding(binding: DeliveryBinding) -> [u8; DELIVERY_BINDING_BYTES] {
