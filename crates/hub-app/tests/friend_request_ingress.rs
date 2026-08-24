@@ -409,6 +409,22 @@ fn install_initial_account(
 }
 
 fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPacketBody {
+    generic_body_with_metadata(
+        sender,
+        receiver,
+        "application/octet-stream",
+        1,
+        PayloadClass::INLINE,
+    )
+}
+
+fn generic_body_with_metadata(
+    sender: &AccountFixture,
+    receiver: &AccountFixture,
+    content_type: &str,
+    schema_version: u16,
+    payload_class: PayloadClass,
+) -> FriendPacketBody {
     let packet = encrypt_packet(
         &sender.device,
         &sender.proof.manifest,
@@ -420,9 +436,9 @@ fn generic_body(sender: &AccountFixture, receiver: &AccountFixture) -> FriendPac
             created_at_ms: 1_100,
             expires_at_ms: None,
             kind: PacketKind::GENERIC,
-            content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
-            schema_version: 1,
-            payload_class: PayloadClass::INLINE,
+            content_type: ContentType::new(content_type.to_owned()).unwrap(),
+            schema_version,
+            payload_class,
         },
         b"opaque generic bytes",
         &mut PatternEntropy(62),
@@ -1187,6 +1203,7 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
     let receiver_account = receiver.root.account_id();
     let temp = tempfile::tempdir().unwrap();
     let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 34);
     let ingress = FriendPacketIngress::with_clock(
         Arc::clone(&app),
         Arc::new(receiver.device),
@@ -1220,6 +1237,161 @@ async fn generic_friend_packet_fails_closed_without_current_accepted_contact() {
         diagnostic.friend_packet_failure,
         Some(LocalDiagnosticFriendPacketFailure::SenderAuthority)
     );
+}
+
+#[tokio::test]
+async fn friend_packet_ingress_rejects_unsupported_signed_content_before_effects() {
+    let sender = AccountFixture::new(SENDER_MNEMONIC, 14);
+    let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 34);
+    let receiver_device_id = receiver.device.device_id();
+    let receiver_device_generation = receiver.device.generation();
+    let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+    let body = generic_body_with_metadata(
+        &sender,
+        &receiver,
+        "application/x-hub-unknown",
+        1,
+        PayloadClass::INLINE,
+    );
+    let packet_id = body.packet.packet_id;
+    let receiver_proof_bytes = receiver.proof_bytes();
+    let receiver_account = receiver.root.account_id();
+    let temp = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+    let ingress = FriendPacketIngress::with_clock(
+        Arc::clone(&app),
+        Arc::new(receiver.device),
+        receiver_proof_bytes,
+        fixed_time,
+    )
+    .unwrap();
+
+    let error = ingress.receive_test(live.peer(), body).unwrap_err();
+
+    assert!(matches!(
+        error,
+        FriendPacketIngressError::UnsupportedFriendPacketContent
+    ));
+    assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+    let diagnostics = app
+        .activity()
+        .recent_local_diagnostics(receiver_account, 2)
+        .unwrap();
+    assert_eq!(diagnostics.len(), 1);
+    let diagnostic = &diagnostics[0];
+    assert_eq!(
+        diagnostic.observation.protocol,
+        LocalDiagnosticProtocol::FriendPacket
+    );
+    assert_eq!(
+        diagnostic.observation.direction,
+        LocalDiagnosticDirection::Inbound
+    );
+    assert_eq!(
+        diagnostic.observation.outcome,
+        LocalDiagnosticOutcome::Rejected
+    );
+    assert_eq!(
+        diagnostic.friend_packet_failure,
+        Some(LocalDiagnosticFriendPacketFailure::Payload)
+    );
+    assert!(
+        app.store()
+            .activity_publications()
+            .page(
+                hub_store::ActivityPublicationSelector {
+                    account_id: receiver_account,
+                    device_id: receiver_device_id,
+                    device_generation: receiver_device_generation,
+                },
+                None,
+                1,
+            )
+            .unwrap()
+            .records
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn friend_packet_ingress_rejects_known_metadata_mismatch_before_effects() {
+    for (schema_version, payload_class) in
+        [(2, PayloadClass::INLINE), (1, PayloadClass::CONTENT_REF)]
+    {
+        let sender = AccountFixture::new(SENDER_MNEMONIC, 15);
+        let receiver = AccountFixture::new(RECEIVER_MNEMONIC, 35);
+        let live = support::live_authenticated_peer(sender.endpoint_secret.clone()).await;
+        let body = generic_body_with_metadata(
+            &sender,
+            &receiver,
+            MESSAGE_ARCHIVE_CONTENT_TYPE,
+            schema_version,
+            payload_class,
+        );
+        let packet_id = body.packet.packet_id;
+        let receiver_proof_bytes = receiver.proof_bytes();
+        let receiver_account = receiver.root.account_id();
+        let receiver_device_id = receiver.device.device_id();
+        let receiver_device_generation = receiver.device.generation();
+        let temp = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(temp.path())).unwrap());
+        install_initial_account(&app, &receiver, RECEIVER_MNEMONIC, 35);
+        let ingress = FriendPacketIngress::with_clock(
+            Arc::clone(&app),
+            Arc::new(receiver.device),
+            receiver_proof_bytes,
+            fixed_time,
+        )
+        .unwrap();
+
+        let error = ingress.receive_test(live.peer(), body).unwrap_err();
+
+        assert!(matches!(
+            error,
+            FriendPacketIngressError::Outer(
+                hub_core::friend::FriendCarrierError::PacketRoleMismatch
+            )
+        ));
+        assert_eq!(app.store().inbox().lookup_receipt(packet_id).unwrap(), None);
+        let diagnostics = app
+            .activity()
+            .recent_local_diagnostics(receiver_account, 2)
+            .unwrap();
+        assert_eq!(diagnostics.len(), 1);
+        let diagnostic = &diagnostics[0];
+        assert_eq!(
+            diagnostic.observation.protocol,
+            LocalDiagnosticProtocol::FriendPacket
+        );
+        assert_eq!(
+            diagnostic.observation.direction,
+            LocalDiagnosticDirection::Inbound
+        );
+        assert_eq!(
+            diagnostic.observation.outcome,
+            LocalDiagnosticOutcome::Rejected
+        );
+        assert_eq!(
+            diagnostic.friend_packet_failure,
+            Some(LocalDiagnosticFriendPacketFailure::Carrier)
+        );
+        assert!(
+            app.store()
+                .activity_publications()
+                .page(
+                    hub_store::ActivityPublicationSelector {
+                        account_id: receiver_account,
+                        device_id: receiver_device_id,
+                        device_generation: receiver_device_generation,
+                    },
+                    None,
+                    1,
+                )
+                .unwrap()
+                .records
+                .is_empty()
+        );
+    }
 }
 
 #[tokio::test]

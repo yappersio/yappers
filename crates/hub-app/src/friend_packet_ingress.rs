@@ -3,26 +3,17 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::{HubApp, StateInvalidationScope, friend_ingress::validate_manifest_proof};
+use crate::{
+    HubApp, StateInvalidationScope, friend_ingress::validate_manifest_proof,
+    supported_friend_content::SupportedFriendPacketContent,
+};
 use hub_core::{
-    audio::{
-        AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
-        AUDIO_STOP_CONTENT_TYPE,
-    },
     codec::{CanonicalWireError, decode_canonical_body},
-    content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE, ContentOffer},
-    content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
+    content::ContentOffer,
     friend::{FriendPacketBody, ReceiptBody},
     manifest::{DeviceManifest, ManifestProofBytes},
     receipt::ReceiptUnsigned,
-    room_join::{
-        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
-    },
     sender_authority::FinalizedArtifactAuthorityEvidence,
-    stream::{
-        STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
-        STREAM_STOP_CONTENT_TYPE,
-    },
     wire::{ReceiptStatus, WireVersion},
 };
 use hub_crypto::{
@@ -36,7 +27,7 @@ use hub_net::{
 use hub_store::{
     InboxReceiveKind, InboxReceiveOutcome, LocalDiagnosticDirection,
     LocalDiagnosticFriendPacketFailure, LocalDiagnosticObservation, LocalDiagnosticOutcome,
-    LocalDiagnosticProtocol, MESSAGE_ARCHIVE_CONTENT_TYPE,
+    LocalDiagnosticProtocol,
 };
 use hub_viewbase::ValidatedArtifactGovernance;
 
@@ -174,6 +165,11 @@ impl FriendPacketIngress {
     ) -> Result<PreparedFriendReceipt, FriendPacketIngressError> {
         body.validate_shape()?;
         let envelope = &body.packet;
+        let content = SupportedFriendPacketContent::validate(
+            envelope.content_type.as_str(),
+            envelope.schema_version,
+            envelope.payload_class,
+        )?;
         let artifact_governance =
             ValidatedArtifactGovernance::validate(&body.authority, authority)?;
         let prepared_authority = match authenticated_sender {
@@ -213,19 +209,31 @@ impl FriendPacketIngress {
             envelope,
             now_ms,
         )?;
-        let room_lifecycle_id = match envelope.content_type.as_str() {
-            ROOM_INVITE_CONTENT_TYPE => {
+        let room_lifecycle_id = match content {
+            SupportedFriendPacketContent::RoomInvite => {
                 Some(decode_canonical_body::<hub_core::room_join::RoomInvite>(&plaintext)?.room_id)
             }
-            ROOM_JOIN_REQUEST_CONTENT_TYPE => Some(
+            SupportedFriendPacketContent::RoomJoinRequest => Some(
                 decode_canonical_body::<hub_core::room_join::RoomJoinRequest>(&plaintext)?.room_id,
             ),
-            ROOM_JOIN_GRANTED_CONTENT_TYPE => Some(
+            SupportedFriendPacketContent::RoomJoinGranted => Some(
                 decode_canonical_body::<hub_core::room_join::RoomJoinGranted>(&plaintext)?
                     .bootstrap_membership
                     .room_id,
             ),
-            _ => None,
+            SupportedFriendPacketContent::TextPlain
+            | SupportedFriendPacketContent::ContentOffer
+            | SupportedFriendPacketContent::ContentProviderClaim
+            | SupportedFriendPacketContent::ContentVerifiedReceipt
+            | SupportedFriendPacketContent::StreamOffer
+            | SupportedFriendPacketContent::StreamAccept
+            | SupportedFriendPacketContent::StreamReject
+            | SupportedFriendPacketContent::StreamStop
+            | SupportedFriendPacketContent::AudioOffer
+            | SupportedFriendPacketContent::AudioAccept
+            | SupportedFriendPacketContent::AudioReject
+            | SupportedFriendPacketContent::AudioStop
+            | SupportedFriendPacketContent::Opaque => None,
         };
         #[cfg(test)]
         if let Some(hook) = &self.before_store_receive {
@@ -293,8 +301,8 @@ impl FriendPacketIngress {
                 Ok(receipt)
             };
             let dispatch: Result<InboxReceiveOutcome, FriendPacketIngressError> = (|| {
-                Ok(match envelope.content_type.as_str() {
-                    MESSAGE_ARCHIVE_CONTENT_TYPE => self
+                Ok(match content {
+                    SupportedFriendPacketContent::TextPlain => self
                         .app
                         .store()
                         .inbox()
@@ -307,7 +315,7 @@ impl FriendPacketIngress {
                             &mut OsEntropy,
                             build_receipt,
                         )?,
-                    ROOM_JOIN_REQUEST_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::RoomJoinRequest => self
                         .app
                         .store()
                         .inbox()
@@ -317,7 +325,7 @@ impl FriendPacketIngress {
                             &plaintext,
                             build_receipt,
                         )?,
-                    ROOM_JOIN_GRANTED_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::RoomJoinGranted => self
                         .app
                         .store()
                         .inbox()
@@ -328,7 +336,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    ROOM_INVITE_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::RoomInvite => self
                         .app
                         .store()
                         .inbox()
@@ -339,7 +347,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    CONTENT_OFFER_CONTENT_TYPE => {
+                    SupportedFriendPacketContent::ContentOffer => {
                         let offer = decode_canonical_body::<ContentOffer>(&plaintext)?;
                         open_content_offer(&self.recipient, &self.recipient_manifest, &offer)?;
                         self.app
@@ -353,7 +361,7 @@ impl FriendPacketIngress {
                                 build_receipt,
                             )?
                     }
-                    CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::ContentProviderClaim => self
                         .app
                         .store()
                         .inbox()
@@ -364,7 +372,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::ContentVerifiedReceipt => self
                         .app
                         .store()
                         .inbox()
@@ -375,7 +383,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    STREAM_OFFER_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::StreamOffer => self
                         .app
                         .store()
                         .inbox()
@@ -386,7 +394,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    STREAM_ACCEPT_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::StreamAccept => self
                         .app
                         .store()
                         .inbox()
@@ -397,7 +405,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    STREAM_REJECT_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::StreamReject => self
                         .app
                         .store()
                         .inbox()
@@ -408,7 +416,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    STREAM_STOP_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::StreamStop => self
                         .app
                         .store()
                         .inbox()
@@ -419,7 +427,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    AUDIO_OFFER_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::AudioOffer => self
                         .app
                         .store()
                         .inbox()
@@ -430,7 +438,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    AUDIO_ACCEPT_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::AudioAccept => self
                         .app
                         .store()
                         .inbox()
@@ -441,7 +449,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    AUDIO_REJECT_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::AudioReject => self
                         .app
                         .store()
                         .inbox()
@@ -452,7 +460,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    AUDIO_STOP_CONTENT_TYPE => self
+                    SupportedFriendPacketContent::AudioStop => self
                         .app
                         .store()
                         .inbox()
@@ -463,7 +471,7 @@ impl FriendPacketIngress {
                             now_ms,
                             build_receipt,
                         )?,
-                    _ => self
+                    SupportedFriendPacketContent::Opaque => self
                         .app
                         .store()
                         .inbox()
@@ -493,7 +501,7 @@ impl FriendPacketIngress {
             &outcome.receipt,
         );
         if outcome.kind == InboxReceiveKind::NewDelivery
-            && envelope.content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE
+            && content == SupportedFriendPacketContent::TextPlain
         {
             let _ = self.app.publish_state_invalidation(
                 envelope.to_account,
@@ -503,7 +511,7 @@ impl FriendPacketIngress {
             );
         }
         if outcome.kind == InboxReceiveKind::NewDelivery {
-            if envelope.content_type.as_str() == ROOM_JOIN_GRANTED_CONTENT_TYPE {
+            if content == SupportedFriendPacketContent::RoomJoinGranted {
                 self.app
                     .signal_room_join_bootstrap(envelope.to_account, envelope.from_account);
             }
@@ -588,6 +596,8 @@ fn unix_time_ms() -> u64 {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketIngressError {
+    #[error("friend packet content is unsupported")]
+    UnsupportedFriendPacketContent,
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
     #[error(transparent)]
@@ -638,6 +648,14 @@ pub enum FriendPacketIngressError {
     LocalAuthority(#[from] crate::ManifestAuthorityError),
 }
 
+impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>
+    for FriendPacketIngressError
+{
+    fn from(_: crate::supported_friend_content::UnsupportedFriendPacketContent) -> Self {
+        Self::UnsupportedFriendPacketContent
+    }
+}
+
 impl FriendPacketIngressError {
     const fn diagnostic_failure(&self) -> LocalDiagnosticFriendPacketFailure {
         match self {
@@ -660,7 +678,7 @@ impl FriendPacketIngressError {
             Self::DeviceRouteMismatch => LocalDiagnosticFriendPacketFailure::DeviceRoute,
             Self::Crypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
             Self::FriendIngress(error) => friend_ingress_diagnostic_failure(error),
-            Self::ContentOffer(_) | Self::Canonical(_) => {
+            Self::UnsupportedFriendPacketContent | Self::ContentOffer(_) | Self::Canonical(_) => {
                 LocalDiagnosticFriendPacketFailure::Payload
             }
             Self::Inbox(_) => LocalDiagnosticFriendPacketFailure::DurableIngress,
@@ -739,7 +757,7 @@ fn receipt_crypto_is_prepared_before_typed_store_dispatch() {
         .find("lookup_authoritative_receipt(&verified_packet)")
         .expect("authoritative receipt lookup exists");
     let content_match = ingress[authoritative_lookup..]
-        .find("match envelope.content_type.as_str()")
+        .find("match content")
         .map(|offset| authoritative_lookup + offset)
         .expect("typed content dispatch exists");
     let secondary_lookup = ["lookup", "_receipt("].concat();

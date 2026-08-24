@@ -1,0 +1,247 @@
+//! Closed application registry for generic friend-packet content.
+
+use hub_core::{
+    audio::{
+        AUDIO_ACCEPT_CONTENT_TYPE, AUDIO_OFFER_CONTENT_TYPE, AUDIO_REJECT_CONTENT_TYPE,
+        AUDIO_STOP_CONTENT_TYPE,
+    },
+    content::{CONTENT_OFFER_CONTENT_TYPE, CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE},
+    content_provider::CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
+    room_join::{
+        ROOM_INVITE_CONTENT_TYPE, ROOM_JOIN_GRANTED_CONTENT_TYPE, ROOM_JOIN_REQUEST_CONTENT_TYPE,
+    },
+    stream::{
+        STREAM_ACCEPT_CONTENT_TYPE, STREAM_OFFER_CONTENT_TYPE, STREAM_REJECT_CONTENT_TYPE,
+        STREAM_STOP_CONTENT_TYPE,
+    },
+    wire::PayloadClass,
+};
+use hub_store::MESSAGE_ARCHIVE_CONTENT_TYPE;
+
+const OPAQUE_CONTENT_TYPE: &str = "application/octet-stream";
+const CURRENT_SCHEMA_VERSION: u16 = 1;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SupportedFriendPacketContent {
+    TextPlain,
+    RoomJoinRequest,
+    RoomJoinGranted,
+    RoomInvite,
+    ContentOffer,
+    ContentProviderClaim,
+    ContentVerifiedReceipt,
+    StreamOffer,
+    StreamAccept,
+    StreamReject,
+    StreamStop,
+    AudioOffer,
+    AudioAccept,
+    AudioReject,
+    AudioStop,
+    Opaque,
+}
+
+impl SupportedFriendPacketContent {
+    pub(crate) fn validate(
+        content_type: &str,
+        schema_version: u16,
+        payload_class: PayloadClass,
+    ) -> Result<Self, UnsupportedFriendPacketContent> {
+        let content = Self::from_content_type(content_type)?;
+        if schema_version != CURRENT_SCHEMA_VERSION {
+            return Err(UnsupportedFriendPacketContent::SchemaVersion);
+        }
+        if payload_class != content.payload_class() {
+            return Err(UnsupportedFriendPacketContent::PayloadClass);
+        }
+        Ok(content)
+    }
+
+    fn from_content_type(content_type: &str) -> Result<Self, UnsupportedFriendPacketContent> {
+        match content_type {
+            MESSAGE_ARCHIVE_CONTENT_TYPE => Ok(Self::TextPlain),
+            ROOM_JOIN_REQUEST_CONTENT_TYPE => Ok(Self::RoomJoinRequest),
+            ROOM_JOIN_GRANTED_CONTENT_TYPE => Ok(Self::RoomJoinGranted),
+            ROOM_INVITE_CONTENT_TYPE => Ok(Self::RoomInvite),
+            CONTENT_OFFER_CONTENT_TYPE => Ok(Self::ContentOffer),
+            CONTENT_PROVIDER_CLAIM_CONTENT_TYPE => Ok(Self::ContentProviderClaim),
+            CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE => Ok(Self::ContentVerifiedReceipt),
+            STREAM_OFFER_CONTENT_TYPE => Ok(Self::StreamOffer),
+            STREAM_ACCEPT_CONTENT_TYPE => Ok(Self::StreamAccept),
+            STREAM_REJECT_CONTENT_TYPE => Ok(Self::StreamReject),
+            STREAM_STOP_CONTENT_TYPE => Ok(Self::StreamStop),
+            AUDIO_OFFER_CONTENT_TYPE => Ok(Self::AudioOffer),
+            AUDIO_ACCEPT_CONTENT_TYPE => Ok(Self::AudioAccept),
+            AUDIO_REJECT_CONTENT_TYPE => Ok(Self::AudioReject),
+            AUDIO_STOP_CONTENT_TYPE => Ok(Self::AudioStop),
+            OPAQUE_CONTENT_TYPE => Ok(Self::Opaque),
+            _ => Err(UnsupportedFriendPacketContent::ContentType),
+        }
+    }
+
+    const fn payload_class(self) -> PayloadClass {
+        match self {
+            Self::TextPlain
+            | Self::RoomJoinRequest
+            | Self::RoomJoinGranted
+            | Self::RoomInvite
+            | Self::ContentProviderClaim
+            | Self::ContentVerifiedReceipt
+            | Self::Opaque => PayloadClass::INLINE,
+            Self::ContentOffer => PayloadClass::CONTENT_REF,
+            Self::StreamOffer
+            | Self::StreamAccept
+            | Self::StreamReject
+            | Self::StreamStop
+            | Self::AudioOffer
+            | Self::AudioAccept
+            | Self::AudioReject
+            | Self::AudioStop => PayloadClass::SESSION_CONTROL,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+pub(crate) enum UnsupportedFriendPacketContent {
+    #[error("friend packet content type is unsupported")]
+    ContentType,
+    #[error("friend packet schema version is unsupported")]
+    SchemaVersion,
+    #[error("friend packet payload class is unsupported for content type")]
+    PayloadClass,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registry_matrix_covers_every_supported_label_and_payload_class() {
+        let cases = [
+            (
+                SupportedFriendPacketContent::TextPlain,
+                MESSAGE_ARCHIVE_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::RoomJoinRequest,
+                ROOM_JOIN_REQUEST_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::RoomJoinGranted,
+                ROOM_JOIN_GRANTED_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::RoomInvite,
+                ROOM_INVITE_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::ContentOffer,
+                CONTENT_OFFER_CONTENT_TYPE,
+                PayloadClass::CONTENT_REF,
+            ),
+            (
+                SupportedFriendPacketContent::ContentProviderClaim,
+                CONTENT_PROVIDER_CLAIM_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::ContentVerifiedReceipt,
+                CONTENT_VERIFIED_RECEIPT_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+            (
+                SupportedFriendPacketContent::StreamOffer,
+                STREAM_OFFER_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::StreamAccept,
+                STREAM_ACCEPT_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::StreamReject,
+                STREAM_REJECT_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::StreamStop,
+                STREAM_STOP_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::AudioOffer,
+                AUDIO_OFFER_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::AudioAccept,
+                AUDIO_ACCEPT_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::AudioReject,
+                AUDIO_REJECT_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::AudioStop,
+                AUDIO_STOP_CONTENT_TYPE,
+                PayloadClass::SESSION_CONTROL,
+            ),
+            (
+                SupportedFriendPacketContent::Opaque,
+                OPAQUE_CONTENT_TYPE,
+                PayloadClass::INLINE,
+            ),
+        ];
+
+        for (expected, label, payload_class) in cases {
+            assert_eq!(
+                SupportedFriendPacketContent::validate(
+                    label,
+                    CURRENT_SCHEMA_VERSION,
+                    payload_class
+                ),
+                Ok(expected)
+            );
+            let wrong_class = if payload_class == PayloadClass::INLINE {
+                PayloadClass::CONTENT_REF
+            } else if payload_class == PayloadClass::CONTENT_REF {
+                PayloadClass::INLINE
+            } else if payload_class == PayloadClass::SESSION_CONTROL {
+                PayloadClass::INLINE
+            } else {
+                continue;
+            };
+            assert_eq!(
+                SupportedFriendPacketContent::validate(label, CURRENT_SCHEMA_VERSION, wrong_class),
+                Err(UnsupportedFriendPacketContent::PayloadClass)
+            );
+        }
+    }
+
+    #[test]
+    fn registry_rejects_unknown_labels_and_schema_versions() {
+        assert_eq!(
+            SupportedFriendPacketContent::validate(
+                "application/vnd.hub.unknown.v1",
+                CURRENT_SCHEMA_VERSION,
+                PayloadClass::INLINE,
+            ),
+            Err(UnsupportedFriendPacketContent::ContentType)
+        );
+        assert_eq!(
+            SupportedFriendPacketContent::validate(
+                MESSAGE_ARCHIVE_CONTENT_TYPE,
+                CURRENT_SCHEMA_VERSION + 1,
+                PayloadClass::INLINE,
+            ),
+            Err(UnsupportedFriendPacketContent::SchemaVersion)
+        );
+    }
+}

@@ -126,6 +126,7 @@ mod state_invalidation;
 mod stream_control_authoring;
 mod stream_progress;
 mod stream_runtime;
+mod supported_friend_content;
 pub mod sync;
 
 use std::{

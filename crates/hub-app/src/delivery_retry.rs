@@ -1044,6 +1044,14 @@ impl<'app> DeliveryRetry<'app> {
                         delivery_id,
                     )?,
             };
+            match self.validate_final_friend_packet_content(&delivery.envelope) {
+                Ok(()) => {}
+                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             if !reset_backoff && delivery.next_retry_at_ms > now_ms {
                 report.exact_outcome = exact_lane.map(|lane| {
                     ExactDeliveryRetryOutcome::BackoffWaiting(exact_backoff(
@@ -1168,6 +1176,14 @@ impl<'app> DeliveryRetry<'app> {
                 delivery = current;
                 envelope = delivery.envelope.clone();
             }
+            match self.validate_final_friend_packet_content(&envelope) {
+                Ok(()) => {}
+                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                    continue;
+                }
+                Err(error) => return Err(error),
+            }
             let direct_attempt = self
                 .run_packet_network_attempt(
                     &envelope,
@@ -1283,6 +1299,17 @@ impl<'app> DeliveryRetry<'app> {
                             }
                             snapshot = DeliverySnapshot::new(&delivery);
                             envelope = delivery.envelope.clone();
+                            match self.validate_final_friend_packet_content(&envelope) {
+                                Ok(()) => {}
+                                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                                    Self::classify_unsupported_friend_packet_content(
+                                        &mut report,
+                                        exact_lane,
+                                    );
+                                    continue;
+                                }
+                                Err(error) => return Err(error),
+                            }
                             direct_destination = current_peer_destination(
                                 self.app,
                                 local_account,
@@ -1390,6 +1417,14 @@ impl<'app> DeliveryRetry<'app> {
                 };
                 delivery = current;
                 envelope = delivery.envelope.clone();
+            }
+            match self.validate_final_friend_packet_content(&envelope) {
+                Ok(()) => {}
+                Err(DeliveryRetryError::UnsupportedFriendPacketContent) => {
+                    Self::classify_unsupported_friend_packet_content(&mut report, exact_lane);
+                    continue;
+                }
+                Err(error) => return Err(error),
             }
             let mailbox_result = self
                 .maintain_after_failed_direct(endpoint, mailbox, &delivery, now_ms)
@@ -2537,6 +2572,30 @@ impl<'app> DeliveryRetry<'app> {
         }
     }
 
+    fn validate_final_friend_packet_content(
+        &self,
+        envelope: &hub_core::packet::PacketEnvelope,
+    ) -> Result<(), DeliveryRetryError> {
+        if envelope.kind == PacketKind::GENERIC {
+            crate::supported_friend_content::SupportedFriendPacketContent::validate(
+                envelope.content_type.as_str(),
+                envelope.schema_version,
+                envelope.payload_class,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn classify_unsupported_friend_packet_content(
+        report: &mut DeliveryRetryReport,
+        exact_lane: Option<ExactDeliveryLane>,
+    ) {
+        report.unsupported = report.unsupported.saturating_add(1);
+        report.exact_outcome = exact_lane.map(|lane| {
+            ExactDeliveryRetryOutcome::Failed(DirectSendFailure::Unsupported.diagnostic(lane))
+        });
+    }
+
     #[cfg(test)]
     fn successful_direct_send_hook(receipt: hub_net::FriendReceipt) -> DirectSendHook {
         Arc::new(move || {
@@ -3363,6 +3422,8 @@ enum MailboxMaintenance {
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryRetryError {
+    #[error("friend packet content is unsupported")]
+    UnsupportedFriendPacketContent,
     #[error(transparent)]
     Outbox(#[from] hub_store::OutboxStoreError),
     #[error(transparent)]
@@ -3411,6 +3472,12 @@ pub enum DeliveryRetryError {
     FriendPacket(Box<crate::FriendPacketAuthoringError>),
     #[error(transparent)]
     RelationshipClosed(#[from] RelationshipDeliveryClosed),
+}
+
+impl From<crate::supported_friend_content::UnsupportedFriendPacketContent> for DeliveryRetryError {
+    fn from(_: crate::supported_friend_content::UnsupportedFriendPacketContent) -> Self {
+        Self::UnsupportedFriendPacketContent
+    }
 }
 
 impl From<crate::FriendPacketAuthoringError> for DeliveryRetryError {
@@ -3731,6 +3798,18 @@ mod tests {
     fn direct_send_hook_success_propagates_some_receipt() {
         let _: fn(hub_net::FriendReceipt) -> DirectSendHook =
             super::DeliveryRetry::successful_direct_send_hook;
+    }
+
+    #[test]
+    fn generic_retry_validates_final_content_before_direct_and_mailbox() {
+        let retry = include_str!("delivery_retry.rs");
+        let direct = retry.find("self.send_direct(").expect("direct send exists");
+        let mailbox = retry
+            .find("self.maintain_after_failed_direct")
+            .expect("mailbox maintenance exists");
+        let validation = "self.validate_final_friend_packet_content(&envelope)";
+        assert!(retry[..direct].contains(validation));
+        assert!(retry[..mailbox].contains(validation));
     }
 
     #[test]

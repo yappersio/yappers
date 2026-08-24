@@ -240,6 +240,11 @@ impl<'app> FriendPacketAuthoring<'app> {
         created_at_ms: u64,
         entropy: &mut E,
     ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
+        crate::supported_friend_content::SupportedFriendPacketContent::validate(
+            content_type.as_str(),
+            1,
+            payload_class,
+        )?;
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
@@ -349,6 +354,11 @@ impl<'app> FriendPacketAuthoring<'app> {
         if envelope.kind != PacketKind::GENERIC {
             return Err(FriendPacketAuthoringError::UnsupportedDeliveryKind);
         }
+        crate::supported_friend_content::SupportedFriendPacketContent::validate(
+            envelope.content_type.as_str(),
+            envelope.schema_version,
+            envelope.payload_class,
+        )?;
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
@@ -567,6 +577,8 @@ pub struct AuthoredFriendPacket {
 
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketAuthoringError {
+    #[error("friend packet content is unsupported")]
+    UnsupportedFriendPacketContent,
     #[error(transparent)]
     FriendIngress(#[from] crate::FriendIngressError),
     #[error(transparent)]
@@ -627,4 +639,12 @@ pub enum FriendPacketAuthoringError {
     ContentSource(#[from] hub_crypto::SealedContentSourceError),
     #[error(transparent)]
     ContentTransfer(#[from] hub_store::ContentTransferStoreError),
+}
+
+impl From<crate::supported_friend_content::UnsupportedFriendPacketContent>
+    for FriendPacketAuthoringError
+{
+    fn from(_: crate::supported_friend_content::UnsupportedFriendPacketContent) -> Self {
+        Self::UnsupportedFriendPacketContent
+    }
 }
