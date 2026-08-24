@@ -6,8 +6,9 @@ use std::sync::{
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use super::{
-    codec::{DELIVERY_BINDING_BYTES, INBOX_HEADER_BYTES, RECEIPT_HEADER_BYTES},
-    persistence::packet_key,
+    codec::{DELIVERY_BINDING_BYTES, INBOX_HEADER_BYTES, RECEIPT_HEADER_BYTES, encode_allocator},
+    compaction_index::{compaction_index_key, encode_compaction_index_value},
+    persistence::{delivery_key, packet_key},
     processing_index::{
         ProcessingIndexValue, decode_processing_index_key, encode_processing_index_value,
         is_processing_cursor_key, processing_index_key,
@@ -36,7 +37,7 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{
         AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId, ManifestId,
-        RelationshipEventId, RoomId, RoomOperationId,
+        PacketId, RelationshipEventId, RoomId, RoomOperationId,
     },
     limits::{PACKET_BODY_BYTES, RECEIPT_BODY_BYTES},
     manifest::{
@@ -949,6 +950,206 @@ fn claim_pending_processing_uses_bounded_processing_index() {
 }
 
 #[test]
+fn compact_processed_payloads_uses_bounded_compaction_index() {
+    let source = include_str!("repository.rs");
+    let start = source.find("pub fn compact_processed_payloads(").unwrap();
+    let body_start = start + source[start..].find('{').unwrap();
+    let mut depth = 0_usize;
+    let mut body_end = None;
+    for (offset, character) in source[body_start..].char_indices() {
+        match character {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    body_end = Some(body_start + offset + 1);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = &source[body_start..body_end.unwrap()];
+
+    assert!(body.contains("open_table(schema::INBOX_COMPACTION)"));
+    assert!(body.contains(".range::<&[u8]>("));
+    assert!(body.contains("limit"));
+    assert!(!body.contains("inbox.iter()"));
+    assert!(!body.contains("for entry in inbox"));
+    assert!(!body.contains("open_table(schema::INBOX_PROCESSING)"));
+    assert!(!body.contains("processing.iter()"));
+}
+
+#[test]
+fn compaction_limit_one_removes_only_processed_payload_and_keeps_other_work_byte_identical() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let claimed = fixture.packet(1, 81, 0);
+    let processed = fixture.packet(2, 82, 0);
+    let pending = fixture.packet(3, 83, 0);
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.receive(&store, &claimed);
+    fixture.receive(&store, &processed);
+    let claims = store
+        .inbox()
+        .claim_pending_processing(1_000, 2_000, 10)
+        .unwrap();
+    let processed_claim = claims
+        .iter()
+        .find(|claim| claim.envelope.packet_id == processed.envelope().packet_id)
+        .unwrap();
+    assert!(
+        store
+            .inbox()
+            .mark_processed(
+                processed_claim.envelope.packet_id,
+                processed_claim.claim_generation
+            )
+            .unwrap()
+    );
+    fixture.receive(&store, &pending);
+
+    assert!(matches!(
+        store.inbox().compact_processed_payloads(0),
+        Err(InboxStoreError::InvalidQueryLimit)
+    ));
+    assert!(matches!(
+        store.inbox().compact_processed_payloads(101),
+        Err(InboxStoreError::InvalidQueryLimit)
+    ));
+    let before = {
+        let read = store.database().begin_read().unwrap();
+        let inbox = read.open_table(schema::INBOX).unwrap();
+        let rows = [&pending, &claimed].map(|packet| {
+            let key = packet_key(packet.envelope().packet_id);
+            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
+        });
+        let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
+        let processing_rows = processing
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+        assert_eq!(compaction.len().unwrap(), 1);
+        (rows, processing_rows)
+    };
+
+    assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
+    let after = {
+        let read = store.database().begin_read().unwrap();
+        let inbox = read.open_table(schema::INBOX).unwrap();
+        let rows = [&pending, &claimed].map(|packet| {
+            let key = packet_key(packet.envelope().packet_id);
+            inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec()
+        });
+        let processed_key = packet_key(processed.envelope().packet_id);
+        assert!(inbox.get(processed_key.as_slice()).unwrap().is_none());
+        let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
+        let processing_rows = processing
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+        assert_eq!(compaction.len().unwrap(), 0);
+        (rows, processing_rows)
+    };
+    assert_eq!(after, before);
+}
+
+#[test]
+fn compaction_rejects_swapped_processed_records_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let first = fixture.packet(1, 84, 0);
+    let second = fixture.packet(2, 85, 0);
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.receive(&store, &first);
+    fixture.receive(&store, &second);
+    for claim in store
+        .inbox()
+        .claim_pending_processing(1_000, 2_000, 10)
+        .unwrap()
+    {
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+    }
+    let first_key = packet_key(first.envelope().packet_id);
+    let second_key = packet_key(second.envelope().packet_id);
+    let write = store.database().begin_write().unwrap();
+    {
+        let mut inbox = write.open_table(schema::INBOX).unwrap();
+        let first_bytes = inbox
+            .get(first_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        let second_bytes = inbox
+            .get(second_key.as_slice())
+            .unwrap()
+            .unwrap()
+            .value()
+            .to_vec();
+        inbox
+            .insert(first_key.as_slice(), second_bytes.as_slice())
+            .unwrap();
+        inbox
+            .insert(second_key.as_slice(), first_bytes.as_slice())
+            .unwrap();
+    }
+    write.commit().unwrap();
+    let before = {
+        let read = store.database().begin_read().unwrap();
+        let inbox = read.open_table(schema::INBOX).unwrap();
+        let rows = [first_key, second_key]
+            .map(|key| inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec());
+        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+        let index = compaction
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        (rows, index)
+    };
+    assert!(matches!(
+        store.inbox().compact_processed_payloads(1),
+        Err(InboxStoreError::Corrupt(_))
+    ));
+    let after = {
+        let read = store.database().begin_read().unwrap();
+        let inbox = read.open_table(schema::INBOX).unwrap();
+        let rows = [first_key, second_key]
+            .map(|key| inbox.get(key.as_slice()).unwrap().unwrap().value().to_vec());
+        let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+        let index = compaction
+            .iter()
+            .unwrap()
+            .map(|entry| {
+                let (key, value) = entry.unwrap();
+                (key.value().to_vec(), value.value().to_vec())
+            })
+            .collect::<Vec<_>>();
+        (rows, index)
+    };
+    assert_eq!(after, before);
+}
+
+#[test]
 fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new();
@@ -1005,18 +1206,7 @@ fn startup_repairs_corrupt_derived_inbox_usage_and_keeps_processing_usable() {
                 .unwrap()
         );
     }
-    assert_eq!(
-        store
-            .inbox()
-            .compact_payloads_through(
-                fixture.sender_manifest.id_body.account_id,
-                fixture.sender.device_id(),
-                fixture.sender.generation(),
-                2,
-            )
-            .unwrap(),
-        2
-    );
+    assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
 }
 
 #[test]
@@ -1028,6 +1218,7 @@ fn startup_repairs_processing_index_and_preserves_claim_order() {
     let invite = room_invite(&fixture, 69, 70);
     let invite_body = encode_canonical_body(&invite).unwrap();
     let processed = fixture.packet_with_payload(3, 69, 0, ROOM_INVITE_CONTENT_TYPE, &invite_body);
+    let processed_received_at_ms;
     {
         let store = Store::open(Some(temp.path())).unwrap();
         install_accepted_contact(&store, &fixture);
@@ -1052,6 +1243,16 @@ fn startup_repairs_processing_index_and_preserves_claim_order() {
             )
             .unwrap();
         assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
+        processed_received_at_ms = outcome.receipt.unsigned.received_at_ms;
+        let read = store.database().begin_read().unwrap();
+        let index = read.open_table(schema::INBOX_COMPACTION).unwrap();
+        assert_eq!(index.len().unwrap(), 1);
+        let key = compaction_index_key(processed_received_at_ms, processed.envelope().packet_id);
+        assert_eq!(
+            index.get(key.as_slice()).unwrap().unwrap().value(),
+            encode_compaction_index_value(processed_received_at_ms, processed.envelope().packet_id)
+                .as_slice()
+        );
     }
 
     let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
@@ -1078,6 +1279,16 @@ fn startup_repairs_processing_index_and_preserves_claim_order() {
         index
             .insert(b"stray".as_slice(), [0xff_u8].as_slice())
             .unwrap();
+        let mut compaction = write.open_table(schema::INBOX_COMPACTION).unwrap();
+        compaction
+            .remove(
+                compaction_index_key(processed_received_at_ms, processed.envelope().packet_id)
+                    .as_slice(),
+            )
+            .unwrap();
+        compaction
+            .insert(b"stray".as_slice(), [0xff_u8].as_slice())
+            .unwrap();
     }
     write.commit().unwrap();
     drop(database);
@@ -1099,6 +1310,14 @@ fn startup_repairs_processing_index_and_preserves_claim_order() {
     assert!(work_packets.contains(&pending.envelope().packet_id));
     assert!(work_packets.contains(&claimed.envelope().packet_id));
     assert!(!work_packets.contains(&processed.envelope().packet_id));
+    let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+    assert_eq!(compaction.len().unwrap(), 1);
+    let key = compaction_index_key(processed_received_at_ms, processed.envelope().packet_id);
+    assert_eq!(
+        compaction.get(key.as_slice()).unwrap().unwrap().value(),
+        encode_compaction_index_value(processed_received_at_ms, processed.envelope().packet_id)
+            .as_slice()
+    );
     let pending_key = processing_index_key(0, pending.envelope().packet_id);
     assert_eq!(
         index.get(pending_key.as_slice()).unwrap().unwrap().value(),
@@ -1320,6 +1539,9 @@ fn replay_compaction_restart_repairs_usage_after_claim_state_growth() {
     {
         let store = Store::open(Some(temp.path())).unwrap();
         receipt = fixture.receive(&store, &packet);
+    }
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
         let claims = store
             .inbox()
             .claim_pending_processing(1_000, 2_000, 1)
@@ -1331,18 +1553,10 @@ fn replay_compaction_restart_repairs_usage_after_claim_state_growth() {
                 .mark_processed(claims[0].envelope.packet_id, claims[0].claim_generation)
                 .unwrap()
         );
-        assert_eq!(
-            store
-                .inbox()
-                .compact_payloads_through(
-                    fixture.sender_manifest.id_body.account_id,
-                    fixture.sender.device_id(),
-                    fixture.sender.generation(),
-                    1,
-                )
-                .unwrap(),
-            1
-        );
+    }
+    {
+        let store = Store::open(Some(temp.path())).unwrap();
+        assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
     }
 
     let store = Store::open(Some(temp.path())).unwrap();
@@ -1391,18 +1605,7 @@ fn compaction_repairs_lost_receipt_index_without_replaying_effects() {
     }
     write.commit().unwrap();
 
-    assert_eq!(
-        store
-            .inbox()
-            .compact_payloads_through(
-                fixture.sender_manifest.id_body.account_id,
-                fixture.sender.device_id(),
-                fixture.sender.generation(),
-                1,
-            )
-            .unwrap(),
-        1
-    );
+    assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
     let read = store.database().begin_read().unwrap();
     let receipts = read.open_table(schema::INBOX_RECEIPTS).unwrap();
     assert!(
@@ -1432,6 +1635,209 @@ fn compaction_repairs_lost_receipt_index_without_replaying_effects() {
         .unwrap();
     assert_eq!(duplicate.receipt, receipt);
     assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+}
+
+#[test]
+fn startup_rejects_missing_or_orphaned_compacted_delivery_evidence() {
+    for damage in 0..5 {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let packet = fixture.packet(1, 86 + damage, 0);
+        let packet_id = packet.envelope().packet_id;
+        let original_delivery_key = delivery_key(packet.envelope().delivery_id);
+        let store = Store::open(Some(temp.path())).unwrap();
+        fixture.receive(&store, &packet);
+        let claim = store
+            .inbox()
+            .claim_pending_processing(1_000, 2_000, 1)
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert!(
+            store
+                .inbox()
+                .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                .unwrap()
+        );
+        assert_eq!(store.inbox().compact_processed_payloads(1).unwrap(), 1);
+        drop(store);
+
+        let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+        let write = database.begin_write().unwrap();
+        match damage {
+            0 => {
+                assert!(
+                    write
+                        .open_table(INBOX_RECEIPTS)
+                        .unwrap()
+                        .remove(packet_id.as_bytes().as_slice())
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            1 => {
+                let mut receipts = write.open_table(INBOX_RECEIPTS).unwrap();
+                let mut bytes = receipts
+                    .get(packet_id.as_bytes().as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value()
+                    .to_vec();
+                *bytes.last_mut().unwrap() ^= 1;
+                receipts
+                    .insert(packet_id.as_bytes().as_slice(), bytes.as_slice())
+                    .unwrap();
+            }
+            2 => {
+                assert!(
+                    write
+                        .open_table(schema::INBOX)
+                        .unwrap()
+                        .remove(original_delivery_key.as_slice())
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            3 => {
+                let mut receipts = write.open_table(INBOX_RECEIPTS).unwrap();
+                let bytes = receipts
+                    .remove(packet_id.as_bytes().as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value()
+                    .to_vec();
+                receipts
+                    .insert(
+                        PacketId::from_bytes([0xff; 32]).as_bytes().as_slice(),
+                        bytes.as_slice(),
+                    )
+                    .unwrap();
+            }
+            4 => {
+                let mut inbox = write.open_table(schema::INBOX).unwrap();
+                let bytes = inbox
+                    .remove(original_delivery_key.as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value()
+                    .to_vec();
+                let mut orphan_delivery_id = *packet.envelope().delivery_id.as_bytes();
+                orphan_delivery_id[0] ^= 0xff;
+                assert_ne!(
+                    orphan_delivery_id,
+                    *packet.envelope().delivery_id.as_bytes()
+                );
+                inbox
+                    .insert(
+                        delivery_key(DeliveryId::from_bytes(orphan_delivery_id)).as_slice(),
+                        bytes.as_slice(),
+                    )
+                    .unwrap();
+            }
+            _ => unreachable!(),
+        }
+        write.commit().unwrap();
+        drop(database);
+
+        assert!(
+            matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(_))),
+            "damage case {damage} unexpectedly opened"
+        );
+    }
+}
+
+#[test]
+fn startup_audits_receipt_allocators_after_compaction() {
+    for damage in 0..5 {
+        let temp = tempfile::tempdir().unwrap();
+        let fixture = Fixture::new();
+        let first = fixture.packet(1, 91, 0);
+        let second = fixture.packet(2, 92, 1);
+        let store = Store::open(Some(temp.path())).unwrap();
+        fixture.receive(&store, &first);
+        fixture.receive(&store, &second);
+        for claim in store
+            .inbox()
+            .claim_pending_processing(1_000, 2_000, 10)
+            .unwrap()
+        {
+            assert!(
+                store
+                    .inbox()
+                    .mark_processed(claim.envelope.packet_id, claim.claim_generation)
+                    .unwrap()
+            );
+        }
+        assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
+        let allocator_key = {
+            let read = store.database().begin_read().unwrap();
+            let allocators = read.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
+            assert_eq!(allocators.len().unwrap(), 1);
+            let (key, value) = allocators.iter().unwrap().next().unwrap().unwrap();
+            assert_eq!(value.value(), encode_allocator(2).as_slice());
+            key.value().to_vec()
+        };
+        drop(store);
+
+        let database = redb::Database::create(temp.path().join("hub.redb")).unwrap();
+        let write = database.begin_write().unwrap();
+        let mut allocators = write.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
+        match damage {
+            0 => {
+                let mut orphan_key = allocator_key.clone();
+                orphan_key[0] ^= 0xff;
+                assert_ne!(orphan_key, allocator_key);
+                allocators
+                    .insert(orphan_key.as_slice(), encode_allocator(1).as_slice())
+                    .unwrap();
+            }
+            1 => {
+                allocators
+                    .insert(
+                        allocator_key.as_slice(),
+                        encode_allocator(u64::MAX).as_slice(),
+                    )
+                    .unwrap();
+            }
+            2 => {
+                allocators
+                    .insert(allocator_key.as_slice(), encode_allocator(3).as_slice())
+                    .unwrap();
+            }
+            3 => {
+                assert!(
+                    allocators
+                        .remove(allocator_key.as_slice())
+                        .unwrap()
+                        .is_some()
+                );
+            }
+            4 => {}
+            _ => unreachable!(),
+        }
+        drop(allocators);
+        write.commit().unwrap();
+        drop(database);
+
+        if damage < 4 {
+            assert!(
+                matches!(Store::open(Some(temp.path())), Err(StoreError::Corrupt(_))),
+                "allocator damage case {damage} unexpectedly opened"
+            );
+        } else {
+            let reopened = Store::open(Some(temp.path())).unwrap();
+            let read = reopened.database().begin_read().unwrap();
+            let allocators = read.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
+            assert_eq!(
+                allocators
+                    .get(allocator_key.as_slice())
+                    .unwrap()
+                    .unwrap()
+                    .value(),
+                encode_allocator(2).as_slice()
+            );
+        }
+    }
 }
 
 #[test]
@@ -1471,18 +1877,7 @@ fn replay_compaction_restart() {
                     .unwrap()
             );
         }
-        assert_eq!(
-            store
-                .inbox()
-                .compact_payloads_through(
-                    fixture.sender_manifest.id_body.account_id,
-                    fixture.sender.device_id(),
-                    fixture.sender.generation(),
-                    10_000,
-                )
-                .unwrap(),
-            3
-        );
+        assert_eq!(store.inbox().compact_processed_payloads(100).unwrap(), 3);
     }
 
     let store = Store::open(Some(temp.path())).unwrap();

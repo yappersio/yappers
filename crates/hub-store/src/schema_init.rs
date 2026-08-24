@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 35;
+pub const CURRENT_SCHEMA_VERSION: u64 = 36;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -26,6 +26,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
 
     crate::inbox::usage::initialize_or_repair_usage_in_write(&write, fresh)?;
     crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(&write, fresh)?;
+    crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(&write)?;
     source_log::audit_or_rebuild_local_usage(&write, fresh).map_err(map_source_usage_error)?;
     initialize_or_audit_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
@@ -86,6 +87,7 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::INBOX)?;
     write.open_table(schema::INBOX_USAGE)?;
     write.open_table(schema::INBOX_PROCESSING)?;
+    write.open_table(schema::INBOX_COMPACTION)?;
     write.open_table(schema::REPLAY)?;
     write.open_table(schema::REPLAY_BINDINGS)?;
     write.open_table(schema::RECEIPT_ALLOCATORS)?;

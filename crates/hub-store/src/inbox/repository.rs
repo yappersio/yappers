@@ -23,6 +23,10 @@ use crate::{Store, StoreError, schema};
 
 use super::{
     codec::*,
+    compaction_index::{
+        compaction_index_key, decode_compaction_index_key, decode_compaction_index_value,
+        encode_compaction_index_value, insert_compaction_row_in_write,
+    },
     persistence::*,
     processing_index::{
         ProcessingCursor, ProcessingIndexValue, ProcessingLane, decode_processing_index_key,
@@ -1735,6 +1739,13 @@ impl<'store> InboxRepository<'store> {
                     }),
                 )
             });
+        let compaction_index = (processing == ProcessingState::Processed).then(|| {
+            let received_at_ms = receipt.unsigned.received_at_ms;
+            (
+                compaction_index_key(received_at_ms, envelope.packet_id),
+                encode_compaction_index_value(received_at_ms, envelope.packet_id),
+            )
+        });
         let complete = encode_inbox_record(&canonical_envelope, &canonical_receipt, processing)?;
         let encoded_receipt = encode_receipt_bytes(&canonical_receipt)?;
         let encoded_delivery = prior_delivery
@@ -1773,6 +1784,20 @@ impl<'store> InboxRepository<'store> {
                 .map_err(StoreError::from)?
                 .insert(key.as_slice(), value.as_slice())
                 .map_err(StoreError::from)?;
+        }
+        if let Some((key, value)) = compaction_index {
+            let mut index = write
+                .open_table(schema::INBOX_COMPACTION)
+                .map_err(StoreError::from)?;
+            if index
+                .insert(key.as_slice(), value.as_slice())
+                .map_err(StoreError::from)?
+                .is_some()
+            {
+                return Err(InboxStoreError::Corrupt(
+                    "inbox compaction index row already exists",
+                ));
+            }
         }
         {
             let encoded = encode_packet_binding(packet_binding);
@@ -2198,6 +2223,11 @@ impl<'store> InboxRepository<'store> {
                             .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
                     )?;
                     enforce_usage_limits(usage, InboxCapacityClass::Typed)?;
+                    insert_compaction_row_in_write(
+                        &write,
+                        record.receipt.unsigned.received_at_ms,
+                        packet_id,
+                    )?;
                     {
                         write
                             .open_table(schema::INBOX_PROCESSING)
@@ -2223,79 +2253,118 @@ impl<'store> InboxRepository<'store> {
         Ok(updated)
     }
 
-    pub fn compact_payloads_through(
-        &self,
-        account_id: AccountId,
-        device_id: DeviceId,
-        device_generation: u32,
-        packet_seq: u64,
-    ) -> Result<u64, InboxStoreError> {
-        let sender = SenderSelector {
-            account_id,
-            device_id,
-            device_generation,
-        };
-        let write = durable_write(self.store.database())?;
-        let keys = {
-            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-            let mut keys = Vec::new();
-            for entry in inbox.iter().map_err(StoreError::from)? {
-                let (key, value) = entry.map_err(StoreError::from)?;
-                if key.value().first() != Some(&PACKET_KEY_PREFIX) {
-                    continue;
-                }
-                let record = decode_inbox_record(value.value())?;
-                if sender_selector(&record.envelope) == sender
-                    && record.envelope.packet_seq <= packet_seq
-                    && record.processing == ProcessingState::Processed
-                {
-                    keys.push((
-                        key.value().to_vec(),
-                        u64::try_from(value.value().len())
-                            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
-                        record.envelope.packet_id,
-                        record.receipt,
-                    ));
-                }
-            }
-            keys
-        };
-        let removed = u64::try_from(keys.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
-        let removed_bytes = keys.iter().try_fold(0_u64, |total, (_, bytes, _, _)| {
-            total
-                .checked_add(*bytes)
-                .ok_or(InboxStoreError::ByteQuotaExceeded)
-        })?;
-        let compacted_packets = keys
-            .iter()
-            .map(|(_, _, packet_id, _)| *packet_id)
-            .collect::<std::collections::BTreeSet<_>>();
-        {
-            let index = write
-                .open_table(schema::INBOX_PROCESSING)
-                .map_err(StoreError::from)?;
-            for entry in index.iter().map_err(StoreError::from)? {
-                let (key, value) = entry.map_err(StoreError::from)?;
-                if is_processing_cursor_key(key.value()) {
-                    continue;
-                }
-                let (_, packet_id) = decode_processing_index_key(key.value())?;
-                decode_processing_index_value(value.value())?;
-                if compacted_packets.contains(&packet_id) {
-                    return Err(InboxStoreError::Corrupt(
-                        "processed inbox packet has processing index row",
-                    ));
-                }
-            }
+    pub fn compact_processed_payloads(&self, limit: usize) -> Result<u64, InboxStoreError> {
+        if !(1..=100).contains(&limit) {
+            return Err(InboxStoreError::InvalidQueryLimit);
         }
-        for (_, _, packet_id, receipt) in &keys {
+        let write = durable_write(self.store.database())?;
+        let indexed = {
+            let index = write
+                .open_table(schema::INBOX_COMPACTION)
+                .map_err(StoreError::from)?;
+            let range: (std::ops::Bound<&[u8]>, std::ops::Bound<&[u8]>) =
+                (std::ops::Bound::Unbounded, std::ops::Bound::Unbounded);
+            let mut indexed = Vec::with_capacity(limit);
+            for entry in index.range::<&[u8]>(range).map_err(StoreError::from)? {
+                let (key, value) = entry.map_err(StoreError::from)?;
+                let selector = decode_compaction_index_key(key.value())?;
+                if decode_compaction_index_value(value.value())? != selector {
+                    return Err(InboxStoreError::Corrupt(
+                        "inbox compaction index key and value disagree",
+                    ));
+                }
+                indexed.push((key.value().to_vec(), selector.0, selector.1));
+                if indexed.len() == limit {
+                    break;
+                }
+            }
+            indexed
+        };
+        let candidates = {
+            let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
+            let mut candidates = Vec::with_capacity(indexed.len());
+            for (index_key, received_at_ms, packet_id) in indexed {
+                let key = packet_key(packet_id);
+                let bytes = inbox
+                    .get(key.as_slice())
+                    .map_err(StoreError::from)?
+                    .ok_or(InboxStoreError::Corrupt(
+                        "inbox compaction packet is missing",
+                    ))?
+                    .value()
+                    .to_vec();
+                let record = decode_inbox_record(&bytes)?;
+                if record.envelope.packet_id != packet_id
+                    || record.receipt.unsigned.packet_id != packet_id
+                {
+                    return Err(InboxStoreError::Corrupt(
+                        "inbox compaction packet id disagrees",
+                    ));
+                }
+                if record.processing != ProcessingState::Processed {
+                    return Err(InboxStoreError::Corrupt(
+                        "inbox compaction packet is not processed",
+                    ));
+                }
+                if record.receipt.unsigned.received_at_ms != received_at_ms {
+                    return Err(InboxStoreError::Corrupt(
+                        "inbox compaction receipt ordering disagrees",
+                    ));
+                }
+                let receiver = InboxReceiverSelector {
+                    account_id: record.receipt.unsigned.receiver_account,
+                    device_id: record.receipt.unsigned.receiving_device,
+                    device_generation: record.receipt.unsigned.receiving_device_generation,
+                };
+                validate_receipt(&record.envelope, receiver, None, &record.receipt)?;
+                candidates.push((index_key, key, bytes, packet_id, record.receipt));
+            }
+            candidates
+        };
+        for (_, _, _, packet_id, receipt) in &candidates {
             repair_receipt_index(&write, *packet_id, receipt, InboxCapacityClass::Typed)?;
         }
+        let removed =
+            u64::try_from(candidates.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
+        let removed_bytes = candidates
+            .iter()
+            .try_fold(0_u64, |total, (_, _, bytes, _, _)| {
+                total
+                    .checked_add(
+                        u64::try_from(bytes.len())
+                            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+                    )
+                    .ok_or(InboxStoreError::ByteQuotaExceeded)
+            })?;
         let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
         {
             let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
-            for (key, _, _, _) in keys {
-                inbox.remove(key.as_slice()).map_err(StoreError::from)?;
+            for (_, packet_key, _, _, _) in &candidates {
+                if inbox
+                    .remove(packet_key.as_slice())
+                    .map_err(StoreError::from)?
+                    .is_none()
+                {
+                    return Err(InboxStoreError::Corrupt(
+                        "inbox compaction packet disappeared",
+                    ));
+                }
+            }
+        }
+        {
+            let mut index = write
+                .open_table(schema::INBOX_COMPACTION)
+                .map_err(StoreError::from)?;
+            for (index_key, _, _, _, _) in candidates {
+                if index
+                    .remove(index_key.as_slice())
+                    .map_err(StoreError::from)?
+                    .is_none()
+                {
+                    return Err(InboxStoreError::Corrupt(
+                        "inbox compaction index row disappeared",
+                    ));
+                }
             }
         }
         store_usage_in_write(&write, usage)?;

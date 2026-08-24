@@ -1,7 +1,4 @@
-use hub_core::{
-    ids::{AccountId, DeliveryId, PacketId},
-    receipt::Receipt,
-};
+use hub_core::ids::{AccountId, DeliveryId, DeviceId, PacketId};
 use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata};
 
 use crate::{StoreError, schema};
@@ -11,9 +8,13 @@ use super::{
         decode_allocator, decode_delivery_binding, decode_inbox_record, decode_packet_binding,
         decode_receipt, decode_replay,
     },
+    compaction_index::{
+        compaction_index_key, decode_compaction_index_key, decode_compaction_index_value,
+        encode_compaction_index_value,
+    },
     persistence::{
-        packet_binding, packet_key, receiver_key, replay_binding_key, sender_selector,
-        validate_receipt,
+        delivery_key, packet_binding, packet_key, receiver_key, replay_binding_key,
+        sender_selector, validate_receipt,
     },
     processing_index::{
         ProcessingIndexValue, decode_processing_cursor, decode_processing_index_key,
@@ -23,7 +24,7 @@ use super::{
     repository::{
         DELIVERY_KEY_PREFIX, InboxReceiverSelector, MAX_INBOX_BYTES, MAX_INBOX_PACKETS,
         MAX_REPLAY_BINDINGS, MAX_REPLAY_SENDERS, PACKET_KEY_PREFIX, ProcessingState,
-        REPLAY_BINDING_KEY_BYTES,
+        REPLAY_BINDING_KEY_BYTES, SenderSelector,
     },
     usage::load_usage_in_read,
 };
@@ -39,6 +40,7 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         return Err(StoreError::Corrupt("replay binding count exceeds quota"));
     }
     let mut observed = std::collections::BTreeMap::<Vec<u8>, (u64, u64)>::new();
+    let mut replay_by_packet = std::collections::BTreeMap::new();
     for entry in bindings.iter()? {
         let (key, value) = entry?;
         if key.value().len() != REPLAY_BINDING_KEY_BYTES {
@@ -50,8 +52,21 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         if generation == 0 || sequence == 0 {
             return Err(StoreError::Corrupt("replay binding selector is invalid"));
         }
-        decode_packet_binding(value.value())
+        let binding = decode_packet_binding(value.value())
             .map_err(|_| StoreError::Corrupt("replay binding value is invalid"))?;
+        let sender = SenderSelector {
+            account_id: AccountId::from_bytes(key.value()[..32].try_into().expect("fixed slice")),
+            device_id: DeviceId::from_bytes(key.value()[32..64].try_into().expect("fixed slice")),
+            device_generation: generation,
+        };
+        if replay_by_packet
+            .insert(binding.packet_id, (sender, binding))
+            .is_some()
+        {
+            return Err(StoreError::Corrupt(
+                "packet id has multiple replay bindings",
+            ));
+        }
         let entry = observed.entry(state_key.to_vec()).or_default();
         entry.0 = entry
             .0
@@ -82,10 +97,78 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
     }
     let inbox = read.open_table(schema::INBOX)?;
     let receipts = read.open_table(schema::INBOX_RECEIPTS)?;
+    let mut present_packet_ids = std::collections::BTreeSet::new();
+    let mut embedded_receipts = std::collections::BTreeMap::new();
+    for entry in inbox.iter()? {
+        let (key, value) = entry?;
+        if key.value().first() != Some(&PACKET_KEY_PREFIX) {
+            continue;
+        }
+        let record = decode_inbox_record(value.value())
+            .map_err(|_| StoreError::Corrupt("inbox packet record is invalid"))?;
+        if packet_key(record.envelope.packet_id).as_slice() != key.value() {
+            return Err(StoreError::Corrupt("inbox packet key disagrees"));
+        }
+        present_packet_ids.insert(record.envelope.packet_id);
+        embedded_receipts.insert(record.envelope.packet_id, record.receipt);
+    }
+    let mut referenced_deliveries = std::collections::BTreeSet::new();
+    let mut expected_allocators = std::collections::BTreeMap::new();
+    for (packet_id, (sender, binding)) in &replay_by_packet {
+        let indexed_receipt = receipts
+            .get(packet_id.as_bytes().as_slice())?
+            .map(|value| decode_receipt(value.value()))
+            .transpose()
+            .map_err(|_| StoreError::Corrupt("replay binding receipt is invalid"))?;
+        let receipt = match indexed_receipt.as_ref() {
+            Some(receipt) => receipt,
+            None if present_packet_ids.contains(packet_id) => {
+                embedded_receipts.get(packet_id).ok_or(StoreError::Corrupt(
+                    "present inbox packet receipt is missing",
+                ))?
+            }
+            None => {
+                return Err(StoreError::Corrupt(
+                    "compacted replay binding receipt evidence is missing",
+                ));
+            }
+        };
+        let unsigned = &receipt.unsigned;
+        if unsigned.packet_id != *packet_id
+            || unsigned.delivery_id != binding.delivery_id
+            || unsigned.delivery_revision != binding.delivery_revision
+            || unsigned.sender_account != sender.account_id
+        {
+            return Err(StoreError::Corrupt("replay binding receipt disagrees"));
+        }
+        if unsigned.receipt_seq == 0 {
+            return Err(StoreError::Corrupt("inbox receipt sequence is zero"));
+        }
+        let allocator_key = receiver_key(InboxReceiverSelector {
+            account_id: unsigned.receiver_account,
+            device_id: unsigned.receiving_device,
+            device_generation: unsigned.receiving_device_generation,
+        });
+        expected_allocators
+            .entry(allocator_key.to_vec())
+            .and_modify(|sequence: &mut u64| *sequence = (*sequence).max(unsigned.receipt_seq))
+            .or_insert(unsigned.receipt_seq);
+        let key = delivery_key(binding.delivery_id);
+        let delivery = inbox.get(key.as_slice())?.ok_or(StoreError::Corrupt(
+            "replay binding delivery row is missing",
+        ))?;
+        let delivery = decode_delivery_binding(delivery.value())
+            .map_err(|_| StoreError::Corrupt("replay binding delivery row is invalid"))?;
+        if delivery.sender != *sender || delivery.recipient_account != unsigned.receiver_account {
+            return Err(StoreError::Corrupt("replay binding delivery row disagrees"));
+        }
+        referenced_deliveries.insert(key.to_vec());
+    }
     let allocators = read.open_table(schema::RECEIPT_ALLOCATORS)?;
     if allocators.len()? > MAX_REPLAY_SENDERS {
         return Err(StoreError::Corrupt("receipt allocator count exceeds quota"));
     }
+    let mut observed_allocators = std::collections::BTreeMap::new();
     for entry in allocators.iter()? {
         let (key, value) = entry?;
         let generation = if key.value().len() == 68 {
@@ -93,13 +176,22 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         } else {
             0
         };
-        if generation == 0 || decode_allocator(value.value()).is_err() {
+        let sequence = decode_allocator(value.value())
+            .map_err(|_| StoreError::Corrupt("receipt allocator is invalid"))?;
+        if generation == 0 || sequence == u64::MAX {
             return Err(StoreError::Corrupt("receipt allocator is invalid"));
         }
+        observed_allocators.insert(key.value().to_vec(), sequence);
+    }
+    if observed_allocators != expected_allocators {
+        return Err(StoreError::Corrupt(
+            "receipt allocators disagree with receipt evidence",
+        ));
     }
     let mut packet_count = 0_u64;
     let mut inbox_bytes = 0_u64;
     let mut expected_processing = std::collections::BTreeMap::new();
+    let mut expected_compaction = std::collections::BTreeMap::new();
     for entry in inbox.iter()? {
         let (key, value) = entry?;
         inbox_bytes = inbox_bytes
@@ -119,7 +211,24 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
                         generation,
                         lease_until_ms,
                     } if generation > 0 && lease_until_ms > 0 => Some((lease_until_ms, generation)),
-                    ProcessingState::Processed => None,
+                    ProcessingState::Processed => {
+                        let received_at_ms = record.receipt.unsigned.received_at_ms;
+                        let index_key =
+                            compaction_index_key(received_at_ms, record.envelope.packet_id);
+                        let index_value = encode_compaction_index_value(
+                            received_at_ms,
+                            record.envelope.packet_id,
+                        );
+                        if expected_compaction
+                            .insert(index_key.to_vec(), index_value.to_vec())
+                            .is_some()
+                        {
+                            return Err(StoreError::Corrupt(
+                                "inbox compaction index has duplicate packet rows",
+                            ));
+                        }
+                        None
+                    }
                     ProcessingState::Claimed { .. } => {
                         return Err(StoreError::Corrupt("inbox processing claim is invalid"));
                     }
@@ -144,7 +253,6 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
                 };
                 validate_receipt(&record.envelope, receiver, None, &record.receipt)
                     .map_err(|_| StoreError::Corrupt("inbox receipt direction is invalid"))?;
-                audit_receipt_allocator(&allocators, &record.receipt)?;
                 if let Some(indexed) =
                     receipts.get(record.envelope.packet_id.as_bytes().as_slice())?
                 {
@@ -169,6 +277,11 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
             Some(&DELIVERY_KEY_PREFIX) => {
                 decode_delivery_binding(value.value())
                     .map_err(|_| StoreError::Corrupt("inbox delivery binding is invalid"))?;
+                if !referenced_deliveries.contains(key.value()) {
+                    return Err(StoreError::Corrupt(
+                        "inbox delivery binding has no replay reference",
+                    ));
+                }
             }
             _ => return Err(StoreError::Corrupt("inbox key prefix is invalid")),
         }
@@ -186,7 +299,9 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         if receipt.unsigned.packet_id.as_bytes() != key.value() {
             return Err(StoreError::Corrupt("inbox receipt key disagrees"));
         }
-        audit_receipt_allocator(&allocators, &receipt)?;
+        if !replay_by_packet.contains_key(&receipt.unsigned.packet_id) {
+            return Err(StoreError::Corrupt("inbox receipt has no replay binding"));
+        }
     }
     let processing = read.open_table(schema::INBOX_PROCESSING)?;
     let cursor = processing
@@ -218,6 +333,33 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
             "inbox processing index disagrees with packet states",
         ));
     }
+    let compaction = read.open_table(schema::INBOX_COMPACTION)?;
+    let mut observed_compaction = std::collections::BTreeMap::new();
+    for entry in compaction.iter()? {
+        let (key, value) = entry?;
+        let selector = decode_compaction_index_key(key.value())
+            .map_err(|_| StoreError::Corrupt("inbox compaction index key is invalid"))?;
+        let value_selector = decode_compaction_index_value(value.value())
+            .map_err(|_| StoreError::Corrupt("inbox compaction index value is invalid"))?;
+        if selector != value_selector {
+            return Err(StoreError::Corrupt(
+                "inbox compaction index key and value disagree",
+            ));
+        }
+        if observed_compaction
+            .insert(key.value().to_vec(), value.value().to_vec())
+            .is_some()
+        {
+            return Err(StoreError::Corrupt(
+                "inbox compaction index has duplicate row",
+            ));
+        }
+    }
+    if observed_compaction != expected_compaction {
+        return Err(StoreError::Corrupt(
+            "inbox compaction index disagrees with packet states",
+        ));
+    }
     if packet_count > MAX_INBOX_PACKETS || inbox_bytes > MAX_INBOX_BYTES {
         return Err(StoreError::Corrupt("inbox quota is exceeded"));
     }
@@ -226,27 +368,6 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
         return Err(StoreError::Corrupt(
             "inbox usage disagrees with authoritative rows",
         ));
-    }
-    Ok(())
-}
-
-fn audit_receipt_allocator(
-    allocators: &impl ReadableTable<&'static [u8], &'static [u8]>,
-    receipt: &Receipt,
-) -> Result<(), StoreError> {
-    let unsigned = &receipt.unsigned;
-    let key = receiver_key(InboxReceiverSelector {
-        account_id: unsigned.receiver_account,
-        device_id: unsigned.receiving_device,
-        device_generation: unsigned.receiving_device_generation,
-    });
-    let allocated = allocators
-        .get(key.as_slice())?
-        .ok_or(StoreError::Corrupt("inbox receipt allocator is missing"))?;
-    let allocated = decode_allocator(allocated.value())
-        .map_err(|_| StoreError::Corrupt("receipt allocator is invalid"))?;
-    if allocated < unsigned.receipt_seq {
-        return Err(StoreError::Corrupt("inbox receipt exceeds allocator"));
     }
     Ok(())
 }
