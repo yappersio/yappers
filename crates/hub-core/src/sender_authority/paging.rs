@@ -539,7 +539,14 @@ fn page_ranges(
 pub(super) fn carrier_digest(
     carrier: &ArtifactAuthorityCarrier,
 ) -> Result<[u8; 32], ArtifactAuthorityShapeError> {
-    let bytes = encode_canonical_body(carrier)
+    carrier.validate_shape()?;
+    carrier_digest_unchecked(carrier)
+}
+
+pub(super) fn carrier_digest_unchecked(
+    carrier: &ArtifactAuthorityCarrier,
+) -> Result<[u8; 32], ArtifactAuthorityShapeError> {
+    let bytes = postcard::to_allocvec(carrier)
         .map_err(|_| ArtifactAuthorityShapeError::PagePlanMismatch)?;
     Ok(blake3::derive_key(
         "hub.artifact-authority-page-plan.v1",

@@ -26,7 +26,8 @@ use hub_core::{
         ArtifactAuthorityEvidenceSource, ArtifactAuthorityPage, ArtifactAuthorityPageEnvelopes,
         ArtifactAuthorityPagePlan, ArtifactAuthorityPageSequence, ArtifactAuthorityShapeError,
         ArtifactKind, ArtifactSubject, CurrentCarriageProof, CurrentCarriageProofUnsigned,
-        CurrentCarriageSlot, prepare_packet_authority, prepare_receipt_authority,
+        CurrentCarriageSlot, HistoricalArtifactAuthorityEvidenceError, PreparedArtifactAuthority,
+        prepare_packet_authority, prepare_receipt_authority,
         proofless_artifact_authority_page_wire_allowance,
     },
     wire::{
@@ -358,6 +359,129 @@ fn all_inline_evidence_requires_eof_and_binds_finalized_carrier() {
 }
 
 #[test]
+fn historical_closure_selects_inline_and_paged_slots_zero_and_one() {
+    let inline_operation = operation(54);
+    let (inline_source, inline_manifest) = inline_authority_source(ACCOUNT, &[inline_operation]);
+    let inline = prepare_packet_authority(
+        &packet(ACCOUNT, inline_manifest.manifest_id),
+        inline_source,
+        None,
+    )
+    .unwrap();
+    let mut incomplete = ArtifactAuthorityPageSequence::new(inline.carrier()).unwrap();
+    assert_eq!(
+        incomplete.clone().finalize().unwrap_err(),
+        ArtifactAuthorityShapeError::EvidenceNotFinalized
+    );
+    incomplete.accept_eof().unwrap();
+    let inline_finalized = incomplete.finalize().unwrap();
+    assert_eq!(
+        inline_finalized
+            .historical_closure_for(inline.carrier())
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let left_operation = operation(55);
+    let right_operation = operation(56);
+    let (left, left_manifest) = authority_source(ACCOUNT, &[left_operation.clone()]);
+    let (right, right_manifest) = authority_source(ACCOUNT, &[right_operation.clone()]);
+    let mut observed = std::collections::BTreeSet::new();
+    for (historical, historical_manifest, current, expected) in [
+        (left.clone(), left_manifest, right.clone(), left_operation),
+        (right, right_manifest, left, right_operation),
+    ] {
+        let packet = packet(ACCOUNT, historical_manifest.manifest_id);
+        let mut current_proof = proof(current.commitment().clone());
+        current_proof.unsigned.subject = ArtifactSubject::packet(packet.packet_id);
+        let prepared =
+            prepare_packet_authority(&packet, historical, Some((current_proof, current))).unwrap();
+        observed.insert(prepared.carrier().historical_evidence_ref);
+        let finalized = finalize_prepared(&prepared);
+        let closure = finalized
+            .historical_closure_for(prepared.carrier())
+            .unwrap();
+        assert_eq!(
+            closure.iter().next().unwrap().unsigned.governance_op_id,
+            expected.unsigned.governance_op_id
+        );
+    }
+    assert_eq!(observed, [0_u8, 1].into_iter().collect());
+}
+
+#[test]
+fn historical_closure_binds_raw_carrier_and_ignores_bound_current_semantics() {
+    let historical_operation = operation(57);
+    let current_operation = operation(58);
+    let (historical, historical_manifest) = authority_source(ACCOUNT, &[historical_operation]);
+    let (current, _) = authority_source(ACCOUNT, &[current_operation]);
+    let packet = packet(ACCOUNT, historical_manifest.manifest_id);
+    let mut current_proof = proof(current.commitment().clone());
+    current_proof.unsigned.subject = ArtifactSubject::packet(packet.packet_id);
+    // Fixture signature is nonzero and shape-valid but not semantically signed.
+    let prepared = prepare_packet_authority(
+        &packet,
+        historical,
+        Some((current_proof, current)),
+    )
+    .unwrap();
+    let finalized = finalize_prepared(&prepared);
+    finalized
+        .historical_closure_for(prepared.carrier())
+        .unwrap();
+
+    let mut mutations = Vec::new();
+    let mut subject = prepared.carrier().clone();
+    subject.subject.id = ArtifactSubjectId::from_bytes([59; 32]);
+    mutations.push(subject);
+    let mut historical_ref = prepared.carrier().clone();
+    historical_ref.historical_evidence_ref ^= 1;
+    mutations.push(historical_ref);
+    let mut current_proof = prepared.carrier().clone();
+    current_proof.current.as_mut().unwrap().proof.device_signature =
+        Ed25519Signature::from_bytes([60; 64]);
+    mutations.push(current_proof);
+    let mut current_ref = prepared.carrier().clone();
+    current_ref.current.as_mut().unwrap().evidence_ref ^= 1;
+    mutations.push(current_ref);
+    let mut order = prepared.carrier().clone();
+    order.evidence = ArtifactAuthorityEvidenceSlots::new(
+        order.evidence.as_slice().iter().cloned().rev().collect(),
+    )
+    .unwrap();
+    mutations.push(order);
+    for mutation in mutations {
+        assert!(matches!(
+            finalized.historical_closure_for(&mutation),
+            Err(HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch)
+        ));
+    }
+
+    let mut malformed = prepared.carrier().clone();
+    let historical_ref = usize::from(malformed.historical_evidence_ref);
+    let mut malformed_evidence = malformed.evidence.as_slice().to_vec();
+    malformed_evidence[historical_ref].commitment.operation_count = 0;
+    malformed.evidence = ArtifactAuthorityEvidenceSlots::new(malformed_evidence).unwrap();
+    assert!(matches!(
+        finalized.historical_closure_for(&malformed),
+        Err(HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalEvidence(_))
+    ));
+
+    let unused_prepared = inline_prepared(61);
+    let unused_finalized = finalize_prepared(&unused_prepared);
+    let mut unused = unused_prepared.carrier().clone();
+    let extra = evidence_item(commitment([62; 32], 1, 1, 62));
+    let mut evidence = unused.evidence.as_slice().to_vec();
+    evidence.push(extra);
+    unused.evidence = ArtifactAuthorityEvidenceSlots::new(evidence).unwrap();
+    assert!(matches!(
+        unused_finalized.historical_closure_for(&unused),
+        Err(HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch)
+    ));
+}
+
+#[test]
 fn artifact_authority_page_wire_allowance_covers_generated_shared_and_distinct_plans() {
     let shared_operation = operation(41);
     let (shared_source, shared_manifest) = authority_source(ACCOUNT, &[shared_operation]);
@@ -614,6 +738,24 @@ fn receipt_preparer_binds_complete_signed_receipt_subject_and_historical_selecto
         .carrier()
         .subject;
     assert_ne!(changed_signature, prepared.carrier().subject);
+}
+
+fn finalize_prepared(
+    prepared: &PreparedArtifactAuthority,
+) -> hub_core::sender_authority::FinalizedArtifactAuthorityEvidence {
+    let mut sequence = ArtifactAuthorityPageSequence::new(prepared.carrier()).unwrap();
+    prepared
+        .page_plan()
+        .for_each_page(|page| sequence.accept_page(page).unwrap())
+        .unwrap();
+    sequence.accept_eof().unwrap();
+    sequence.finalize().unwrap()
+}
+
+fn inline_prepared(marker: u8) -> PreparedArtifactAuthority {
+    let operation = operation(marker);
+    let (source, manifest) = inline_authority_source(ACCOUNT, &[operation]);
+    prepare_packet_authority(&packet(ACCOUNT, manifest.manifest_id), source, None).unwrap()
 }
 
 fn carrier(

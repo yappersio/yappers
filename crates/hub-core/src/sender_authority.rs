@@ -189,6 +189,18 @@ pub struct FinalizedArtifactAuthorityEvidence {
     closures: Vec<ManifestAuthorityClosureSource>,
 }
 
+#[derive(Debug, thiserror::Error)]
+pub enum HistoricalArtifactAuthorityEvidenceError {
+    #[error("historical artifact subject is invalid: {0}")]
+    InvalidSubject(ArtifactAuthorityShapeError),
+    #[error("historical artifact evidence reference is invalid")]
+    InvalidHistoricalReference,
+    #[error("historical artifact evidence is invalid: {0}")]
+    InvalidHistoricalEvidence(ArtifactAuthorityShapeError),
+    #[error("finalized artifact evidence does not bind the supplied carrier")]
+    FinalizedCarrierBindingMismatch,
+}
+
 impl CurrentCarriageProofUnsigned {
     pub fn validate_shape(&self) -> Result<(), ArtifactAuthorityShapeError> {
         self.subject.validate_shape()?;
@@ -545,6 +557,49 @@ impl FinalizedArtifactAuthorityEvidence {
         self.closures_for(carrier)?
             .get(evidence_ref as usize)
             .ok_or(ArtifactAuthorityShapeError::DanglingEvidenceRef)
+    }
+
+    /// Returns only the selected historical closure bound to exact carrier bytes.
+    /// Current-carriage fields are bound but intentionally not interpreted here.
+    pub fn historical_closure_for(
+        &self,
+        carrier: &ArtifactAuthorityCarrier,
+    ) -> Result<
+        &ManifestAuthorityClosureSource,
+        HistoricalArtifactAuthorityEvidenceError,
+    > {
+        carrier
+            .subject
+            .validate_shape()
+            .map_err(HistoricalArtifactAuthorityEvidenceError::InvalidSubject)?;
+        let evidence_ref = carrier.historical_evidence_ref;
+        if evidence_ref > 1 {
+            return Err(
+                HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalReference,
+            );
+        }
+        let evidence = carrier
+            .evidence
+            .as_slice()
+            .get(usize::from(evidence_ref))
+            .ok_or(HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalReference)?;
+        evidence
+            .validate_shape()
+            .map_err(HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalEvidence)?;
+        if self.subject != carrier.subject
+            || self.carrier_digest
+                != paging::carrier_digest_unchecked(carrier).map_err(|_| {
+                    HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch
+                })?
+            || self.closures.len() != carrier.evidence.len()
+        {
+            return Err(
+                HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch,
+            );
+        }
+        self.closures
+            .get(usize::from(evidence_ref))
+            .ok_or(HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch)
     }
 }
 

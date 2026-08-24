@@ -14,6 +14,7 @@ use hub_core::{
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityShapeError, ArtifactSubject,
         CurrentCarriageProof, FinalizedArtifactAuthorityEvidence,
+        HistoricalArtifactAuthorityEvidenceError,
     },
 };
 use hub_crypto::{
@@ -30,6 +31,23 @@ pub struct ValidatedArtifactGovernance {
     historical_evidence_ref: usize,
     current_evidence_ref: Option<usize>,
     current_proof: Option<CurrentCarriageProof>,
+}
+
+/// Carrier-bound historical governance for immutable artifact authorship only.
+#[derive(Clone, Debug)]
+pub struct ValidatedHistoricalArtifactGovernance {
+    subject: ArtifactSubject,
+    historical: ValidatedGovernanceClosure,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ValidatedHistoricalArtifactGovernanceError {
+    #[error(transparent)]
+    HistoricalEvidence(#[from] HistoricalArtifactAuthorityEvidenceError),
+    #[error("validated historical governance closure failed")]
+    GovernanceClosure(#[source] ValidatedGovernanceClosureError),
+    #[error("historical artifact evidence derived a different authority commitment")]
+    CommitmentMismatch,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -133,6 +151,44 @@ impl ValidatedArtifactGovernance {
     #[must_use]
     pub fn current_proof(&self) -> Option<&CurrentCarriageProof> {
         self.current_proof.as_ref()
+    }
+}
+
+impl ValidatedHistoricalArtifactGovernance {
+    /// Validates only the selected historical slot bound to the exact carrier.
+    pub fn validate(
+        carrier: &ArtifactAuthorityCarrier,
+        finalized: &FinalizedArtifactAuthorityEvidence,
+    ) -> Result<Self, ValidatedHistoricalArtifactGovernanceError> {
+        let evidence_ref = carrier.historical_evidence_ref;
+        let evidence = carrier
+            .evidence
+            .as_slice()
+            .get(usize::from(evidence_ref))
+            .ok_or(HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalReference)?;
+        let source = finalized.historical_closure_for(carrier)?;
+        let historical = ValidatedGovernanceClosure::validate(
+            evidence.commitment.account_id,
+            source.iter().cloned(),
+        )
+        .map_err(ValidatedHistoricalArtifactGovernanceError::GovernanceClosure)?;
+        if historical.manifest_authority_commitment() != &evidence.commitment {
+            return Err(ValidatedHistoricalArtifactGovernanceError::CommitmentMismatch);
+        }
+        Ok(Self {
+            subject: carrier.subject,
+            historical,
+        })
+    }
+
+    #[must_use]
+    pub const fn subject(&self) -> ArtifactSubject {
+        self.subject
+    }
+
+    #[must_use]
+    pub const fn historical(&self) -> &ValidatedGovernanceClosure {
+        &self.historical
     }
 }
 
@@ -268,34 +324,23 @@ pub fn evaluate_packet_artifact_authority(
     evaluate_packet_ingress(packet, validated, durable_governance, policy)
 }
 
+/// Validates immutable packet authorship under the selected historical authority only.
+pub fn evaluate_historical_packet_artifact_authority(
+    packet: &PacketEnvelope,
+    validated: &ValidatedHistoricalArtifactGovernance,
+) -> Result<(), ArtifactAuthorityEvaluationError> {
+    evaluate_historical_packet_ingress(packet, validated.subject(), validated.historical())
+        .map(|_| ())
+}
+
 fn evaluate_packet_ingress(
     packet: &PacketEnvelope,
     validated: &ValidatedArtifactGovernance,
     durable_governance: Option<&ValidatedGovernanceClosure>,
     policy: PacketCarriagePolicy,
 ) -> Result<PreparedArtifactAuthorityEvaluation, ArtifactAuthorityEvaluationError> {
-    packet
-        .validate_integrity()
-        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
-    if validated.subject() != ArtifactSubject::packet(packet.packet_id) {
-        return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
-    }
-    let historical_closure = validated.historical();
-    let historical_commitment = historical_closure.manifest_authority_commitment();
-    if historical_commitment.account_id != packet.from_account
-        || historical_commitment.target_manifest_id != packet.sender_manifest_id
-    {
-        return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
-    }
-    let historical = historical_closure.clone();
-    let historical_signer = active_device(
-        historical.manifest(),
-        packet.from_device,
-        packet.from_device_generation,
-    )
-    .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
-    verify_packet_signature(historical_signer.signing_public_key, packet)
-        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifactSignature)?;
+    let historical =
+        evaluate_historical_packet_ingress(packet, validated.subject(), validated.historical())?;
 
     let current_closure = validated
         .current()
@@ -308,6 +353,12 @@ fn evaluate_packet_ingress(
         return Err(ArtifactAuthorityEvaluationError::CurrentCommitmentMismatch);
     }
     let current = current_closure.clone();
+    let historical_signer = active_device(
+        historical.manifest(),
+        packet.from_device,
+        packet.from_device_generation,
+    )
+    .expect("historical packet evaluator retained signer");
     let current_signer = active_device(
         current.manifest(),
         packet.from_device,
@@ -326,6 +377,34 @@ fn evaluate_packet_ingress(
         .map_err(|_| ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)?;
     validate_packet_carriage_endpoint(policy, current_signer.iroh_endpoint_id)?;
     prepare_evaluation(historical, current, durable_governance)
+}
+
+fn evaluate_historical_packet_ingress(
+    packet: &PacketEnvelope,
+    subject: ArtifactSubject,
+    historical: &ValidatedGovernanceClosure,
+) -> Result<ValidatedGovernanceClosure, ArtifactAuthorityEvaluationError> {
+    packet
+        .validate_integrity()
+        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifact)?;
+    if subject != ArtifactSubject::packet(packet.packet_id) {
+        return Err(ArtifactAuthorityEvaluationError::SubjectMismatch);
+    }
+    let historical_commitment = historical.manifest_authority_commitment();
+    if historical_commitment.account_id != packet.from_account
+        || historical_commitment.target_manifest_id != packet.sender_manifest_id
+    {
+        return Err(ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch);
+    }
+    let historical_signer = active_device(
+        historical.manifest(),
+        packet.from_device,
+        packet.from_device_generation,
+    )
+    .ok_or(ArtifactAuthorityEvaluationError::HistoricalSignerMissing)?;
+    verify_packet_signature(historical_signer.signing_public_key, packet)
+        .map_err(|_| ArtifactAuthorityEvaluationError::InvalidArtifactSignature)?;
+    Ok(historical.clone())
 }
 
 fn validate_packet_carriage_endpoint(
@@ -466,17 +545,19 @@ mod tests {
         bounded::BoundedVec,
         codec::encode_canonical_body,
         governance::{GovernanceRefs, RootGovernanceEnvelope},
-        ids::{AccountId, GovernanceOpId, MailboxInboxId, PacketId},
+        ids::{AccountId, DeliveryId, GovernanceOpId, MailboxInboxId, PacketId},
         manifest::{ManifestGovernanceProof, ManifestProofBytes, derive_manifest_id},
+        packet::derive_packet_id,
         sender_authority::{
             ArtifactAuthorityEvidence, ArtifactAuthorityEvidenceSlots,
             ArtifactAuthorityEvidenceSource, ArtifactAuthorityPagePlan,
             ArtifactAuthorityPageSequence, CurrentCarriageProofUnsigned, CurrentCarriageSlot,
         },
-        wire::{Ed25519Signature, WireVersion},
+        wire::{ContentType, Ed25519Signature, PacketKind, PayloadClass, WireVersion},
     };
     use hub_crypto::{
-        AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, RootSigningKey,
+        AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata,
+        RootSigningKey, encrypt_packet,
     };
 
     use crate::governance::{
@@ -609,6 +690,10 @@ mod tests {
         let finalized = sequence.finalize().unwrap();
 
         assert!(matches!(
+            ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized),
+            Err(ValidatedHistoricalArtifactGovernanceError::CommitmentMismatch)
+        ));
+        assert!(matches!(
             ValidatedArtifactGovernance::validate(&carrier, &finalized),
             Err(ValidatedArtifactGovernanceError::CommitmentMismatch { evidence_ref: 0 })
         ));
@@ -704,6 +789,132 @@ mod tests {
     }
 
     #[test]
+    fn historical_capability_ignores_mutable_current_proof_signer_and_ancestry() {
+        let fixture = Fixture::new(MNEMONIC);
+        let historical_operations = fixture.chain(1);
+        let packet = signed_packet(&fixture, &historical_operations);
+        let subject = ArtifactSubject::packet(packet.packet_id);
+        let historical_evidence = evidence_for(fixture.account(), &historical_operations);
+
+        let (carrier, finalized) =
+            finalized_evidence(subject, historical_evidence.clone(), None, true);
+        let historical =
+            ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized).unwrap();
+        let full = ValidatedArtifactGovernance::validate(&carrier, &finalized).unwrap();
+        evaluate_historical_packet_artifact_authority(&packet, &historical).unwrap();
+        assert!(matches!(
+            evaluate_packet_artifact_authority(
+                &packet,
+                &full,
+                None,
+                PacketCarriagePolicy::MailboxStored,
+            ),
+            Err(ArtifactAuthorityEvaluationError::InvalidCurrentProofSignature)
+        ));
+
+        let current_operations = fixture.chain(3);
+        let current_evidence = evidence_for(fixture.account(), &current_operations);
+        let (carrier, finalized) = finalized_evidence(
+            subject,
+            historical_evidence.clone(),
+            Some(current_evidence),
+            false,
+        );
+        let historical =
+            ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized).unwrap();
+        let full = ValidatedArtifactGovernance::validate(&carrier, &finalized).unwrap();
+        evaluate_historical_packet_artifact_authority(&packet, &historical).unwrap();
+        assert!(matches!(
+            evaluate_packet_artifact_authority(
+                &packet,
+                &full,
+                None,
+                PacketCarriagePolicy::MailboxStored,
+            ),
+            Err(ArtifactAuthorityEvaluationError::CurrentSignerMissing)
+        ));
+
+        let unrelated_current = evidence_for(
+            fixture.account(),
+            &[fixture.authorize(12, refs([]), 0)],
+        );
+        let (carrier, finalized) = finalized_evidence(
+            subject,
+            historical_evidence,
+            Some(unrelated_current),
+            false,
+        );
+        ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized).unwrap();
+        assert!(matches!(
+            ValidatedArtifactGovernance::validate(&carrier, &finalized),
+            Err(ValidatedArtifactGovernanceError::HistoricalNotAncestor)
+        ));
+    }
+
+    #[test]
+    fn historical_and_full_evaluators_agree_on_immutable_failures() {
+        let fixture = Fixture::new(MNEMONIC);
+        let operations = fixture.chain(1);
+        let packet = signed_packet(&fixture, &operations);
+        let evidence = evidence_for(fixture.account(), &operations);
+
+        let mut cases = Vec::new();
+        let mut invalid_artifact = packet.clone();
+        invalid_artifact.ciphertext = hub_core::packet::PacketCiphertext::new(vec![1; 16]).unwrap();
+        cases.push((invalid_artifact, ArtifactSubject::packet(packet.packet_id), evidence.clone()));
+
+        cases.push((
+            packet.clone(),
+            ArtifactSubject::packet(PacketId::from_bytes([70; 32])),
+            evidence.clone(),
+        ));
+
+        let foreign = Fixture::new(FOREIGN_MNEMONIC);
+        cases.push((
+            packet.clone(),
+            ArtifactSubject::packet(packet.packet_id),
+            evidence_for(foreign.account(), &foreign.chain(1)),
+        ));
+
+        let mut missing_signer = packet.clone();
+        missing_signer.from_device = device_id(99);
+        missing_signer.packet_id = derive_packet_id(&missing_signer.packet_id_body()).unwrap();
+        cases.push((
+            missing_signer.clone(),
+            ArtifactSubject::packet(missing_signer.packet_id),
+            evidence.clone(),
+        ));
+
+        let mut invalid_signature = packet;
+        invalid_signature.device_signature = tamper(invalid_signature.device_signature);
+        cases.push((
+            invalid_signature.clone(),
+            ArtifactSubject::packet(invalid_signature.packet_id),
+            evidence,
+        ));
+
+        for (packet, subject, evidence) in cases {
+            let (carrier, finalized) = finalized_evidence(subject, evidence, None, true);
+            let historical =
+                ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized).unwrap();
+            let full = ValidatedArtifactGovernance::validate(&carrier, &finalized).unwrap();
+            let historical_error =
+                evaluate_historical_packet_artifact_authority(&packet, &historical).unwrap_err();
+            let full_error = evaluate_packet_artifact_authority(
+                &packet,
+                &full,
+                None,
+                PacketCarriagePolicy::MailboxStored,
+            )
+            .unwrap_err();
+            assert_eq!(
+                immutable_failure_class(&historical_error),
+                immutable_failure_class(&full_error)
+            );
+        }
+    }
+
+    #[test]
     fn governance_cas_classifies_equal_descendant_ancestor_and_fork() {
         let fixture = Fixture::new(MNEMONIC);
         let base_operation = fixture.authorize(1, refs([]), 0);
@@ -741,6 +952,68 @@ mod tests {
             prepare_governance_cas(Some(&descendant), &sibling),
             Err(ArtifactAuthorityEvaluationError::AuthorityFork)
         ));
+    }
+
+    fn signed_packet(
+        fixture: &Fixture,
+        operations: &[RootGovernanceEnvelope],
+    ) -> PacketEnvelope {
+        let sender = device(1);
+        let sender_manifest = ValidatedGovernanceClosure::validate(
+            fixture.account(),
+            operations.iter().cloned(),
+        )
+        .unwrap()
+        .manifest()
+        .clone();
+        let receiver_fixture = Fixture::new(FOREIGN_MNEMONIC);
+        let receiver_manifest = ValidatedGovernanceClosure::validate(
+            receiver_fixture.account(),
+            receiver_fixture.chain(1),
+        )
+        .unwrap()
+        .manifest()
+        .clone();
+        encrypt_packet(
+            &sender,
+            &sender_manifest,
+            &receiver_manifest,
+            PacketMetadata {
+                delivery_id: DeliveryId::from_bytes([71; 16]),
+                delivery_revision: 0,
+                packet_seq: 1,
+                created_at_ms: 1,
+                expires_at_ms: None,
+                kind: PacketKind::GENERIC,
+                content_type: ContentType::new("application/octet-stream".to_owned()).unwrap(),
+                schema_version: 1,
+                payload_class: PayloadClass::INLINE,
+            },
+            b"historical authority test",
+            &mut PatternEntropy(72),
+        )
+        .unwrap()
+    }
+
+    fn immutable_failure_class(error: &ArtifactAuthorityEvaluationError) -> u8 {
+        match error {
+            ArtifactAuthorityEvaluationError::InvalidArtifact => 1,
+            ArtifactAuthorityEvaluationError::SubjectMismatch => 2,
+            ArtifactAuthorityEvaluationError::HistoricalCommitmentMismatch => 3,
+            ArtifactAuthorityEvaluationError::HistoricalSignerMissing => 4,
+            ArtifactAuthorityEvaluationError::InvalidArtifactSignature => 5,
+            _ => panic!("expected immutable historical failure, got {error:?}"),
+        }
+    }
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            destination.fill(self.0);
+            self.0 = self.0.wrapping_add(1);
+            Ok(())
+        }
     }
 
     struct Fixture {
