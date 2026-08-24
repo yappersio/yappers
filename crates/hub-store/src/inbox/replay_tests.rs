@@ -14,10 +14,13 @@ use super::{
         is_processing_cursor_key, processing_index_key,
     },
     replay_usage::load_usage_in_read as load_replay_usage_in_read,
-    repository::{InboxReceiveDisposition, MAX_INBOX_BYTES, MAX_INBOX_PACKETS},
+    repository::{
+        InboxReceiveDisposition, MAX_INBOX_BYTES, MAX_INBOX_PACKETS, TestPreverifiedInboxItem,
+    },
     usage::{
         InboxCapacityClass, InboxUsage, OPAQUE_INBOX_BYTES, OPAQUE_INBOX_PACKETS,
-        RESERVED_TYPED_BYTES, RESERVED_TYPED_ROWS, admission_limits, enforce_usage_limits,
+        RESERVED_TYPED_BYTES, RESERVED_TYPED_ROWS, admission_limits, apply_usage_delta,
+        enforce_usage_limits, load_usage_in_write, store_usage_in_write,
     },
 };
 use crate::{
@@ -44,6 +47,7 @@ use hub_core::{
     manifest::{
         ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
     },
+    packet::{PacketCiphertext, PacketEnvelope},
     receipt::{Receipt, ReceiptUnsigned},
     relationship_store::RelationshipQuarantineFrontier,
     room::{RoomName, RoomVisibility},
@@ -54,7 +58,10 @@ use hub_core::{
         ContactView, RelationshipEventProvenance, RelationshipFreezeGovernanceIds,
         RelationshipGovernanceHeads,
     },
-    wire::{ContactState, ContentType, PacketKind, PayloadClass, ReceiptStatus, WireVersion},
+    wire::{
+        ContactState, ContentType, PacketKind, PacketNonce, PayloadClass, ReceiptStatus,
+        WireVersion,
+    },
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, VerifiedPacket,
@@ -196,6 +203,47 @@ impl Fixture {
         )
         .unwrap()
         .0
+    }
+
+    fn scale_envelope(&self, template: &PacketEnvelope, sequence: u64) -> PacketEnvelope {
+        let mut envelope = template.clone();
+        let mut delivery = [0_u8; 16];
+        delivery[..8].copy_from_slice(&sequence.to_be_bytes());
+        delivery[8..].copy_from_slice(&(!sequence).to_be_bytes());
+        envelope.delivery_id = DeliveryId::from_bytes(delivery);
+        envelope.packet_seq = sequence;
+        let mut nonce = [0_u8; 24];
+        nonce[..8].copy_from_slice(&sequence.to_be_bytes());
+        nonce[8..16].copy_from_slice(&(!sequence).to_be_bytes());
+        nonce[16..].copy_from_slice(&sequence.rotate_left(17).to_be_bytes());
+        envelope.nonce = PacketNonce::from_bytes(nonce);
+        let mut ciphertext = envelope.ciphertext.as_slice().to_vec();
+        ciphertext[..8].copy_from_slice(&sequence.to_be_bytes());
+        ciphertext[8..16].copy_from_slice(&(!sequence).to_be_bytes());
+        envelope.ciphertext = PacketCiphertext::new(ciphertext).unwrap();
+        envelope.packet_id =
+            hub_core::packet::derive_packet_id(&envelope.packet_id_body()).unwrap();
+        envelope
+    }
+
+    fn scale_receipt(
+        &self,
+        template: &Receipt,
+        envelope: &PacketEnvelope,
+        receipt_seq: u64,
+    ) -> Receipt {
+        let mut receipt = template.clone();
+        receipt.unsigned.delivery_id = envelope.delivery_id;
+        receipt.unsigned.delivery_revision = envelope.delivery_revision;
+        receipt.unsigned.packet_id = envelope.packet_id;
+        receipt.unsigned.sender_account = envelope.from_account;
+        receipt.unsigned.receiver_account = envelope.to_account;
+        receipt.unsigned.receiving_device = self.receiver.device_id();
+        receipt.unsigned.receiving_device_generation = self.receiver.generation();
+        receipt.unsigned.recipient_manifest_id = envelope.recipient_manifest_id;
+        receipt.unsigned.receipt_seq = receipt_seq;
+        receipt.unsigned.received_at_ms = 2_000 + receipt_seq;
+        receipt
     }
 
     fn packet_with_payload(
@@ -1972,6 +2020,318 @@ fn replay_compaction_restart() {
         .receive(&conflict, |context| Ok(fixture.verified_receipt(context)))
         .unwrap_err();
     assert!(matches!(error, InboxStoreError::ReplayConflict));
+}
+
+#[test]
+fn replay_lifecycle_scale_12500_mixed_receive_mark_compact_restart_repair() {
+    const TOTAL_PACKETS: u64 = 12_500;
+    const BATCH_SIZE: usize = 100;
+    const BATCH_SIZE_U64: u64 = BATCH_SIZE as u64;
+    const TYPED_INTERVAL: u64 = 20;
+    const LOST_RECEIPT_SEQUENCE: u64 = 6_250;
+    const SAMPLE_SEQUENCES: [u64; 3] = [1, LOST_RECEIPT_SEQUENCE, TOTAL_PACKETS];
+
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new();
+    let typed_effects = AtomicUsize::new(0);
+    let mut samples = Vec::new();
+    let mut lost_receipt_packet_id = None;
+    let mut store = Store::open(Some(temp.path())).unwrap();
+    let template_packet = fixture.scale_packet(SAMPLE_SEQUENCES[0]);
+    let template_receipt = fixture.receipt(InboxReceiveContext {
+        envelope: template_packet.envelope(),
+        receipt_seq: SAMPLE_SEQUENCES[0],
+    });
+
+    for batch_start in (1..=TOTAL_PACKETS).step_by(BATCH_SIZE) {
+        let batch_end = (batch_start + BATCH_SIZE_U64 - 1).min(TOTAL_PACKETS);
+        let mut pending_count = 0_usize;
+        let mut synthetic_items = Vec::with_capacity(BATCH_SIZE);
+        for sequence in batch_start..=batch_end {
+            let typed = sequence % TYPED_INTERVAL == 0;
+            if !typed {
+                pending_count += 1;
+            }
+            if SAMPLE_SEQUENCES.contains(&sequence) {
+                if !synthetic_items.is_empty() {
+                    let sequences = synthetic_items
+                        .iter()
+                        .map(|(sequence, _)| *sequence)
+                        .collect::<Vec<_>>();
+                    let outcomes = store
+                        .inbox()
+                        .receive_preverified_batch_for_test(
+                            std::mem::take(&mut synthetic_items)
+                                .into_iter()
+                                .map(|(_, item)| item)
+                                .collect(),
+                            &|_, kind, disposition| {
+                                if kind == InboxReceiveKind::NewDelivery
+                                    && disposition == InboxReceiveDisposition::Processed
+                                {
+                                    typed_effects.fetch_add(1, Ordering::SeqCst);
+                                }
+                                Ok(())
+                            },
+                        )
+                        .unwrap();
+                    for (sequence, outcome) in sequences.into_iter().zip(outcomes) {
+                        assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
+                        assert_eq!(outcome.receipt.unsigned.receipt_seq, sequence);
+                    }
+                }
+                let packet = if sequence == SAMPLE_SEQUENCES[0] {
+                    template_packet.clone()
+                } else {
+                    fixture.scale_packet(sequence)
+                };
+                let outcome = if typed {
+                    store
+                        .inbox()
+                        .receive_with_hook(
+                            &packet,
+                            |context| Ok(fixture.verified_receipt(context)),
+                            |_| Ok(()),
+                            |_| {
+                                typed_effects.fetch_add(1, Ordering::SeqCst);
+                                Ok(())
+                            },
+                        )
+                        .unwrap()
+                } else {
+                    store
+                        .inbox()
+                        .receive(&packet, |context| Ok(fixture.verified_receipt(context)))
+                        .unwrap()
+                };
+                assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
+                assert_eq!(outcome.receipt.unsigned.receipt_seq, sequence);
+                if sequence == LOST_RECEIPT_SEQUENCE {
+                    lost_receipt_packet_id = Some(packet.envelope().packet_id);
+                }
+                samples.push((packet, outcome.receipt));
+            } else {
+                // Lifecycle-scale rows are canonical-shaped preverified test evidence only;
+                // they do not claim cryptographic packet or receipt validity.
+                let envelope = fixture.scale_envelope(template_packet.envelope(), sequence);
+                let receipt = fixture.scale_receipt(&template_receipt, &envelope, sequence);
+                synthetic_items.push((
+                    sequence,
+                    TestPreverifiedInboxItem {
+                        envelope,
+                        receiver_account: fixture.receiver_manifest.id_body.account_id,
+                        receiver_device: fixture.receiver.device_id(),
+                        receiver_device_generation: fixture.receiver.generation(),
+                        receipt,
+                        disposition: if typed {
+                            InboxReceiveDisposition::Processed
+                        } else {
+                            InboxReceiveDisposition::Pending
+                        },
+                    },
+                ));
+            }
+        }
+        if !synthetic_items.is_empty() {
+            let sequences = synthetic_items
+                .iter()
+                .map(|(sequence, _)| *sequence)
+                .collect::<Vec<_>>();
+            let outcomes = store
+                .inbox()
+                .receive_preverified_batch_for_test(
+                    synthetic_items.into_iter().map(|(_, item)| item).collect(),
+                    &|_, kind, disposition| {
+                        if kind == InboxReceiveKind::NewDelivery
+                            && disposition == InboxReceiveDisposition::Processed
+                        {
+                            typed_effects.fetch_add(1, Ordering::SeqCst);
+                        }
+                        Ok(())
+                    },
+                )
+                .unwrap();
+            for (sequence, outcome) in sequences.into_iter().zip(outcomes) {
+                assert_eq!(outcome.kind, InboxReceiveKind::NewDelivery);
+                assert_eq!(outcome.receipt.unsigned.receipt_seq, sequence);
+            }
+        }
+
+        {
+            let read = store.database().begin_read().unwrap();
+            let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
+            let pending_rows = processing
+                .iter()
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|(key, _)| !is_processing_cursor_key(key.value()))
+                .count();
+            let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+            assert_eq!(
+                pending_rows + compaction.len().unwrap() as usize,
+                BATCH_SIZE
+            );
+        }
+        // Activity insertion is exercised per packet. Retained-history scaling belongs to P9 and
+        // is excluded from this P2 lifecycle gate.
+        {
+            let mut selector_prefix = Vec::with_capacity(68);
+            selector_prefix
+                .extend_from_slice(fixture.receiver_manifest.id_body.account_id.as_bytes());
+            selector_prefix.extend_from_slice(fixture.receiver.device_id().as_bytes());
+            selector_prefix.extend_from_slice(&fixture.receiver.generation().to_be_bytes());
+            let write = store.database().begin_write().unwrap();
+            let mut publications = write.open_table(schema::ACTIVITY_PUBLICATIONS).unwrap();
+            let keys = publications
+                .iter()
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|(key, _)| key.value().starts_with(&selector_prefix))
+                .map(|(key, _)| key.value().to_vec())
+                .collect::<Vec<_>>();
+            for key in keys {
+                assert!(publications.remove(key.as_slice()).unwrap().is_some());
+            }
+            drop(publications);
+            write.commit().unwrap();
+        }
+        if batch_end == 3_000 {
+            super::audit_inbox(store.database()).unwrap();
+            drop(store);
+            store = Store::open(Some(temp.path())).unwrap();
+        }
+
+        let claims = store
+            .inbox()
+            .claim_pending_processing(batch_start + 20_000, batch_start + 21_000, BATCH_SIZE)
+            .unwrap();
+        assert_eq!(claims.len(), pending_count);
+        let marked = store
+            .inbox()
+            .mark_processed_batch_for_test(
+                &claims
+                    .iter()
+                    .map(|claim| (claim.envelope.packet_id, claim.claim_generation))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert!(marked.into_iter().all(|updated| updated));
+        if batch_end == 6_000 {
+            super::audit_inbox(store.database()).unwrap();
+            drop(store);
+            store = Store::open(Some(temp.path())).unwrap();
+        }
+
+        if batch_start == LOST_RECEIPT_SEQUENCE - (LOST_RECEIPT_SEQUENCE - 1) % BATCH_SIZE_U64 {
+            let packet_id = lost_receipt_packet_id.unwrap();
+            let write = store.database().begin_write().unwrap();
+            let removed_receipt_bytes = write
+                .open_table(INBOX_RECEIPTS)
+                .unwrap()
+                .remove(packet_id.as_bytes().as_slice())
+                .unwrap()
+                .expect("live receipt index row must exist")
+                .value()
+                .len();
+            let usage = apply_usage_delta(
+                load_usage_in_write(&write).unwrap(),
+                0,
+                0,
+                0,
+                u64::try_from(removed_receipt_bytes).unwrap(),
+            )
+            .unwrap();
+            store_usage_in_write(&write, usage).unwrap();
+            write.commit().unwrap();
+        }
+
+        assert_eq!(
+            store
+                .inbox()
+                .compact_processed_payloads(BATCH_SIZE)
+                .unwrap(),
+            BATCH_SIZE as u64
+        );
+        if batch_end >= LOST_RECEIPT_SEQUENCE && batch_start <= LOST_RECEIPT_SEQUENCE {
+            let read = store.database().begin_read().unwrap();
+            let receipts = read.open_table(schema::INBOX_RECEIPTS).unwrap();
+            assert!(
+                receipts
+                    .get(lost_receipt_packet_id.unwrap().as_bytes().as_slice())
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        if batch_end == 9_000 {
+            super::audit_inbox(store.database()).unwrap();
+            drop(store);
+            store = Store::open(Some(temp.path())).unwrap();
+        }
+    }
+
+    assert_eq!(
+        typed_effects.load(Ordering::SeqCst),
+        (TOTAL_PACKETS / TYPED_INTERVAL) as usize
+    );
+    super::audit_inbox(store.database()).unwrap();
+    drop(store);
+
+    let store = Store::open(Some(temp.path())).unwrap();
+    let snapshot = store
+        .inbox()
+        .replay_snapshot(
+            fixture.sender_manifest.id_body.account_id,
+            fixture.sender.device_id(),
+            fixture.sender.generation(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.highest_seen, TOTAL_PACKETS);
+    assert_eq!(snapshot.binding_count, TOTAL_PACKETS);
+    for (packet, expected_receipt) in &samples {
+        let duplicate = store
+            .inbox()
+            .receive_with_hook(
+                packet,
+                |_| panic!("compacted duplicate must not build a receipt"),
+                |_| Ok(()),
+                |_| panic!("compacted duplicate must not apply a payload effect"),
+            )
+            .unwrap();
+        assert_eq!(duplicate.kind, InboxReceiveKind::DuplicateDelivery);
+        assert_eq!(&duplicate.receipt, expected_receipt);
+    }
+    assert_eq!(
+        typed_effects.load(Ordering::SeqCst),
+        (TOTAL_PACKETS / TYPED_INTERVAL) as usize
+    );
+
+    let read = store.database().begin_read().unwrap();
+    let inbox = read.open_table(schema::INBOX).unwrap();
+    assert_eq!(inbox.len().unwrap(), TOTAL_PACKETS);
+    let receipts = read.open_table(INBOX_RECEIPTS).unwrap();
+    assert_eq!(receipts.len().unwrap(), TOTAL_PACKETS);
+    let bindings = read.open_table(REPLAY_BINDINGS).unwrap();
+    assert_eq!(bindings.len().unwrap(), TOTAL_PACKETS);
+    let allocators = read.open_table(schema::RECEIPT_ALLOCATORS).unwrap();
+    assert_eq!(allocators.len().unwrap(), 1);
+    let (_, allocator) = allocators.iter().unwrap().next().unwrap().unwrap();
+    assert_eq!(
+        allocator.value(),
+        encode_allocator(TOTAL_PACKETS).as_slice()
+    );
+    let compaction = read.open_table(schema::INBOX_COMPACTION).unwrap();
+    assert_eq!(compaction.len().unwrap(), 0);
+    let processing = read.open_table(schema::INBOX_PROCESSING).unwrap();
+    assert_eq!(
+        processing
+            .iter()
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|(key, _)| !is_processing_cursor_key(key.value()))
+            .count(),
+        0
+    );
 }
 
 fn replay_authoritative_bytes(read: &redb::ReadTransaction) -> u64 {

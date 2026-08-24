@@ -234,6 +234,72 @@ pub struct InboxRepository<'store> {
     store: &'store Store,
 }
 
+trait InboxPacketEvidence {
+    fn envelope(&self) -> &PacketEnvelope;
+    fn receiver_selector(&self) -> InboxReceiverSelector;
+}
+
+impl InboxPacketEvidence for VerifiedPacket {
+    fn envelope(&self) -> &PacketEnvelope {
+        self.envelope()
+    }
+
+    fn receiver_selector(&self) -> InboxReceiverSelector {
+        InboxReceiverSelector {
+            account_id: self.receiver_account(),
+            device_id: self.receiving_device(),
+            device_generation: self.receiving_device_generation(),
+        }
+    }
+}
+
+trait InboxReceiptEvidence {
+    fn into_receipt(self) -> Receipt;
+}
+
+impl InboxReceiptEvidence for VerifiedReceipt {
+    fn into_receipt(self) -> Receipt {
+        self.into_inner()
+    }
+}
+
+#[cfg(test)]
+struct TestVerifiedPacket {
+    envelope: PacketEnvelope,
+    receiver: InboxReceiverSelector,
+}
+
+#[cfg(test)]
+impl InboxPacketEvidence for TestVerifiedPacket {
+    fn envelope(&self) -> &PacketEnvelope {
+        &self.envelope
+    }
+
+    fn receiver_selector(&self) -> InboxReceiverSelector {
+        self.receiver
+    }
+}
+
+#[cfg(test)]
+struct TestVerifiedReceipt(Receipt);
+
+#[cfg(test)]
+impl InboxReceiptEvidence for TestVerifiedReceipt {
+    fn into_receipt(self) -> Receipt {
+        self.0
+    }
+}
+
+#[cfg(test)]
+pub(super) struct TestPreverifiedInboxItem {
+    pub(super) envelope: PacketEnvelope,
+    pub(super) receiver_account: AccountId,
+    pub(super) receiver_device: DeviceId,
+    pub(super) receiver_device_generation: u32,
+    pub(super) receipt: Receipt,
+    pub(super) disposition: InboxReceiveDisposition,
+}
+
 #[cfg(test)]
 fn require_accepted_contact(
     write: &WriteTransaction,
@@ -415,6 +481,57 @@ impl<'store> InboxRepository<'store> {
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
+    }
+
+    #[cfg(test)]
+    pub(super) fn receive_preverified_batch_for_test(
+        &self,
+        items: Vec<TestPreverifiedInboxItem>,
+        effect_hook: &dyn Fn(
+            &WriteTransaction,
+            InboxReceiveKind,
+            InboxReceiveDisposition,
+        ) -> Result<(), InboxStoreError>,
+    ) -> Result<Vec<InboxReceiveOutcome>, InboxStoreError> {
+        if items.is_empty() || items.len() > 100 {
+            return Err(InboxStoreError::InvalidQueryLimit);
+        }
+        let write = durable_write(self.store.database())?;
+        let mut outcomes = Vec::with_capacity(items.len());
+        for item in items {
+            let TestPreverifiedInboxItem {
+                envelope,
+                receiver_account,
+                receiver_device,
+                receiver_device_generation,
+                receipt,
+                disposition,
+            } = item;
+            let verified = TestVerifiedPacket {
+                envelope,
+                receiver: InboxReceiverSelector {
+                    account_id: receiver_account,
+                    device_id: receiver_device,
+                    device_generation: receiver_device_generation,
+                },
+            };
+            let outcome = self.receive_with_kind_effect_in_write_with_disposition(
+                &write,
+                &verified,
+                |_| Ok(TestVerifiedReceipt(receipt)),
+                disposition,
+                |_, _| Ok(()),
+                |write, kind, ()| {
+                    if kind == InboxReceiveKind::NewDelivery {
+                        effect_hook(write, kind, disposition)?;
+                    }
+                    Ok(())
+                },
+            )?;
+            outcomes.push(outcome);
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(outcomes)
     }
 
     pub fn receive_from_accepted_contact_with_prepared_accepted_artifact_ingress<F>(
@@ -1595,25 +1712,23 @@ impl<'store> InboxRepository<'store> {
         )
     }
 
-    fn receive_with_kind_effect_in_write_with_disposition<'write, T, F, P, A>(
+    fn receive_with_kind_effect_in_write_with_disposition<'write, T, F, P, A, V, R>(
         &self,
         write: &'write WriteTransaction,
-        verified: &VerifiedPacket,
+        verified: &V,
         build_receipt: F,
         disposition: InboxReceiveDisposition,
         prepare_effect: P,
         apply_effect: A,
     ) -> Result<InboxReceiveOutcome, InboxStoreError>
     where
-        F: FnOnce(InboxReceiveContext<'_>) -> Result<VerifiedReceipt, InboxStoreError>,
+        V: InboxPacketEvidence,
+        R: InboxReceiptEvidence,
+        F: FnOnce(InboxReceiveContext<'_>) -> Result<R, InboxStoreError>,
         P: FnOnce(&'write WriteTransaction, InboxReceiveKind) -> Result<T, InboxStoreError>,
         A: FnOnce(&'write WriteTransaction, InboxReceiveKind, T) -> Result<(), InboxStoreError>,
     {
-        let receiver = InboxReceiverSelector {
-            account_id: verified.receiver_account(),
-            device_id: verified.receiving_device(),
-            device_generation: verified.receiving_device_generation(),
-        };
+        let receiver = verified.receiver_selector();
         let envelope = verified.envelope();
         validate_receiver(envelope, receiver)?;
         let canonical_envelope = encode_canonical_body(envelope)?;
@@ -1674,7 +1789,7 @@ impl<'store> InboxRepository<'store> {
                 envelope,
                 receipt_seq,
             })?;
-            let receipt = verified_receipt.into_inner();
+            let receipt = verified_receipt.into_receipt();
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
             persist_missing_receipt(
                 &write,
@@ -1718,7 +1833,7 @@ impl<'store> InboxRepository<'store> {
             envelope,
             receipt_seq,
         })?;
-        let receipt = verified_receipt.into_inner();
+        let receipt = verified_receipt.into_receipt();
         validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
 
         let canonical_receipt = encode_canonical_body(&receipt)?;
@@ -2172,8 +2287,36 @@ impl<'store> InboxRepository<'store> {
         packet_id: PacketId,
         claim_generation: u64,
     ) -> Result<bool, InboxStoreError> {
-        let key = packet_key(packet_id);
         let write = durable_write(self.store.database())?;
+        let updated = self.mark_processed_in_write(&write, packet_id, claim_generation)?;
+        write.commit().map_err(StoreError::from)?;
+        Ok(updated)
+    }
+
+    #[cfg(test)]
+    pub(super) fn mark_processed_batch_for_test(
+        &self,
+        claims: &[(PacketId, u64)],
+    ) -> Result<Vec<bool>, InboxStoreError> {
+        if claims.is_empty() || claims.len() > 100 {
+            return Err(InboxStoreError::InvalidQueryLimit);
+        }
+        let write = durable_write(self.store.database())?;
+        let mut updated = Vec::with_capacity(claims.len());
+        for &(packet_id, claim_generation) in claims {
+            updated.push(self.mark_processed_in_write(&write, packet_id, claim_generation)?);
+        }
+        write.commit().map_err(StoreError::from)?;
+        Ok(updated)
+    }
+
+    fn mark_processed_in_write(
+        &self,
+        write: &WriteTransaction,
+        packet_id: PacketId,
+        claim_generation: u64,
+    ) -> Result<bool, InboxStoreError> {
+        let key = packet_key(packet_id);
         let Some(bytes) = ({
             let inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;
             inbox
@@ -2251,7 +2394,6 @@ impl<'store> InboxRepository<'store> {
                 false
             }
         };
-        write.commit().map_err(StoreError::from)?;
         Ok(updated)
     }
 
