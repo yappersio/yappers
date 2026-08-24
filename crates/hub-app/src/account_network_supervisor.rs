@@ -28,6 +28,7 @@ pub enum AccountNetworkFailureClass {
     ChildShutdown,
     StartupCleanup,
     RelationshipPublicationStartupFatal,
+    InboxProcessingStartupFatal,
     AuthorityRestartRequired,
     Protocol,
     RebuildSyncedRelationshipDescriptorMismatch,
@@ -52,6 +53,7 @@ pub enum AccountNetworkFailureClass {
     JoinedSpaceLifecycleRuntimeClosed,
     JoinedSpaceLifecycle,
     RoomDurabilityRepair,
+    InboxProcessing,
     AccountRecoveryDiscovery,
     RelationshipPublication,
     RoomTerminalGovernanceRetry,
@@ -79,6 +81,7 @@ impl AccountNetworkFailureClass {
             Self::ChildShutdown => "child_shutdown",
             Self::StartupCleanup => "startup_cleanup",
             Self::RelationshipPublicationStartupFatal => "relationship_publication_startup_fatal",
+            Self::InboxProcessingStartupFatal => "inbox_processing_startup_fatal",
             Self::AuthorityRestartRequired => "authority_restart_required",
             Self::Protocol => "protocol",
             Self::RebuildSyncedRelationshipDescriptorMismatch => {
@@ -109,6 +112,7 @@ impl AccountNetworkFailureClass {
             Self::JoinedSpaceLifecycleRuntimeClosed => "joined_space_lifecycle_runtime_closed",
             Self::JoinedSpaceLifecycle => "joined_space_lifecycle",
             Self::RoomDurabilityRepair => "room_durability_repair",
+            Self::InboxProcessing => "inbox_processing",
             Self::AccountRecoveryDiscovery => "account_recovery_discovery",
             Self::RelationshipPublication => "relationship_publication",
             Self::RoomTerminalGovernanceRetry => "room_terminal_governance_retry",
@@ -239,13 +243,15 @@ impl AccountNetworkSupervisor {
 
     #[must_use]
     pub fn identity(&self) -> Option<LocalIdentity> {
-        self.runtime.as_ref().map(AccountNetworkRuntime::identity)
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::identity)
     }
 
     #[must_use]
     pub fn endpoint_addr(&self) -> Option<IrohEndpointAddr> {
-        self.runtime
-            .as_ref()
+        self.active_runtime()
+            .ok()
             .map(AccountNetworkRuntime::endpoint_addr)
     }
 
@@ -255,10 +261,12 @@ impl AccountNetworkSupervisor {
         &self,
         timeout: std::time::Duration,
     ) -> Result<(), AccountNetworkTransportReadinessError> {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or(AccountNetworkTransportReadinessError::Closed)?;
+        let runtime = self.active_runtime().map_err(|error| match error {
+            AccountNetworkSupervisorError::Unhealthy(_) => {
+                AccountNetworkTransportReadinessError::InboxProcessingFatal
+            }
+            _ => AccountNetworkTransportReadinessError::Closed,
+        })?;
         let endpoint = runtime.endpoint();
         if !runtime.transport_is_active() {
             return Err(AccountNetworkTransportReadinessError::Closed);
@@ -268,31 +276,37 @@ impl AccountNetworkSupervisor {
         }
         if self.mode != EndpointMode::LocalOnly {
             wait_for_endpoint_online(endpoint, timeout).await?;
+            runtime
+                .require_inbox_processing_healthy()
+                .map_err(|_| AccountNetworkTransportReadinessError::InboxProcessingFatal)?;
         }
         if !runtime.transport_is_active() {
             return Err(AccountNetworkTransportReadinessError::Closed);
         }
+        runtime
+            .require_inbox_processing_healthy()
+            .map_err(|_| AccountNetworkTransportReadinessError::InboxProcessingFatal)?;
         Ok(())
     }
 
     #[must_use]
     pub fn route_report(&self) -> Option<AccountNetworkRouteReport> {
-        self.runtime
-            .as_ref()
+        self.active_runtime()
+            .ok()
             .map(AccountNetworkRuntime::route_report)
     }
 
     #[must_use]
     pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
-        self.runtime
-            .as_ref()
+        self.active_runtime()
+            .ok()
             .and_then(AccountNetworkRuntime::account_sync_snapshot)
     }
 
     #[must_use]
     pub fn delivery_retry_snapshot(&self) -> Option<crate::DeliveryRetryRuntimeSnapshot> {
-        self.runtime
-            .as_ref()
+        self.active_runtime()
+            .ok()
             .and_then(AccountNetworkRuntime::delivery_retry_snapshot)
     }
 
@@ -300,9 +314,16 @@ impl AccountNetworkSupervisor {
     pub fn room_terminal_governance_retry_snapshot(
         &self,
     ) -> Option<crate::RoomTerminalGovernanceRetryRuntimeSnapshot> {
+        self.active_runtime()
+            .ok()
+            .and_then(AccountNetworkRuntime::room_terminal_governance_retry_snapshot)
+    }
+
+    #[must_use]
+    pub fn inbox_processing_snapshot(&self) -> Option<crate::InboxProcessingRuntimeSnapshot> {
         self.runtime
             .as_ref()
-            .and_then(AccountNetworkRuntime::room_terminal_governance_retry_snapshot)
+            .map(AccountNetworkRuntime::inbox_processing_snapshot)
     }
 
     pub async fn inspect_joined_space_lifecycle(
@@ -311,9 +332,8 @@ impl AccountNetworkSupervisor {
     ) -> Result<crate::RoomLifecycleRecoveryDiagnostic, crate::RoomLifecycleRecoveryCommandError>
     {
         let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or(crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
+            .active_runtime()
+            .map_err(|_| crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
         runtime.inspect_joined_space_lifecycle(room_id).await
     }
 
@@ -322,9 +342,8 @@ impl AccountNetworkSupervisor {
         room_id: hub_core::ids::RoomId,
     ) -> Result<crate::RoomLifecycleRecoveryOutcome, crate::RoomLifecycleRecoveryCommandError> {
         let runtime = self
-            .runtime
-            .as_ref()
-            .ok_or(crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
+            .active_runtime()
+            .map_err(|_| crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)?;
         runtime.retry_joined_space_lifecycle(room_id).await
     }
 
@@ -340,8 +359,8 @@ impl AccountNetworkSupervisor {
 
     #[must_use]
     pub fn authority_manifest_id(&self) -> Option<ManifestId> {
-        self.runtime
-            .as_ref()
+        self.active_runtime()
+            .ok()
             .map(AccountNetworkRuntime::authority_manifest_id)
     }
 
@@ -360,9 +379,14 @@ impl AccountNetworkSupervisor {
     pub(crate) fn active_runtime(
         &self,
     ) -> Result<&AccountNetworkRuntime, AccountNetworkSupervisorError> {
-        self.runtime
+        let runtime = self
+            .runtime
             .as_ref()
-            .ok_or(AccountNetworkSupervisorError::Stopped)
+            .ok_or(AccountNetworkSupervisorError::Stopped)?;
+        runtime
+            .require_inbox_processing_healthy()
+            .map_err(|error| AccountNetworkSupervisorError::Unhealthy(Box::new(error)))?;
+        Ok(runtime)
     }
 
     pub fn take_incoming_audio_sessions(
@@ -376,6 +400,7 @@ impl AccountNetworkSupervisor {
     pub async fn refresh_after_mutation(
         &mut self,
     ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {
+        self.active_runtime()?;
         let result = self
             .runtime
             .as_mut()
@@ -417,6 +442,9 @@ impl AccountNetworkSupervisor {
         &mut self,
     ) -> Result<AccountNetworkRouteReport, AccountNetworkSupervisorError> {
         if let Some(runtime) = self.runtime.as_ref() {
+            runtime
+                .require_inbox_processing_healthy()
+                .map_err(|error| AccountNetworkSupervisorError::Unhealthy(Box::new(error)))?;
             return Ok(runtime.route_report());
         }
         let runtime = self.start_stable_runtime().await?;
@@ -548,6 +576,8 @@ pub enum AccountNetworkTransportReadinessError {
     Unbound,
     #[error("account transport readiness deadline elapsed")]
     Timeout,
+    #[error("inbox processing runtime is fatal")]
+    InboxProcessingFatal,
 }
 
 async fn wait_for_endpoint_online(
@@ -575,6 +605,12 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::Shutdown => AccountNetworkFailureClass::ChildShutdown,
         AccountNetworkRuntimeError::RelationshipPublicationStartupFatal { .. } => {
             AccountNetworkFailureClass::RelationshipPublicationStartupFatal
+        }
+        AccountNetworkRuntimeError::InboxProcessingStartupFatal { .. } => {
+            AccountNetworkFailureClass::InboxProcessingStartupFatal
+        }
+        AccountNetworkRuntimeError::InboxProcessingFatal { .. } => {
+            AccountNetworkFailureClass::InboxProcessing
         }
         AccountNetworkRuntimeError::StartupCleanup { .. } => {
             AccountNetworkFailureClass::StartupCleanup
@@ -617,6 +653,9 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         ) => AccountNetworkFailureClass::JoinedSpaceLifecycle,
         AccountNetworkRuntimeError::RoomDurabilityRepair(_) => {
             AccountNetworkFailureClass::RoomDurabilityRepair
+        }
+        AccountNetworkRuntimeError::InboxProcessing(_) => {
+            AccountNetworkFailureClass::InboxProcessing
         }
         AccountNetworkRuntimeError::AccountRecoveryDiscovery(_) => {
             AccountNetworkFailureClass::AccountRecoveryDiscovery
@@ -716,6 +755,8 @@ pub enum AccountNetworkSupervisorError {
     MailboxRoute(LocalHubCardError),
     #[error("incoming live-audio session receiver is unavailable: {0}")]
     IncomingAudio(Box<AccountNetworkRuntimeError>),
+    #[error("account network inbox processing runtime is unhealthy: {0}")]
+    Unhealthy(Box<AccountNetworkRuntimeError>),
     #[error("account network route refresh failed and networking was stopped: {0}")]
     RefreshStopped(Box<AccountNetworkRuntimeError>),
     #[error(
@@ -750,6 +791,7 @@ impl AccountNetworkSupervisorError {
             Self::AuthorityUnstable => AccountNetworkFailureClass::AuthorityUnstable,
             Self::MailboxRoute(_) => AccountNetworkFailureClass::MailboxRoute,
             Self::IncomingAudio(error)
+            | Self::Unhealthy(error)
             | Self::RefreshStopped(error)
             | Self::Shutdown(error)
             | Self::Restart(error)
@@ -768,7 +810,7 @@ impl AccountNetworkSupervisorError {
             | Self::RefreshStopFailed { .. }
             | Self::Shutdown(_)
             | Self::RestartValidationStopFailed { .. } => CleanupDisposition::Ambiguous,
-            Self::IncomingAudio(error) | Self::Restart(error)
+            Self::IncomingAudio(error) | Self::Unhealthy(error) | Self::Restart(error)
                 if matches!(
                     classify_runtime_failure(error),
                     AccountNetworkFailureClass::ChildShutdown
@@ -782,6 +824,7 @@ impl AccountNetworkSupervisorError {
             | Self::AuthorityUnstable
             | Self::MailboxRoute(_)
             | Self::IncomingAudio(_)
+            | Self::Unhealthy(_)
             | Self::Restart(_)
             | Self::RefreshStopped(_)
             | Self::RestartValidation(_) => CleanupDisposition::ProvenClean,
@@ -792,6 +835,19 @@ impl AccountNetworkSupervisorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_inbox_processing_fatal_keeps_runtime_failure_class() {
+        let error = AccountNetworkSupervisorError::Unhealthy(Box::new(
+            AccountNetworkRuntimeError::InboxProcessingFatal {
+                failure: crate::InboxProcessingFailure::Join,
+            },
+        ));
+        assert_eq!(
+            error.failure_class(),
+            AccountNetworkFailureClass::InboxProcessing
+        );
+    }
 
     #[tokio::test]
     async fn online_wait_reports_endpoint_close_instead_of_timeout() {

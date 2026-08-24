@@ -52,6 +52,7 @@ mod friend_private_decision;
 mod friend_request_outbound;
 mod friends;
 mod hub_card_bootstrap_import;
+mod inbox_processing_runtime;
 mod joined_space_lifecycle_runtime;
 mod local_device;
 mod local_hub_card;
@@ -302,6 +303,10 @@ pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
 pub use hub_card_bootstrap_import::HubCardBootstrapImportError;
 pub use hub_net::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
+pub use inbox_processing_runtime::{
+    InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
+    InboxProcessingRuntimeSnapshot,
+};
 pub use joined_space_lifecycle_runtime::{
     JoinedSpaceLifecycleRuntimeError, RoomLifecycleRecoveryAvailability,
     RoomLifecycleRecoveryCommandError, RoomLifecycleRecoveryDiagnostic,

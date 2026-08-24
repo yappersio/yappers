@@ -17,6 +17,7 @@ use hub_store::{
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
 use crate::content_provider_live_runtime::RoomContentProviderLiveRuntime;
+use crate::inbox_processing_runtime::InboxProcessingRuntime;
 use crate::joined_space_lifecycle_runtime::{
     JoinedSpaceLifecycleRuntime, JoinedSpaceLifecycleRuntimeError, JoinedSpacePeerRoute,
 };
@@ -38,8 +39,9 @@ use crate::{
     ContentProviderLifecycleRuntimeConfig, ContentProviderLifecycleRuntimeError,
     ContentResourceSignals, ContentServePolicyRuntime, DefaultMailboxRoute, DeliveryRetryRoute,
     DeliveryRetryRuntime, DeliveryRetryRuntimeConfig, DeliveryRetryRuntimeError, HubApp,
-    IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox, MailboxInboxError,
-    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    InboxProcessingFailure, InboxProcessingRuntimeConfig, InboxProcessingRuntimeError,
+    InboxProcessingRuntimeSnapshot, IncomingAudioSessions, LocalMailboxRouteError, MailboxInbox,
+    MailboxInboxError, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     ManifestRefreshRetryRoute, ManifestRefreshRetryRuntime, ManifestRefreshRetryRuntimeConfig,
     ManifestRefreshRetryRuntimeError, RelationshipPublicationRuntime,
     RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
@@ -127,6 +129,7 @@ pub struct AccountNetworkRuntimeConfig {
     pub account_sync: AccountSyncRuntimeConfig,
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
     pub room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntimeConfig,
+    pub inbox_processing: InboxProcessingRuntimeConfig,
 }
 
 pub struct AccountNetworkRuntime {
@@ -147,6 +150,7 @@ pub struct AccountNetworkRuntime {
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     relationship_publication: RelationshipPublicationRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
+    inbox_processing: InboxProcessingRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
     content: Option<AccountContentRuntimes>,
     server: AccountProtocolServer,
@@ -248,106 +252,110 @@ impl AccountNetworkRuntime {
                             .await);
                         }
                     };
+                let mut starting_content = StartingContent::new(server, serve);
                 let attachment_reconciliation =
                     crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime::spawn(
                         Arc::clone(&app),
-                        server.identity().account_id(),
+                        starting_content.server().identity().account_id(),
                         content.blobs().clone(),
-                        server.signing_device(),
+                        starting_content.server().signing_device(),
                     );
-                let mut lifecycle = match ContentProviderLifecycleRuntime::spawn(
+                starting_content.attachment_reconciliation = Some(attachment_reconciliation);
+                let lifecycle = match ContentProviderLifecycleRuntime::spawn(
                     Arc::clone(&app),
                     content.blobs().clone(),
-                    server.signing_device(),
+                    starting_content.server().signing_device(),
                     signals,
                     ContentProviderLifecycleRuntimeConfig::default(),
                 ) {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        let _ = attachment_reconciliation.shutdown().await;
-                        let _ = server.shutdown().await;
-                        serve.shutdown().await;
-                        return Err(Self::stop_publication_after_startup_error(
+                        return Err(Self::stop_content_after_startup_error(
+                            starting_content,
                             relationship_publication,
                             error.into(),
                         )
                         .await);
                     }
                 };
-                let room_claims = lifecycle
+                starting_content.lifecycle = Some(lifecycle);
+                let room_claims = starting_content
+                    .lifecycle
+                    .as_mut()
+                    .expect("staged content provider lifecycle is present")
                     .take_room_claims()
                     .expect("room claim receiver is taken once by account runtime");
                 let live = RoomContentProviderLiveRuntime::spawn(
                     Arc::clone(&app),
-                    server.identity(),
-                    server.room_live_sessions(),
+                    starting_content.server().identity(),
+                    starting_content.server().room_live_sessions(),
                     room_claims,
                 );
-                if let Err(error) = lifecycle.wait_startup().await {
-                    let _ = attachment_reconciliation.shutdown().await;
-                    let _ = lifecycle.shutdown().await;
-                    let _ = live.shutdown().await;
-                    let _ = server.shutdown().await;
-                    serve.shutdown().await;
-                    return Err(Self::stop_publication_after_startup_error(
+                starting_content.live = Some(live);
+                let lifecycle_startup = starting_content
+                    .lifecycle
+                    .as_mut()
+                    .expect("staged content provider lifecycle is present")
+                    .wait_startup()
+                    .await;
+                if let Err(error) = lifecycle_startup {
+                    return Err(Self::stop_content_after_startup_error(
+                        starting_content,
                         relationship_publication,
                         error.into(),
                     )
                     .await);
                 }
-                let mut branding_lifecycle = match RoomBrandingProviderLifecycleRuntime::spawn(
+                let branding_lifecycle = match RoomBrandingProviderLifecycleRuntime::spawn(
                     Arc::clone(&app),
                     content.blobs().clone(),
-                    server.signing_device(),
+                    starting_content.server().signing_device(),
                     RoomBrandingProviderLifecycleRuntimeConfig::default(),
                 ) {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        let _ = attachment_reconciliation.shutdown().await;
-                        let _ = lifecycle.shutdown().await;
-                        let _ = live.shutdown().await;
-                        let _ = server.shutdown().await;
-                        serve.shutdown().await;
-                        return Err(Self::stop_publication_after_startup_error(
+                        return Err(Self::stop_content_after_startup_error(
+                            starting_content,
                             relationship_publication,
                             error.into(),
                         )
                         .await);
                     }
                 };
-                let branding_claims = branding_lifecycle
+                starting_content.branding_lifecycle = Some(branding_lifecycle);
+                let branding_claims = starting_content
+                    .branding_lifecycle
+                    .as_mut()
+                    .expect("staged branding provider lifecycle is present")
                     .take_room_claims()
                     .expect("branding claim receiver is taken once by account runtime");
                 let branding_live = RoomBrandingProviderLiveRuntime::spawn(
                     Arc::clone(&app),
                     content.blobs().clone(),
-                    server.identity(),
-                    server.room_live_sessions(),
+                    starting_content.server().identity(),
+                    starting_content.server().room_live_sessions(),
                     branding_claims,
                 );
+                starting_content.branding_live = Some(branding_live);
                 // Branding availability is optional product state. A failed
                 // startup pass remains observable and retries on later ticks;
                 // it never blocks account networking or Space access.
-                let _ = branding_lifecycle.wait_startup().await;
+                let _ = starting_content
+                    .branding_lifecycle
+                    .as_mut()
+                    .expect("staged branding provider lifecycle is present")
+                    .wait_startup()
+                    .await;
                 let branding_recovery = RoomBrandingRecoveryRuntime::spawn(
                     Arc::clone(&app),
-                    server.endpoint().clone(),
+                    starting_content.server().endpoint().clone(),
                     content.blobs().clone(),
                     RoomBrandingRecoveryRuntimeConfig::default(),
                 )
                 .ok();
-                (
-                    server,
-                    Some(AccountContentRuntimes {
-                        attachment_reconciliation,
-                        lifecycle,
-                        live,
-                        branding_lifecycle,
-                        branding_live,
-                        branding_recovery,
-                        serve,
-                    }),
-                )
+                starting_content.branding_recovery = branding_recovery;
+                let (server, content) = starting_content.into_final();
+                (server, Some(content))
             }
             None => match AccountProtocolServer::start_with_mailbox_route(
                 Arc::clone(&app),
@@ -368,36 +376,86 @@ impl AccountNetworkRuntime {
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
         match Self::start_backgrounds(Arc::clone(&app), &server, mode, config).await {
-            Ok(backgrounds) => Ok(Self {
-                app,
-                authority_manifest_id: backgrounds.authority_manifest_id,
-                delivery_peers: backgrounds.delivery_peers,
-                room_join_bootstrap_peers: backgrounds.room_join_bootstrap_peers,
-                manifest_devices: backgrounds.manifest_devices,
-                route_report: backgrounds.route_report,
-                delivery_retry: backgrounds.delivery_retry,
-                room_join_bootstrap: backgrounds.room_join_bootstrap,
-                mailbox_poll: backgrounds.mailbox_poll,
-                manifest_refresh: backgrounds.manifest_refresh,
-                account_sync: backgrounds.account_sync,
-                room_live_delivery: backgrounds.room_live_delivery,
-                room_live_prewarm: backgrounds.room_live_prewarm,
-                room_durability_repair: backgrounds.room_durability_repair,
-                joined_space_lifecycle: backgrounds.joined_space_lifecycle,
-                room_terminal_governance_retry: backgrounds.room_terminal_governance_retry,
-                recovery_discovery: backgrounds.recovery_discovery,
-                relationship_publication,
-                content,
-                server,
-            }),
+            Ok(backgrounds) => {
+                let mut inbox_processing = match InboxProcessingRuntime::spawn(
+                    Arc::clone(&app),
+                    config.inbox_processing,
+                ) {
+                    Ok(runtime) => runtime,
+                    Err(error) => {
+                        return Err(Self::stop_after_background_startup_error(
+                            backgrounds,
+                            None,
+                            relationship_publication,
+                            content,
+                            server,
+                            error.into(),
+                        )
+                        .await);
+                    }
+                };
+                let startup = match inbox_processing.wait_startup().await {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        return Err(Self::stop_after_background_startup_error(
+                            backgrounds,
+                            Some(inbox_processing),
+                            relationship_publication,
+                            content,
+                            server,
+                            error.into(),
+                        )
+                        .await);
+                    }
+                };
+                if startup.fatal {
+                    return Err(Self::stop_after_background_startup_error(
+                        backgrounds,
+                        Some(inbox_processing),
+                        relationship_publication,
+                        content,
+                        server,
+                        AccountNetworkRuntimeError::InboxProcessingStartupFatal {
+                            error: startup
+                                .last_failure
+                                .map(|failure| failure.to_string())
+                                .unwrap_or_else(|| "fatal inbox processing state".to_owned()),
+                        },
+                    )
+                    .await);
+                }
+                Ok(Self {
+                    app,
+                    authority_manifest_id: backgrounds.authority_manifest_id,
+                    delivery_peers: backgrounds.delivery_peers,
+                    room_join_bootstrap_peers: backgrounds.room_join_bootstrap_peers,
+                    manifest_devices: backgrounds.manifest_devices,
+                    route_report: backgrounds.route_report,
+                    delivery_retry: backgrounds.delivery_retry,
+                    room_join_bootstrap: backgrounds.room_join_bootstrap,
+                    mailbox_poll: backgrounds.mailbox_poll,
+                    manifest_refresh: backgrounds.manifest_refresh,
+                    account_sync: backgrounds.account_sync,
+                    room_live_delivery: backgrounds.room_live_delivery,
+                    room_live_prewarm: backgrounds.room_live_prewarm,
+                    room_durability_repair: backgrounds.room_durability_repair,
+                    joined_space_lifecycle: backgrounds.joined_space_lifecycle,
+                    room_terminal_governance_retry: backgrounds.room_terminal_governance_retry,
+                    inbox_processing,
+                    recovery_discovery: backgrounds.recovery_discovery,
+                    relationship_publication,
+                    content,
+                    server,
+                })
+            }
             Err(error) => {
                 let publication_failed = relationship_publication.shutdown().await.is_err();
-                if let Some(content) = content {
-                    let _ = content.shutdown(server).await;
+                let content_failed = if let Some(content) = content {
+                    content.shutdown(server).await
                 } else {
-                    let _ = server.shutdown().await;
-                }
-                if publication_failed {
+                    server.shutdown().await.is_err()
+                };
+                if publication_failed || content_failed {
                     Err(AccountNetworkRuntimeError::StartupCleanup {
                         startup: Box::new(error),
                     })
@@ -413,6 +471,51 @@ impl AccountNetworkRuntime {
         startup: AccountNetworkRuntimeError,
     ) -> AccountNetworkRuntimeError {
         if relationship_publication.shutdown().await.is_err() {
+            AccountNetworkRuntimeError::StartupCleanup {
+                startup: Box::new(startup),
+            }
+        } else {
+            startup
+        }
+    }
+
+    async fn stop_content_after_startup_error(
+        content: StartingContent,
+        relationship_publication: RelationshipPublicationRuntime,
+        startup: AccountNetworkRuntimeError,
+    ) -> AccountNetworkRuntimeError {
+        let content_failed = content.shutdown().await;
+        let publication_failed = relationship_publication.shutdown().await.is_err();
+        if content_failed || publication_failed {
+            AccountNetworkRuntimeError::StartupCleanup {
+                startup: Box::new(startup),
+            }
+        } else {
+            startup
+        }
+    }
+
+    async fn stop_after_background_startup_error(
+        backgrounds: AccountNetworkBackgrounds,
+        inbox_processing: Option<InboxProcessingRuntime>,
+        relationship_publication: RelationshipPublicationRuntime,
+        content: Option<AccountContentRuntimes>,
+        server: AccountProtocolServer,
+        startup: AccountNetworkRuntimeError,
+    ) -> AccountNetworkRuntimeError {
+        let mut failed = if let Some(runtime) = inbox_processing {
+            runtime.shutdown().await.is_err()
+        } else {
+            false
+        };
+        failed |= backgrounds.shutdown().await;
+        failed |= relationship_publication.shutdown().await.is_err();
+        if let Some(content) = content {
+            failed |= content.shutdown(server).await;
+        } else {
+            failed |= server.shutdown().await.is_err();
+        }
+        if failed {
             AccountNetworkRuntimeError::StartupCleanup {
                 startup: Box::new(startup),
             }
@@ -459,92 +562,136 @@ impl AccountNetworkRuntime {
                 room_join_grant_driver,
             ),
         )?;
-        let room_join_bootstrap = RoomJoinBootstrapRuntime::spawn(
+        let mut backgrounds = StartingBackgrounds::new(delivery_retry);
+        let room_join_bootstrap = match RoomJoinBootstrapRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity.account_id(),
             routes.room_join_bootstrap,
             config.room_join_bootstrap,
-        )?;
-        let manifest_refresh = ManifestRefreshRetryRuntime::spawn(
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.room_join_bootstrap = Some(room_join_bootstrap);
+        let manifest_refresh = match ManifestRefreshRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             Arc::clone(&device),
             routes.manifest_refresh,
             config.manifest_refresh,
-        )?;
-        let account_sync = AccountSyncRuntime::spawn(
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.manifest_refresh = Some(manifest_refresh);
+        let account_sync = match AccountSyncRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity,
             Arc::clone(&device),
             routes.account_sync,
             config.account_sync,
-        )?;
-        let mut room_durability_repair = RoomDurabilityRepairRuntime::spawn(
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.account_sync = Some(account_sync);
+        let room_durability_repair = match RoomDurabilityRepairRuntime::spawn(
             Arc::clone(&app),
             identity,
             RoomDurabilityRepairRuntimeConfig::default(),
-        )?;
-        room_durability_repair.wait_startup().await?;
-        let joined_space_lifecycle = JoinedSpaceLifecycleRuntime::spawn(
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.room_durability_repair = Some(room_durability_repair);
+        let durability_startup = backgrounds
+            .room_durability_repair
+            .as_mut()
+            .expect("staged durability repair is present")
+            .wait_startup()
+            .await;
+        if let Err(error) = durability_startup {
+            return Err(backgrounds.fail(error.into()).await);
+        }
+        let joined_space_lifecycle = match JoinedSpaceLifecycleRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity,
             Arc::clone(&device),
             joined_space_peer_routes,
-        )?;
-        let room_terminal_governance_retry = RoomTerminalGovernanceRetryRuntime::spawn(
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.joined_space_lifecycle = Some(joined_space_lifecycle);
+        let room_terminal_governance_retry = match RoomTerminalGovernanceRetryRuntime::spawn(
             Arc::clone(&app),
             endpoint.clone(),
             identity,
             Arc::clone(&device),
             config.room_terminal_governance_retry,
-        )?;
-        let inbox = Arc::new(MailboxInbox::new_with_authority(
-            Arc::clone(&app),
-            device,
-            authority,
-        )?);
-        let destinations = app.mailbox_poll_destinations(identity.account_id(), now_ms()?)?;
-        let mailbox_poll =
-            MailboxPollRuntime::spawn_many(inbox, endpoint, destinations, config.mailbox_poll)?;
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.room_terminal_governance_retry = Some(room_terminal_governance_retry);
+        let inbox = match MailboxInbox::new_with_authority(Arc::clone(&app), device, authority) {
+            Ok(inbox) => Arc::new(inbox),
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        let now = match now_ms() {
+            Ok(now) => now,
+            Err(error) => return Err(backgrounds.fail(error).await),
+        };
+        let destinations = match app.mailbox_poll_destinations(identity.account_id(), now) {
+            Ok(destinations) => destinations,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        let mailbox_poll = match MailboxPollRuntime::spawn_many(
+            inbox,
+            endpoint,
+            destinations,
+            config.mailbox_poll,
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        backgrounds.mailbox_poll = Some(mailbox_poll);
         let recovery_discovery = if mode == EndpointMode::LocalOnly {
             None
         } else {
-            server
-                .recovery_context()
-                .map(|context| {
-                    AccountRecoveryDiscoveryRuntime::spawn(
-                        Arc::clone(&app),
-                        server.endpoint().clone(),
-                        context,
-                    )
-                })
-                .transpose()?
+            match server.recovery_context() {
+                Some(context) => match AccountRecoveryDiscoveryRuntime::spawn(
+                    Arc::clone(&app),
+                    server.endpoint().clone(),
+                    context,
+                ) {
+                    Ok(runtime) => Some(runtime),
+                    Err(error) => return Err(backgrounds.fail(error.into()).await),
+                },
+                None => None,
+            }
         };
-        let room_live_delivery =
-            RoomLiveDeliveryRuntime::spawn(Arc::clone(&app), identity, server.room_live_sessions());
-        let room_live_prewarm =
-            RoomLivePrewarmRuntime::spawn(Arc::clone(&app), identity, server.room_live_sessions());
-        Ok(AccountNetworkBackgrounds {
+        backgrounds.recovery_discovery = recovery_discovery;
+        backgrounds.room_live_delivery = Some(RoomLiveDeliveryRuntime::spawn(
+            Arc::clone(&app),
+            identity,
+            server.room_live_sessions(),
+        ));
+        backgrounds.room_live_prewarm = Some(RoomLivePrewarmRuntime::spawn(
+            Arc::clone(&app),
+            identity,
+            server.room_live_sessions(),
+        ));
+        Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
             delivery_peers,
             room_join_bootstrap_peers,
             manifest_devices,
-            route_report: routes.report,
-            delivery_retry,
-            room_join_bootstrap,
-            mailbox_poll,
-            manifest_refresh,
-            account_sync,
-            room_live_delivery,
-            room_live_prewarm,
-            room_durability_repair,
-            joined_space_lifecycle,
-            room_terminal_governance_retry,
-            recovery_discovery,
-        })
+            routes.report,
+        ))
     }
 
     #[must_use]
@@ -627,6 +774,17 @@ impl AccountNetworkRuntime {
         &self,
     ) -> Option<crate::RoomDurabilityRepairRuntimeSnapshot> {
         *self.room_durability_repair.subscribe().borrow()
+    }
+
+    #[must_use]
+    pub fn inbox_processing_snapshot(&self) -> InboxProcessingRuntimeSnapshot {
+        self.inbox_processing.snapshot()
+    }
+
+    pub fn require_inbox_processing_healthy(&self) -> Result<(), AccountNetworkRuntimeError> {
+        self.inbox_processing
+            .require_healthy()
+            .map_err(|failure| AccountNetworkRuntimeError::InboxProcessingFatal { failure })
     }
 
     #[must_use]
@@ -756,6 +914,7 @@ impl AccountNetworkRuntime {
             joined_space_lifecycle,
             relationship_publication,
             room_terminal_governance_retry,
+            inbox_processing,
             recovery_discovery,
             content,
             server,
@@ -774,6 +933,7 @@ impl AccountNetworkRuntime {
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
         failed |= room_terminal_governance_retry.shutdown().await.is_err();
+        failed |= inbox_processing.shutdown().await.is_err();
         failed |= relationship_publication.shutdown().await.is_err();
         if let Some(content) = content {
             failed |= content.shutdown(server).await;
@@ -830,6 +990,93 @@ struct AccountContentRuntimes {
     serve: ContentServePolicyRuntime,
 }
 
+struct StartingContent {
+    server: Option<AccountProtocolServer>,
+    serve: Option<ContentServePolicyRuntime>,
+    attachment_reconciliation: Option<
+        crate::space_attachment_reconciliation_runtime::SpaceAttachmentReconciliationRuntime,
+    >,
+    lifecycle: Option<ContentProviderLifecycleRuntime>,
+    live: Option<RoomContentProviderLiveRuntime>,
+    branding_lifecycle: Option<RoomBrandingProviderLifecycleRuntime>,
+    branding_live: Option<RoomBrandingProviderLiveRuntime>,
+    branding_recovery: Option<RoomBrandingRecoveryRuntime>,
+}
+
+impl StartingContent {
+    fn new(server: AccountProtocolServer, serve: ContentServePolicyRuntime) -> Self {
+        Self {
+            server: Some(server),
+            serve: Some(serve),
+            attachment_reconciliation: None,
+            lifecycle: None,
+            live: None,
+            branding_lifecycle: None,
+            branding_live: None,
+            branding_recovery: None,
+        }
+    }
+
+    fn server(&self) -> &AccountProtocolServer {
+        self.server
+            .as_ref()
+            .expect("staged content server is present")
+    }
+
+    fn into_final(self) -> (AccountProtocolServer, AccountContentRuntimes) {
+        let server = self.server.expect("staged content server is present");
+        let content = AccountContentRuntimes {
+            attachment_reconciliation: self
+                .attachment_reconciliation
+                .expect("staged attachment reconciliation is present"),
+            lifecycle: self
+                .lifecycle
+                .expect("staged content provider lifecycle is present"),
+            live: self
+                .live
+                .expect("staged content provider live runtime is present"),
+            branding_lifecycle: self
+                .branding_lifecycle
+                .expect("staged branding provider lifecycle is present"),
+            branding_live: self
+                .branding_live
+                .expect("staged branding provider live runtime is present"),
+            branding_recovery: self.branding_recovery,
+            serve: self.serve.expect("staged content serve policy is present"),
+        };
+        (server, content)
+    }
+
+    async fn shutdown(self) -> bool {
+        let mut failed = false;
+        if let Some(attachment_reconciliation) = self.attachment_reconciliation {
+            failed |= attachment_reconciliation.shutdown().await.is_err();
+        }
+        if let Some(lifecycle) = self.lifecycle {
+            failed |= lifecycle.shutdown().await.is_err();
+        }
+        if let Some(branding_lifecycle) = self.branding_lifecycle {
+            failed |= branding_lifecycle.shutdown().await.is_err();
+        }
+        if let Some(live) = self.live {
+            failed |= live.shutdown().await.is_err();
+        }
+        if let Some(branding_live) = self.branding_live {
+            failed |= branding_live.shutdown().await.is_err();
+        }
+        if let Some(branding_recovery) = self.branding_recovery {
+            failed |= branding_recovery.shutdown().await.is_err();
+        }
+        if let Some(server) = self.server {
+            failed |= server.shutdown().await.is_err();
+        }
+        if let Some(serve) = self.serve {
+            serve.shutdown().await;
+        }
+        failed
+    }
+}
+
 impl AccountContentRuntimes {
     async fn shutdown(self, server: AccountProtocolServer) -> bool {
         let mut failed = self.attachment_reconciliation.shutdown().await.is_err();
@@ -863,6 +1110,163 @@ struct AccountNetworkBackgrounds {
     joined_space_lifecycle: JoinedSpaceLifecycleRuntime,
     room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntime,
     recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
+}
+
+struct StartingBackgrounds {
+    delivery_retry: Option<DeliveryRetryRuntime>,
+    room_join_bootstrap: Option<RoomJoinBootstrapRuntime>,
+    mailbox_poll: Option<MailboxPollRuntime>,
+    manifest_refresh: Option<ManifestRefreshRetryRuntime>,
+    account_sync: Option<AccountSyncRuntime>,
+    room_live_delivery: Option<RoomLiveDeliveryRuntime>,
+    room_live_prewarm: Option<RoomLivePrewarmRuntime>,
+    room_durability_repair: Option<RoomDurabilityRepairRuntime>,
+    joined_space_lifecycle: Option<JoinedSpaceLifecycleRuntime>,
+    room_terminal_governance_retry: Option<RoomTerminalGovernanceRetryRuntime>,
+    recovery_discovery: Option<AccountRecoveryDiscoveryRuntime>,
+}
+
+impl StartingBackgrounds {
+    fn new(delivery_retry: DeliveryRetryRuntime) -> Self {
+        Self {
+            delivery_retry: Some(delivery_retry),
+            room_join_bootstrap: None,
+            mailbox_poll: None,
+            manifest_refresh: None,
+            account_sync: None,
+            room_live_delivery: None,
+            room_live_prewarm: None,
+            room_durability_repair: None,
+            joined_space_lifecycle: None,
+            room_terminal_governance_retry: None,
+            recovery_discovery: None,
+        }
+    }
+
+    async fn fail(self, startup: AccountNetworkRuntimeError) -> AccountNetworkRuntimeError {
+        if self.shutdown().await {
+            AccountNetworkRuntimeError::StartupCleanup {
+                startup: Box::new(startup),
+            }
+        } else {
+            startup
+        }
+    }
+
+    fn into_backgrounds(
+        self,
+        authority_manifest_id: ManifestId,
+        delivery_peers: BTreeSet<AccountId>,
+        room_join_bootstrap_peers: BTreeSet<AccountId>,
+        manifest_devices: BTreeSet<(DeviceId, u32)>,
+        route_report: AccountNetworkRouteReport,
+    ) -> AccountNetworkBackgrounds {
+        AccountNetworkBackgrounds {
+            authority_manifest_id,
+            delivery_peers,
+            room_join_bootstrap_peers,
+            manifest_devices,
+            route_report,
+            delivery_retry: self
+                .delivery_retry
+                .expect("staged delivery retry is present"),
+            room_join_bootstrap: self
+                .room_join_bootstrap
+                .expect("staged room join bootstrap is present"),
+            mailbox_poll: self.mailbox_poll.expect("staged mailbox poll is present"),
+            manifest_refresh: self
+                .manifest_refresh
+                .expect("staged manifest refresh is present"),
+            account_sync: self.account_sync.expect("staged account sync is present"),
+            room_live_delivery: self
+                .room_live_delivery
+                .expect("staged room live delivery is present"),
+            room_live_prewarm: self
+                .room_live_prewarm
+                .expect("staged room live prewarm is present"),
+            room_durability_repair: self
+                .room_durability_repair
+                .expect("staged room durability repair is present"),
+            joined_space_lifecycle: self
+                .joined_space_lifecycle
+                .expect("staged joined Space lifecycle is present"),
+            room_terminal_governance_retry: self
+                .room_terminal_governance_retry
+                .expect("staged room terminal governance retry is present"),
+            recovery_discovery: self.recovery_discovery,
+        }
+    }
+
+    async fn shutdown(self) -> bool {
+        let mut failed = false;
+        if let Some(mailbox_poll) = self.mailbox_poll {
+            failed |= mailbox_poll.shutdown().await.is_err();
+        }
+        if let Some(recovery_discovery) = self.recovery_discovery {
+            failed |= recovery_discovery.shutdown().await.is_err();
+        }
+        if let Some(joined_space_lifecycle) = self.joined_space_lifecycle {
+            failed |= joined_space_lifecycle.shutdown().await.is_err();
+        }
+        if let Some(room_durability_repair) = self.room_durability_repair {
+            failed |= room_durability_repair.shutdown().await.is_err();
+        }
+        if let Some(room_live_delivery) = self.room_live_delivery {
+            failed |= room_live_delivery.shutdown().await.is_err();
+        }
+        if let Some(room_live_prewarm) = self.room_live_prewarm {
+            failed |= room_live_prewarm.shutdown().await.is_err();
+        }
+        if let Some(room_join_bootstrap) = self.room_join_bootstrap {
+            failed |= room_join_bootstrap.shutdown().await.is_err();
+        }
+        if let Some(account_sync) = self.account_sync {
+            failed |= account_sync.shutdown().await.is_err();
+        }
+        if let Some(manifest_refresh) = self.manifest_refresh {
+            failed |= manifest_refresh.shutdown().await.is_err();
+        }
+        if let Some(delivery_retry) = self.delivery_retry {
+            failed |= delivery_retry.shutdown().await.is_err();
+        }
+        if let Some(room_terminal_governance_retry) = self.room_terminal_governance_retry {
+            failed |= room_terminal_governance_retry.shutdown().await.is_err();
+        }
+        failed
+    }
+}
+
+impl AccountNetworkBackgrounds {
+    async fn shutdown(self) -> bool {
+        let Self {
+            delivery_retry,
+            room_join_bootstrap,
+            mailbox_poll,
+            manifest_refresh,
+            account_sync,
+            room_live_delivery,
+            room_live_prewarm,
+            room_durability_repair,
+            joined_space_lifecycle,
+            room_terminal_governance_retry,
+            recovery_discovery,
+            ..
+        } = self;
+        let mut failed = mailbox_poll.shutdown().await.is_err();
+        if let Some(recovery_discovery) = recovery_discovery {
+            failed |= recovery_discovery.shutdown().await.is_err();
+        }
+        failed |= joined_space_lifecycle.shutdown().await.is_err();
+        failed |= room_durability_repair.shutdown().await.is_err();
+        failed |= room_live_delivery.shutdown().await.is_err();
+        failed |= room_live_prewarm.shutdown().await.is_err();
+        failed |= room_join_bootstrap.shutdown().await.is_err();
+        failed |= account_sync.shutdown().await.is_err();
+        failed |= manifest_refresh.shutdown().await.is_err();
+        failed |= delivery_retry.shutdown().await.is_err();
+        failed |= room_terminal_governance_retry.shutdown().await.is_err();
+        failed
+    }
 }
 
 struct AccountNetworkRoutes {
@@ -1501,6 +1905,10 @@ pub enum AccountNetworkRuntimeError {
     ClockOverflow,
     #[error("account network runtime failed to shut down cleanly")]
     Shutdown,
+    #[error("inbox processing startup is fatal: {error}")]
+    InboxProcessingStartupFatal { error: String },
+    #[error("inbox processing runtime is fatal: {failure}")]
+    InboxProcessingFatal { failure: InboxProcessingFailure },
     #[error("relationship publication recovery startup is fatal ({fatal_count} states): {error}")]
     RelationshipPublicationStartupFatal { fatal_count: usize, error: String },
     #[error(
@@ -1546,6 +1954,8 @@ pub enum AccountNetworkRuntimeError {
     JoinedSpaceLifecycle(#[from] JoinedSpaceLifecycleRuntimeError),
     #[error(transparent)]
     RoomDurabilityRepair(#[from] RoomDurabilityRepairRuntimeError),
+    #[error(transparent)]
+    InboxProcessing(#[from] InboxProcessingRuntimeError),
     #[error("account recovery discovery could not start: {0}")]
     AccountRecoveryDiscovery(#[from] std::io::Error),
     #[error(transparent)]
