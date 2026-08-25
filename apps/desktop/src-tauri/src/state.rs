@@ -647,9 +647,88 @@ impl DesktopStateError {
                         "creator_membership_account_core_publication"
                     }
                 },
-                hub_app::RoomMembershipAuthoringError::Rebuild(_) => {
-                    "creator_membership_account_view_rebuild"
-                }
+                hub_app::RoomMembershipAuthoringError::Rebuild(error) => match error {
+                    hub_app::RebuildAccountViewError::Store(_) => {
+                        "creator_membership_account_view_store"
+                    }
+                    hub_app::RebuildAccountViewError::Authority(_) => {
+                        "creator_membership_account_view_authority"
+                    }
+                    hub_app::RebuildAccountViewError::Prepare(error) => match error.as_ref() {
+                        hub_app::AccountViewPublicationError::Store(_) => {
+                            "creator_membership_account_view_store"
+                        }
+                        hub_app::AccountViewPublicationError::GovernanceStore(_) => {
+                            "creator_membership_account_view_governance_store"
+                        }
+                        hub_app::AccountViewPublicationError::Governance(_) => {
+                            "creator_membership_account_view_governance"
+                        }
+                        hub_app::AccountViewPublicationError::Manifest(_) => {
+                            "creator_membership_account_view_manifest"
+                        }
+                        hub_app::AccountViewPublicationError::DocumentCatalog(_) => {
+                            "creator_membership_account_view_document_catalog"
+                        }
+                        hub_app::AccountViewPublicationError::Source(_) => {
+                            "creator_membership_account_view_source"
+                        }
+                        hub_app::AccountViewPublicationError::Account(_) => {
+                            "creator_membership_account_view_account"
+                        }
+                        hub_app::AccountViewPublicationError::Document(_) => {
+                            "creator_membership_account_view_document"
+                        }
+                        hub_app::AccountViewPublicationError::RelationshipDocument(_) => {
+                            "creator_membership_account_view_relationship_document"
+                        }
+                        hub_app::AccountViewPublicationError::View(_) => {
+                            "creator_membership_account_view_view"
+                        }
+                        hub_app::AccountViewPublicationError::Canonical(_) => {
+                            "creator_membership_account_view_canonical"
+                        }
+                        hub_app::AccountViewPublicationError::Limit(_) => {
+                            "creator_membership_account_view_limit"
+                        }
+                        hub_app::AccountViewPublicationError::PeerGovernance(_) => {
+                            "creator_membership_account_view_peer_governance"
+                        }
+                        hub_app::AccountViewPublicationError::RelationshipStoreShape(_) => {
+                            "creator_membership_account_view_relationship_store_shape"
+                        }
+                        hub_app::AccountViewPublicationError::RelationshipStoreBuild(_) => {
+                            "creator_membership_account_view_relationship_store_build"
+                        }
+                        hub_app::AccountViewPublicationError::RelationshipPolicy(_) => {
+                            "creator_membership_account_view_relationship_policy"
+                        }
+                        hub_app::AccountViewPublicationError::Lane(_) => {
+                            "creator_membership_account_view_lane"
+                        }
+                        hub_app::AccountViewPublicationError::Direction(_) => {
+                            "creator_membership_account_view_direction"
+                        }
+                        hub_app::AccountViewPublicationError::Pair(_) => {
+                            "creator_membership_account_view_pair"
+                        }
+                        hub_app::AccountViewPublicationError::Private(_) => {
+                            "creator_membership_account_view_private"
+                        }
+                        hub_app::AccountViewPublicationError::EvidenceMismatch => {
+                            "creator_membership_account_view_evidence_mismatch"
+                        }
+                        hub_app::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
+                            "creator_membership_account_view_synced_descriptor_mismatch"
+                        }
+                        hub_app::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
+                            "creator_membership_account_view_synced_governance_mismatch"
+                        }
+                        hub_app::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing => {
+                            "creator_membership_account_view_synced_peer_authority_missing"
+                        }
+                    },
+                },
                 hub_app::RoomMembershipAuthoringError::Document(_) => "creator_membership_document",
                 hub_app::RoomMembershipAuthoringError::InvalidMemberGrant
                 | hub_app::RoomMembershipAuthoringError::InvalidProvider

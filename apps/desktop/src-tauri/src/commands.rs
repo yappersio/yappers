@@ -2758,6 +2758,16 @@ mod tests {
                 "creator_membership_account_core_did_not_advance",
             ),
             (
+                hub_app::RoomCreationError::CreatorMembership(Box::new(
+                    hub_app::RoomMembershipAuthoringError::Rebuild(
+                        hub_app::RebuildAccountViewError::Prepare(Box::new(
+                            hub_app::AccountViewPublicationError::EvidenceMismatch,
+                        )),
+                    ),
+                )),
+                "creator_membership_account_view_evidence_mismatch",
+            ),
+            (
                 hub_app::RoomCreationError::InvalidTrustedState,
                 "trusted_state",
             ),
