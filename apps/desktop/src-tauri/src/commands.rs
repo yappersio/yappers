@@ -2750,6 +2750,14 @@ mod tests {
                 "creator_membership_concurrent_source",
             ),
             (
+                hub_app::RoomCreationError::CreatorMembership(Box::new(
+                    hub_app::RoomMembershipAuthoringError::Recovery(
+                        hub_app::AccountCoreRecoveryError::RecoveryDidNotAdvance,
+                    ),
+                )),
+                "creator_membership_account_core_did_not_advance",
+            ),
+            (
                 hub_app::RoomCreationError::InvalidTrustedState,
                 "trusted_state",
             ),

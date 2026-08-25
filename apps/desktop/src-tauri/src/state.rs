@@ -615,9 +615,40 @@ impl DesktopStateError {
                 | hub_app::RoomMembershipAuthoringError::LocalDeviceInactive
                 | hub_app::RoomMembershipAuthoringError::LocalAccountNotMember
                 | hub_app::RoomMembershipAuthoringError::Room(_) => "creator_membership_authority",
-                hub_app::RoomMembershipAuthoringError::Recovery(_)
-                | hub_app::RoomMembershipAuthoringError::Rebuild(_) => {
-                    "creator_membership_recovery"
+                hub_app::RoomMembershipAuthoringError::Recovery(error) => match error {
+                    hub_app::AccountCoreRecoveryError::LocalIdentityMismatch => {
+                        "creator_membership_account_core_identity"
+                    }
+                    hub_app::AccountCoreRecoveryError::SourceSequenceExhausted => {
+                        "creator_membership_account_core_source_sequence"
+                    }
+                    hub_app::AccountCoreRecoveryError::RecoveryDidNotAdvance => {
+                        "creator_membership_account_core_did_not_advance"
+                    }
+                    hub_app::AccountCoreRecoveryError::WatermarkAheadOfSource => {
+                        "creator_membership_account_core_watermark"
+                    }
+                    hub_app::AccountCoreRecoveryError::ValidationStateUnavailable => {
+                        "creator_membership_account_core_validation_state"
+                    }
+                    hub_app::AccountCoreRecoveryError::Store(_) => {
+                        "creator_membership_account_core_store"
+                    }
+                    hub_app::AccountCoreRecoveryError::Source(_) => {
+                        "creator_membership_account_core_source"
+                    }
+                    hub_app::AccountCoreRecoveryError::Document(_) => {
+                        "creator_membership_account_core_document"
+                    }
+                    hub_app::AccountCoreRecoveryError::Cursor(_) => {
+                        "creator_membership_account_core_cursor"
+                    }
+                    hub_app::AccountCoreRecoveryError::Publication(_) => {
+                        "creator_membership_account_core_publication"
+                    }
+                },
+                hub_app::RoomMembershipAuthoringError::Rebuild(_) => {
+                    "creator_membership_account_view_rebuild"
                 }
                 hub_app::RoomMembershipAuthoringError::Document(_) => "creator_membership_document",
                 hub_app::RoomMembershipAuthoringError::InvalidMemberGrant
