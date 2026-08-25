@@ -2744,8 +2744,10 @@ mod tests {
     fn create_space_error_serializes_only_whitelisted_diagnostic() {
         for (error, diagnostic) in [
             (
-                hub_app::RoomCreationError::ConcurrentSourceUpdates,
-                "concurrent_source",
+                hub_app::RoomCreationError::CreatorMembership(Box::new(
+                    hub_app::RoomMembershipAuthoringError::ConcurrentSourceUpdates,
+                )),
+                "creator_membership_concurrent_source",
             ),
             (
                 hub_app::RoomCreationError::InvalidTrustedState,

@@ -595,7 +595,43 @@ impl DesktopStateError {
             | RoomCreationError::Source(_) => "store",
             RoomCreationError::Document(_) => "document",
             RoomCreationError::Publication(_) => "publication",
-            RoomCreationError::CreatorMembership(_) => "creator_membership",
+            RoomCreationError::CreatorMembership(error) => match error.as_ref() {
+                hub_app::RoomMembershipAuthoringError::ConcurrentSourceUpdates => {
+                    "creator_membership_concurrent_source"
+                }
+                hub_app::RoomMembershipAuthoringError::CommittedProjectionPending { .. } => {
+                    "creator_membership_committed_projection"
+                }
+                hub_app::RoomMembershipAuthoringError::CommittedRecoveryPending { .. } => {
+                    "creator_membership_committed_recovery"
+                }
+                hub_app::RoomMembershipAuthoringError::Publication(_) => {
+                    "creator_membership_publication"
+                }
+                hub_app::RoomMembershipAuthoringError::Store(_)
+                | hub_app::RoomMembershipAuthoringError::Source(_) => "creator_membership_store",
+                hub_app::RoomMembershipAuthoringError::AccountNotInitialized
+                | hub_app::RoomMembershipAuthoringError::LocalDeviceMismatch
+                | hub_app::RoomMembershipAuthoringError::LocalDeviceInactive
+                | hub_app::RoomMembershipAuthoringError::LocalAccountNotMember
+                | hub_app::RoomMembershipAuthoringError::Room(_) => "creator_membership_authority",
+                hub_app::RoomMembershipAuthoringError::Recovery(_)
+                | hub_app::RoomMembershipAuthoringError::Rebuild(_) => {
+                    "creator_membership_recovery"
+                }
+                hub_app::RoomMembershipAuthoringError::Document(_) => "creator_membership_document",
+                hub_app::RoomMembershipAuthoringError::InvalidMemberGrant
+                | hub_app::RoomMembershipAuthoringError::InvalidProvider
+                | hub_app::RoomMembershipAuthoringError::InvalidCreatorGenesis
+                | hub_app::RoomMembershipAuthoringError::MembershipEpochExhausted
+                | hub_app::RoomMembershipAuthoringError::SourceSequenceExhausted
+                | hub_app::RoomMembershipAuthoringError::OperationRejected
+                | hub_app::RoomMembershipAuthoringError::Canonical(_)
+                | hub_app::RoomMembershipAuthoringError::Limit(_)
+                | hub_app::RoomMembershipAuthoringError::Crypto(_) => {
+                    "creator_membership_validation"
+                }
+            },
             RoomCreationError::Recovery(_) => "recovery",
             RoomCreationError::Admission(_) => "admission",
         })
