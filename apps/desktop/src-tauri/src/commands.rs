@@ -2768,6 +2768,16 @@ mod tests {
                 "creator_membership_account_view_evidence_mismatch",
             ),
             (
+                hub_app::RoomCreationError::CreatorMembership(Box::new(
+                    hub_app::RoomMembershipAuthoringError::Rebuild(
+                        hub_app::RebuildAccountViewError::Store(
+                            hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+                        ),
+                    ),
+                )),
+                "creator_membership_account_view_candidate_changed",
+            ),
+            (
                 hub_app::RoomCreationError::InvalidTrustedState,
                 "trusted_state",
             ),

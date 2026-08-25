@@ -648,9 +648,47 @@ impl DesktopStateError {
                     }
                 },
                 hub_app::RoomMembershipAuthoringError::Rebuild(error) => match error {
-                    hub_app::RebuildAccountViewError::Store(_) => {
-                        "creator_membership_account_view_store"
-                    }
+                    hub_app::RebuildAccountViewError::Store(error) => match error {
+                        hub_store::AccountViewCheckpointStoreError::Store(_) => {
+                            "creator_membership_account_view_checkpoint_store"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::Governance(_) => {
+                            "creator_membership_account_view_governance"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::Source(_) => {
+                            "creator_membership_account_view_source"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::Manifest(_) => {
+                            "creator_membership_account_view_manifest"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::Document(_) => {
+                            "creator_membership_account_view_document"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::Relationship(_) => {
+                            "creator_membership_account_view_relationship"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::PairingCatchUp(_) => {
+                            "creator_membership_account_view_pairing_catch_up"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::CandidateChanged => {
+                            "creator_membership_account_view_candidate_changed"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::CandidateMismatch => {
+                            "creator_membership_account_view_candidate_mismatch"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::InvalidCheckpoint => {
+                            "creator_membership_account_view_invalid_checkpoint"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::InvalidPublication => {
+                            "creator_membership_account_view_invalid_publication"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::UsageMismatch => {
+                            "creator_membership_account_view_usage_mismatch"
+                        }
+                        hub_store::AccountViewCheckpointStoreError::PeerGovernance => {
+                            "creator_membership_account_view_peer_governance"
+                        }
+                    },
                     hub_app::RebuildAccountViewError::Authority(_) => {
                         "creator_membership_account_view_authority"
                     }
