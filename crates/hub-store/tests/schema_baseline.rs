@@ -1,4 +1,4 @@
-﻿use std::collections::BTreeSet;
+use std::collections::BTreeSet;
 
 use hub_core::{
     ids::{CiphertextBlobHash, ContentId},
@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 149] = [
+const EXPECTED_TABLES: [&str; 150] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -87,6 +87,7 @@ const EXPECTED_TABLES: [&str; 149] = [
     "hub_card_current",
     "room_core",
     "room_sibling_bootstrap_completions",
+    "room_joined_bootstrap_provider_completions",
     "room_branding_records",
     "room_member_profile_cards",
     "room_freeze_openings",
@@ -169,7 +170,7 @@ const EXPECTED_TABLES: [&str; 149] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 39);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 40);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -349,9 +350,7 @@ fn baseline_thirty_seven_without_mailbox_terminal_is_archived_before_recreation(
         .unwrap();
     assert!(
         write
-            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
-                "mailbox_terminal"
-            ))
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new("mailbox_terminal"))
             .unwrap()
     );
     write.commit().unwrap();
@@ -372,7 +371,7 @@ fn baseline_thirty_seven_without_mailbox_terminal_is_archived_before_recreation(
 }
 
 #[test]
-fn baseline_thirty_eight_same_table_set_is_archived_before_v39_receipt_decode() {
+fn baseline_thirty_eight_same_table_set_is_archived_before_current_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -392,13 +391,51 @@ fn baseline_thirty_eight_same_table_set_is_archived_before_v39_receipt_decode() 
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 38,
-            supported: 39,
+            supported: CURRENT_SCHEMA_VERSION,
         })
     ));
     let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
     assert!(
         archive
             .expect("v38 database should be archived")
+            .join("hub.redb")
+            .exists()
+    );
+    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_thirty_nine_without_completion_table_is_archived_and_reset() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(&path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 39)
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_joined_bootstrap_provider_completions",
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    assert!(
+        archive
+            .expect("v39 database should be archived")
             .join("hub.redb")
             .exists()
     );

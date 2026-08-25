@@ -129,6 +129,8 @@ pub(crate) const HUB_CARD_CURRENT: TableDefinition<&[u8], &[u8]> =
 pub(crate) const ROOM_CORE: TableDefinition<&[u8], &[u8]> = TableDefinition::new("room_core");
 pub(crate) const ROOM_SIBLING_BOOTSTRAP_COMPLETIONS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_sibling_bootstrap_completions");
+pub(crate) const ROOM_JOINED_BOOTSTRAP_PROVIDER_COMPLETIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_joined_bootstrap_provider_completions");
 pub(crate) const ROOM_BRANDING: TableDefinition<&[u8], &[u8]> = crate::room_branding::TABLE;
 pub(crate) const ROOM_MEMBER_PROFILE_CARDS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_member_profile_cards");
@@ -314,7 +316,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 149] = [
+pub(crate) const TABLE_NAMES: [&str; 150] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -386,6 +388,7 @@ pub(crate) const TABLE_NAMES: [&str; 149] = [
     "hub_card_current",
     "room_core",
     "room_sibling_bootstrap_completions",
+    "room_joined_bootstrap_provider_completions",
     "room_branding_records",
     "room_member_profile_cards",
     "room_freeze_openings",

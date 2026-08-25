@@ -161,9 +161,9 @@ pub use inbox::{
     InboxRepository, InboxStoreError, ReplaySnapshot,
 };
 pub use mailbox_terminal::{
-    MAX_MAILBOX_TERMINAL_ROWS, MAX_MAILBOX_TERMINAL_STORED_BYTES,
-    MailboxTerminalFingerprint, MailboxTerminalLookup, MailboxTerminalRecordOutcome,
-    MailboxTerminalRepository, MailboxTerminalStoreError,
+    MAX_MAILBOX_TERMINAL_ROWS, MAX_MAILBOX_TERMINAL_STORED_BYTES, MailboxTerminalFingerprint,
+    MailboxTerminalLookup, MailboxTerminalRecordOutcome, MailboxTerminalRepository,
+    MailboxTerminalStoreError,
 };
 pub use manifest::{
     MAX_MANIFEST_BYTES_PER_ACCOUNT, MAX_MANIFEST_CANDIDATE_BYTES_PER_ACCOUNT,
@@ -420,8 +420,8 @@ pub use room_peer_sync_state::{
 };
 pub use room_provider_store::{
     MAX_ROOM_PROVIDER_BOOK_BYTES_TOTAL, MAX_ROOM_PROVIDER_BOOK_RECORD_BYTES,
-    MAX_ROOM_PROVIDER_BOOK_RECORDS, PersistedRoomProviderBook, RoomProviderRepository,
-    RoomProviderStoreError,
+    MAX_ROOM_PROVIDER_BOOK_RECORDS, PersistedRoomProviderBook, RoomProviderHintApplyOutcome,
+    RoomProviderRepository, RoomProviderRouteRejection, RoomProviderStoreError,
 };
 pub use room_retention_compaction::{
     RoomRetentionCompactionError, RoomRetentionCompactionInput, RoomRetentionCompactionResult,
