@@ -116,6 +116,8 @@ try {
             accountSyncRoutes: 2,
             unresolvedAccountSyncDevices: 0,
             joinedSpacePeerRoutes: 3,
+            staticContactRouteCandidates: 2,
+            staticSameAccountDeviceRouteCandidates: 1,
           },
           delivery: {
             trigger: "recovery_coalesced",
@@ -222,9 +224,11 @@ try {
           unresolvedDeliveryPeers: 1,
           manifestRefreshRoutes: 2,
           unresolvedManifestDevices: 0,
-          accountSyncRoutes: 2,
+            accountSyncRoutes: 2,
           unresolvedAccountSyncDevices: 0,
           joinedSpacePeerRoutes: 3,
+          staticContactRouteCandidates: 2,
+          staticSameAccountDeviceRouteCandidates: 1,
         },
         delivery: {
           trigger: "recovery_coalesced",
@@ -460,6 +464,8 @@ try {
     },
     { failureDiagnostics: [{ clientId: "a2", routes: { unknownRouteCount: 1 } }] },
     { failureDiagnostics: [{ clientId: "a2", routes: { deliveryRoutes: 65_536 } }] },
+    { failureDiagnostics: [{ clientId: "a2", routes: { staticContactRouteCandidates: 65_536 } }] },
+    { failureDiagnostics: [{ clientId: "a2", routes: { staticSameAccountDeviceRouteCandidates: 65_536 } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { routesConsidered: 4_294_967_296 } }] },
     { failureDiagnostics: [{ clientId: "a2", delivery: { exactBackoffWaiting: 4_294_967_296 } }] },
     {

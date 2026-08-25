@@ -49,6 +49,8 @@ const ROUTE_COUNTER_KEYS = new Set([
   "accountSyncRoutes",
   "unresolvedAccountSyncDevices",
   "joinedSpacePeerRoutes",
+  "staticContactRouteCandidates",
+  "staticSameAccountDeviceRouteCandidates",
 ]);
 const DELIVERY_RETRY_COUNTER_KEYS = new Set([
   "routesConsidered",
