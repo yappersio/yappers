@@ -33,6 +33,8 @@ use crate::state::{
 #[derive(Debug, Serialize)]
 pub struct CommandError {
     code: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'static str>,
 }
 
 type BoxedCommandFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, CommandError>> + Send + 'a>>;
@@ -203,6 +205,7 @@ impl From<(RoomId, RoomApprovalJoinDenialOutcome)> for SpaceApprovalJoinRequestM
 
 impl From<DesktopStateError> for CommandError {
     fn from(error: DesktopStateError) -> Self {
+        let diagnostic = error.create_space_diagnostic();
         if let Some(diagnostic) = error.account_projection_diagnostic() {
             eprintln!(
                 "Hub desktop projection failed: code=account_projection_failed cause={}",
@@ -302,7 +305,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
             DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
             DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
-            DesktopStateError::SpaceProjection => "backend_unavailable",
+            DesktopStateError::SpaceProjection | DesktopStateError::SpaceCreate(_) => {
+                "backend_unavailable"
+            }
             DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
             DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
@@ -392,7 +397,7 @@ impl From<DesktopStateError> for CommandError {
             }
             DesktopStateError::SpaceAttachmentOpen => "space_attachment_open_failed",
         };
-        Self { code }
+        Self { code, diagnostic }
     }
 }
 
@@ -2733,6 +2738,36 @@ mod tests {
                 serde_json::json!({ "code": code })
             );
         }
+    }
+
+    #[test]
+    fn create_space_error_serializes_only_whitelisted_diagnostic() {
+        for (error, diagnostic) in [
+            (
+                hub_app::RoomCreationError::ConcurrentSourceUpdates,
+                "concurrent_source",
+            ),
+            (
+                hub_app::RoomCreationError::InvalidTrustedState,
+                "trusted_state",
+            ),
+            (hub_app::RoomCreationError::Unavailable, "unavailable"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(CommandError::from(DesktopStateError::SpaceCreate(
+                    Box::new(error),
+                )))
+                .unwrap(),
+                serde_json::json!({
+                    "code": "backend_unavailable",
+                    "diagnostic": diagnostic,
+                })
+            );
+        }
+        assert_eq!(
+            serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
+            serde_json::json!({ "code": "backend_unavailable" })
+        );
     }
 
     #[test]

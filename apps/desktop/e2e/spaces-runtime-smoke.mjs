@@ -1028,7 +1028,7 @@ async function invokeFreshRoomMutation(current, spaceId, label, command, args) {
     if (errorCode(result.error) !== "space_stale_revision") {
       const network = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
       throw new Error(
-        `${command} failed with backend code ${errorCode(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
+        `${command} failed with ${describeBackendError(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
       );
     }
   }
@@ -1450,7 +1450,7 @@ async function updateSpaceChannel(current, spaceId, channelId, update) {
 async function invoke(current, command, args = {}) {
   const result = await captureInvoke(current, command, args);
   if (result.ok) return result.value;
-  throw new Error(`${command} failed with backend code ${errorCode(result.error)}`);
+  throw new Error(`${command} failed with ${describeBackendError(result.error)}`);
 }
 
 async function expectCommandErrorOneOf(current, command, args, expectedCodes) {
@@ -1486,6 +1486,16 @@ function errorCode(error) {
   return typeof error === "object" && error !== null && "code" in error
     ? String(error.code)
     : "backend_unavailable";
+}
+
+function describeBackendError(error) {
+  const diagnostic =
+    typeof error === "object" && error !== null && "diagnostic" in error
+      ? String(error.diagnostic)
+      : null;
+  return diagnostic === null
+    ? `backend code ${errorCode(error)}`
+    : `backend code ${errorCode(error)}; diagnostic=${diagnostic}`;
 }
 
 async function poll(message, operation, timeoutMs = workflowTimeoutMs) {

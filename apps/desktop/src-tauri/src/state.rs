@@ -15,9 +15,9 @@ use hub_app::{
     AccountProjectionError, BACKUP_VERIFICATION_POSITIONS, BACKUP_VERIFICATION_WORDS,
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
     FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
-    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, StateInvalidation,
-    collect_next_content_gc, reconcile_content_pins, reconcile_space_attachment_storage,
-    recover_content_gc_claims,
+    ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, RoomCreationError,
+    StateInvalidation, collect_next_content_gc, reconcile_content_pins,
+    reconcile_space_attachment_storage, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -482,6 +482,7 @@ pub enum DesktopStateError {
     SpaceAvatarStorage,
     SpaceAvatarSigning,
     SpaceProjection,
+    SpaceCreate(Box<RoomCreationError>),
     SpaceInviteNotFound,
     SpaceInviteInactive,
     SpaceJoinRequestNotFound,
@@ -572,6 +573,34 @@ impl AccountProjectionDiagnostic {
 }
 
 impl DesktopStateError {
+    pub(crate) fn create_space_diagnostic(&self) -> Option<&'static str> {
+        let Self::SpaceCreate(error) = self else {
+            return None;
+        };
+        Some(match error.as_ref() {
+            RoomCreationError::InvalidInput
+            | RoomCreationError::IdempotencyConflict
+            | RoomCreationError::Limit(_)
+            | RoomCreationError::Canonical(_)
+            | RoomCreationError::Crypto(_) => "validation",
+            RoomCreationError::AccountAuthorityUnavailable | RoomCreationError::Authority(_) => {
+                "authority"
+            }
+            RoomCreationError::InvalidTrustedState => "trusted_state",
+            RoomCreationError::SourceSequenceExhausted
+            | RoomCreationError::ConcurrentSourceUpdates => "concurrent_source",
+            RoomCreationError::Unavailable => "unavailable",
+            RoomCreationError::Store(_)
+            | RoomCreationError::RoomCoreStore(_)
+            | RoomCreationError::Source(_) => "store",
+            RoomCreationError::Document(_) => "document",
+            RoomCreationError::Publication(_) => "publication",
+            RoomCreationError::CreatorMembership(_) => "creator_membership",
+            RoomCreationError::Recovery(_) => "recovery",
+            RoomCreationError::Admission(_) => "admission",
+        })
+    }
+
     pub(crate) fn account_projection_diagnostic(&self) -> Option<AccountProjectionDiagnostic> {
         let Self::AccountProjection(error) = self else {
             return None;
