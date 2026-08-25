@@ -468,7 +468,7 @@ try {
     prewarmRoomsConsidered: 5,
     prewarmDirectoryPeers: 6,
     prewarmDirectoryFailures: 7,
-    prewarmDirectoryFailure: "invalid_evidence",
+    prewarmDirectoryFailure: "provider_invalid_authority_binding",
     prewarmDialReady: 8,
     prewarmDialPending: 9,
     prewarmTargets: 10,
@@ -514,6 +514,7 @@ try {
     roomLiveWithoutRequiredKey,
     { ...roomLive, prewarmDirectoryFailures: 4_294_967_296 },
     { ...roomLive, prewarmReady: 1 },
+    { ...roomLive, prewarmDirectoryFailure: "provider_lifecycle" },
     { ...roomLive, prewarmDirectoryFailure: "raw_internal_error" },
   ]) {
     await assert.rejects(

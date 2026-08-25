@@ -517,7 +517,30 @@ enum RoomLivePrewarmDirectoryFailure {
     Store,
     Authority,
     AccountAuthority,
-    ProviderLifecycle,
+    ProviderLocalIdentityUnavailable,
+    ProviderInvalidHint,
+    ProviderRouteExpired,
+    ProviderRouteConflicted,
+    ProviderInvalidProviderAddress,
+    ProviderInvalidAuthorityAddress,
+    ProviderInvalidAuthorityBinding,
+    ProviderAmbiguousAuthorityRoute,
+    ProviderLifecycleDirectory,
+    ProviderLifecycleHealth,
+    ProviderLocalDeviceMismatch,
+    ProviderLocalDeviceUnauthorized,
+    ProviderLocalDeviceRouteEnvelopeUnavailable,
+    ProviderClockOverflow,
+    ProviderSequenceExhausted,
+    ProviderSequenceConflict,
+    ProviderDeviceRouteEnvelope,
+    ProviderRoomDeviceRoute,
+    ProviderSiblingProviderRoute,
+    ProviderHintStore,
+    ProviderRoomAccountAuthority,
+    ProviderAuthority,
+    ProviderAccountAuthority,
+    ProviderCrypto,
     ProviderStore,
 }
 
@@ -529,7 +552,54 @@ fn room_live_prewarm_directory_failure(code: &'static str) -> RoomLivePrewarmDir
         "store" => RoomLivePrewarmDirectoryFailure::Store,
         "authority" => RoomLivePrewarmDirectoryFailure::Authority,
         "account_authority" => RoomLivePrewarmDirectoryFailure::AccountAuthority,
-        "provider_lifecycle" => RoomLivePrewarmDirectoryFailure::ProviderLifecycle,
+        "provider_local_identity_unavailable" => {
+            RoomLivePrewarmDirectoryFailure::ProviderLocalIdentityUnavailable
+        }
+        "provider_invalid_hint" => RoomLivePrewarmDirectoryFailure::ProviderInvalidHint,
+        "provider_route_expired" => RoomLivePrewarmDirectoryFailure::ProviderRouteExpired,
+        "provider_route_conflicted" => RoomLivePrewarmDirectoryFailure::ProviderRouteConflicted,
+        "provider_invalid_provider_address" => {
+            RoomLivePrewarmDirectoryFailure::ProviderInvalidProviderAddress
+        }
+        "provider_invalid_authority_address" => {
+            RoomLivePrewarmDirectoryFailure::ProviderInvalidAuthorityAddress
+        }
+        "provider_invalid_authority_binding" => {
+            RoomLivePrewarmDirectoryFailure::ProviderInvalidAuthorityBinding
+        }
+        "provider_ambiguous_authority_route" => {
+            RoomLivePrewarmDirectoryFailure::ProviderAmbiguousAuthorityRoute
+        }
+        "provider_lifecycle_directory" => {
+            RoomLivePrewarmDirectoryFailure::ProviderLifecycleDirectory
+        }
+        "provider_lifecycle_health" => RoomLivePrewarmDirectoryFailure::ProviderLifecycleHealth,
+        "provider_local_device_mismatch" => {
+            RoomLivePrewarmDirectoryFailure::ProviderLocalDeviceMismatch
+        }
+        "provider_local_device_unauthorized" => {
+            RoomLivePrewarmDirectoryFailure::ProviderLocalDeviceUnauthorized
+        }
+        "provider_local_device_route_envelope_unavailable" => {
+            RoomLivePrewarmDirectoryFailure::ProviderLocalDeviceRouteEnvelopeUnavailable
+        }
+        "provider_clock_overflow" => RoomLivePrewarmDirectoryFailure::ProviderClockOverflow,
+        "provider_sequence_exhausted" => RoomLivePrewarmDirectoryFailure::ProviderSequenceExhausted,
+        "provider_sequence_conflict" => RoomLivePrewarmDirectoryFailure::ProviderSequenceConflict,
+        "provider_device_route_envelope" => {
+            RoomLivePrewarmDirectoryFailure::ProviderDeviceRouteEnvelope
+        }
+        "provider_room_device_route" => RoomLivePrewarmDirectoryFailure::ProviderRoomDeviceRoute,
+        "provider_sibling_provider_route" => {
+            RoomLivePrewarmDirectoryFailure::ProviderSiblingProviderRoute
+        }
+        "provider_hint_store" => RoomLivePrewarmDirectoryFailure::ProviderHintStore,
+        "provider_room_account_authority" => {
+            RoomLivePrewarmDirectoryFailure::ProviderRoomAccountAuthority
+        }
+        "provider_authority" => RoomLivePrewarmDirectoryFailure::ProviderAuthority,
+        "provider_account_authority" => RoomLivePrewarmDirectoryFailure::ProviderAccountAuthority,
+        "provider_crypto" => RoomLivePrewarmDirectoryFailure::ProviderCrypto,
         "provider_store" => RoomLivePrewarmDirectoryFailure::ProviderStore,
         _ => unreachable!("RoomLive prewarm directory failure is a closed enum"),
     }
