@@ -840,6 +840,46 @@ const accountSyncRouteCounts = [
   "staticSameAccountDeviceRouteCandidates",
 ];
 
+const roomLiveDiagnosticCountKeys = [
+  "connectedWorkers",
+  "selectedExternalPeers",
+  "selectedExternalRooms",
+  "prewarmRuns",
+  "prewarmTargets",
+  "prewarmEnsureOk",
+  "prewarmEnsureFail",
+  "prewarmSelectionOk",
+  "prewarmSelectionFail",
+  "renewalTicks",
+  "renewalImmediateRuns",
+  "renewalEligibleRooms",
+  "renewalAuthorOk",
+  "renewalAuthorFail",
+  "renewalEnqueueOk",
+  "renewalEnqueueFull",
+  "renewalEnqueueClosed",
+  "renewalSendOk",
+  "renewalSendNoSession",
+  "renewalSendTargetChanged",
+  "renewalSendNetworkFail",
+];
+const roomLiveDiagnosticKeys = new Set([...roomLiveDiagnosticCountKeys, "prewarmReady"]);
+
+function sanitizeRoomLiveDiagnostic(value) {
+  if (!isPlainRecord(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length !== roomLiveDiagnosticKeys.size) return null;
+  if (keys.some((key) => !roomLiveDiagnosticKeys.has(key))) return null;
+  if (typeof value.prewarmReady !== "boolean") return null;
+  const sanitized = { prewarmReady: value.prewarmReady };
+  for (const key of roomLiveDiagnosticCountKeys) {
+    const count = safeCount(value[key], 0xffff_ffff);
+    if (count === null) return null;
+    sanitized[key] = count;
+  }
+  return sanitized;
+}
+
 function accountSyncDiagnosticValue(result) {
   if (!result.ok) return { state: "query_failed", code: errorCode(result.error) };
   if (result.value === null || result.value === undefined) return { state: "not_observed" };
@@ -944,6 +984,8 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
         Object.entries(diagnostic.terminalGovernance).filter(([, value]) => value !== null),
       );
     }
+    const roomLive = sanitizeRoomLiveDiagnostic(diagnostic.roomLive);
+    if (roomLive !== null) record.roomLive = roomLive;
     if (Array.isArray(diagnostic.friendPacketRejections)) {
       record.friendPacketRejections = diagnostic.friendPacketRejections;
     }

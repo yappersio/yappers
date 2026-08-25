@@ -297,6 +297,13 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn room_live_diagnostic_snapshot(&self) -> Option<crate::RoomLiveDiagnosticSnapshot> {
+        self.active_runtime()
+            .ok()
+            .map(AccountNetworkRuntime::room_live_diagnostic_snapshot)
+    }
+
+    #[must_use]
     pub fn account_sync_snapshot(&self) -> Option<AccountSyncRuntimeSnapshot> {
         self.active_runtime()
             .ok()

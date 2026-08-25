@@ -445,6 +445,7 @@ pub use room_join_bootstrap_runtime::{
     RoomJoinBootstrapRuntimeConfig, RoomJoinBootstrapRuntimeError,
 };
 pub use room_join_link::{RoomJoinLink, RoomJoinLinkError};
+pub use room_live_session_runtime::RoomLiveDiagnosticSnapshot;
 pub use room_membership_authoring::{
     CreatedRoomWriteOutcome, RoomMembershipAuthoring, RoomMembershipAuthoringError,
     RoomMembershipWrite, RoomMembershipWriteOutcome,

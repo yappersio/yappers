@@ -724,6 +724,11 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    pub fn room_live_diagnostic_snapshot(&self) -> crate::RoomLiveDiagnosticSnapshot {
+        self.server.room_live_sessions().diagnostic_snapshot()
+    }
+
+    #[must_use]
     pub fn relationship_publication_snapshot(
         &self,
     ) -> Option<RelationshipPublicationRuntimeSnapshot> {

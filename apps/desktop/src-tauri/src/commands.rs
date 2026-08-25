@@ -455,6 +455,7 @@ pub struct SpaceNetworkDiagnostic {
     routes: Option<NetworkRouteDiagnostic>,
     delivery: Option<DeliveryRetryDiagnostic>,
     terminal_governance: Option<TerminalGovernanceRetryDiagnostic>,
+    room_live: Option<RoomLiveDiagnostic>,
     network_state: &'static str,
     network_failure: Option<&'static str>,
     network_owner: &'static str,
@@ -472,6 +473,60 @@ pub struct SpaceNetworkDiagnostic {
     sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
     room_sync: Vec<DeviceSyncDiagnostic>,
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomLiveDiagnostic {
+    connected_workers: u32,
+    selected_external_peers: u32,
+    selected_external_rooms: u32,
+    prewarm_runs: u32,
+    prewarm_targets: u32,
+    prewarm_ensure_ok: u32,
+    prewarm_ensure_fail: u32,
+    prewarm_selection_ok: u32,
+    prewarm_selection_fail: u32,
+    prewarm_ready: bool,
+    renewal_ticks: u32,
+    renewal_immediate_runs: u32,
+    renewal_eligible_rooms: u32,
+    renewal_author_ok: u32,
+    renewal_author_fail: u32,
+    renewal_enqueue_ok: u32,
+    renewal_enqueue_full: u32,
+    renewal_enqueue_closed: u32,
+    renewal_send_ok: u32,
+    renewal_send_no_session: u32,
+    renewal_send_target_changed: u32,
+    renewal_send_network_fail: u32,
+}
+
+fn room_live_diagnostic(value: hub_app::RoomLiveDiagnosticSnapshot) -> RoomLiveDiagnostic {
+    RoomLiveDiagnostic {
+        connected_workers: value.connected_workers,
+        selected_external_peers: value.selected_external_peers,
+        selected_external_rooms: value.selected_external_rooms,
+        prewarm_runs: value.prewarm_runs,
+        prewarm_targets: value.prewarm_targets,
+        prewarm_ensure_ok: value.prewarm_ensure_ok,
+        prewarm_ensure_fail: value.prewarm_ensure_fail,
+        prewarm_selection_ok: value.prewarm_selection_ok,
+        prewarm_selection_fail: value.prewarm_selection_fail,
+        prewarm_ready: value.prewarm_ready,
+        renewal_ticks: value.renewal_ticks,
+        renewal_immediate_runs: value.renewal_immediate_runs,
+        renewal_eligible_rooms: value.renewal_eligible_rooms,
+        renewal_author_ok: value.renewal_author_ok,
+        renewal_author_fail: value.renewal_author_fail,
+        renewal_enqueue_ok: value.renewal_enqueue_ok,
+        renewal_enqueue_full: value.renewal_enqueue_full,
+        renewal_enqueue_closed: value.renewal_enqueue_closed,
+        renewal_send_ok: value.renewal_send_ok,
+        renewal_send_no_session: value.renewal_send_no_session,
+        renewal_send_target_changed: value.renewal_send_target_changed,
+        renewal_send_network_fail: value.renewal_send_network_fail,
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -866,11 +921,13 @@ pub async fn get_space_network_diagnostic(
     let terminal_governance = network_diagnostic
         .terminal_governance
         .map(terminal_governance_diagnostic);
+    let room_live = network_diagnostic.room_live.map(room_live_diagnostic);
     let recovery = state.sibling_recovery_diagnostic(space_id.as_deref())?;
     Ok(SpaceNetworkDiagnostic {
         routes,
         delivery,
         terminal_governance,
+        room_live,
         network_state,
         network_failure,
         network_owner: network_diagnostic.network_owner,
@@ -2293,6 +2350,7 @@ mod tests {
             routes: None,
             delivery: None,
             terminal_governance: Some(terminal_governance),
+            room_live: None,
             network_state: "ready",
             network_failure: None,
             network_owner: "full",
@@ -2442,6 +2500,24 @@ mod tests {
     }
 
     #[test]
+    fn room_live_diagnostic_serialization_is_closed_and_redacted() {
+        let value = serde_json::to_value(super::room_live_diagnostic(
+            hub_app::RoomLiveDiagnosticSnapshot::default(),
+        ))
+        .unwrap();
+        let fields = value.as_object().unwrap();
+        assert_eq!(fields.len(), 22);
+        assert!(fields.contains_key("connectedWorkers"));
+        assert!(fields.contains_key("prewarmReady"));
+        assert!(fields.contains_key("renewalSendNetworkFail"));
+        assert!(
+            fields
+                .values()
+                .all(|value| value.is_u64() || value.is_boolean())
+        );
+    }
+
+    #[test]
     fn space_network_diagnostic_uses_closed_route_labels_and_redacts_room_ids() {
         let value = serde_json::to_value(SpaceNetworkDiagnostic {
             routes: Some(network_route_diagnostic(
@@ -2454,6 +2530,7 @@ mod tests {
             )),
             delivery: None,
             terminal_governance: None,
+            room_live: None,
             network_state: "ready",
             network_failure: None,
             network_owner: "full",

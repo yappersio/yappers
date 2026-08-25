@@ -35,6 +35,7 @@ pub struct DesktopSpaceNetworkDiagnosticSnapshot {
     pub routes: Option<hub_app::AccountNetworkRouteReport>,
     pub delivery: Option<hub_app::DeliveryRetryRuntimeSnapshot>,
     pub terminal_governance: Option<hub_app::RoomTerminalGovernanceRetryRuntimeSnapshot>,
+    pub room_live: Option<hub_app::RoomLiveDiagnosticSnapshot>,
     pub last_refresh_failure: Option<&'static str>,
 }
 
@@ -45,6 +46,7 @@ impl Default for DesktopSpaceNetworkDiagnosticSnapshot {
             routes: None,
             delivery: None,
             terminal_governance: None,
+            room_live: None,
             last_refresh_failure: None,
         }
     }
@@ -335,6 +337,7 @@ impl DesktopNetwork {
                 routes: supervisor.route_report(),
                 delivery: supervisor.delivery_retry_snapshot(),
                 terminal_governance: supervisor.room_terminal_governance_retry_snapshot(),
+                room_live: supervisor.room_live_diagnostic_snapshot(),
                 last_refresh_failure: supervisor.last_refresh_failure(),
             },
             Some(DesktopNetworkOwner::Recovery { .. }) => DesktopSpaceNetworkDiagnosticSnapshot {
