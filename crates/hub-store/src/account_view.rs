@@ -1316,6 +1316,102 @@ fn load_evidence_in_read(
     Ok(evidence)
 }
 
+fn load_evidence_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+    let governance = governance::snapshot_in_write(write, account_id)?;
+    let sources = source_log::account_snapshot_in_write(write, account_id)?
+        .into_iter()
+        .map(|source| AccountViewSourceChainEvidence {
+            selector: source.selector,
+            head: source.head,
+            operations: source.operations,
+        })
+        .collect();
+    let manifests = manifest::trusted_snapshot_in_write(write, account_id)?;
+    let documents = documents::account_view_documents_in_write(write, account_id)?
+        .into_iter()
+        .map(|document| AccountViewDocumentEvidence {
+            document_id: document.document_id,
+            descriptor: document.descriptor,
+            revision: document.revision,
+            heads: document.heads,
+            bytes: document.bytes,
+        })
+        .collect::<Vec<_>>();
+    let quarantine = quarantine::account_snapshot_in_write(write, account_id)?;
+    let persisted_peer_governance = peer_governance::account_snapshot_in_write(write, account_id)
+        .map_err(|_| AccountViewEvidenceStoreError::InvalidPeerGovernance)?
+        .into_iter()
+        .map(|peer| AccountViewPeerGovernanceEvidence {
+            peer_account: peer.frontier.peer_account,
+            frontier: Some(peer.frontier),
+            operations: peer.operations,
+            manifests: Vec::new(),
+        })
+        .collect::<Vec<_>>();
+    let reservations = reservation::account_snapshot_in_write(write, account_id)?
+        .into_iter()
+        .map(|reservation| AccountViewRelationshipReservation {
+            document_id: reservation.document_id,
+            descriptor: reservation.descriptor,
+            materialized: reservation.materialized,
+            publication_gate_count: reservation.publication_gate_count,
+            hold: reservation.hold,
+        })
+        .collect::<Vec<_>>();
+    let mut persisted_by_peer = persisted_peer_governance
+        .into_iter()
+        .map(|peer| (peer.peer_account, peer))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut peer_governance = Vec::with_capacity(reservations.len());
+    for reservation in &reservations {
+        let peer_account = reservation.descriptor.peer_account;
+        let mut peer =
+            persisted_by_peer
+                .remove(&peer_account)
+                .unwrap_or(AccountViewPeerGovernanceEvidence {
+                    peer_account,
+                    frontier: None,
+                    operations: Vec::new(),
+                    manifests: Vec::new(),
+                });
+        peer.manifests = manifest::trusted_snapshot_in_write(write, peer_account)?;
+        peer_governance.push(peer);
+    }
+    for (peer_account, mut peer) in persisted_by_peer {
+        peer.manifests = manifest::trusted_snapshot_in_write(write, peer_account)?;
+        peer_governance.push(peer);
+    }
+    peer_governance.sort_by_key(|peer| peer.peer_account);
+    validate_cross_evidence(
+        account_id,
+        None,
+        &documents,
+        &peer_governance,
+        &reservations,
+    )?;
+    let mut evidence = UntrustedAccountViewEvidence {
+        evidence_token: [0; 32],
+        prepared_cas: None,
+        account_id,
+        publication: None,
+        governance_frontier: governance.frontier,
+        governance: governance.operations,
+        sources,
+        manifests,
+        documents,
+        quarantine_frontier: quarantine.frontier,
+        lane_quarantine: quarantine.lanes,
+        selector_quarantine: quarantine.selectors,
+        peer_governance,
+        reservations,
+    };
+    evidence.evidence_token = derive_evidence_token(&evidence)?;
+    Ok(evidence)
+}
+
 #[allow(dead_code)] // Consumed by the upcoming pairing-ready composite writer.
 pub(crate) fn check_prepared_account_evidence_in_write(
     write: &redb::WriteTransaction,
@@ -1633,7 +1729,12 @@ fn prepare_current_sibling_room_intent_in_read(
     let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, input.local_account)?;
     let evidence = load_evidence_in_read(read, input.local_account, None)
         .map_err(map_current_sibling_room_intent_evidence_error)?;
-    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
+    if !validated_checkpoint_matches_current_evidence_in_read(
+        read,
+        input.local_account,
+        &checkpoint,
+        &evidence,
+    )? || checkpoint.frontier.quarantine != evidence.quarantine_frontier
         || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
         || !checkpoint_matches_sibling_room_intent(
             &checkpoint,
@@ -1688,27 +1789,16 @@ fn check_prepared_current_sibling_room_intent_in_read(
     {
         return Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared);
     }
-    prepared_cas::check_in_read(read, &prepared.evidence).map_err(|error| match error {
-        AccountViewCheckpointStoreError::Store(error) => {
-            PreparedCurrentSiblingRoomIntentError::Store(error)
-        }
-        AccountViewCheckpointStoreError::CandidateChanged => {
-            PreparedCurrentSiblingRoomIntentError::PreparedStateChanged
-        }
-        _ => PreparedCurrentSiblingRoomIntentError::InvalidPrepared,
-    })?;
     let checkpoint = current_checkpoint_for_sibling_intent_in_read(read, prepared.local_account)?;
-    if !checkpoint_matches_sibling_room_intent(
-        &checkpoint,
+    let evidence = load_evidence_in_read(read, prepared.local_account, None)
+        .map_err(map_current_sibling_room_intent_evidence_error)?;
+    if !validated_checkpoint_matches_current_evidence_in_read(
+        read,
         prepared.local_account,
-        prepared.room_id,
-        &prepared.authority_reference,
-        prepared.receiver_device_id,
-        prepared.receiver_device_generation,
-        prepared.provider_device_id,
-        prepared.provider_device_generation,
-        Some(prepared.manifest_id),
-    ) {
+        &checkpoint,
+        &evidence,
+    )? || !current_evidence_matches_sibling_room_intent(&checkpoint, &evidence, prepared)
+    {
         return Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable);
     }
     Ok(())
@@ -1732,43 +1822,16 @@ pub(crate) fn check_prepared_current_sibling_room_intent_in_write(
     {
         return Err(PreparedCurrentSiblingRoomIntentError::InvalidPrepared);
     }
-    prepared_cas::check_sealed_in_write(write, &prepared.evidence).map_err(
-        |error| match error {
-            AccountViewCheckpointStoreError::Store(error) => {
-                PreparedCurrentSiblingRoomIntentError::Store(error)
-            }
-            AccountViewCheckpointStoreError::CandidateChanged => {
-                PreparedCurrentSiblingRoomIntentError::PreparedStateChanged
-            }
-            _ => PreparedCurrentSiblingRoomIntentError::InvalidPrepared,
-        },
-    )?;
-    let checkpoints = write
-        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
-        .map_err(StoreError::from)?;
-    let checkpoint = checkpoints
-        .get(prepared.local_account.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-        .ok_or(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)?;
-    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
-        return Err(PreparedCurrentSiblingRoomIntentError::InvalidAccountView);
-    }
-    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
-        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
-    checkpoint
-        .validate_integrity()
-        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
-    if !checkpoint_matches_sibling_room_intent(
-        &checkpoint,
+    let checkpoint = current_checkpoint_for_sibling_intent_in_write(write, prepared.local_account)?;
+    let evidence = load_evidence_in_write(write, prepared.local_account)
+        .map_err(map_current_sibling_room_intent_evidence_error)?;
+    if !validated_checkpoint_matches_current_evidence_in_write(
+        write,
         prepared.local_account,
-        prepared.room_id,
-        &prepared.authority_reference,
-        prepared.receiver_device_id,
-        prepared.receiver_device_generation,
-        prepared.provider_device_id,
-        prepared.provider_device_generation,
-        Some(prepared.manifest_id),
-    ) {
+        &checkpoint,
+        &evidence,
+    )? || !current_evidence_matches_sibling_room_intent(&checkpoint, &evidence, prepared)
+    {
         return Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable);
     }
     Ok(())
@@ -1797,6 +1860,31 @@ fn current_checkpoint_for_sibling_intent_in_read(
     let checkpoint = read
         .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
         .map_err(StoreError::from)?
+        .get(local_account.as_bytes().as_slice())
+        .map_err(StoreError::from)?
+        .ok_or(PreparedCurrentSiblingRoomIntentError::AccountViewUnavailable)?;
+    if checkpoint.value().len() > hub_core::limits::ACCOUNT_VIEW_CHECKPOINT_BYTES {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidAccountView);
+    }
+    let checkpoint = decode_canonical_body::<AccountViewCheckpoint>(checkpoint.value())
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
+    checkpoint
+        .validate_integrity()
+        .map_err(|_| PreparedCurrentSiblingRoomIntentError::InvalidAccountView)?;
+    if checkpoint.account_id != local_account {
+        return Err(PreparedCurrentSiblingRoomIntentError::InvalidAccountView);
+    }
+    Ok(checkpoint)
+}
+
+fn current_checkpoint_for_sibling_intent_in_write(
+    write: &redb::WriteTransaction,
+    local_account: AccountId,
+) -> Result<AccountViewCheckpoint, PreparedCurrentSiblingRoomIntentError> {
+    let checkpoints = write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)
+        .map_err(StoreError::from)?;
+    let checkpoint = checkpoints
         .get(local_account.as_bytes().as_slice())
         .map_err(StoreError::from)?
         .ok_or(PreparedCurrentSiblingRoomIntentError::AccountViewUnavailable)?;
@@ -1894,6 +1982,32 @@ fn validated_checkpoint_matches_current_evidence_in_read(
     evidence: &UntrustedAccountViewEvidence,
 ) -> Result<bool, StoreError> {
     let table = read.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
+    validated_checkpoint_matches_current_evidence_from_table(
+        &table, account_id, checkpoint, evidence,
+    )
+}
+
+fn validated_checkpoint_matches_current_evidence_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+    checkpoint: &AccountViewCheckpoint,
+    evidence: &UntrustedAccountViewEvidence,
+) -> Result<bool, StoreError> {
+    let table = write.open_table(schema::ACCOUNT_VIEW_VALIDATED_EVIDENCE)?;
+    validated_checkpoint_matches_current_evidence_from_table(
+        &table, account_id, checkpoint, evidence,
+    )
+}
+
+fn validated_checkpoint_matches_current_evidence_from_table<T>(
+    table: &T,
+    account_id: AccountId,
+    checkpoint: &AccountViewCheckpoint,
+    evidence: &UntrustedAccountViewEvidence,
+) -> Result<bool, StoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let Some(stored) = table.get(account_id.as_bytes().as_slice())? else {
         return Ok(false);
     };
@@ -1908,6 +2022,26 @@ fn validated_checkpoint_matches_current_evidence_in_read(
         &checkpoint_bytes,
     );
     Ok(stored[..32] == evidence.evidence_token && stored[32..] == checkpoint_hash)
+}
+
+fn current_evidence_matches_sibling_room_intent(
+    checkpoint: &AccountViewCheckpoint,
+    evidence: &UntrustedAccountViewEvidence,
+    prepared: &PreparedCurrentSiblingRoomIntent,
+) -> bool {
+    checkpoint.frontier.quarantine == evidence.quarantine_frontier
+        && validate_checkpoint_candidate_shape(checkpoint, evidence).is_ok()
+        && checkpoint_matches_sibling_room_intent(
+            checkpoint,
+            prepared.local_account,
+            prepared.room_id,
+            &prepared.authority_reference,
+            prepared.receiver_device_id,
+            prepared.receiver_device_generation,
+            prepared.provider_device_id,
+            prepared.provider_device_generation,
+            Some(prepared.manifest_id),
+        )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2746,6 +2880,8 @@ pub(crate) mod sibling_room_intent_tests {
         },
         bounded::{BoundedBytes, BoundedVec},
         codec::encode_canonical_body,
+        device_catalog::CatalogEntry,
+        document::RelationshipDocumentIdBody,
         governance::{
             DocumentIdBody, GovernanceRefs, OperationIdBody, RootGovernanceEnvelope, ScopeIdBody,
             SignedOpUnsigned, derive_document_id, derive_operation_id, derive_scope_id,
@@ -3134,10 +3270,23 @@ pub(crate) mod sibling_room_intent_tests {
                 .unwrap();
             let mut governance = self.governance.clone();
             governance.push(revoked);
+            let validated = validated_manifest(&governance);
+            let manifest = validated.manifest().clone();
             store
-                .manifests()
-                .put_trusted(&validated_manifest(&governance))
+                .governance()
+                .merge_closure(&governance, manifest.id_body.governance_heads.as_slice())
                 .unwrap();
+            store.manifests().put_trusted(&validated).unwrap();
+
+            let mut checkpoint = self.checkpoint.clone();
+            checkpoint.frontier.governance_heads =
+                AccountGovernanceHeads::new(manifest.id_body.governance_heads.as_slice().to_vec())
+                    .unwrap();
+            checkpoint.snapshot.id_body.manifest = manifest;
+            checkpoint.snapshot.view_id =
+                derive_account_view_id(&checkpoint.snapshot.id_body).unwrap();
+            checkpoint.validate_integrity().unwrap();
+            put_trusted_checkpoint_for_test(store, &checkpoint);
         }
     }
 
@@ -3223,6 +3372,45 @@ pub(crate) mod sibling_room_intent_tests {
         result
     }
 
+    fn install_unrelated_relationship_reservation(
+        store: &Store,
+        local_account: AccountId,
+    ) -> AccountId {
+        let peer_account = AccountId::from_bytes([0x81; 32]);
+        let relationship = RelationshipDocumentIdBody {
+            version: WireVersion::new(),
+            owner_account: local_account,
+            peer_account,
+            generation: 1,
+        };
+        let descriptor = SyncDocumentDescriptor::relationship(relationship);
+        let entry = CatalogEntry {
+            version: WireVersion::new(),
+            document_id: descriptor.derive_document_id().unwrap(),
+            descriptor,
+            heads: BoundedVec::new(Vec::new()).unwrap(),
+        };
+        let write = store.database().begin_write().unwrap();
+        crate::relationship::reserve_pairing_catalog_in_write(&write, local_account, &[entry])
+            .unwrap();
+        write.commit().unwrap();
+        peer_account
+    }
+
+    fn install_checkpoint_for_unrelated_relationship(
+        store: &Store,
+        fixture: &Fixture,
+        peer_account: AccountId,
+    ) {
+        let mut checkpoint = fixture.checkpoint.clone();
+        checkpoint.frontier.peer_governance = AccountPeerGovernanceFrontiers::new(vec![
+            empty_peer_frontier(fixture.account, peer_account).unwrap(),
+        ])
+        .unwrap();
+        checkpoint.validate_integrity().unwrap();
+        put_trusted_checkpoint_for_test(store, &checkpoint);
+    }
+
     #[test]
     fn prepares_and_rechecks_created_and_joined_sibling_intents() {
         let temp = tempfile::tempdir().unwrap();
@@ -3255,6 +3443,44 @@ pub(crate) mod sibling_room_intent_tests {
             .check_current_sibling_room_intent(&joined)
             .unwrap();
         assert_prepared_in_write(&store, &joined).unwrap();
+    }
+
+    #[test]
+    fn rechecks_sibling_intent_after_unrelated_current_evidence_rebuild() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+        let prepared = fixture.prepare_created(&store).unwrap();
+
+        let peer_account = install_unrelated_relationship_reservation(&store, fixture.account);
+        install_checkpoint_for_unrelated_relationship(&store, &fixture, peer_account);
+
+        store
+            .account_views()
+            .check_current_sibling_room_intent(&prepared)
+            .unwrap();
+        assert_prepared_in_write(&store, &prepared).unwrap();
+    }
+
+    #[test]
+    fn rejects_sibling_intent_when_evidence_advances_without_checkpoint() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let fixture = Fixture::install(&store);
+        let prepared = fixture.prepare_created(&store).unwrap();
+
+        install_unrelated_relationship_reservation(&store, fixture.account);
+
+        assert!(matches!(
+            store
+                .account_views()
+                .check_current_sibling_room_intent(&prepared),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
+        assert!(matches!(
+            assert_prepared_in_write(&store, &prepared),
+            Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+        ));
     }
 
     #[test]
@@ -3433,35 +3659,47 @@ pub(crate) mod sibling_room_intent_tests {
 
         let mut replacement = fixture.checkpoint.clone();
         let mut created = replacement.snapshot.id_body.created_rooms.as_slice()[0].clone();
-        created.created_at_ms += 1;
+        created.creator_genesis_operation_id = OperationId::from_bytes([0x82; 32]);
         replacement.snapshot.id_body.created_rooms = CreatedRoomViews::new(vec![created]).unwrap();
         replacement.snapshot.view_id =
             derive_account_view_id(&replacement.snapshot.id_body).unwrap();
         replacement.validate_integrity().unwrap();
-        put_checkpoint(&store, &replacement);
-        assert!(matches!(
-            store
-                .account_views()
-                .check_current_sibling_room_intent(&prepared),
-            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
-        ));
-        assert!(matches!(
-            assert_prepared_in_write(&store, &prepared),
-            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
-        ));
+        put_trusted_checkpoint_for_test(&store, &replacement);
+        assert!(
+            matches!(
+                store
+                    .account_views()
+                    .check_current_sibling_room_intent(&prepared),
+                Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+            ),
+            "changed room intent must be semantically unavailable"
+        );
+        assert!(
+            matches!(
+                assert_prepared_in_write(&store, &prepared),
+                Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+            ),
+            "changed room intent must be unavailable in write snapshot"
+        );
 
-        put_checkpoint(&store, &fixture.checkpoint);
+        put_trusted_checkpoint_for_test(&store, &fixture.checkpoint);
         let prepared = fixture.prepare_created(&store).unwrap();
         fixture.install_provider_revoked_manifest(&store);
-        assert!(matches!(
-            store
-                .account_views()
-                .check_current_sibling_room_intent(&prepared),
-            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
-        ));
-        assert!(matches!(
-            assert_prepared_in_write(&store, &prepared),
-            Err(PreparedCurrentSiblingRoomIntentError::PreparedStateChanged)
-        ));
+        assert!(
+            matches!(
+                store
+                    .account_views()
+                    .check_current_sibling_room_intent(&prepared),
+                Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+            ),
+            "revoked provider must be semantically unavailable"
+        );
+        assert!(
+            matches!(
+                assert_prepared_in_write(&store, &prepared),
+                Err(PreparedCurrentSiblingRoomIntentError::IntentUnavailable)
+            ),
+            "revoked provider must be unavailable in write snapshot"
+        );
     }
 }

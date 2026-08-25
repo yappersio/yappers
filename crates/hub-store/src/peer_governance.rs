@@ -760,6 +760,31 @@ pub(crate) fn account_snapshot_in_read(
     let evidence = read
         .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
         .map_err(StoreError::from)?;
+    account_snapshot_from_tables(local_account, &frontiers, &evidence)
+}
+
+pub(crate) fn account_snapshot_in_write(
+    write: &WriteTransaction,
+    local_account: AccountId,
+) -> Result<Vec<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError> {
+    let frontiers = write
+        .open_table(schema::PEER_GOVERNANCE_FRONTIER)
+        .map_err(StoreError::from)?;
+    let evidence = write
+        .open_table(schema::PEER_GOVERNANCE_EVIDENCE)
+        .map_err(StoreError::from)?;
+    account_snapshot_from_tables(local_account, &frontiers, &evidence)
+}
+
+fn account_snapshot_from_tables<F, E>(
+    local_account: AccountId,
+    frontiers: &F,
+    evidence: &E,
+) -> Result<Vec<PeerGovernanceReadSnapshot>, PeerGovernanceStoreError>
+where
+    F: ReadableTable<&'static [u8], &'static [u8]>,
+    E: ReadableTable<&'static [u8], &'static [u8]>,
+{
     let start = frontier_key(local_account, AccountId::from_bytes([0; 32]));
     let end = frontier_key(local_account, AccountId::from_bytes([0xff; 32]));
     let mut snapshots = Vec::new();
@@ -790,7 +815,7 @@ pub(crate) fn account_snapshot_in_read(
         if frontier.record_count != 0 {
             nonempty_frontier_peers.insert(peer_account);
         }
-        let union = load_pair(&evidence, local_account, peer_account)?;
+        let union = load_pair(evidence, local_account, peer_account)?;
         if frontier
             != build_frontier(
                 local_account,

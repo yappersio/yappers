@@ -1399,6 +1399,16 @@ pub(crate) fn account_view_documents_in_read(
     account_view_documents_from_table(&documents, account_id)
 }
 
+pub(crate) fn account_view_documents_in_write(
+    write: &redb::WriteTransaction,
+    account_id: AccountId,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+    let documents = write
+        .open_table(schema::DOCUMENTS)
+        .map_err(StoreError::from)?;
+    account_view_documents_from_table(&documents, account_id)
+}
+
 fn account_view_documents_from_table<T>(
     documents: &T,
     account_id: AccountId,
