@@ -141,7 +141,7 @@ impl AccountNetworkSupervisor {
         let authorized = match authorized {
             Ok(authorized) => authorized,
             Err(PairingAuthorizationStageError::Authorization(error)) => {
-                if let Err(refresh) = self.refresh_after_mutation().await {
+                if let Err(refresh) = self.refresh_pairing_routes().await {
                     return Err(AccountPairingApprovalError::AuthorizationRefreshFailed {
                         authorization: error,
                         refresh: Box::new(refresh),
@@ -150,7 +150,7 @@ impl AccountNetworkSupervisor {
                 return Err((*error).into());
             }
             Err(PairingAuthorizationStageError::AccountNotInitialized) => {
-                if let Err(refresh) = self.refresh_after_mutation().await {
+                if let Err(refresh) = self.refresh_pairing_routes().await {
                     return Err(AccountPairingApprovalError::AccountStateRefreshFailed(
                         Box::new(refresh),
                     ));
@@ -158,7 +158,7 @@ impl AccountNetworkSupervisor {
                 return Err(AccountPairingApprovalError::AccountNotInitialized);
             }
             Err(PairingAuthorizationStageError::Activation(error)) => {
-                if let Err(refresh) = self.refresh_after_mutation().await {
+                if let Err(refresh) = self.refresh_pairing_routes().await {
                     return Err(AccountPairingApprovalError::ActivationRefreshFailed {
                         activation: error,
                         refresh: Box::new(refresh),
@@ -169,7 +169,7 @@ impl AccountNetworkSupervisor {
         };
 
         drop(endpoint);
-        let network_refresh = self.refresh_after_mutation().await?;
+        let network_refresh = self.refresh_pairing_routes().await?;
         let (endpoint, device) = {
             let runtime = self.active_runtime()?;
             (runtime.endpoint().clone(), runtime.signing_device())
@@ -226,7 +226,7 @@ impl AccountNetworkSupervisor {
                 reconciled: false,
             };
         }
-        match self.refresh_after_mutation().await {
+        match self.refresh_pairing_routes().await {
             Ok(_) => AccountPairingApprovalError::BlockingTask {
                 stage,
                 task,
@@ -237,6 +237,17 @@ impl AccountNetworkSupervisor {
                 task,
                 refresh: Box::new(refresh),
             },
+        }
+    }
+
+    async fn refresh_pairing_routes(
+        &mut self,
+    ) -> Result<AccountNetworkRefresh, AccountNetworkSupervisorError> {
+        match self.refresh_after_mutation().await? {
+            AccountNetworkRefresh::Deferred { failure } => {
+                Err(AccountNetworkSupervisorError::RefreshDeferred { failure })
+            }
+            refresh => Ok(refresh),
         }
     }
 }

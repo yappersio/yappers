@@ -145,6 +145,9 @@ impl CleanupDisposition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountNetworkRefresh {
     Reconciled(AccountNetworkReconcileReport),
+    Deferred {
+        failure: AccountNetworkFailureClass,
+    },
     Restarted {
         previous_manifest_id: ManifestId,
         current_manifest_id: ManifestId,
@@ -426,6 +429,12 @@ impl AccountNetworkSupervisor {
                 self.restart_for_authority_change(started_manifest_id, current_manifest_id)
                     .await
             }
+            Err(error) if deferred_route_refresh_failure(&error).is_some() => {
+                let failure = deferred_route_refresh_failure(&error)
+                    .expect("guarded exact route refresh failure");
+                self.last_refresh_failure = Some(failure.as_code());
+                Ok(AccountNetworkRefresh::Deferred { failure })
+            }
             Err(error) => {
                 self.last_refresh_failure = Some(classify_runtime_failure(&error).as_code());
                 let runtime = self
@@ -687,6 +696,18 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
     }
 }
 
+fn deferred_route_refresh_failure(
+    error: &AccountNetworkRuntimeError,
+) -> Option<AccountNetworkFailureClass> {
+    matches!(
+        error,
+        AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+            hub_store::AccountViewCheckpointStoreError::CandidateChanged
+        ))
+    )
+    .then_some(AccountNetworkFailureClass::RebuildCandidateChanged)
+}
+
 fn classify_rebuild_failure(error: &crate::RebuildAccountViewError) -> AccountNetworkFailureClass {
     match error {
         crate::RebuildAccountViewError::Prepare(error) => match error.as_ref() {
@@ -764,6 +785,8 @@ pub enum AccountNetworkSupervisorError {
     IncomingAudio(Box<AccountNetworkRuntimeError>),
     #[error("account network inbox processing runtime is unhealthy: {0}")]
     Unhealthy(Box<AccountNetworkRuntimeError>),
+    #[error("account network route refresh was deferred: {failure:?}")]
+    RefreshDeferred { failure: AccountNetworkFailureClass },
     #[error("account network route refresh failed and networking was stopped: {0}")]
     RefreshStopped(Box<AccountNetworkRuntimeError>),
     #[error(
@@ -797,6 +820,7 @@ impl AccountNetworkSupervisorError {
             Self::RestartCounterExhausted => AccountNetworkFailureClass::RestartCounterExhausted,
             Self::AuthorityUnstable => AccountNetworkFailureClass::AuthorityUnstable,
             Self::MailboxRoute(_) => AccountNetworkFailureClass::MailboxRoute,
+            Self::RefreshDeferred { failure } => *failure,
             Self::IncomingAudio(error)
             | Self::Unhealthy(error)
             | Self::RefreshStopped(error)
@@ -832,6 +856,7 @@ impl AccountNetworkSupervisorError {
             | Self::MailboxRoute(_)
             | Self::IncomingAudio(_)
             | Self::Unhealthy(_)
+            | Self::RefreshDeferred { .. }
             | Self::Restart(_)
             | Self::RefreshStopped(_)
             | Self::RestartValidation(_) => CleanupDisposition::ProvenClean,
@@ -842,6 +867,92 @@ impl AccountNetworkSupervisorError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_candidate_changed_route_refresh_is_deferred() {
+        let changed =
+            AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+            ));
+        let mismatch =
+            AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
+            ));
+
+        assert_eq!(
+            deferred_route_refresh_failure(&changed),
+            Some(AccountNetworkFailureClass::RebuildCandidateChanged)
+        );
+        assert_eq!(deferred_route_refresh_failure(&mismatch), None);
+        let deferred = AccountNetworkSupervisorError::RefreshDeferred {
+            failure: AccountNetworkFailureClass::RebuildCandidateChanged,
+        };
+        assert_eq!(
+            deferred.cleanup_disposition(),
+            CleanupDisposition::ProvenClean
+        );
+    }
+
+    #[cfg(windows)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn candidate_changed_defer_keeps_live_runtime_then_reconciles() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.create_account(crate::InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let mailbox = hub_net::EndpointConfig::new(
+            iroh::SecretKey::from_bytes(&[0xb7; 32]),
+            EndpointMode::LocalOnly,
+        )
+        .bind()
+        .await
+        .unwrap();
+        let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+        let mut supervisor = AccountNetworkSupervisor::start(
+            Arc::clone(&app),
+            EndpointMode::LocalOnly,
+            mailbox_route,
+        )
+        .await
+        .unwrap();
+        let identity = supervisor.identity();
+        let endpoint = supervisor.endpoint_addr().map(|address| address.id);
+        let routes = supervisor.route_report();
+        let _forced =
+            crate::account_network_runtime::force_candidate_changed_through_route_rebuild_limit(
+                identity.expect("started supervisor identity").account_id(),
+            );
+
+        assert_eq!(
+            supervisor.refresh_after_mutation().await.unwrap(),
+            AccountNetworkRefresh::Deferred {
+                failure: AccountNetworkFailureClass::RebuildCandidateChanged,
+            }
+        );
+        assert_eq!(supervisor.identity(), identity);
+        assert_eq!(
+            supervisor.endpoint_addr().map(|address| address.id),
+            endpoint
+        );
+        assert_eq!(supervisor.route_report(), routes);
+        assert_eq!(
+            supervisor.last_refresh_failure(),
+            Some(AccountNetworkFailureClass::RebuildCandidateChanged.as_code())
+        );
+
+        assert!(matches!(
+            supervisor.refresh_after_mutation().await.unwrap(),
+            AccountNetworkRefresh::Reconciled(_)
+        ));
+        assert_eq!(supervisor.last_refresh_failure(), None);
+        assert_eq!(supervisor.identity(), identity);
+        assert_eq!(
+            supervisor.endpoint_addr().map(|address| address.id),
+            endpoint
+        );
+        supervisor.shutdown().await.unwrap();
+        mailbox.close().await;
+    }
 
     #[test]
     fn typed_inbox_processing_fatal_keeps_runtime_failure_class() {

@@ -322,6 +322,13 @@ impl AccountNetworkSupervisor {
     ) -> Result<(T, AccountNetworkRefreshOutcome), AccountFriendControlError> {
         let refresh = self.refresh_after_mutation().await;
         match (operation, refresh) {
+            (Ok(value), Ok(AccountNetworkRefresh::Deferred { failure })) => Ok((
+                value,
+                AccountNetworkRefreshOutcome::Failed {
+                    failure,
+                    cleanup: CleanupDisposition::ProvenClean,
+                },
+            )),
             (Ok(value), Ok(refresh)) => {
                 Ok((value, AccountNetworkRefreshOutcome::Refreshed(refresh)))
             }

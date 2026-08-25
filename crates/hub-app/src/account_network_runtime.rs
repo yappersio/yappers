@@ -1,5 +1,8 @@
 use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 
+#[cfg(test)]
+use std::sync::{Mutex as TestMutex, MutexGuard as TestMutexGuard};
+
 use hub_core::{
     device_sync::SyncBudget,
     ids::{AccountId, DeviceId, ManifestId},
@@ -962,7 +965,15 @@ fn build_routes_after_race(
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     for attempt in 0..MAX_ROUTE_REBUILD_RACE_ATTEMPTS {
-        match build_routes(app, identity, Arc::clone(&device), authority) {
+        #[cfg(test)]
+        let result = if consume_forced_candidate_changed(identity.account_id()) {
+            Err(candidate_changed_route_error())
+        } else {
+            build_routes(app, identity, Arc::clone(&device), authority)
+        };
+        #[cfg(not(test))]
+        let result = build_routes(app, identity, Arc::clone(&device), authority);
+        match result {
             Err(error)
                 if is_route_rebuild_race(&error)
                     && attempt + 1 < MAX_ROUTE_REBUILD_RACE_ATTEMPTS =>
@@ -973,6 +984,72 @@ fn build_routes_after_race(
         }
     }
     unreachable!("bounded route rebuild loop always returns on its final attempt")
+}
+
+#[cfg(test)]
+static FORCED_CANDIDATE_CHANGED_LOCK: TestMutex<()> = TestMutex::new(());
+#[cfg(test)]
+static FORCED_CANDIDATE_CHANGED_STATE: TestMutex<ForcedCandidateChangedState> =
+    TestMutex::new(ForcedCandidateChangedState {
+        account_id: None,
+        remaining: 0,
+    });
+
+#[cfg(test)]
+struct ForcedCandidateChangedState {
+    account_id: Option<AccountId>,
+    remaining: usize,
+}
+
+#[cfg(test)]
+pub(crate) struct ForcedCandidateChangedGuard {
+    _lock: TestMutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ForcedCandidateChangedGuard {
+    fn drop(&mut self) {
+        let mut state = FORCED_CANDIDATE_CHANGED_STATE
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.account_id = None;
+        state.remaining = 0;
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn force_candidate_changed_through_route_rebuild_limit(
+    account_id: AccountId,
+) -> ForcedCandidateChangedGuard {
+    let lock = FORCED_CANDIDATE_CHANGED_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut state = FORCED_CANDIDATE_CHANGED_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.account_id = Some(account_id);
+    state.remaining = MAX_ROUTE_REBUILD_RACE_ATTEMPTS;
+    drop(state);
+    ForcedCandidateChangedGuard { _lock: lock }
+}
+
+#[cfg(test)]
+fn consume_forced_candidate_changed(account_id: AccountId) -> bool {
+    let mut state = FORCED_CANDIDATE_CHANGED_STATE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if state.account_id != Some(account_id) || state.remaining == 0 {
+        return false;
+    }
+    state.remaining -= 1;
+    true
+}
+
+#[cfg(test)]
+fn candidate_changed_route_error() -> AccountNetworkRuntimeError {
+    AccountNetworkRuntimeError::RebuildAccountView(crate::RebuildAccountViewError::Store(
+        hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+    ))
 }
 
 fn is_route_rebuild_race(error: &AccountNetworkRuntimeError) -> bool {
@@ -2116,6 +2193,19 @@ mod tests {
 
         assert!(is_route_rebuild_race(&changed));
         assert!(!is_route_rebuild_race(&mismatch));
+    }
+
+    #[test]
+    fn forced_candidate_changed_is_scoped_to_exact_account() {
+        let account_id = AccountId::from_bytes([0xc1; 32]);
+        let unrelated = AccountId::from_bytes([0xc2; 32]);
+        let _guard = force_candidate_changed_through_route_rebuild_limit(account_id);
+
+        assert!(!consume_forced_candidate_changed(unrelated));
+        for _ in 0..MAX_ROUTE_REBUILD_RACE_ATTEMPTS {
+            assert!(consume_forced_candidate_changed(account_id));
+        }
+        assert!(!consume_forced_candidate_changed(account_id));
     }
 
     #[test]
