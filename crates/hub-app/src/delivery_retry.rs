@@ -3,6 +3,7 @@ use std::{future::Future, num::NonZeroU16, sync::Arc};
 use hub_core::{
     codec::encode_canonical_body,
     friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
+    hub_card::HubCard,
     ids::{
         AccountId, DeliveryId, DeviceId, IrohEndpointId as HubIrohEndpointId, MailboxInboxId,
         MailboxRequestId, ManifestId, RoomId, RoomOperationId,
@@ -667,6 +668,35 @@ impl DeliveryManifestRefreshContext {
             responder_device_generation,
         })
     }
+
+    fn current_peer_destination(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        now_ms: u64,
+        configured_destination: Option<&IrohEndpointAddr>,
+    ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
+        let current = self
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account)?
+            .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+        let required_card = responder_current_card(
+            current.cards(),
+            self.responder_device_id,
+            self.responder_device_generation,
+        )
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+        current_peer_destination_for_card(
+            &self.app,
+            local_account,
+            peer_account,
+            now_ms,
+            required_card,
+            configured_destination,
+        )
+    }
 }
 
 impl<'app> DeliveryRetry<'app> {
@@ -1125,8 +1155,7 @@ impl<'app> DeliveryRetry<'app> {
                         continue;
                     }
                     snapshot = DeliverySnapshot::new(&delivery);
-                    direct_destination = current_peer_destination(
-                        self.app,
+                    direct_destination = refresh.current_peer_destination(
                         local_account,
                         peer_account,
                         now_ms,
@@ -1310,8 +1339,7 @@ impl<'app> DeliveryRetry<'app> {
                                 }
                                 Err(error) => return Err(error),
                             }
-                            direct_destination = current_peer_destination(
-                                self.app,
+                            direct_destination = refresh.current_peer_destination(
                                 local_account,
                                 peer_account,
                                 now_ms,
@@ -3190,10 +3218,47 @@ pub(crate) fn current_peer_destination(
     now_ms: u64,
     configured_destination: Option<&IrohEndpointAddr>,
 ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
-    let authority =
-        app.store()
-            .peer_destinations()
-            .prepare_current(local_account, peer_account, None)?;
+    current_peer_destination_inner(
+        app,
+        local_account,
+        peer_account,
+        now_ms,
+        None,
+        configured_destination,
+    )
+}
+
+pub(crate) fn current_peer_destination_for_card(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    now_ms: u64,
+    required_card: &HubCard,
+    configured_destination: Option<&IrohEndpointAddr>,
+) -> Result<IrohEndpointAddr, DeliveryRetryError> {
+    current_peer_destination_inner(
+        app,
+        local_account,
+        peer_account,
+        now_ms,
+        Some(required_card),
+        configured_destination,
+    )
+}
+
+fn current_peer_destination_inner(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    now_ms: u64,
+    required_card: Option<&HubCard>,
+    configured_destination: Option<&IrohEndpointAddr>,
+) -> Result<IrohEndpointAddr, DeliveryRetryError> {
+    let authority = app.store().peer_destinations().prepare_current(
+        local_account,
+        peer_account,
+        required_card,
+    )?;
     let selected = app
         .store()
         .device_routes()
@@ -3207,6 +3272,17 @@ pub(crate) fn current_peer_destination(
             .extend(configured_destination.addrs.iter().cloned());
     }
     Ok(destination)
+}
+
+fn responder_current_card(
+    cards: &[HubCard],
+    responder_device_id: DeviceId,
+    responder_device_generation: u32,
+) -> Option<&HubCard> {
+    cards.iter().find(|card| {
+        card.unsigned.signer_device_id == responder_device_id
+            && card.unsigned.signer_device_generation == responder_device_generation
+    })
 }
 
 impl DeliveryMailboxTarget {
@@ -3514,16 +3590,20 @@ mod tests {
     use crate::HubApp;
     use hub_core::{
         governance::GovernanceRefs,
+        hub_card::{HubCard, HubCardUnsigned},
         ids::{
             AccountId, DeliveryId, DeviceId, IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
             RoomId, RoomOperationId,
         },
         manifest::{
-            ActiveDeviceEntry, ActiveDevices, DeviceManifest, ManifestIdBody, derive_manifest_id,
+            ActiveDeviceEntry, ActiveDevices, DeviceManifest, DirectAddresses, ManifestIdBody,
+            RelayUrls, derive_manifest_id,
         },
         room::{RoomName, RoomVisibility},
         room_join::{ROOM_JOIN_REQUEST_CONTENT_TYPE, RoomInvite},
-        wire::{ContentType, PacketKind, PacketNonce, PayloadClass, WireVersion},
+        wire::{
+            ContentType, FriendSubmissionSecret, PacketKind, PacketNonce, PayloadClass, WireVersion,
+        },
     };
     use hub_crypto::{
         DeviceKeyBundle, EntropyError, EntropySource, PacketMetadata, encrypt_packet_with_nonce,
@@ -3763,6 +3843,67 @@ mod tests {
             manifest_id: derive_manifest_id(&id_body).unwrap(),
             id_body,
         }
+    }
+
+    fn current_card(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        manifest_id: ManifestId,
+        rotation_epoch: u32,
+        endpoint_marker: u8,
+    ) -> HubCard {
+        device
+            .sign_hub_card(HubCardUnsigned {
+                version: WireVersion::new(),
+                account_id,
+                rotation_epoch,
+                signer_device_id: device.device_id(),
+                signer_device_generation: device.generation(),
+                signer_public_key: device.signing_key().public_key(),
+                iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
+                route: None,
+                manifest_id,
+                manifest_generation: 1,
+                inline_manifest_proof: None,
+                mailbox_service_endpoint_id: IrohEndpointId::from_bytes([90; 32]),
+                mailbox_service_direct_addresses: DirectAddresses::new(Vec::new()).unwrap(),
+                mailbox_service_relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+                mailbox_inbox_id: MailboxInboxId::from_bytes([91; 32]),
+                friend_submission_secret: FriendSubmissionSecret::from_bytes([92; 16]),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn responder_current_card_keeps_exact_device_across_card_order_and_update() {
+        let account_id = AccountId::from_bytes([80; 32]);
+        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(81)).unwrap();
+        let responder = DeviceKeyBundle::generate(1, &mut PatternEntropy(82)).unwrap();
+        let manifest_id = ManifestId::from_bytes([83; 32]);
+        let first_card = current_card(account_id, &first, manifest_id, 1, 84);
+        let responder_card = current_card(account_id, &responder, manifest_id, 1, 85);
+        let responder_updated = current_card(account_id, &responder, manifest_id, 2, 85);
+
+        let ordered = [first_card.clone(), responder_card.clone()];
+        assert_eq!(
+            super::responder_current_card(&ordered, responder.device_id(), responder.generation()),
+            Some(&responder_card)
+        );
+
+        let updated = [responder_updated.clone(), first_card.clone()];
+        assert_eq!(
+            super::responder_current_card(&updated, responder.device_id(), responder.generation()),
+            Some(&responder_updated)
+        );
+
+        assert!(
+            super::responder_current_card(
+                &[first_card],
+                responder.device_id(),
+                responder.generation()
+            )
+            .is_none()
+        );
     }
 
     fn accepted_room_invite() -> hub_store::RoomInviteDeliveryRecord {

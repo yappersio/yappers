@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use hub_core::ids::AccountId;
+use hub_core::{hub_card::HubCard, ids::AccountId};
 use hub_net::{IrohEndpoint, IrohEndpointAddr};
 use tokio::{
     sync::{broadcast, mpsc, oneshot, watch},
@@ -11,6 +11,7 @@ use crate::{
     DeliveryMailboxTarget, DeliveryRetryError, DeliveryRetryTarget, HubApp, RetryPolicy,
     delivery_retry::{
         DeliveryManifestRefreshContext, DeliveryRetryBatch, current_peer_destination,
+        current_peer_destination_for_card,
     },
 };
 
@@ -76,6 +77,35 @@ impl DeliveryRetryRoute {
         peer_account: AccountId,
         now_ms: u64,
     ) -> Result<Self, DeliveryRetryRuntimeError> {
+        Self::new_inner(app, local_device, local_account, peer_account, now_ms, None)
+    }
+
+    pub(crate) fn new_for_peer_card(
+        app: &HubApp,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
+        local_account: AccountId,
+        peer_account: AccountId,
+        now_ms: u64,
+        peer_card: &HubCard,
+    ) -> Result<Self, DeliveryRetryRuntimeError> {
+        Self::new_inner(
+            app,
+            local_device,
+            local_account,
+            peer_account,
+            now_ms,
+            Some(peer_card),
+        )
+    }
+
+    fn new_inner(
+        app: &HubApp,
+        local_device: Arc<hub_crypto::DeviceKeyBundle>,
+        local_account: AccountId,
+        peer_account: AccountId,
+        now_ms: u64,
+        required_peer_card: Option<&HubCard>,
+    ) -> Result<Self, DeliveryRetryRuntimeError> {
         if local_account == peer_account {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
@@ -95,7 +125,17 @@ impl DeliveryRetryRoute {
         if !device_is_current {
             return Err(DeliveryRetryRuntimeError::InvalidRoute);
         }
-        let destination = current_peer_destination(app, local_account, peer_account, now_ms, None)?;
+        let destination = match required_peer_card {
+            Some(peer_card) => current_peer_destination_for_card(
+                app,
+                local_account,
+                peer_account,
+                now_ms,
+                peer_card,
+                None,
+            )?,
+            None => current_peer_destination(app, local_account, peer_account, now_ms, None)?,
+        };
         Ok(Self {
             local_device,
             local_account,

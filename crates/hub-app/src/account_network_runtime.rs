@@ -1319,17 +1319,15 @@ fn build_routes(
             unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
             continue;
         };
-        let Some(entry) = snapshot
-            .manifest()
-            .id_body
-            .active_devices
-            .as_slice()
-            .first()
-        else {
+        let Some(card) = snapshot.cards().first() else {
             unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
             continue;
         };
-        let Some(card) = snapshot.cards().first() else {
+        let Some(entry) = card_signer_entry(
+            snapshot.manifest().id_body.active_devices.as_slice(),
+            card.unsigned.signer_device_id,
+            card.unsigned.signer_device_generation,
+        ) else {
             unresolved_delivery_peers = unresolved_delivery_peers.saturating_add(1);
             continue;
         };
@@ -1379,12 +1377,13 @@ fn build_routes(
             )?);
             room_join_bootstrap_peers.insert(contact.peer_account);
         }
-        let route = DeliveryRetryRoute::new(
+        let route = DeliveryRetryRoute::new_for_peer_card(
             app,
             Arc::clone(&device),
             identity.account_id(),
             contact.peer_account,
             now_ms()?,
+            card,
         )?
         .with_manifest_refresh(
             Arc::clone(app),
@@ -1494,6 +1493,72 @@ fn snapshot_route<'route>(
             && route.unsigned.device_id == entry.device_id
             && route.unsigned.device_generation == entry.device_generation
     })
+}
+
+fn card_signer_entry(
+    entries: &[hub_core::manifest::ActiveDeviceEntry],
+    signer_device_id: DeviceId,
+    signer_device_generation: u32,
+) -> Option<&hub_core::manifest::ActiveDeviceEntry> {
+    entries.iter().find(|entry| {
+        entry.device_id == signer_device_id && entry.device_generation == signer_device_generation
+    })
+}
+
+#[cfg(test)]
+mod card_signer_entry_tests {
+    use hub_core::{ids::IrohEndpointId, manifest::ActiveDeviceEntry};
+    use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource};
+
+    use super::card_signer_entry;
+
+    struct PatternEntropy(u8);
+
+    impl EntropySource for PatternEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+            self.0 = self.0.wrapping_add(1);
+            destination.fill(self.0);
+            Ok(())
+        }
+    }
+
+    fn entry(device: &DeviceKeyBundle, endpoint_marker: u8) -> ActiveDeviceEntry {
+        ActiveDeviceEntry {
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+            signing_public_key: device.signing_key().public_key(),
+            encryption_public_key: device.encryption_key().public_key(),
+            iroh_endpoint_id: IrohEndpointId::from_bytes([endpoint_marker; 32]),
+        }
+    }
+
+    #[test]
+    fn card_signer_selects_exact_device_independent_of_manifest_order() {
+        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).unwrap();
+        let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(20)).unwrap();
+        let first_entry = entry(&first, 30);
+        let second_entry = entry(&second, 40);
+
+        let second_order = [first_entry.clone(), second_entry.clone()];
+        let second_selected =
+            card_signer_entry(&second_order, second.device_id(), second.generation()).unwrap();
+        assert_eq!(second_selected, &second_entry);
+
+        let first_order = [second_entry, first_entry.clone()];
+        let first_selected =
+            card_signer_entry(&first_order, first.device_id(), first.generation()).unwrap();
+        assert_eq!(first_selected, &first_entry);
+    }
+
+    #[test]
+    fn card_signer_rejects_missing_device_or_generation() {
+        let present = DeviceKeyBundle::generate(1, &mut PatternEntropy(50)).unwrap();
+        let missing = DeviceKeyBundle::generate(1, &mut PatternEntropy(60)).unwrap();
+        let entries = [entry(&present, 70)];
+
+        assert!(card_signer_entry(&entries, missing.device_id(), missing.generation()).is_none());
+        assert!(card_signer_entry(&entries, present.device_id(), 2).is_none());
+    }
 }
 
 fn device_destination(
