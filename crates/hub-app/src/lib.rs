@@ -160,7 +160,9 @@ pub use account_network_supervisor::{
     AccountNetworkSupervisorError, AccountNetworkTransportReadinessError, CleanupDisposition,
 };
 pub use account_packet::AccountPacketError;
-pub use account_pairing_approval::{AccountPairingApprovalError, AccountPairingApprovalReport};
+pub use account_pairing_approval::{
+    AccountPairingApprovalError, AccountPairingApprovalReport, PairingBlockingStage,
+};
 pub use account_projection::{
     AccountContact, AccountContactState, AccountPeerProfile, AccountProfile, AccountProjection,
     AccountProjectionError, ReadyAccountProjection,

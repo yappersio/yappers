@@ -507,11 +507,12 @@ impl DesktopNetwork {
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
         let guard = CleanupAttemptGuard::new(&self.cleanup);
-        let result = self
-            .full_supervisor_mut()
-            .ok_or(DesktopPairingNetworkError::Unconfigured)?
-            .approve_pairing(qr)
-            .await;
+        let approval = Box::pin(
+            self.full_supervisor_mut()
+                .ok_or(DesktopPairingNetworkError::Unconfigured)?
+                .approve_pairing(qr),
+        );
+        let result = approval.await;
         let disposition = result
             .as_ref()
             .err()
@@ -915,6 +916,27 @@ fn pairing_cleanup_disposition(error: &AccountPairingApprovalError) -> CleanupDi
         | AccountPairingApprovalError::PairingClient(_)
         | AccountPairingApprovalError::Approval(_)
         | AccountPairingApprovalError::Crypto(_) => CleanupDisposition::ProvenClean,
+        AccountPairingApprovalError::BlockingTask {
+            stage,
+            task,
+            reconciled,
+        } => {
+            if task.is_cancelled()
+                || *reconciled
+                || matches!(
+                    stage,
+                    hub_app::PairingBlockingStage::RootAuthorizationPreparation
+                        | hub_app::PairingBlockingStage::BootstrapPreparation
+                )
+            {
+                CleanupDisposition::ProvenClean
+            } else {
+                CleanupDisposition::Ambiguous
+            }
+        }
+        AccountPairingApprovalError::BlockingTaskRefreshFailed { .. } => {
+            CleanupDisposition::Ambiguous
+        }
     }
 }
 
@@ -1160,6 +1182,92 @@ mod tests {
         CleanupAttemptGuard::new(&cleanup).complete(CleanupDisposition::ProvenClean);
 
         assert!(!cleanup.is_ambiguous());
+    }
+
+    #[tokio::test]
+    async fn pairing_blocking_task_cleanup_tracks_stage_and_reconciliation() {
+        use hub_app::PairingBlockingStage;
+
+        for (stage, reconciled, expected) in [
+            (
+                PairingBlockingStage::Preparation,
+                false,
+                CleanupDisposition::Ambiguous,
+            ),
+            (
+                PairingBlockingStage::AuthorizationActivation,
+                false,
+                CleanupDisposition::Ambiguous,
+            ),
+            (
+                PairingBlockingStage::Preparation,
+                true,
+                CleanupDisposition::ProvenClean,
+            ),
+            (
+                PairingBlockingStage::AuthorizationActivation,
+                true,
+                CleanupDisposition::ProvenClean,
+            ),
+            (
+                PairingBlockingStage::RootAuthorizationPreparation,
+                false,
+                CleanupDisposition::ProvenClean,
+            ),
+            (
+                PairingBlockingStage::BootstrapPreparation,
+                false,
+                CleanupDisposition::ProvenClean,
+            ),
+        ] {
+            let task = tokio::spawn(async { panic!("pairing cleanup test panic") })
+                .await
+                .expect_err("task must panic");
+            let error = AccountPairingApprovalError::BlockingTask {
+                stage,
+                task,
+                reconciled,
+            };
+            assert_eq!(pairing_cleanup_disposition(&error), expected);
+        }
+
+        let cancelled = tokio::spawn(std::future::pending::<()>());
+        cancelled.abort();
+        let error = AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::Preparation,
+            task: cancelled.await.expect_err("task must be cancelled"),
+            reconciled: false,
+        };
+        assert_eq!(
+            pairing_cleanup_disposition(&error),
+            CleanupDisposition::ProvenClean
+        );
+
+        let task = tokio::spawn(async { panic!("pairing cleanup refresh test panic") })
+            .await
+            .expect_err("task must panic");
+        let error = AccountPairingApprovalError::BlockingTaskRefreshFailed {
+            stage: PairingBlockingStage::Preparation,
+            task,
+            refresh: Box::new(AccountNetworkSupervisorError::Stopped),
+        };
+        assert_eq!(
+            pairing_cleanup_disposition(&error),
+            CleanupDisposition::Ambiguous
+        );
+    }
+
+    #[test]
+    fn pairing_supervisor_future_is_boxed_before_await() {
+        let source = include_str!("network.rs");
+        let scope = source
+            .split_once("pub async fn approve_pairing(")
+            .and_then(|(_, rest)| rest.split_once("pub async fn prepare_friend_invite("))
+            .map(|(scope, _)| scope)
+            .expect("pairing approval scope is present");
+
+        assert!(scope.contains("let approval = Box::pin("));
+        assert!(scope.contains("let result = approval.await;"));
     }
 
     #[tokio::test]

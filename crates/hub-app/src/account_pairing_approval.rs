@@ -1,8 +1,11 @@
 //! Pairing approval through the account network's existing endpoint.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
-use hub_core::pairing::PairingQrPayload;
+use hub_core::pairing::{PairingQrPayload, PairingSessionSecret};
 use hub_crypto::{CryptoError, OsEntropy};
 use hub_net::{PairingClient, PairingClientError};
 
@@ -21,6 +24,14 @@ pub struct AccountPairingApprovalReport {
     pub network_refresh: AccountNetworkRefresh,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingBlockingStage {
+    Preparation,
+    RootAuthorizationPreparation,
+    AuthorizationActivation,
+    BootstrapPreparation,
+}
+
 impl AccountNetworkSupervisor {
     pub async fn approve_pairing(
         &mut self,
@@ -36,26 +47,44 @@ impl AccountNetworkSupervisor {
                 runtime.signing_device(),
             )
         };
-        let mut entropy = OsEntropy;
         let now_ms = wall_time_ms()?;
-        app.prepare_local_hub_card_for_active_device(
-            identity,
-            &endpoint,
-            &device,
-            &mailbox,
-            now_ms,
-            &mut entropy,
-        )?;
-        let prepared = app.prepare_pairing_transcript_for_active_device(
-            identity,
-            &endpoint,
-            &device,
-            qr,
-            now_ms,
-            &mut entropy,
-        )?;
+        let preparing_app = Arc::clone(&app);
+        let preparing_endpoint = endpoint.clone();
+        let preparing_device = device.clone();
+        let preparing_qr = clone_pairing_qr(qr);
+        let session_secret = clone_pairing_session_secret(qr);
+        let prepared = match tokio::task::spawn_blocking(move || {
+            let mut entropy = OsEntropy;
+            preparing_app.prepare_local_hub_card_for_active_device(
+                identity,
+                &preparing_endpoint,
+                &preparing_device,
+                &mailbox,
+                now_ms,
+                &mut entropy,
+            )?;
+            let prepared = preparing_app.prepare_pairing_transcript_for_active_device(
+                identity,
+                &preparing_endpoint,
+                &preparing_device,
+                &preparing_qr,
+                now_ms,
+                &mut entropy,
+            )?;
+            Ok::<_, AccountPairingApprovalError>(prepared)
+        })
+        .await
+        {
+            Ok(prepared) => prepared?,
+            Err(task) => {
+                return Err(self
+                    .reconcile_pairing_blocking_task(PairingBlockingStage::Preparation, task)
+                    .await);
+            }
+        };
         let transcript = prepared.transcript().clone();
         let destination = prepared.destination();
+        let mut entropy = OsEntropy;
 
         PairingClient::new()
             .confirm_with_authority_pages(
@@ -63,7 +92,7 @@ impl AccountNetworkSupervisor {
                 destination.clone(),
                 &transcript,
                 prepared.authority_pages(),
-                &qr.session_secret,
+                &session_secret,
                 device.encryption_key(),
                 &mut entropy,
             )
@@ -72,23 +101,55 @@ impl AccountNetworkSupervisor {
         let received = approval
             .request_authorization(&endpoint, destination.clone(), transcript)
             .await?;
-        let prepared_authorization = approval.prepare_root_authorization(received)?;
+        let preparing_authorization_app = Arc::clone(&app);
+        let prepared_authorization = tokio::task::spawn_blocking(move || {
+            preparing_authorization_app
+                .pairing_approval()
+                .prepare_root_authorization(received)
+        })
+        .await
+        .map_err(|task| AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::RootAuthorizationPreparation,
+            task,
+            reconciled: false,
+        })??;
         let root = app.unlock_local_root_platform_user().await?;
-        let authorized = match approval.authorize_with_root(root, prepared_authorization) {
+        let authorizing_app = Arc::clone(&app);
+        let authorized = match tokio::task::spawn_blocking(move || {
+            let authorized = authorizing_app
+                .pairing_approval()
+                .authorize_with_root(root, prepared_authorization)
+                .map_err(|error| PairingAuthorizationStageError::Authorization(Box::new(error)))?;
+            authorizing_app
+                .activate_local_account()
+                .map_err(|error| PairingAuthorizationStageError::Activation(Box::new(error)))?
+                .ok_or(PairingAuthorizationStageError::AccountNotInitialized)?;
+            Ok::<_, PairingAuthorizationStageError>(authorized)
+        })
+        .await
+        {
             Ok(authorized) => authorized,
-            Err(error) => {
+            Err(task) => {
+                return Err(self
+                    .reconcile_pairing_blocking_task(
+                        PairingBlockingStage::AuthorizationActivation,
+                        task,
+                    )
+                    .await);
+            }
+        };
+        let authorized = match authorized {
+            Ok(authorized) => authorized,
+            Err(PairingAuthorizationStageError::Authorization(error)) => {
                 if let Err(refresh) = self.refresh_after_mutation().await {
                     return Err(AccountPairingApprovalError::AuthorizationRefreshFailed {
-                        authorization: Box::new(error),
+                        authorization: error,
                         refresh: Box::new(refresh),
                     });
                 }
-                return Err(error.into());
+                return Err((*error).into());
             }
-        };
-        match app.activate_local_account() {
-            Ok(Some(_)) => {}
-            Ok(None) => {
+            Err(PairingAuthorizationStageError::AccountNotInitialized) => {
                 if let Err(refresh) = self.refresh_after_mutation().await {
                     return Err(AccountPairingApprovalError::AccountStateRefreshFailed(
                         Box::new(refresh),
@@ -96,16 +157,16 @@ impl AccountNetworkSupervisor {
                 }
                 return Err(AccountPairingApprovalError::AccountNotInitialized);
             }
-            Err(error) => {
+            Err(PairingAuthorizationStageError::Activation(error)) => {
                 if let Err(refresh) = self.refresh_after_mutation().await {
                     return Err(AccountPairingApprovalError::ActivationRefreshFailed {
-                        activation: Box::new(error),
+                        activation: error,
                         refresh: Box::new(refresh),
                     });
                 }
-                return Err(error.into());
+                return Err((*error).into());
             }
-        }
+        };
 
         drop(endpoint);
         let network_refresh = self.refresh_after_mutation().await?;
@@ -113,14 +174,25 @@ impl AccountNetworkSupervisor {
             let runtime = self.active_runtime()?;
             (runtime.endpoint().clone(), runtime.signing_device())
         };
-        let prepared_bootstrap = approval.prepare_bootstrap(device, &authorized)?;
+        let preparing_bootstrap_app = Arc::clone(&app);
+        let prepared_bootstrap = tokio::task::spawn_blocking(move || {
+            preparing_bootstrap_app
+                .pairing_approval()
+                .prepare_bootstrap(device, &authorized)
+        })
+        .await
+        .map_err(|task| AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::BootstrapPreparation,
+            task,
+            reconciled: false,
+        })??;
         let mut attempt = 1;
         let bootstrap = loop {
             match approval
                 .send_bootstrap(
                     &endpoint,
                     destination.clone(),
-                    &qr.session_secret,
+                    &session_secret,
                     &prepared_bootstrap,
                     &mut entropy,
                 )
@@ -141,6 +213,51 @@ impl AccountNetworkSupervisor {
             network_refresh,
         })
     }
+
+    async fn reconcile_pairing_blocking_task(
+        &mut self,
+        stage: PairingBlockingStage,
+        task: tokio::task::JoinError,
+    ) -> AccountPairingApprovalError {
+        if task.is_cancelled() {
+            return AccountPairingApprovalError::BlockingTask {
+                stage,
+                task,
+                reconciled: false,
+            };
+        }
+        match self.refresh_after_mutation().await {
+            Ok(_) => AccountPairingApprovalError::BlockingTask {
+                stage,
+                task,
+                reconciled: true,
+            },
+            Err(refresh) => AccountPairingApprovalError::BlockingTaskRefreshFailed {
+                stage,
+                task,
+                refresh: Box::new(refresh),
+            },
+        }
+    }
+}
+
+fn clone_pairing_session_secret(qr: &PairingQrPayload) -> PairingSessionSecret {
+    PairingSessionSecret::from_bytes(*qr.session_secret.as_bytes())
+}
+
+fn clone_pairing_qr(qr: &PairingQrPayload) -> PairingQrPayload {
+    PairingQrPayload {
+        version: qr.version,
+        offer: qr.offer.clone(),
+        session_secret: clone_pairing_session_secret(qr),
+    }
+}
+
+#[derive(Debug)]
+enum PairingAuthorizationStageError {
+    Authorization(Box<PairingApprovalError>),
+    Activation(Box<LocalAccountActivationError>),
+    AccountNotInitialized,
 }
 
 fn retryable_bootstrap_error(error: &PairingApprovalError) -> bool {
@@ -171,6 +288,21 @@ pub enum AccountPairingApprovalError {
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]
     ClockOverflow,
+    #[error("pairing {stage:?} blocking task failed: {task}")]
+    BlockingTask {
+        stage: PairingBlockingStage,
+        #[source]
+        task: tokio::task::JoinError,
+        reconciled: bool,
+    },
+    #[error(
+        "pairing {stage:?} blocking task failed ({task}) and network authority refresh also failed ({refresh})"
+    )]
+    BlockingTaskRefreshFailed {
+        stage: PairingBlockingStage,
+        task: tokio::task::JoinError,
+        refresh: Box<AccountNetworkSupervisorError>,
+    },
     #[error(transparent)]
     RootUnlock(#[from] LocalRootUnlockError),
     #[error(transparent)]
@@ -218,5 +350,39 @@ mod tests {
             PairingClientError::EndpointMismatch
         )));
         assert!(!retryable_bootstrap_error(&PairingApprovalError::Expired));
+    }
+
+    #[tokio::test]
+    async fn blocking_task_preserves_panic_join_error() {
+        let join = tokio::spawn(async { panic!("pairing blocking task test panic") })
+            .await
+            .expect_err("task must panic");
+        let error = AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::Preparation,
+            task: join,
+            reconciled: false,
+        };
+
+        assert!(matches!(
+            error,
+            AccountPairingApprovalError::BlockingTask { ref task, .. } if task.is_panic()
+        ));
+    }
+
+    #[tokio::test]
+    async fn blocking_task_preserves_cancelled_join_error() {
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        let join = task.await.expect_err("task must be cancelled");
+        let error = AccountPairingApprovalError::BlockingTask {
+            stage: PairingBlockingStage::Preparation,
+            task: join,
+            reconciled: false,
+        };
+
+        assert!(matches!(
+            error,
+            AccountPairingApprovalError::BlockingTask { ref task, .. } if task.is_cancelled()
+        ));
     }
 }

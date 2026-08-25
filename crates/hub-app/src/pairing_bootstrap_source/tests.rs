@@ -9,16 +9,20 @@ use hub_core::{
     hub_card::HubCardUnsigned,
     ids::IrohEndpointId,
     manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls,
     },
+    pairing::PairingPreAuthorizationTranscript,
     pairing_bootstrap::derive_pairing_bootstrap_hash,
     pairing_recovery::{PairingRecoveryDeviceSelector, PairingRecoveryRequest},
     wire::{AccountGovernanceRequestNonce, DocumentKind, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
-    DeviceKeyBundle, PairingRecoveryExporterSecret, create_pairing_recovery_request,
-    prepare_pairing_recovery_request, verify_account_governance_page_signature, verify_hub_card,
+    DeviceKeyBundle, PairingRecoveryExporterSecret, create_pairing_authorization_proposal,
+    create_pairing_recovery_request, prepare_pairing_recovery_request,
+    verify_account_governance_page_signature, verify_hub_card,
+    verify_pairing_authorization_proposal,
 };
 use hub_net::PairingGovernanceProvider;
 use hub_store::{DocumentDescriptor, HubCardStoreError};
@@ -42,6 +46,50 @@ fn authorized_source_fixture() -> (
     let authorization =
         authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
     (fixture, directory, store, authorization)
+}
+
+fn approver_route(fixture: &Fixture) -> DeviceRouteEnvelope {
+    fixture
+        .approver()
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.root().account_id(),
+            device_id: fixture.approver().device_id(),
+            device_generation: fixture.approver().generation(),
+            route_generation: 1,
+            issued_at_ms: 1_000,
+            expires_at_ms: 2_000,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap()
+}
+
+fn authorized_source_fixture_with_route(
+    tamper_route_body: bool,
+) -> (
+    Fixture,
+    tempfile::TempDir,
+    hub_store::Store,
+    crate::pairing_authorization::QuarantinedDeviceAuthorization,
+    PairingPreAuthorizationTranscript,
+) {
+    let fixture = Fixture::new();
+    let mut route = approver_route(&fixture);
+    if tamper_route_body {
+        route.unsigned.issued_at_ms += 1;
+    }
+    let mut transcript = fixture.transcript().clone();
+    transcript.challenge.approver_route = Some(route);
+    let proposal =
+        create_pairing_authorization_proposal(fixture.new_device(), &transcript, None).unwrap();
+    let verified = verify_pairing_authorization_proposal(&proposal, &transcript).unwrap();
+    let (directory, store) = fixture.store();
+    let ceremony = prepare_pairing_authorization(&verified, &store).unwrap();
+    let authorization =
+        authorize_prepared_pairing_device(unlock_root_session(), ceremony, &store).unwrap();
+    (fixture, directory, store, authorization, transcript)
 }
 
 fn request(
@@ -215,6 +263,62 @@ fn newer_cached_card_never_supplies_or_overrides_pairing_bootstrap_route() {
         source.bundle().account_route,
         Some(super::account_route(local.card()))
     );
+}
+
+#[test]
+fn authorized_manifest_accepts_authentic_approver_route_after_manifest_change() {
+    let (fixture, _directory, store, authorization, transcript) =
+        authorized_source_fixture_with_route(false);
+    assert_ne!(
+        fixture.transcript().challenge.approver_manifest_id,
+        authorization.manifest().manifest_id
+    );
+    assert!(
+        authorization
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| entry.device_id == fixture.new_device().device_id())
+    );
+    PairingBootstrapSource::prepare(
+        &authorization,
+        transcript,
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
+}
+
+#[test]
+fn authorized_manifest_rejects_tampered_approver_route_signature() {
+    let (fixture, _directory, store, authorization, transcript) =
+        authorized_source_fixture_with_route(true);
+
+    assert!(matches!(
+        PairingBootstrapSource::prepare(
+            &authorization,
+            transcript,
+            Arc::clone(fixture.approver()),
+            &store,
+        ),
+        Err(PairingBootstrapSourceError::ApproverMismatch)
+    ));
+}
+
+#[test]
+fn authorized_manifest_accepts_missing_optional_approver_route() {
+    let (fixture, _directory, store, authorization) = authorized_source_fixture();
+    assert!(fixture.transcript().challenge.approver_route.is_none());
+
+    PairingBootstrapSource::prepare(
+        &authorization,
+        fixture.transcript().clone(),
+        Arc::clone(fixture.approver()),
+        &store,
+    )
+    .unwrap();
 }
 
 #[test]

@@ -28,7 +28,7 @@ use hub_core::{
 };
 use hub_crypto::{
     CryptoError, DeviceEncryptionKey, DeviceKeyBundle, verify_account_governance_page_signature,
-    verify_account_governance_request_signature, verify_pairing_approver_route_for_manifest,
+    verify_account_governance_request_signature, verify_device_route_signature,
     verify_pairing_authorization_proposal,
 };
 use hub_net::PairingGovernanceProvider;
@@ -553,8 +553,14 @@ fn validate_approver(
     {
         return Err(PairingBootstrapSourceError::ApproverMismatch);
     }
-    verify_pairing_approver_route_for_manifest(transcript, manifest)
+    transcript
+        .challenge
+        .validate_approver_route_shape()
         .map_err(|_| PairingBootstrapSourceError::ApproverMismatch)?;
+    if let Some(route) = &transcript.challenge.approver_route {
+        verify_device_route_signature(entry.signing_public_key, route)
+            .map_err(|_| PairingBootstrapSourceError::ApproverMismatch)?;
+    }
     Ok(())
 }
 
