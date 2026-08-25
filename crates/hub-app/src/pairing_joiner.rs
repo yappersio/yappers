@@ -30,7 +30,7 @@ use hub_net::{
     HubRouterBuildError, HubRouterBuilder, IrohSecretKey, PairingHandler,
     endpoint_addr_from_device_route,
 };
-use hub_store::{LocalIdentity, PairingBootstrapStoreError, StoreError};
+use hub_store::{DeviceRouteStoreError, LocalIdentity, PairingBootstrapStoreError, StoreError};
 use tokio::sync::broadcast;
 use zeroize::{Zeroize, Zeroizing};
 
@@ -226,6 +226,12 @@ impl PendingDevicePairing {
             )
             .await?;
         on_progress(DevicePairingProgress::Installing);
+        admit_pending_pairing_routes(
+            &self.app,
+            &local_authority,
+            &installed.transcript,
+            wall_time_ms()?,
+        )?;
         let identity = self.app.store().finalize_paired_identity()?;
         Ok(DevicePairingReport { identity, catch_up })
     }
@@ -297,6 +303,71 @@ impl PendingDevicePairing {
                 return Ok(event);
             }
         }
+    }
+}
+
+pub(super) fn admit_pending_pairing_routes(
+    app: &HubApp,
+    authority: &crate::CurrentManifestAuthority,
+    transcript: &hub_core::pairing::PairingPreAuthorizationTranscript,
+    observed_now_ms: u64,
+) -> Result<(), DevicePairingError> {
+    let authority = authority
+        .governance()
+        .authority_snapshot()
+        .map_err(crate::ManifestAuthorityError::from)?;
+    let pending = app
+        .store()
+        .pending_paired_identity()?
+        .ok_or(DevicePairingError::RecoveryRequired)?;
+    for route in [
+        pending.initial_route(),
+        transcript.challenge.approver_route.as_ref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        match app
+            .store()
+            .device_routes()
+            .admit(&authority, route, observed_now_ms)
+        {
+            Ok(_) => {}
+            Err(error) if route_cache_error_is_fatal(&error) => return Err(error.into()),
+            Err(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn route_cache_error_is_fatal(error: &DeviceRouteStoreError) -> bool {
+    matches!(
+        error,
+        DeviceRouteStoreError::Store(_)
+            | DeviceRouteStoreError::Governance(_)
+            | DeviceRouteStoreError::CurrentAuthorityUnavailable
+            | DeviceRouteStoreError::Corrupt(_)
+    )
+}
+
+#[cfg(test)]
+mod route_cache_error_tests {
+    use super::*;
+
+    #[test]
+    fn optional_route_input_failures_skip_but_corruption_propagates() {
+        assert!(!route_cache_error_is_fatal(&DeviceRouteStoreError::Crypto(
+            hub_crypto::CryptoError::InvalidSignature
+        )));
+        assert!(!route_cache_error_is_fatal(
+            &DeviceRouteStoreError::RouteExpired { generation: 1 }
+        ));
+        assert!(!route_cache_error_is_fatal(
+            &DeviceRouteStoreError::GovernanceChanged
+        ));
+        assert!(route_cache_error_is_fatal(&DeviceRouteStoreError::Corrupt(
+            "pairing route test"
+        )));
     }
 }
 
@@ -438,6 +509,8 @@ pub enum DevicePairingError {
     Limit(#[from] LimitError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error(transparent)]
+    DeviceRoute(#[from] DeviceRouteStoreError),
     #[error(transparent)]
     PairingStore(#[from] PairingBootstrapStoreError),
     #[error(transparent)]

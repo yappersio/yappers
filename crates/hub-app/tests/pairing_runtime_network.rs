@@ -24,8 +24,8 @@ use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy, RootSigningKey,
     VaultRecordKind,
 };
-use hub_net::{EndpointConfig, EndpointMode, PairingClient};
-use hub_store::{LocalIdentityKind, PairingBootstrapStage, VaultKey};
+use hub_net::{EndpointConfig, EndpointMode, PairingClient, endpoint_addr_from_device_route};
+use hub_store::{DeviceRouteSelector, LocalIdentityKind, PairingBootstrapStage, VaultKey};
 use iroh::SecretKey;
 
 const MNEMONIC: &str =
@@ -98,6 +98,90 @@ async fn local_root_and_joiner_pair_catch_up_and_adopt_device_only_identity() {
                 .manifest_id()
                 .is_some()
         );
+        let observed_now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let approver_identity = approver.store().local_identity().unwrap().unwrap();
+        let approver_authority = approver
+            .current_manifest_authority(report.identity.account_id())
+            .unwrap()
+            .governance()
+            .authority_snapshot()
+            .unwrap();
+        let retained_joiner_route = approver
+            .store()
+            .device_routes()
+            .selected_for_dial(
+                &approver_authority,
+                DeviceRouteSelector {
+                    account_id: report.identity.account_id(),
+                    device_id: report.identity.device_id(),
+                    device_generation: report.identity.device_generation(),
+                },
+                observed_now_ms,
+            )
+            .expect("approver retains production joiner route");
+        let joiner_destination = endpoint_addr_from_device_route(
+            report.identity.iroh_endpoint_id(),
+            Some(retained_joiner_route.route()),
+        )
+        .unwrap();
+        let joiner_socket = qr.offer.direct_addresses.as_slice()[0]
+            .as_str()
+            .parse()
+            .unwrap();
+        assert!(
+            joiner_destination
+                .ip_addrs()
+                .any(|address| *address == joiner_socket)
+        );
+
+        let joiner_authority = joiner
+            .current_manifest_authority(report.identity.account_id())
+            .unwrap()
+            .governance()
+            .authority_snapshot()
+            .unwrap();
+        let retained_approver_route = joiner
+            .store()
+            .device_routes()
+            .selected_for_dial(
+                &joiner_authority,
+                DeviceRouteSelector {
+                    account_id: approver_identity.account_id(),
+                    device_id: approver_identity.device_id(),
+                    device_generation: approver_identity.device_generation(),
+                },
+                observed_now_ms,
+            )
+            .expect("joiner retains production approver route");
+        let approver_destination = endpoint_addr_from_device_route(
+            approver_identity.iroh_endpoint_id(),
+            Some(retained_approver_route.route()),
+        )
+        .unwrap();
+        let server_addr = server.endpoint_addr();
+        assert!(server_addr.ip_addrs().any(|server_socket| {
+            approver_destination
+                .ip_addrs()
+                .any(|route_socket| route_socket == server_socket)
+        }));
+
+        let rebound = AccountProtocolServer::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+            .await
+            .unwrap();
+        assert!(
+            rebound
+                .endpoint()
+                .addr()
+                .ip_addrs()
+                .any(|address| *address == joiner_socket)
+        );
+        rebound.shutdown().await.unwrap();
         server.shutdown().await.unwrap();
     })
     .await

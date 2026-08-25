@@ -1,16 +1,24 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    net::SocketAddr,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use hub_core::{
+    bounded::LimitError,
     ids::{AccountId, PairingSessionId},
+    limits::PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS,
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
+        DirectRouteAddress, RelayUrls,
+    },
     pairing::{
         PairingAuthorizationProposal, PairingAuthorizationRequest, PairingConfirmation,
         PairingPreAuthorizationTranscript, PairingQrPayload, PairingSessionSecret,
     },
+    wire::WireVersion,
 };
 use hub_crypto::{
     CryptoError, DeviceKeyBundle, EntropySource, IrohEndpointSecret, OsEntropy,
@@ -355,10 +363,22 @@ impl<E, C> PairingConfirmationService<E, C> {
                 handoff.verified_approver_manifest.clone(),
             )
         };
+        if let Some(store) = self.bootstrap_store.as_ref()
+            && let Some(pending) = store.pending_paired_identity()?
+        {
+            if pending.transcript() != authenticated.transcript()
+                || pending.verified_approver_manifest() != Some(&verified_approver_manifest)
+            {
+                return Err(PairingConfirmationServiceError::IdentityStagingConflict);
+            }
+            return Ok(pending.proposal().clone());
+        }
+        let initial_route =
+            pairing_initial_route(&self.initiator, authenticated.transcript(), now.wall_ms())?;
         let proposal = create_pairing_authorization_proposal(
             &self.initiator,
             authenticated.transcript(),
-            None,
+            Some(initial_route),
         )
         .map_err(PairingConfirmationServiceError::Crypto)?;
         let staged = self
@@ -861,6 +881,8 @@ pub enum PairingConfirmationServiceError {
     AuthenticatedPeerMismatch,
     #[error("pairing authorization request does not match authenticated transcript")]
     AuthorizationRequestMismatch,
+    #[error("pairing initial route lifetime is invalid or exceeds the supported clock range")]
+    InvalidInitialRouteLifetime,
     #[error("durable pairing identity staging is disabled")]
     IdentityStagingDisabled,
     #[error("durable pairing identity conflicts with the authorization proposal")]
@@ -876,6 +898,8 @@ pub enum PairingConfirmationServiceError {
     #[error(transparent)]
     Crypto(#[from] CryptoError),
     #[error(transparent)]
+    Limit(#[from] LimitError),
+    #[error(transparent)]
     Vault(#[from] VaultError),
     #[error(transparent)]
     VaultAccess(#[from] VaultAccessError),
@@ -885,6 +909,64 @@ pub enum PairingConfirmationServiceError {
     Registry(#[from] PairingSessionRegistryError),
     #[error(transparent)]
     Confirmation(#[from] PairingConfirmationError),
+}
+
+fn pairing_initial_route(
+    initiator: &DeviceKeyBundle,
+    transcript: &PairingPreAuthorizationTranscript,
+    observed_now_ms: u64,
+) -> Result<DeviceRouteEnvelope, PairingConfirmationServiceError> {
+    if observed_now_ms == 0 {
+        return Err(PairingConfirmationServiceError::InvalidInitialRouteLifetime);
+    }
+    let issued_at_ms = observed_now_ms;
+    let expires_at_ms = issued_at_ms
+        .checked_add(PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS)
+        .ok_or(PairingConfirmationServiceError::InvalidInitialRouteLifetime)?;
+    let mut direct_addresses = transcript
+        .offer
+        .direct_addresses
+        .as_slice()
+        .iter()
+        .map(|address| {
+            address
+                .as_str()
+                .parse::<SocketAddr>()
+                .map(|address| match address {
+                    SocketAddr::V4(address) => DirectRouteAddress::Ipv4 {
+                        octets: address.ip().octets(),
+                        port: address.port(),
+                    },
+                    SocketAddr::V6(address) => DirectRouteAddress::Ipv6 {
+                        octets: address.ip().octets(),
+                        port: address.port(),
+                    },
+                })
+                .map_err(|_| PairingConfirmationServiceError::AuthorizationRequestMismatch)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    direct_addresses.sort_unstable();
+    direct_addresses.dedup();
+    let direct_addresses = DeviceRouteDirectAddresses::new(direct_addresses)?;
+    let relay_urls = RelayUrls::new(transcript.offer.relay_urls.as_slice().to_vec())?;
+    let hint_mode = match (direct_addresses.is_empty(), relay_urls.is_empty()) {
+        (true, true) => DeviceRouteHintMode::ENDPOINT_ONLY,
+        (false, true) => DeviceRouteHintMode::DIRECT_ONLY,
+        (true, false) => DeviceRouteHintMode::RELAY_ONLY,
+        (false, false) => DeviceRouteHintMode::DIRECT_AND_RELAY,
+    };
+    Ok(initiator.sign_device_route(DeviceRouteUnsigned {
+        version: WireVersion::new(),
+        account_id: transcript.challenge.requested_account_id,
+        device_id: initiator.device_id(),
+        device_generation: initiator.generation(),
+        route_generation: 1,
+        issued_at_ms,
+        expires_at_ms,
+        hint_mode,
+        direct_addresses,
+        relay_urls,
+    })?)
 }
 
 fn prune_authenticated(

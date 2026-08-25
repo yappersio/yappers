@@ -80,7 +80,8 @@ impl PairingClock for FixedClock {
 #[tokio::test]
 async fn acknowledged_iroh_exchange_yields_one_authenticated_handoff() {
     let fixture = Fixture::new();
-    let service = fixture.service();
+    let (service, clock) = fixture.service_with_clock();
+    clock.set(PairingNow::new(1, 0));
     service.create_local(fixture.qr_payload()).unwrap();
     let server = EndpointConfig::new(fixture.initiator_transport.clone(), EndpointMode::LocalOnly)
         .bind()
@@ -179,11 +180,12 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Arc::new(Store::open(Some(directory.path())).unwrap());
+    let clock = FixedClock::new(PairingNow::new(10, 0));
     let service = PairingConfirmationService::with_bootstrap_store(
         Arc::clone(&fixture.initiator),
         IrohEndpointSecret::from_bytes(fixture.initiator_transport.to_bytes()),
         PatternEntropy(80),
-        FixedClock::new(PairingNow::new(0, 0)),
+        clock.clone(),
         Arc::clone(&store),
     );
     service.create_local(fixture.qr_payload()).unwrap();
@@ -206,6 +208,22 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
         .await
         .unwrap();
     verify_pairing_authorization_proposal(&proposal, &fixture.transcript).unwrap();
+    let initial_route = proposal
+        .initial_route
+        .as_ref()
+        .expect("production pairing proposal carries the joiner's signed route");
+    assert_eq!(initial_route.unsigned.account_id, fixture.root.account_id());
+    assert_eq!(
+        initial_route.unsigned.device_id,
+        fixture.initiator.device_id()
+    );
+    assert_eq!(initial_route.unsigned.route_generation, 1);
+    assert_eq!(initial_route.unsigned.issued_at_ms, 10);
+    assert_eq!(
+        initial_route.unsigned.expires_at_ms,
+        10 + PAIRING_AUTHORIZED_BOOTSTRAP_WAIT_TTL_MS
+    );
+    assert!(!initial_route.unsigned.direct_addresses.is_empty());
     let staged = store.pending_paired_identity().unwrap().unwrap();
     assert!(staged.matches_authorization(&fixture.transcript, &proposal));
     assert_eq!(
@@ -227,6 +245,7 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
         &fixture.initiator_transport.to_bytes()
     );
     vault.lock();
+    clock.set(PairingNow::new(20, 1));
     assert_eq!(
         service
             .authorization_proposal(approver.peer(), &request)
@@ -248,6 +267,19 @@ async fn same_approver_reconnect_gets_exact_device_signed_proposal() {
     assert!(matches!(
         service.authorization_proposal(wrong.peer(), &request).await,
         Err(PairingConfirmationServiceError::AuthenticatedPeerMismatch)
+    ));
+}
+
+#[test]
+fn pairing_initial_route_rejects_zero_and_overflow_clocks() {
+    let fixture = Fixture::new();
+    assert!(matches!(
+        super::pairing_initial_route(&fixture.initiator, &fixture.transcript, 0),
+        Err(PairingConfirmationServiceError::InvalidInitialRouteLifetime)
+    ));
+    assert!(matches!(
+        super::pairing_initial_route(&fixture.initiator, &fixture.transcript, u64::MAX),
+        Err(PairingConfirmationServiceError::InvalidInitialRouteLifetime)
     ));
 }
 

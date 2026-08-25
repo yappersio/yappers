@@ -53,6 +53,16 @@ impl PendingPairingRecovery {
             .as_ref()
             .is_some_and(|bootstrap| bootstrap.ready.is_some())
         {
+            let authority = app.current_manifest_authority(account_id)?;
+            let observed_now_ms = super::wall_time_ms()
+                .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
+            super::admit_pending_pairing_routes(
+                &app,
+                &authority,
+                paired.transcript(),
+                observed_now_ms,
+            )
+            .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
             app.store().finalize_paired_identity()?;
             return Err(PairingRecoveryError::AlreadyReady);
         }
@@ -195,6 +205,15 @@ impl PendingPairingRecovery {
             {
                 Ok(catch_up) => {
                     on_progress(DevicePairingProgress::Installing);
+                    let observed_now_ms = super::wall_time_ms()
+                        .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
+                    super::admit_pending_pairing_routes(
+                        &self.app,
+                        &local_authority,
+                        &self.transcript,
+                        observed_now_ms,
+                    )
+                    .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
                     let identity = self.app.store().finalize_paired_identity()?;
                     return Ok(DevicePairingReport { identity, catch_up });
                 }
@@ -342,6 +361,8 @@ pub enum PairingRecoveryError {
     SourceUnavailable(#[source] Box<PairingRecoverySourceError>),
     #[error("pairing recovery was cancelled")]
     Cancelled,
+    #[error("pairing recovery route admission failed: {0}")]
+    RouteAdmission(#[source] Box<super::DevicePairingError>),
     #[error(transparent)]
     EndpointBind(#[from] EndpointBindError),
     #[error(transparent)]
