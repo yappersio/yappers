@@ -107,6 +107,113 @@ const roomLiveDiagnosticKeys = new Set([
   "prewarmDirectoryFailure",
 ]);
 
+const accountSyncTriggers = new Set([
+  "startup",
+  "account_mutation",
+  "interval",
+  "route_upsert",
+  "recovery_coalesced",
+]);
+
+const accountSyncFailureCounters = [
+  "localStateFailures",
+  "routeUnavailableFailures",
+  "peerAuthorityFailures",
+  "catalogFailures",
+  "peerGovernanceFailures",
+  "deviceSyncFailures",
+  "manifestRefreshFailures",
+  "runtimeTaskFailures",
+  "attemptTimeoutFailures",
+];
+
+const accountSyncRouteCounts = [
+  "deliveryRoutes",
+  "roomJoinBootstrapRoutes",
+  "directOnlyPeers",
+  "unresolvedDeliveryPeers",
+  "manifestRefreshRoutes",
+  "unresolvedManifestDevices",
+  "accountSyncRoutes",
+  "unresolvedAccountSyncDevices",
+  "joinedSpacePeerRoutes",
+  "staticContactRouteCandidates",
+  "staticSameAccountDeviceRouteCandidates",
+];
+
+function sanitizeRoomLiveDiagnostic(value) {
+  if (!isPlainRecord(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.length !== roomLiveDiagnosticKeys.size) return null;
+  if (keys.some((key) => !roomLiveDiagnosticKeys.has(key))) return null;
+  if (typeof value.prewarmReady !== "boolean") return null;
+  if (
+    value.prewarmDirectoryFailure !== null &&
+    !roomLiveDirectoryFailures.has(value.prewarmDirectoryFailure)
+  ) {
+    return null;
+  }
+  const sanitized = {
+    prewarmReady: value.prewarmReady,
+    prewarmDirectoryFailure: value.prewarmDirectoryFailure,
+  };
+  for (const key of roomLiveDiagnosticCountKeys) {
+    const count = safeCount(value[key], 0xffff_ffff);
+    if (count === null) return null;
+    sanitized[key] = count;
+  }
+  return sanitized;
+}
+
+function accountSyncDiagnosticValue(result) {
+  if (!result.ok) return { state: "query_failed", code: errorCode(result.error) };
+  if (result.value === null || result.value === undefined) return { state: "not_observed" };
+  const summary = sanitizeAccountSyncDiagnostic(result.value);
+  return summary === null ? { state: "invalid_shape" } : { state: "observed", ...summary };
+}
+
+function sanitizeAccountSyncDiagnostic(value) {
+  if (!isPlainRecord(value) || !isPlainRecord(value.report)) return null;
+  if (!accountSyncTriggers.has(value.trigger)) return null;
+  const report = value.report;
+  const summary = {
+    trigger: value.trigger,
+    routesConsidered: safeCount(report.routesConsidered, 0xffff_ffff),
+    succeeded: safeCount(report.succeeded, 0xffff_ffff),
+    deferred: safeCount(report.deferred, 0xffff_ffff),
+    failed: safeCount(report.failed, 0xffff_ffff),
+  };
+  if (Object.values(summary).some((entry) => entry === null)) return null;
+  const failureClasses = {};
+  for (const field of accountSyncFailureCounters) {
+    const count = safeCount(report[field], 0xffff_ffff);
+    if (count === null) return null;
+    failureClasses[field] = count;
+  }
+  summary.failureClasses = failureClasses;
+  for (const field of ["lastCatalogFailure", "lastDeviceSyncFailure"]) {
+    const code = stableDiagnosticCode(report[field]);
+    if (code === undefined) return null;
+    if (code !== null) summary[field] = code;
+  }
+  if (value.routes === null || value.routes === undefined) return summary;
+  if (!isPlainRecord(value.routes)) return null;
+  const routes = {};
+  for (const field of accountSyncRouteCounts) {
+    const count = safeCount(value.routes[field], 0xffff);
+    if (count === null) return null;
+    routes[field] = count;
+  }
+  summary.routes = routes;
+  return summary;
+}
+
+assert.ok(accountSyncTriggers.size > 0, "account sync sanitizer triggers initialize before workflow");
+assert.ok(
+  accountSyncFailureCounters.length > 0 && accountSyncRouteCounts.length > 0,
+  "account sync sanitizer fields initialize before workflow",
+);
+
 assert.equal(path.dirname(artifacts), targetRoot, "evidence path escaped repository target");
 await access(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
@@ -848,107 +955,6 @@ async function approvePendingJoinRequest(owner, spaceId, requesterAccountId) {
 
 function diagnosticValue(result) {
   return result.ok ? result.value : { error: errorCode(result.error) };
-}
-
-const accountSyncTriggers = new Set([
-  "startup",
-  "account_mutation",
-  "interval",
-  "route_upsert",
-  "recovery_coalesced",
-]);
-
-const accountSyncFailureCounters = [
-  "localStateFailures",
-  "routeUnavailableFailures",
-  "peerAuthorityFailures",
-  "catalogFailures",
-  "peerGovernanceFailures",
-  "deviceSyncFailures",
-  "manifestRefreshFailures",
-  "runtimeTaskFailures",
-  "attemptTimeoutFailures",
-];
-
-const accountSyncRouteCounts = [
-  "deliveryRoutes",
-  "roomJoinBootstrapRoutes",
-  "directOnlyPeers",
-  "unresolvedDeliveryPeers",
-  "manifestRefreshRoutes",
-  "unresolvedManifestDevices",
-  "accountSyncRoutes",
-  "unresolvedAccountSyncDevices",
-  "joinedSpacePeerRoutes",
-  "staticContactRouteCandidates",
-  "staticSameAccountDeviceRouteCandidates",
-];
-
-function sanitizeRoomLiveDiagnostic(value) {
-  if (!isPlainRecord(value)) return null;
-  const keys = Object.keys(value);
-  if (keys.length !== roomLiveDiagnosticKeys.size) return null;
-  if (keys.some((key) => !roomLiveDiagnosticKeys.has(key))) return null;
-  if (typeof value.prewarmReady !== "boolean") return null;
-  if (
-    value.prewarmDirectoryFailure !== null &&
-    !roomLiveDirectoryFailures.has(value.prewarmDirectoryFailure)
-  ) {
-    return null;
-  }
-  const sanitized = {
-    prewarmReady: value.prewarmReady,
-    prewarmDirectoryFailure: value.prewarmDirectoryFailure,
-  };
-  for (const key of roomLiveDiagnosticCountKeys) {
-    const count = safeCount(value[key], 0xffff_ffff);
-    if (count === null) return null;
-    sanitized[key] = count;
-  }
-  return sanitized;
-}
-
-function accountSyncDiagnosticValue(result) {
-  if (!result.ok) return { state: "query_failed", code: errorCode(result.error) };
-  if (result.value === null || result.value === undefined) return { state: "not_observed" };
-  const summary = sanitizeAccountSyncDiagnostic(result.value);
-  return summary === null ? { state: "invalid_shape" } : { state: "observed", ...summary };
-}
-
-function sanitizeAccountSyncDiagnostic(value) {
-  if (!isPlainRecord(value) || !isPlainRecord(value.report)) return null;
-  if (!accountSyncTriggers.has(value.trigger)) return null;
-  const report = value.report;
-  const summary = {
-    trigger: value.trigger,
-    routesConsidered: safeCount(report.routesConsidered, 0xffff_ffff),
-    succeeded: safeCount(report.succeeded, 0xffff_ffff),
-    deferred: safeCount(report.deferred, 0xffff_ffff),
-    failed: safeCount(report.failed, 0xffff_ffff),
-  };
-  if (Object.values(summary).some((entry) => entry === null)) return null;
-  const failureClasses = {};
-  for (const field of accountSyncFailureCounters) {
-    const count = safeCount(report[field], 0xffff_ffff);
-    if (count === null) return null;
-    failureClasses[field] = count;
-  }
-  summary.failureClasses = failureClasses;
-  for (const field of ["lastCatalogFailure", "lastDeviceSyncFailure"]) {
-    const code = stableDiagnosticCode(report[field]);
-    if (code === undefined) return null;
-    if (code !== null) summary[field] = code;
-  }
-  if (value.routes === null || value.routes === undefined) return summary;
-  if (!isPlainRecord(value.routes)) return null;
-  const routes = {};
-  for (const field of accountSyncRouteCounts) {
-    const count = safeCount(value.routes[field], 0xffff);
-    if (count === null) return null;
-    routes[field] = count;
-  }
-  summary.routes = routes;
-  return summary;
 }
 
 function isPlainRecord(value) {
