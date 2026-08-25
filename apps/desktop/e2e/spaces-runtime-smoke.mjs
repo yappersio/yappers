@@ -91,7 +91,21 @@ const roomLiveDiagnosticCountKeys = [
   "renewalSendTargetChanged",
   "renewalSendNetworkFail",
 ];
-const roomLiveDiagnosticKeys = new Set([...roomLiveDiagnosticCountKeys, "prewarmReady"]);
+const roomLiveDirectoryFailures = new Set([
+  "snapshot_changed",
+  "invalid_evidence",
+  "clock_overflow",
+  "store",
+  "authority",
+  "account_authority",
+  "provider_lifecycle",
+  "provider_store",
+]);
+const roomLiveDiagnosticKeys = new Set([
+  ...roomLiveDiagnosticCountKeys,
+  "prewarmReady",
+  "prewarmDirectoryFailure",
+]);
 
 assert.equal(path.dirname(artifacts), targetRoot, "evidence path escaped repository target");
 await access(desktopExecutable);
@@ -876,7 +890,16 @@ function sanitizeRoomLiveDiagnostic(value) {
   if (keys.length !== roomLiveDiagnosticKeys.size) return null;
   if (keys.some((key) => !roomLiveDiagnosticKeys.has(key))) return null;
   if (typeof value.prewarmReady !== "boolean") return null;
-  const sanitized = { prewarmReady: value.prewarmReady };
+  if (
+    value.prewarmDirectoryFailure !== null &&
+    !roomLiveDirectoryFailures.has(value.prewarmDirectoryFailure)
+  ) {
+    return null;
+  }
+  const sanitized = {
+    prewarmReady: value.prewarmReady,
+    prewarmDirectoryFailure: value.prewarmDirectoryFailure,
+  };
   for (const key of roomLiveDiagnosticCountKeys) {
     const count = safeCount(value[key], 0xffff_ffff);
     if (count === null) return null;

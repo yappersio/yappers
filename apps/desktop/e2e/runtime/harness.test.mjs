@@ -468,6 +468,7 @@ try {
     prewarmRoomsConsidered: 5,
     prewarmDirectoryPeers: 6,
     prewarmDirectoryFailures: 7,
+    prewarmDirectoryFailure: "invalid_evidence",
     prewarmDialReady: 8,
     prewarmDialPending: 9,
     prewarmTargets: 10,
@@ -496,12 +497,24 @@ try {
       { secretValues: ["not-present-probe"] },
     ),
   );
+  await assert.doesNotReject(
+    writeSanitizedEvidence(
+      evidencePath,
+      {
+        failureDiagnostics: [
+          { clientId: "a2", roomLive: { ...roomLive, prewarmDirectoryFailure: null } },
+        ],
+      },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
   const { prewarmDialPending, ...roomLiveWithoutRequiredKey } = roomLive;
   for (const invalidRoomLive of [
     { ...roomLive, unexpected: 0 },
     roomLiveWithoutRequiredKey,
     { ...roomLive, prewarmDirectoryFailures: 4_294_967_296 },
     { ...roomLive, prewarmReady: 1 },
+    { ...roomLive, prewarmDirectoryFailure: "raw_internal_error" },
   ]) {
     await assert.rejects(
       writeSanitizedEvidence(

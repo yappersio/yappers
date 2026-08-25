@@ -484,6 +484,7 @@ pub struct RoomLiveDiagnostic {
     prewarm_rooms_considered: u32,
     prewarm_directory_peers: u32,
     prewarm_directory_failures: u32,
+    prewarm_directory_failure: Option<RoomLivePrewarmDirectoryFailure>,
     prewarm_dial_ready: u32,
     prewarm_dial_pending: u32,
     prewarm_runs: u32,
@@ -507,6 +508,33 @@ pub struct RoomLiveDiagnostic {
     renewal_send_network_fail: u32,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum RoomLivePrewarmDirectoryFailure {
+    SnapshotChanged,
+    InvalidEvidence,
+    ClockOverflow,
+    Store,
+    Authority,
+    AccountAuthority,
+    ProviderLifecycle,
+    ProviderStore,
+}
+
+fn room_live_prewarm_directory_failure(code: &'static str) -> RoomLivePrewarmDirectoryFailure {
+    match code {
+        "snapshot_changed" => RoomLivePrewarmDirectoryFailure::SnapshotChanged,
+        "invalid_evidence" => RoomLivePrewarmDirectoryFailure::InvalidEvidence,
+        "clock_overflow" => RoomLivePrewarmDirectoryFailure::ClockOverflow,
+        "store" => RoomLivePrewarmDirectoryFailure::Store,
+        "authority" => RoomLivePrewarmDirectoryFailure::Authority,
+        "account_authority" => RoomLivePrewarmDirectoryFailure::AccountAuthority,
+        "provider_lifecycle" => RoomLivePrewarmDirectoryFailure::ProviderLifecycle,
+        "provider_store" => RoomLivePrewarmDirectoryFailure::ProviderStore,
+        _ => unreachable!("RoomLive prewarm directory failure is a closed enum"),
+    }
+}
+
 fn room_live_diagnostic(value: hub_app::RoomLiveDiagnosticSnapshot) -> RoomLiveDiagnostic {
     RoomLiveDiagnostic {
         connected_workers: value.connected_workers,
@@ -515,6 +543,9 @@ fn room_live_diagnostic(value: hub_app::RoomLiveDiagnosticSnapshot) -> RoomLiveD
         prewarm_rooms_considered: value.prewarm_rooms_considered,
         prewarm_directory_peers: value.prewarm_directory_peers,
         prewarm_directory_failures: value.prewarm_directory_failures,
+        prewarm_directory_failure: value
+            .prewarm_directory_failure
+            .map(|failure| room_live_prewarm_directory_failure(failure.as_code())),
         prewarm_dial_ready: value.prewarm_dial_ready,
         prewarm_dial_pending: value.prewarm_dial_pending,
         prewarm_runs: value.prewarm_runs,
@@ -2516,14 +2547,15 @@ mod tests {
         ))
         .unwrap();
         let fields = value.as_object().unwrap();
-        assert_eq!(fields.len(), 27);
+        assert_eq!(fields.len(), 28);
         assert!(fields.contains_key("connectedWorkers"));
         assert!(fields.contains_key("prewarmReady"));
+        assert!(fields.contains_key("prewarmDirectoryFailure"));
         assert!(fields.contains_key("renewalSendNetworkFail"));
         assert!(
             fields
                 .values()
-                .all(|value| value.is_u64() || value.is_boolean())
+                .all(|value| value.is_u64() || value.is_boolean() || value.is_null())
         );
     }
 

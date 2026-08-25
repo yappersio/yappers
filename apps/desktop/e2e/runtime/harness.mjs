@@ -100,6 +100,16 @@ const ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS = new Set([
   "renewalSendTargetChanged",
   "renewalSendNetworkFail",
 ]);
+const ROOM_LIVE_DIRECTORY_FAILURES = new Set([
+  "snapshot_changed",
+  "invalid_evidence",
+  "clock_overflow",
+  "store",
+  "authority",
+  "account_authority",
+  "provider_lifecycle",
+  "provider_store",
+]);
 const DELIVERY_RETRY_COUNTER_KEYS = new Set([
   "routesConsidered",
   "attempted",
@@ -1213,11 +1223,17 @@ function assertRoomLiveDiagnostic(value, location) {
   );
   assertExactEvidenceKeys(
     value,
-    [...ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS, "prewarmReady"],
+    [...ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS, "prewarmReady", "prewarmDirectoryFailure"],
     [],
     location,
   );
   assert.equal(typeof value.prewarmReady, "boolean", `${location}.prewarmReady is not a boolean`);
+  assert.equal(
+    value.prewarmDirectoryFailure === null ||
+      ROOM_LIVE_DIRECTORY_FAILURES.has(value.prewarmDirectoryFailure),
+    true,
+    `${location}.prewarmDirectoryFailure is not approved`,
+  );
   for (const key of ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS) {
     assert.ok(
       Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 4_294_967_295,
