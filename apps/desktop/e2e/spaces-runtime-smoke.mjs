@@ -766,8 +766,8 @@ async function joinSpace({ owner, target, ownerAccount, targetAccount, spaceId }
         ownerRoomControlActivity: roomControlActivity(ownerActivity),
         ownerNetwork: diagnosticValue(ownerNetwork),
         targetNetwork: diagnosticValue(targetNetwork),
-        ownerAccountSync: diagnosticValue(ownerAccountSync),
-        targetAccountSync: diagnosticValue(targetAccountSync),
+        ownerAccountSync: accountSyncDiagnosticValue(ownerAccountSync),
+        targetAccountSync: accountSyncDiagnosticValue(targetAccountSync),
       })}`,
     );
   }
@@ -804,6 +804,97 @@ async function approvePendingJoinRequest(owner, spaceId, requesterAccountId) {
 
 function diagnosticValue(result) {
   return result.ok ? result.value : { error: errorCode(result.error) };
+}
+
+const accountSyncTriggers = new Set([
+  "startup",
+  "account_mutation",
+  "interval",
+  "route_upsert",
+  "recovery_coalesced",
+]);
+
+const accountSyncFailureCounters = [
+  "localStateFailures",
+  "routeUnavailableFailures",
+  "peerAuthorityFailures",
+  "catalogFailures",
+  "peerGovernanceFailures",
+  "deviceSyncFailures",
+  "manifestRefreshFailures",
+  "runtimeTaskFailures",
+  "attemptTimeoutFailures",
+];
+
+const accountSyncRouteCounts = [
+  "deliveryRoutes",
+  "roomJoinBootstrapRoutes",
+  "directOnlyPeers",
+  "unresolvedDeliveryPeers",
+  "manifestRefreshRoutes",
+  "unresolvedManifestDevices",
+  "accountSyncRoutes",
+  "unresolvedAccountSyncDevices",
+  "joinedSpacePeerRoutes",
+  "staticContactRouteCandidates",
+  "staticSameAccountDeviceRouteCandidates",
+];
+
+function accountSyncDiagnosticValue(result) {
+  if (!result.ok) return { state: "query_failed", code: errorCode(result.error) };
+  if (result.value === null || result.value === undefined) return { state: "not_observed" };
+  const summary = sanitizeAccountSyncDiagnostic(result.value);
+  return summary === null ? { state: "invalid_shape" } : { state: "observed", ...summary };
+}
+
+function sanitizeAccountSyncDiagnostic(value) {
+  if (!isPlainRecord(value) || !isPlainRecord(value.report)) return null;
+  if (!accountSyncTriggers.has(value.trigger)) return null;
+  const report = value.report;
+  const summary = {
+    trigger: value.trigger,
+    routesConsidered: safeCount(report.routesConsidered, 0xffff_ffff),
+    succeeded: safeCount(report.succeeded, 0xffff_ffff),
+    deferred: safeCount(report.deferred, 0xffff_ffff),
+    failed: safeCount(report.failed, 0xffff_ffff),
+  };
+  if (Object.values(summary).some((entry) => entry === null)) return null;
+  const failureClasses = {};
+  for (const field of accountSyncFailureCounters) {
+    const count = safeCount(report[field], 0xffff_ffff);
+    if (count === null) return null;
+    failureClasses[field] = count;
+  }
+  summary.failureClasses = failureClasses;
+  for (const field of ["lastCatalogFailure", "lastDeviceSyncFailure"]) {
+    const code = stableDiagnosticCode(report[field]);
+    if (code === undefined) return null;
+    if (code !== null) summary[field] = code;
+  }
+  if (value.routes === null || value.routes === undefined) return summary;
+  if (!isPlainRecord(value.routes)) return null;
+  const routes = {};
+  for (const field of accountSyncRouteCounts) {
+    const count = safeCount(value.routes[field], 0xffff);
+    if (count === null) return null;
+    routes[field] = count;
+  }
+  summary.routes = routes;
+  return summary;
+}
+
+function isPlainRecord(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function safeCount(value, maximum) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= maximum ? value : null;
+}
+
+function stableDiagnosticCode(value) {
+  if (value === null) return null;
+  if (typeof value !== "string" || !/^[a-z0-9_]{1,64}$/u.test(value)) return undefined;
+  return value;
 }
 
 async function recordFailureDiagnostic(current, spaceId, failureStage, failureKind) {
@@ -888,6 +979,8 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
       : [];
     if (roomSync.length > 0) record.roomSync = roomSync;
   }
+  const accountSyncResult = await captureInvoke(current, "get_account_sync_diagnostic");
+  record.accountSync = accountSyncDiagnosticValue(accountSyncResult);
   if (!failureDiagnostics.has(clientId)) failureDiagnostics.set(clientId, record);
   return failureDiagnostics.get(clientId);
 }
