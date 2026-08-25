@@ -481,6 +481,11 @@ pub struct RoomLiveDiagnostic {
     connected_workers: u32,
     selected_external_peers: u32,
     selected_external_rooms: u32,
+    prewarm_rooms_considered: u32,
+    prewarm_directory_peers: u32,
+    prewarm_directory_failures: u32,
+    prewarm_dial_ready: u32,
+    prewarm_dial_pending: u32,
     prewarm_runs: u32,
     prewarm_targets: u32,
     prewarm_ensure_ok: u32,
@@ -507,6 +512,11 @@ fn room_live_diagnostic(value: hub_app::RoomLiveDiagnosticSnapshot) -> RoomLiveD
         connected_workers: value.connected_workers,
         selected_external_peers: value.selected_external_peers,
         selected_external_rooms: value.selected_external_rooms,
+        prewarm_rooms_considered: value.prewarm_rooms_considered,
+        prewarm_directory_peers: value.prewarm_directory_peers,
+        prewarm_directory_failures: value.prewarm_directory_failures,
+        prewarm_dial_ready: value.prewarm_dial_ready,
+        prewarm_dial_pending: value.prewarm_dial_pending,
         prewarm_runs: value.prewarm_runs,
         prewarm_targets: value.prewarm_targets,
         prewarm_ensure_ok: value.prewarm_ensure_ok,
@@ -2506,7 +2516,7 @@ mod tests {
         ))
         .unwrap();
         let fields = value.as_object().unwrap();
-        assert_eq!(fields.len(), 22);
+        assert_eq!(fields.len(), 27);
         assert!(fields.contains_key("connectedWorkers"));
         assert!(fields.contains_key("prewarmReady"));
         assert!(fields.contains_key("renewalSendNetworkFail"));
