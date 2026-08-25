@@ -460,6 +460,52 @@ try {
       ),
     );
   }
+  const roomLive = {
+    connectedWorkers: 1,
+    selectedExternalPeers: 2,
+    selectedExternalRooms: 3,
+    prewarmRuns: 4,
+    prewarmTargets: 5,
+    prewarmEnsureOk: 6,
+    prewarmEnsureFail: 7,
+    prewarmSelectionOk: 8,
+    prewarmSelectionFail: 9,
+    renewalTicks: 10,
+    renewalImmediateRuns: 11,
+    renewalEligibleRooms: 12,
+    renewalAuthorOk: 13,
+    renewalAuthorFail: 14,
+    renewalEnqueueOk: 15,
+    renewalEnqueueFull: 16,
+    renewalEnqueueClosed: 17,
+    renewalSendOk: 18,
+    renewalSendNoSession: 19,
+    renewalSendTargetChanged: 20,
+    renewalSendNetworkFail: 21,
+    prewarmReady: true,
+  };
+  await assert.doesNotReject(
+    writeSanitizedEvidence(
+      evidencePath,
+      { failureDiagnostics: [{ clientId: "a2", roomLive }] },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
+  const { renewalSendNetworkFail, ...roomLiveWithoutRequiredKey } = roomLive;
+  for (const invalidRoomLive of [
+    { ...roomLive, unexpected: 0 },
+    roomLiveWithoutRequiredKey,
+    { ...roomLive, renewalSendNetworkFail: 4_294_967_296 },
+    { ...roomLive, prewarmReady: 1 },
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(
+        evidencePath,
+        { failureDiagnostics: [{ clientId: "a2", roomLive: invalidRoomLive }] },
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
+  }
   await assert.rejects(
     writeSanitizedEvidence(
       evidencePath,

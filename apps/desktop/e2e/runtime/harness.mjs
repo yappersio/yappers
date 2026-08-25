@@ -39,7 +39,7 @@ const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
 const ALLOWED_EVIDENCE_CONTAINER_KEY =
-  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomSync|routes|steps|terminalGovernance)$/u;
+  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomLive|roomSync|routes|steps|terminalGovernance)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const ROUTE_COUNTER_KEYS = new Set([
   "deliveryRoutes",
@@ -71,6 +71,29 @@ const ACCOUNT_SYNC_FAILURE_COUNTER_KEYS = new Set([
   "manifestRefreshFailures",
   "runtimeTaskFailures",
   "attemptTimeoutFailures",
+]);
+const ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS = new Set([
+  "connectedWorkers",
+  "selectedExternalPeers",
+  "selectedExternalRooms",
+  "prewarmRuns",
+  "prewarmTargets",
+  "prewarmEnsureOk",
+  "prewarmEnsureFail",
+  "prewarmSelectionOk",
+  "prewarmSelectionFail",
+  "renewalTicks",
+  "renewalImmediateRuns",
+  "renewalEligibleRooms",
+  "renewalAuthorOk",
+  "renewalAuthorFail",
+  "renewalEnqueueOk",
+  "renewalEnqueueFull",
+  "renewalEnqueueClosed",
+  "renewalSendOk",
+  "renewalSendNoSession",
+  "renewalSendTargetChanged",
+  "renewalSendNetworkFail",
 ]);
 const DELIVERY_RETRY_COUNTER_KEYS = new Set([
   "routesConsidered",
@@ -1177,6 +1200,27 @@ function assertAccountSyncDiagnostic(value, location) {
   }
 }
 
+function assertRoomLiveDiagnostic(value, location) {
+  assert.ok(
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      && Object.getPrototypeOf(value) === Object.prototype,
+    `${location} must be a plain diagnostic object`,
+  );
+  assertExactEvidenceKeys(
+    value,
+    [...ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS, "prewarmReady"],
+    [],
+    location,
+  );
+  assert.equal(typeof value.prewarmReady, "boolean", `${location}.prewarmReady is not a boolean`);
+  for (const key of ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS) {
+    assert.ok(
+      Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 4_294_967_295,
+      `${location}.${key} is not a u32 count`,
+    );
+  }
+}
+
 function validateEvidence(value, location, diagnosticScope = null) {
   const key = location.split(".").at(-1);
   if (value === null) {
@@ -1378,6 +1422,15 @@ function validateEvidence(value, location, diagnosticScope = null) {
       );
       assert.equal(diagnosticScope, null, `${location}.${key} nested diagnostic container is not approved`);
       assertAccountSyncDiagnostic(item, `${location}.${key}`);
+      continue;
+    } else if (key === "roomLive") {
+      assert.match(
+        location,
+        /^evidence\.failureDiagnostics\[\d+\]$/u,
+        `${location}.${key} diagnostic container is not approved`,
+      );
+      assert.equal(diagnosticScope, null, `${location}.${key} nested diagnostic container is not approved`);
+      assertRoomLiveDiagnostic(item, `${location}.${key}`);
       continue;
     } else if (key === "routes" || key === "delivery" || key === "terminalGovernance") {
       assert.match(
