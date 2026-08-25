@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import {
+  assertBytesAbsentFromDirectory,
   assertSafeRuntimeRoot,
   assertLoopbackPortOwnedByJob,
   createRuntimeRoot,
@@ -87,6 +88,54 @@ try {
   );
   assert.doesNotThrow(() => rethrowIfOperationTimeout(new Error("retryable query")));
   assert.throws(() => assertSafeRuntimeRoot(os.tmpdir()), /cannot be the system temp root/u);
+
+  const secretScanRoot = path.join(root, "secret-scan");
+  await (await import("node:fs/promises")).mkdir(secretScanRoot);
+  await (await import("node:fs/promises")).writeFile(path.join(secretScanRoot, "probe.bin"), "clean");
+  for (const code of ["EBUSY", "EPERM"]) {
+    let reads = 0;
+    let delays = 0;
+    await assert.doesNotReject(
+      assertBytesAbsentFromDirectory(secretScanRoot, "secret-probe", {
+        readFile: async () => {
+          reads += 1;
+          if (reads <= 2) {
+            const error = new Error(code);
+            error.code = code;
+            throw error;
+          }
+          return Buffer.from("clean", "utf8");
+        },
+        delay: async (milliseconds) => {
+          assert.equal(milliseconds, 100);
+          delays += 1;
+        },
+      }),
+    );
+    assert.equal(reads, 3);
+    assert.equal(delays, 2);
+  }
+  await assert.doesNotReject(
+    assertBytesAbsentFromDirectory(secretScanRoot, "secret-probe", {
+      readFile: async () => {
+        const error = new Error("ENOENT");
+        error.code = "ENOENT";
+        throw error;
+      },
+    }),
+  );
+  await assert.rejects(
+    assertBytesAbsentFromDirectory(secretScanRoot, "secret-probe", {
+      readFile: async () => {
+        const error = new Error("EBUSY");
+        error.code = "EBUSY";
+        throw error;
+      },
+      delay: async () => undefined,
+      maxReadRetries: 1,
+    }),
+    (error) => error.message === "secret scan read retry exhausted" && !error.message.includes(root),
+  );
 
   const evidencePath = path.join(root, "evidence", "trace.json");
   await writeSanitizedEvidence(
@@ -319,6 +368,94 @@ try {
       writeSanitizedEvidence(
         evidencePath,
         { failureDiagnostics: [{ clientId: "a2", terminalGovernance }] },
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
+  }
+  for (const accountSync of [
+    { state: "query_failed", code: "backend_unavailable" },
+    { state: "not_observed" },
+    { state: "invalid_shape" },
+    {
+      state: "observed",
+      trigger: "account_mutation",
+      routesConsidered: 3,
+      succeeded: 1,
+      deferred: 1,
+      failed: 1,
+      failureClasses: {
+        localStateFailures: 0,
+        routeUnavailableFailures: 1,
+        peerAuthorityFailures: 0,
+        catalogFailures: 0,
+        peerGovernanceFailures: 0,
+        deviceSyncFailures: 0,
+        manifestRefreshFailures: 0,
+        runtimeTaskFailures: 0,
+        attemptTimeoutFailures: 0,
+      },
+      lastCatalogFailure: "catalog_unavailable",
+      lastDeviceSyncFailure: "sync_failed",
+      routes: {
+        deliveryRoutes: 2,
+        roomJoinBootstrapRoutes: 1,
+        directOnlyPeers: 0,
+        unresolvedDeliveryPeers: 1,
+        manifestRefreshRoutes: 2,
+        unresolvedManifestDevices: 0,
+        accountSyncRoutes: 2,
+        unresolvedAccountSyncDevices: 0,
+        joinedSpacePeerRoutes: 3,
+        staticContactRouteCandidates: 2,
+        staticSameAccountDeviceRouteCandidates: 1,
+      },
+    },
+  ]) {
+    await assert.doesNotReject(
+      writeSanitizedEvidence(
+        evidencePath,
+        { failureDiagnostics: [{ clientId: "a2", accountSync }] },
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
+  }
+  for (const accountSync of [
+    { state: "query_failed" },
+    { state: "not_observed", code: "backend_unavailable" },
+    {
+      state: "observed",
+      trigger: "account_mutation",
+      routesConsidered: 0,
+      succeeded: 0,
+      deferred: 0,
+      failed: 0,
+      failureClasses: {},
+    },
+    {
+      state: "observed",
+      trigger: "account_mutation",
+      routesConsidered: 4_294_967_296,
+      succeeded: 0,
+      deferred: 0,
+      failed: 0,
+      failureClasses: {
+        localStateFailures: 0,
+        routeUnavailableFailures: 0,
+        peerAuthorityFailures: 0,
+        catalogFailures: 0,
+        peerGovernanceFailures: 0,
+        deviceSyncFailures: 0,
+        manifestRefreshFailures: 0,
+        runtimeTaskFailures: 0,
+        attemptTimeoutFailures: 0,
+      },
+      unexpected: 1,
+    },
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(
+        evidencePath,
+        { failureDiagnostics: [{ clientId: "a2", accountSync }] },
         { secretValues: ["not-present-probe"] },
       ),
     );

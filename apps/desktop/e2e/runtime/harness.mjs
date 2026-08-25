@@ -27,6 +27,8 @@ const MAX_EVIDENCE_BYTES = 1_048_576;
 const MAX_EVIDENCE_STRING_BYTES = 16_384;
 const WEBDRIVER_STARTUP_SCRIPT_TIMEOUT_MS = 5_000;
 const WEBDRIVER_SCRIPT_TIMEOUT_MS = 300_000;
+const SECRET_SCAN_MAX_READ_RETRIES = 20;
+const SECRET_SCAN_RETRY_DELAY_MS = 100;
 const RUNTIME_MARKER = ".hub-runtime-owner";
 const JOB_SUPERVISOR = path.join(path.dirname(fileURLToPath(import.meta.url)), "job-supervisor.ps1");
 const FORBIDDEN_EVIDENCE_KEY =
@@ -37,7 +39,7 @@ const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
 const ALLOWED_EVIDENCE_CONTAINER_KEY =
-  /^(?:clients|delivery|failureDiagnostics|friendPacketRejections|roomSync|routes|steps|terminalGovernance)$/u;
+  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomSync|routes|steps|terminalGovernance)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const ROUTE_COUNTER_KEYS = new Set([
   "deliveryRoutes",
@@ -51,6 +53,24 @@ const ROUTE_COUNTER_KEYS = new Set([
   "joinedSpacePeerRoutes",
   "staticContactRouteCandidates",
   "staticSameAccountDeviceRouteCandidates",
+]);
+const ACCOUNT_SYNC_TRIGGERS = new Set([
+  "startup",
+  "account_mutation",
+  "interval",
+  "route_upsert",
+  "recovery_coalesced",
+]);
+const ACCOUNT_SYNC_FAILURE_COUNTER_KEYS = new Set([
+  "localStateFailures",
+  "routeUnavailableFailures",
+  "peerAuthorityFailures",
+  "catalogFailures",
+  "peerGovernanceFailures",
+  "deviceSyncFailures",
+  "manifestRefreshFailures",
+  "runtimeTaskFailures",
+  "attemptTimeoutFailures",
 ]);
 const DELIVERY_RETRY_COUNTER_KEYS = new Set([
   "routesConsidered",
@@ -971,7 +991,11 @@ async function renameWithTransientRetry(source, destination) {
   }
 }
 
-export async function assertBytesAbsentFromDirectory(directory, secret) {
+export async function assertBytesAbsentFromDirectory(directory, secret, {
+  readFile: readCandidate = readFile,
+  delay: wait = delay,
+  maxReadRetries = SECRET_SCAN_MAX_READ_RETRIES,
+} = {}) {
   const needle = Buffer.from(secret, "utf8");
   assert.ok(needle.length > 0, "secret probe must not be empty");
   const pending = [path.resolve(directory)];
@@ -983,12 +1007,20 @@ export async function assertBytesAbsentFromDirectory(directory, secret) {
         pending.push(candidate);
       } else if (entry.isFile()) {
         let bytes;
-        try {
-          bytes = await readFile(candidate);
-        } catch (error) {
-          if (error?.code === "ENOENT") continue;
-          throw error;
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            bytes = await readCandidate(candidate);
+            break;
+          } catch (error) {
+            if (error?.code === "ENOENT") break;
+            if (!["EBUSY", "EPERM"].includes(error?.code)) throw error;
+            if (attempt >= maxReadRetries) {
+              throw new Error("secret scan read retry exhausted");
+            }
+            await wait(SECRET_SCAN_RETRY_DELAY_MS);
+          }
         }
+        if (bytes === undefined) continue;
         assert.equal(
           bytes.includes(needle),
           false,
@@ -1063,6 +1095,86 @@ function normalizeWindowsPath(value) {
 function assertDistinctPaths(paths) {
   const normalized = paths.map(normalizeWindowsPath);
   assert.equal(new Set(normalized).size, normalized.length, "runtime paths must be distinct");
+}
+
+function assertExactEvidenceKeys(value, required, optional, location) {
+  const allowed = new Set([...required, ...optional]);
+  for (const key of Object.keys(value)) {
+    assert.equal(allowed.has(key), true, `${location}.${key} is not approved`);
+  }
+  for (const key of required) {
+    assert.equal(Object.hasOwn(value, key), true, `${location}.${key} is required`);
+  }
+}
+
+function assertAccountSyncDiagnostic(value, location) {
+  assert.ok(
+    value !== null && typeof value === "object" && !Array.isArray(value)
+      && Object.getPrototypeOf(value) === Object.prototype,
+    `${location} must be a plain diagnostic object`,
+  );
+  assert.equal(typeof value.state, "string", `${location}.state is required`);
+  if (value.state === "query_failed") {
+    assertExactEvidenceKeys(value, ["state", "code"], [], location);
+    assert.match(value.code, /^[a-z0-9_]{1,64}$/u, `${location}.code is not approved`);
+    return;
+  }
+  if (value.state === "not_observed" || value.state === "invalid_shape") {
+    assertExactEvidenceKeys(value, ["state"], [], location);
+    return;
+  }
+  assert.equal(value.state, "observed", `${location}.state is not approved`);
+  assertExactEvidenceKeys(
+    value,
+    ["state", "trigger", "routesConsidered", "succeeded", "deferred", "failed", "failureClasses"],
+    ["lastCatalogFailure", "lastDeviceSyncFailure", "routes"],
+    location,
+  );
+  assert.equal(ACCOUNT_SYNC_TRIGGERS.has(value.trigger), true, `${location}.trigger is not approved`);
+  for (const key of ["routesConsidered", "succeeded", "deferred", "failed"]) {
+    assert.ok(
+      Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 4_294_967_295,
+      `${location}.${key} is not a u32 count`,
+    );
+  }
+  assert.ok(
+    value.failureClasses !== null && typeof value.failureClasses === "object"
+      && !Array.isArray(value.failureClasses)
+      && Object.getPrototypeOf(value.failureClasses) === Object.prototype,
+    `${location}.failureClasses must be a plain diagnostic object`,
+  );
+  assertExactEvidenceKeys(
+    value.failureClasses,
+    ACCOUNT_SYNC_FAILURE_COUNTER_KEYS,
+    [],
+    `${location}.failureClasses`,
+  );
+  for (const key of ACCOUNT_SYNC_FAILURE_COUNTER_KEYS) {
+    assert.ok(
+      Number.isSafeInteger(value.failureClasses[key])
+        && value.failureClasses[key] >= 0
+        && value.failureClasses[key] <= 4_294_967_295,
+      `${location}.failureClasses.${key} is not a u32 count`,
+    );
+  }
+  for (const key of ["lastCatalogFailure", "lastDeviceSyncFailure"]) {
+    if (Object.hasOwn(value, key)) {
+      assert.match(value[key], /^[a-z0-9_]{1,64}$/u, `${location}.${key} is not approved`);
+    }
+  }
+  if (!Object.hasOwn(value, "routes")) return;
+  assert.ok(
+    value.routes !== null && typeof value.routes === "object" && !Array.isArray(value.routes)
+      && Object.getPrototypeOf(value.routes) === Object.prototype,
+    `${location}.routes must be a plain diagnostic object`,
+  );
+  assertExactEvidenceKeys(value.routes, ROUTE_COUNTER_KEYS, [], `${location}.routes`);
+  for (const key of ROUTE_COUNTER_KEYS) {
+    assert.ok(
+      Number.isSafeInteger(value.routes[key]) && value.routes[key] >= 0 && value.routes[key] <= 65_535,
+      `${location}.routes.${key} is not a u16 count`,
+    );
+  }
 }
 
 function validateEvidence(value, location, diagnosticScope = null) {
@@ -1258,6 +1370,15 @@ function validateEvidence(value, location, diagnosticScope = null) {
         Array.isArray(item),
         `${location}.${key} must be a diagnostic array`,
       );
+    } else if (key === "accountSync") {
+      assert.match(
+        location,
+        /^evidence\.failureDiagnostics\[\d+\]$/u,
+        `${location}.${key} diagnostic container is not approved`,
+      );
+      assert.equal(diagnosticScope, null, `${location}.${key} nested diagnostic container is not approved`);
+      assertAccountSyncDiagnostic(item, `${location}.${key}`);
+      continue;
     } else if (key === "routes" || key === "delivery" || key === "terminalGovernance") {
       assert.match(
         location,
