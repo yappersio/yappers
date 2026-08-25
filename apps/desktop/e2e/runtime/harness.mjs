@@ -982,8 +982,15 @@ export async function assertBytesAbsentFromDirectory(directory, secret) {
       if (entry.isDirectory()) {
         pending.push(candidate);
       } else if (entry.isFile()) {
+        let bytes;
+        try {
+          bytes = await readFile(candidate);
+        } catch (error) {
+          if (error?.code === "ENOENT") continue;
+          throw error;
+        }
         assert.equal(
-          (await readFile(candidate)).includes(needle),
+          bytes.includes(needle),
           false,
           `secret probe leaked as plaintext in ${candidate}`,
         );
