@@ -63,6 +63,31 @@ class SecretRegistry {
   }
 }
 
+const roomLiveDiagnosticCountKeys = [
+  "connectedWorkers",
+  "selectedExternalPeers",
+  "selectedExternalRooms",
+  "prewarmRuns",
+  "prewarmTargets",
+  "prewarmEnsureOk",
+  "prewarmEnsureFail",
+  "prewarmSelectionOk",
+  "prewarmSelectionFail",
+  "renewalTicks",
+  "renewalImmediateRuns",
+  "renewalEligibleRooms",
+  "renewalAuthorOk",
+  "renewalAuthorFail",
+  "renewalEnqueueOk",
+  "renewalEnqueueFull",
+  "renewalEnqueueClosed",
+  "renewalSendOk",
+  "renewalSendNoSession",
+  "renewalSendTargetChanged",
+  "renewalSendNetworkFail",
+];
+const roomLiveDiagnosticKeys = new Set([...roomLiveDiagnosticCountKeys, "prewarmReady"]);
+
 assert.equal(path.dirname(artifacts), targetRoot, "evidence path escaped repository target");
 await access(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
@@ -839,31 +864,6 @@ const accountSyncRouteCounts = [
   "staticContactRouteCandidates",
   "staticSameAccountDeviceRouteCandidates",
 ];
-
-const roomLiveDiagnosticCountKeys = [
-  "connectedWorkers",
-  "selectedExternalPeers",
-  "selectedExternalRooms",
-  "prewarmRuns",
-  "prewarmTargets",
-  "prewarmEnsureOk",
-  "prewarmEnsureFail",
-  "prewarmSelectionOk",
-  "prewarmSelectionFail",
-  "renewalTicks",
-  "renewalImmediateRuns",
-  "renewalEligibleRooms",
-  "renewalAuthorOk",
-  "renewalAuthorFail",
-  "renewalEnqueueOk",
-  "renewalEnqueueFull",
-  "renewalEnqueueClosed",
-  "renewalSendOk",
-  "renewalSendNoSession",
-  "renewalSendTargetChanged",
-  "renewalSendNetworkFail",
-];
-const roomLiveDiagnosticKeys = new Set([...roomLiveDiagnosticCountKeys, "prewarmReady"]);
 
 function sanitizeRoomLiveDiagnostic(value) {
   if (!isPlainRecord(value)) return null;
