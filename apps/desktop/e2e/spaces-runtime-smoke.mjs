@@ -208,6 +208,27 @@ function sanitizeAccountSyncDiagnostic(value) {
   return summary;
 }
 
+function sanitizeSyncDiagnostics(value) {
+  if (!Array.isArray(value)) return [];
+  return value.slice(-8).flatMap((entry) => {
+    if (!isPlainRecord(entry)) return [];
+    const semantic = {};
+    if (typeof entry.direction === "string") semantic.direction = entry.direction;
+    if (typeof entry.outcome === "string") {
+      semantic.outcome = entry.outcome;
+      if (entry.outcome === "retry_scheduled") semantic.retryReason = entry.outcome;
+    }
+    if (
+      Number.isSafeInteger(entry.failureCode) &&
+      entry.failureCode >= 0 &&
+      entry.failureCode <= 65_535
+    ) {
+      semantic.failureCode = entry.failureCode;
+    }
+    return Object.keys(semantic).length === 0 ? [] : [semantic];
+  });
+}
+
 assert.ok(accountSyncTriggers.size > 0, "account sync sanitizer triggers initialize before workflow");
 assert.ok(
   accountSyncFailureCounters.length > 0 && accountSyncRouteCounts.length > 0,
@@ -1035,25 +1056,10 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
       record.authorityState = diagnostic.targetAuthorityState;
     }
 
-    const roomSync = Array.isArray(diagnostic.roomSync)
-      ? diagnostic.roomSync.slice(-8).flatMap((entry) => {
-          const semantic = {};
-          if (typeof entry.direction === "string") semantic.direction = entry.direction;
-          if (typeof entry.outcome === "string") {
-            semantic.outcome = entry.outcome;
-            if (entry.outcome === "retry_scheduled") semantic.retryReason = entry.outcome;
-          }
-          if (
-            Number.isSafeInteger(entry.failureCode) &&
-            entry.failureCode >= 0 &&
-            entry.failureCode <= 65_535
-          ) {
-            semantic.failureCode = entry.failureCode;
-          }
-          return Object.keys(semantic).length === 0 ? [] : [semantic];
-        })
-      : [];
+    const roomSync = sanitizeSyncDiagnostics(diagnostic.roomSync);
     if (roomSync.length > 0) record.roomSync = roomSync;
+    const siblingBootstrap = sanitizeSyncDiagnostics(diagnostic.siblingBootstrap);
+    if (siblingBootstrap.length > 0) record.siblingBootstrap = siblingBootstrap;
   }
   const accountSyncResult = await captureInvoke(current, "get_account_sync_diagnostic");
   record.accountSync = accountSyncDiagnosticValue(accountSyncResult);

@@ -524,6 +524,40 @@ try {
       ),
     );
   }
+  const siblingBootstrap = [
+    {
+      direction: "outbound",
+      outcome: "retry_scheduled",
+      retryReason: "retry_scheduled",
+      failureCode: 17,
+    },
+  ];
+  await assert.doesNotReject(
+    writeSanitizedEvidence(
+      evidencePath,
+      { failureDiagnostics: [{ clientId: "a2", siblingBootstrap }] },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
+  for (const invalidSiblingBootstrap of [
+    {},
+    [{ direction: "outbound", status: "ready" }],
+    [{ direction: "outbound", raw: "internal-message" }],
+    [{ failureCode: 65_536 }],
+    Array.from({ length: 9 }, () => ({ outcome: "completed" })),
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(
+        evidencePath,
+        {
+          failureDiagnostics: [
+            { clientId: "a2", siblingBootstrap: invalidSiblingBootstrap },
+          ],
+        },
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
+  }
   await assert.rejects(
     writeSanitizedEvidence(
       evidencePath,
@@ -640,6 +674,11 @@ try {
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: "122" }] }] },
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: -1 }] }] },
     { failureDiagnostics: [{ clientId: "a2", roomSync: [{ failureCode: 65_536 }] }] },
+    {
+      failureDiagnostics: [
+        { clientId: "a2", roomSync: [{ direction: "outbound", status: "ready" }] },
+      ],
+    },
     {
       failureDiagnostics: [
         { clientId: "a2", friendPacketRejections: [{ failureFamily: "unknown" }] },

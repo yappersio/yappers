@@ -39,7 +39,7 @@ const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
 const ALLOWED_EVIDENCE_CONTAINER_KEY =
-  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomLive|roomSync|routes|steps|terminalGovernance)$/u;
+  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomLive|roomSync|routes|siblingBootstrap|steps|terminalGovernance)$/u;
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const ROUTE_COUNTER_KEYS = new Set([
   "deliveryRoutes",
@@ -99,6 +99,12 @@ const ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS = new Set([
   "renewalSendNoSession",
   "renewalSendTargetChanged",
   "renewalSendNetworkFail",
+]);
+const SYNC_DIAGNOSTIC_FIELDS = new Set([
+  "direction",
+  "outcome",
+  "retryReason",
+  "failureCode",
 ]);
 const ROOM_LIVE_DIRECTORY_FAILURES = new Set([
   "snapshot_changed",
@@ -1410,6 +1416,8 @@ function validateEvidence(value, location, diagnosticScope = null) {
     assert.equal(Object.keys(value).length, value.length, `${location} sparse array is not approved`);
     if (diagnosticScope === "friendPacketRejections") {
       assert.ok(value.length <= 8, `${location} FriendPacket rejection list exceeds bound`);
+    } else if (diagnosticScope === "roomSync" || diagnosticScope === "siblingBootstrap") {
+      assert.ok(value.length <= 8, `${location} sync diagnostic list exceeds bound`);
     }
     for (let index = 0; index < value.length; index += 1) {
       assert.equal(Object.hasOwn(value, index), true, `${location} sparse array is not approved`);
@@ -1435,6 +1443,13 @@ function validateEvidence(value, location, diagnosticScope = null) {
         Array.isArray(item),
         `${location}.${key} must be a diagnostic array`,
       );
+    } else if (key === "roomSync" || key === "siblingBootstrap") {
+      assert.match(
+        location,
+        /^evidence\.failureDiagnostics\[\d+\]$/u,
+        `${location}.${key} diagnostic container is not approved`,
+      );
+      assert.ok(Array.isArray(item), `${location}.${key} must be a diagnostic array`);
     } else if (key === "accountSync") {
       assert.match(
         location,
@@ -1474,7 +1489,7 @@ function validateEvidence(value, location, diagnosticScope = null) {
       item,
       `${location}.${key}`,
       key === "routes" || key === "delivery" || key === "terminalGovernance"
-        || key === "friendPacketRejections"
+        || key === "friendPacketRejections" || key === "roomSync" || key === "siblingBootstrap"
         ? key
         : diagnosticScope,
     );
@@ -1484,6 +1499,19 @@ function validateEvidence(value, location, diagnosticScope = null) {
       Object.keys(value),
       ["failureFamily"],
       `${location} FriendPacket rejection shape is invalid`,
+    );
+  } else if (diagnosticScope === "roomSync" || diagnosticScope === "siblingBootstrap") {
+    const fields = Object.keys(value);
+    assert.ok(fields.length > 0, `${location} sync diagnostic entry is empty`);
+    assert.equal(
+      fields.every((field) => SYNC_DIAGNOSTIC_FIELDS.has(field)),
+      true,
+      `${location} sync diagnostic shape is invalid`,
+    );
+    assert.equal(
+      Object.hasOwn(value, "retryReason"),
+      value.outcome === "retry_scheduled",
+      `${location} retry reason does not match outcome`,
     );
   } else if (diagnosticScope === "terminalGovernance") {
     assert.equal(
