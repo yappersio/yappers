@@ -499,6 +499,7 @@ pub enum DesktopStateError {
     InvalidSpaceSearchQuery,
     SpaceMessageDeleted,
     SpaceMessageDeliveryFailed,
+    SpaceMessageAuthoring(Box<hub_app::RoomMessageAuthoringError>),
     SpaceSearchProjectionChanged,
     SpaceSearchReductionLimit,
     SpaceFreshnessUnavailable,

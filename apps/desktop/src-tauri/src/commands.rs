@@ -203,9 +203,105 @@ impl From<(RoomId, RoomApprovalJoinDenialOutcome)> for SpaceApprovalJoinRequestM
     }
 }
 
+fn space_message_authoring_diagnostic(error: &hub_app::RoomMessageAuthoringError) -> &'static str {
+    use hub_app::RoomMessageAuthoringError as Error;
+    match error {
+        Error::AccountNotInitialized => "account_not_initialized",
+        Error::AccountAuthorityUnavailable => "account_authority_unavailable",
+        Error::LocalDeviceMismatch => "local_device_mismatch",
+        Error::LocalDeviceInactive => "local_device_inactive",
+        Error::AccessDenied => "access_denied",
+        Error::InvalidMentionTarget => "invalid_mention_target",
+        Error::MissingChannel => "missing_channel",
+        Error::ArchivedChannel => "archived_channel",
+        Error::NoActiveSegment => "no_active_segment",
+        Error::ActiveSegmentMaxAgeReached => "active_segment_max_age_reached",
+        Error::ActiveSegmentClockRollback => "active_segment_clock_rollback",
+        Error::ExpectedSegmentMismatch => "expected_segment_mismatch",
+        Error::InvalidInput => "invalid_input",
+        Error::IdempotencyConflict => "idempotency_conflict",
+        Error::InvalidTrustedState => "invalid_trusted_state",
+        Error::MissingMessage => "missing_message",
+        Error::DeletedMessage => "deleted_message",
+        Error::StaleRevision { .. } => "stale_revision",
+        Error::MissingThreadParent => "missing_thread_parent",
+        Error::SegmentSequenceExhausted => "segment_sequence_exhausted",
+        Error::IndexSequenceExhausted => "index_sequence_exhausted",
+        Error::InvalidRetentionTarget => "invalid_retention_target",
+        Error::RetentionRequiresRotation => "retention_requires_rotation",
+        Error::AuthorSequenceExhausted => "author_sequence_exhausted",
+        Error::Unavailable => "unavailable",
+        Error::Store(_) => "store",
+        Error::Limit(_) => "limit",
+        Error::Canonical(_) => "canonical",
+        Error::Crypto(_) => "crypto",
+        Error::ChannelIndexStaging(_) => "channel_index_staging",
+        Error::SegmentStaging(_) => "segment_staging",
+        Error::Admission(error) => room_message_admission_diagnostic(error),
+        Error::Authority(_) => "authority",
+        Error::Outbox(_) => "outbox",
+    }
+}
+
+fn room_message_admission_diagnostic(
+    error: &hub_app::sync::RoomDocumentAdmissionError,
+) -> &'static str {
+    use hub_app::sync::RoomDocumentAdmissionError as Error;
+    match error {
+        Error::AccountAuthorityUnavailable(_) => "admission_account_authority",
+        Error::StaleRoomAuthority | Error::CommitAuthorizationRejected | Error::Authority(_) => {
+            "admission_current_authority"
+        }
+        Error::GovernanceStore(_) | Error::PeerGovernanceStore(_) => "admission_frontier",
+        Error::SnapshotScopeMismatch
+        | Error::RoomCoreProofUnavailable
+        | Error::InvalidRoomFreezeEvidence
+        | Error::InvalidBootstrapEvidence
+        | Error::InvalidLocalMetadataAcceptance
+        | Error::InvalidRetentionEvidence
+        | Error::SegmentAlreadyAccepted
+        | Error::InvalidRecoveryTarget
+        | Error::InvalidTerminalGovernanceAcceptance
+        | Error::InvalidStagedAuthoritySet
+        | Error::ManifestAuthority(_)
+        | Error::Crypto(_)
+        | Error::RoomTerminalGovernanceStore(_)
+        | Error::Source(_)
+        | Error::Store(_)
+        | Error::RoomCoreStore(_)
+        | Error::RoomChannelIndexStore(_)
+        | Error::RoomSegmentStore(_)
+        | Error::RoomRetentionStore(_)
+        | Error::RoomDurabilityStore(_)
+        | Error::RoomRetentionQuarantine(_)
+        | Error::RoomRetentionCompaction(_)
+        | Error::RoomFreeze(_)
+        | Error::RoomGenesisFreeze(_)
+        | Error::RoomAccountAuthority(_)
+        | Error::ExistingRecoveryShape(_)
+        | Error::ExistingRecoveryStore(_)
+        | Error::ManifestStore(_)
+        | Error::CoreStaging(_)
+        | Error::Genesis(_)
+        | Error::CoreAdmission(_)
+        | Error::ChannelStaging(_)
+        | Error::SegmentStaging(_)
+        | Error::ChannelAdmission(_)
+        | Error::SegmentAdmission(_)
+        | Error::ChannelCatchUp(_)
+        | Error::RetainedClosure(_)
+        | Error::PendingRetentionRetry(_) => "admission",
+    }
+}
+
 impl From<DesktopStateError> for CommandError {
     fn from(error: DesktopStateError) -> Self {
-        let diagnostic = error.create_space_diagnostic();
+        let diagnostic = match &error {
+            DesktopStateError::SpaceMessageAuthoring(error) => {
+                Some(space_message_authoring_diagnostic(error))
+            }
+            _ => error.create_space_diagnostic(),
+        };
         if let Some(diagnostic) = error.account_projection_diagnostic() {
             eprintln!(
                 "Hub desktop projection failed: code=account_projection_failed cause={}",
@@ -305,9 +401,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
             DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
             DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
-            DesktopStateError::SpaceProjection | DesktopStateError::SpaceCreate(_) => {
-                "backend_unavailable"
-            }
+            DesktopStateError::SpaceProjection
+            | DesktopStateError::SpaceCreate(_)
+            | DesktopStateError::SpaceMessageAuthoring(_) => "backend_unavailable",
             DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
             DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
@@ -2370,6 +2466,7 @@ pub(crate) fn emit_revision(app: &AppHandle, revision: u64) {
 
 #[cfg(test)]
 mod tests {
+    use hub_core::ids::AccountId;
     use std::{
         num::NonZeroU16,
         sync::{
@@ -2925,6 +3022,59 @@ mod tests {
             assert_eq!(
                 serde_json::to_value(CommandError::from(error)).unwrap(),
                 serde_json::json!({ "code": code })
+            );
+        }
+    }
+
+    #[test]
+    fn space_message_authoring_error_serializes_redacted_diagnostic() {
+        let value = serde_json::to_value(CommandError::from(
+            DesktopStateError::SpaceMessageAuthoring(Box::new(
+                hub_app::RoomMessageAuthoringError::NoActiveSegment,
+            )),
+        ))
+        .unwrap();
+        assert_eq!(value["code"], "backend_unavailable");
+        assert_eq!(value["diagnostic"], "no_active_segment");
+        assert_eq!(value.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn space_message_admission_families_serialize_exact_diagnostics() {
+        for (error, diagnostic) in [
+            (
+                hub_app::sync::RoomDocumentAdmissionError::AccountAuthorityUnavailable(
+                    AccountId::from_bytes([0x41; 32]),
+                ),
+                "admission_account_authority",
+            ),
+            (
+                hub_app::sync::RoomDocumentAdmissionError::StaleRoomAuthority,
+                "admission_current_authority",
+            ),
+            (
+                hub_app::sync::RoomDocumentAdmissionError::GovernanceStore(
+                    hub_store::GovernanceStoreError::InvalidOperation,
+                ),
+                "admission_frontier",
+            ),
+            (
+                hub_app::sync::RoomDocumentAdmissionError::SnapshotScopeMismatch,
+                "admission",
+            ),
+        ] {
+            let value = serde_json::to_value(CommandError::from(
+                DesktopStateError::SpaceMessageAuthoring(Box::new(
+                    hub_app::RoomMessageAuthoringError::Admission(Box::new(error)),
+                )),
+            ))
+            .unwrap();
+            assert_eq!(
+                value,
+                serde_json::json!({
+                    "code": "backend_unavailable",
+                    "diagnostic": diagnostic,
+                })
             );
         }
     }
