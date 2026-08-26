@@ -846,6 +846,11 @@ pub(crate) enum RoomInvalidation {
         room_id: hub_core::ids::RoomId,
         channel_id: hub_core::ids::RoomChannelId,
     },
+    ContentDocument {
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+        document_id: hub_core::ids::RoomDocumentId,
+    },
     AuthorityChannel {
         room_id: hub_core::ids::RoomId,
         channel_id: hub_core::ids::RoomChannelId,
@@ -1180,6 +1185,7 @@ impl HubApp {
             | RoomInvalidation::Authority { room_id }
             | RoomInvalidation::JoinRequests { room_id }
             | RoomInvalidation::Channel { room_id, .. }
+            | RoomInvalidation::ContentDocument { room_id, .. }
             | RoomInvalidation::AuthorityChannel { room_id, .. }
             | RoomInvalidation::LiveOutbox { room_id, .. }
             | RoomInvalidation::LiveChannel { room_id, .. }
@@ -1223,6 +1229,21 @@ impl HubApp {
                 StateInvalidationScope::SpaceChannel {
                     room_id,
                     channel_id,
+                },
+            ],
+            RoomInvalidation::ContentDocument {
+                room_id,
+                channel_id,
+                document_id,
+            } => vec![
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+                StateInvalidationScope::SpaceDocumentContent {
+                    room_id,
+                    document_id,
                 },
             ],
             RoomInvalidation::AuthorityChannel {

@@ -45,6 +45,10 @@ pub enum StateInvalidationScope {
         provider_device_generation: u32,
         provider_endpoint_id: IrohEndpointId,
     },
+    SpaceDocumentContent {
+        room_id: RoomId,
+        document_id: RoomDocumentId,
+    },
     SpaceLiveOutbox {
         room_id: RoomId,
     },
@@ -473,6 +477,42 @@ mod tests {
                 },
                 StateInvalidationScope::SpaceAuthority { room_id },
                 StateInvalidationScope::SpaceLiveOutbox { room_id },
+            ]
+        );
+        assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn content_document_change_has_ui_and_lifecycle_content_scopes_only() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let mut receiver = app.subscribe_state_invalidations();
+        let account_id = account(14);
+        let room_id = RoomId::from_bytes([15; RoomId::BYTE_LEN]);
+        let channel_id = RoomChannelId::from_bytes([16; RoomChannelId::BYTE_LEN]);
+        let document_id = RoomDocumentId::from_bytes([17; RoomDocumentId::BYTE_LEN]);
+
+        app.publish_room_invalidation(
+            account_id,
+            crate::RoomInvalidation::ContentDocument {
+                room_id,
+                channel_id,
+                document_id,
+            },
+        );
+
+        assert_eq!(
+            receiver.try_recv().unwrap().scopes.as_slice(),
+            [
+                StateInvalidationScope::Space { room_id },
+                StateInvalidationScope::SpaceChannel {
+                    room_id,
+                    channel_id,
+                },
+                StateInvalidationScope::SpaceDocumentContent {
+                    room_id,
+                    document_id,
+                },
             ]
         );
         assert!(matches!(receiver.try_recv(), Err(TryRecvError::Empty)));
