@@ -391,6 +391,11 @@ try {
     spaceId,
     channelId,
     "live channel rename and reorder convergence",
+    [],
+    [
+      { channelId: liveChannelId, name: "operations", position: 0, archived: false },
+      { channelId, name: "general", position: 1, archived: false },
+    ],
   );
   assert.deepEqual(
     liveMetadata.channels.map(({ channelId: id, name, position }) => ({ id, name, position })),
@@ -1254,6 +1259,7 @@ async function waitForConvergence(
   channelId,
   label,
   expectedMessageIds = [],
+  expectedChannels = [],
 ) {
   let failureKind = "query_failed";
   const lastQueryFailures = new Map();
@@ -1310,9 +1316,34 @@ async function waitForConvergence(
         .map(([clientId, state]) => ({
           clientId,
           revision: state.revision,
+          categoryCount: state.categories.length,
+          channelCount: state.channels.length,
           messageCount: state.messages.length,
+          memberCount: state.members.length,
+          banCount: state.bans.length,
           messagePresence: expectedMessageIds.map((messageId) =>
             state.messages.some((message) => message.messageId === messageId),
+          ),
+          channelPresence: expectedChannels.map((expected) =>
+            state.channels.some((channel) => channel.channelId === expected.channelId),
+          ),
+          nameMatch: expectedChannels.map((expected) =>
+            state.channels.some(
+              (channel) =>
+                channel.channelId === expected.channelId && channel.name === expected.name,
+            ),
+          ),
+          positionMatch: expectedChannels.map((expected) =>
+            state.channels.some(
+              (channel) =>
+                channel.channelId === expected.channelId && channel.position === expected.position,
+            ),
+          ),
+          archivedMatch: expectedChannels.map((expected) =>
+            state.channels.some(
+              (channel) =>
+                channel.channelId === expected.channelId && channel.archived === expected.archived,
+            ),
           ),
         }));
       const querySummary = failures.length === 0
