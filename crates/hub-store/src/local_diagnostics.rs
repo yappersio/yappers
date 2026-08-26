@@ -322,11 +322,24 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SiblingDriverIoFrame = 236,
     SiblingDriverIoStream = 237,
     SiblingDriverIoResource = 238,
+    SiblingDriverFlowSessionState = 239,
+    SiblingDriverFlowScope = 240,
+    SiblingDriverFlowInventory = 241,
+    SiblingDriverFlowMetadataOrder = 242,
+    SiblingDriverFlowRetentionOrder = 243,
+    SiblingDriverFlowUnexpected = 244,
+    SiblingDriverFlowLimit = 245,
+    SiblingDriverFlowSequence = 246,
+    SiblingDriverFlowRecord = 247,
+    SiblingDriverFlowFrame = 248,
+    SiblingDriverFlowStream = 249,
+    SiblingDriverFlowAuthorityTransfer = 250,
+    SiblingDriverFlowResource = 251,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        matches!(self as u16, 120..=155 | 165..=220 | 228..=238)
+        matches!(self as u16, 120..=155 | 165..=220 | 228..=251)
     }
 
     const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
@@ -1352,6 +1365,19 @@ fn decode_room_sync_failure(
         236 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoFrame,
         237 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoStream,
         238 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoResource,
+        239 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSessionState,
+        240 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowScope,
+        241 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowInventory,
+        242 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowMetadataOrder,
+        243 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRetentionOrder,
+        244 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowUnexpected,
+        245 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowLimit,
+        246 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSequence,
+        247 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRecord,
+        248 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowFrame,
+        249 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowStream,
+        250 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowAuthorityTransfer,
+        251 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowResource,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1804,6 +1830,43 @@ mod tests {
         assert!(
             decode_record(account_id, &diagnostic_key(account_id, 180), &encoded).is_err(),
             "sibling IO subtype must be rejected for RoomSync protocol"
+        );
+        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
+        let sibling_flow_failures = [
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSessionState,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowScope,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowInventory,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowMetadataOrder,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRetentionOrder,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowUnexpected,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowLimit,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowSequence,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowRecord,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowFrame,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowStream,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowAuthorityTransfer,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverFlowResource,
+        ];
+        for (offset, failure) in sibling_flow_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(239_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 190).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        observation.protocol = LocalDiagnosticProtocol::RoomSync;
+        let encoded = encode_record(9, observation, None);
+        assert!(
+            decode_record(account_id, &diagnostic_key(account_id, 210), &encoded).is_err(),
+            "sibling flow subtype must be rejected for RoomSync protocol"
         );
 
         for retired in [33_u16, 34] {
