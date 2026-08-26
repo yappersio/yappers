@@ -272,11 +272,20 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SiblingFrameProviderProofRead = 186,
     SiblingFrameReceiverProofWrite = 187,
     SiblingFrameReadyRead = 188,
+    SiblingReadyReadTimeout = 189,
+    SiblingReadyReadHeader = 190,
+    SiblingReadyReadBody = 191,
+    SiblingReadyReadUnexpectedMessageType = 192,
+    SiblingReadyReadResource = 193,
+    SiblingReadyReadMalformedFrame = 194,
+    SiblingReadyReadCanonical = 195,
+    SiblingReadyReadUnexpectedWrite = 196,
+    SiblingProviderDriver = 197,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        matches!(self as u16, 120..=155 | 165..=188)
+        matches!(self as u16, 120..=155 | 165..=197)
     }
 
     const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
@@ -1245,6 +1254,15 @@ fn decode_room_sync_failure(
         186 => LocalDiagnosticRoomSyncFailure::SiblingFrameProviderProofRead,
         187 => LocalDiagnosticRoomSyncFailure::SiblingFrameReceiverProofWrite,
         188 => LocalDiagnosticRoomSyncFailure::SiblingFrameReadyRead,
+        189 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadTimeout,
+        190 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadHeader,
+        191 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadBody,
+        192 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedMessageType,
+        193 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadResource,
+        194 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadMalformedFrame,
+        195 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadCanonical,
+        196 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedWrite,
+        197 => LocalDiagnosticRoomSyncFailure::SiblingProviderDriver,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1559,6 +1577,32 @@ mod tests {
                 decode_record(
                     account_id,
                     &diagnostic_key(account_id, u64::try_from(offset + 50).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        let ready_and_driver_failures = [
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadTimeout,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadHeader,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadBody,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedMessageType,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadResource,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadMalformedFrame,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadCanonical,
+            LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedWrite,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderDriver,
+        ];
+        for (offset, failure) in ready_and_driver_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(189_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 70).unwrap()),
                     &encoded,
                 )
                 .unwrap()
