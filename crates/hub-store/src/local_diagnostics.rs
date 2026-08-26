@@ -281,11 +281,34 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SiblingReadyReadCanonical = 195,
     SiblingReadyReadUnexpectedWrite = 196,
     SiblingProviderDriver = 197,
+    SiblingDriverInvalidBudget = 198,
+    SiblingDriverLocalIdentityUnavailable = 199,
+    SiblingDriverSnapshotChanged = 200,
+    SiblingDriverDocumentLimit = 201,
+    SiblingDriverAuthorityRecordLimit = 202,
+    SiblingDriverMissingProviderMessage = 203,
+    SiblingDriverUnexpectedRecord = 204,
+    SiblingDriverHeadMismatch = 205,
+    SiblingDriverInstalledMismatch = 206,
+    SiblingDriverChangeBudgetExceeded = 207,
+    SiblingDriverInvalidAutomergeMessage = 208,
+    SiblingDriverInvalidRetention = 209,
+    SiblingDriverInvalidMetadataReceipt = 210,
+    SiblingDriverBootstrap = 211,
+    SiblingDriverAuthorization = 212,
+    SiblingDriverIo = 213,
+    SiblingDriverCanonical = 214,
+    SiblingDriverRecord = 215,
+    SiblingDriverShape = 216,
+    SiblingDriverLimit = 217,
+    SiblingDriverDocument = 218,
+    SiblingDriverAuthorityTransfer = 219,
+    SiblingDriverStore = 220,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        matches!(self as u16, 120..=155 | 165..=197)
+        matches!(self as u16, 120..=155 | 165..=220)
     }
 
     const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
@@ -1263,6 +1286,29 @@ fn decode_room_sync_failure(
         195 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadCanonical,
         196 => LocalDiagnosticRoomSyncFailure::SiblingReadyReadUnexpectedWrite,
         197 => LocalDiagnosticRoomSyncFailure::SiblingProviderDriver,
+        198 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidBudget,
+        199 => LocalDiagnosticRoomSyncFailure::SiblingDriverLocalIdentityUnavailable,
+        200 => LocalDiagnosticRoomSyncFailure::SiblingDriverSnapshotChanged,
+        201 => LocalDiagnosticRoomSyncFailure::SiblingDriverDocumentLimit,
+        202 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityRecordLimit,
+        203 => LocalDiagnosticRoomSyncFailure::SiblingDriverMissingProviderMessage,
+        204 => LocalDiagnosticRoomSyncFailure::SiblingDriverUnexpectedRecord,
+        205 => LocalDiagnosticRoomSyncFailure::SiblingDriverHeadMismatch,
+        206 => LocalDiagnosticRoomSyncFailure::SiblingDriverInstalledMismatch,
+        207 => LocalDiagnosticRoomSyncFailure::SiblingDriverChangeBudgetExceeded,
+        208 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidAutomergeMessage,
+        209 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidRetention,
+        210 => LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidMetadataReceipt,
+        211 => LocalDiagnosticRoomSyncFailure::SiblingDriverBootstrap,
+        212 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorization,
+        213 => LocalDiagnosticRoomSyncFailure::SiblingDriverIo,
+        214 => LocalDiagnosticRoomSyncFailure::SiblingDriverCanonical,
+        215 => LocalDiagnosticRoomSyncFailure::SiblingDriverRecord,
+        216 => LocalDiagnosticRoomSyncFailure::SiblingDriverShape,
+        217 => LocalDiagnosticRoomSyncFailure::SiblingDriverLimit,
+        218 => LocalDiagnosticRoomSyncFailure::SiblingDriverDocument,
+        219 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityTransfer,
+        220 => LocalDiagnosticRoomSyncFailure::SiblingDriverStore,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1603,6 +1649,46 @@ mod tests {
                 decode_record(
                     account_id,
                     &diagnostic_key(account_id, u64::try_from(offset + 70).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        let driver_failures = [
+            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidBudget,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverLocalIdentityUnavailable,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverSnapshotChanged,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverDocumentLimit,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityRecordLimit,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverMissingProviderMessage,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverUnexpectedRecord,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverHeadMismatch,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverInstalledMismatch,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverChangeBudgetExceeded,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidAutomergeMessage,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidRetention,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverInvalidMetadataReceipt,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverBootstrap,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorization,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIo,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverCanonical,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverRecord,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverShape,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverLimit,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverDocument,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityTransfer,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverStore,
+        ];
+        for (offset, failure) in driver_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(198_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 90).unwrap()),
                     &encoded,
                 )
                 .unwrap()
