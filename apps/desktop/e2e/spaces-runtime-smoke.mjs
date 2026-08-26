@@ -1149,21 +1149,19 @@ async function waitForOutgoingInvite(current, spaceId, targetAccountId, state) {
 }
 
 async function sendMessage(current, spaceId, channelId, text) {
-  const result = await captureInvoke(current, "send_space_message", {
+  const { response, roomRevision } = await invokeFreshRoomMutation(
+    current,
     spaceId,
-    channelId,
-    text,
-    mentionedAccountIds: [],
-    attachmentSelectionToken: null,
-  });
-  if (!result.ok) {
-    const network = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
-    throw new Error(
-      `send_space_message failed with ${describeBackendError(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
-    );
-  }
-  const response = result.value;
-  assertMutationWrite(response, "inserted");
+    "Space message send",
+    "send_space_message",
+    {
+      channelId,
+      text,
+      mentionedAccountIds: [],
+      attachmentSelectionToken: null,
+    },
+  );
+  assertMutationWrite(response, "inserted", roomRevision);
   assert.equal(response.outboxWrite, "enqueued", "message did not enqueue durable outbox work");
   return response;
 }
