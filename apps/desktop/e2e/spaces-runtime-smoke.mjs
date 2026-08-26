@@ -408,10 +408,27 @@ try {
     spaceId,
     channelId,
     "first active segment convergence",
+    [ownerMessage.messageId],
   );
-  await sendMessage(app("member-b1"), spaceId, channelId, "live-member-b");
-  await sendMessage(app("owner-a2"), spaceId, channelId, "live-owner-paired");
-  await waitForConvergence(memberApps(), spaceId, channelId, "live message convergence");
+  const memberMessage = await sendMessage(
+    app("member-b1"),
+    spaceId,
+    channelId,
+    "live-member-b",
+  );
+  const pairedOwnerMessage = await sendMessage(
+    app("owner-a2"),
+    spaceId,
+    channelId,
+    "live-owner-paired",
+  );
+  await waitForConvergence(
+    memberApps(),
+    spaceId,
+    channelId,
+    "live message convergence",
+    [ownerMessage.messageId, memberMessage.messageId, pairedOwnerMessage.messageId],
+  );
   step("online", "send_message", "converged");
 
   await stopClient("member-c1");
@@ -1231,15 +1248,23 @@ async function invokeFreshRoomMutation(current, spaceId, label, command, args) {
   throw new Error(`${command} exhausted bounded stale-revision retries`);
 }
 
-async function waitForConvergence(participants, spaceId, channelId, label) {
+async function waitForConvergence(
+  participants,
+  spaceId,
+  channelId,
+  label,
+  expectedMessageIds = [],
+) {
   let failureKind = "query_failed";
   const lastQueryFailures = new Map();
+  const lastSuccessfulStates = new Map();
   return poll(`${label} timed out`, async () => {
     const stateResults = await Promise.all(
       participants.map(async (current) => {
         try {
           const state = await canonicalState(current, spaceId, channelId);
           lastQueryFailures.delete(current.client.clientId);
+          lastSuccessfulStates.set(current.client.clientId, state);
           return { current, state };
         } catch (error) {
           rethrowIfOperationTimeout(error);
@@ -1275,10 +1300,21 @@ async function waitForConvergence(participants, spaceId, channelId, label) {
       const failures = [...lastQueryFailures]
         .sort(([left], [right]) => left.localeCompare(right))
         .map(([clientId, failure]) => ({ clientId, ...failure }));
+      const stateSummary = [...lastSuccessfulStates]
+        .sort(([left], [right]) => left.localeCompare(right))
+        .map(([clientId, state]) => ({
+          clientId,
+          revision: state.revision,
+          messageCount: state.messages.length,
+          messagePresence: expectedMessageIds.map((messageId) =>
+            state.messages.some((message) => message.messageId === messageId),
+          ),
+        }));
+      const querySummary = failures.length === 0
+        ? ""
+        : `; lastQueries=${JSON.stringify(failures)}`;
       throw new Error(
-        failures.length === 0
-          ? `${label} timed out`
-          : `${label} timed out; lastQueries=${JSON.stringify(failures)}`,
+        `${label} timed out${querySummary}; stateSummary=${JSON.stringify(stateSummary)}`,
       );
     });
   });
@@ -1310,6 +1346,7 @@ async function canonicalState(current, spaceId, channelId) {
     throw new CanonicalQueryError("members", "page_truncated");
   }
   return {
+    revision: detail.space.revision,
     name: detail.space.name,
     visibility: detail.space.visibility,
     categories: detail.space.categories
