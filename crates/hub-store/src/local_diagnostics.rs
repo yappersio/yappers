@@ -248,11 +248,28 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionDocumentBudget = 162,
     SessionDocumentStore = 163,
     SessionDocumentEngine = 164,
+    SiblingProviderCurrentAuthorityChanged = 165,
+    SiblingProviderPeerAuthorityInvalid = 166,
+    SiblingProviderManifest = 167,
+    SiblingProviderRoomAuthority = 168,
+    SiblingProviderRoomReference = 169,
+    SiblingProviderShape = 170,
+    SiblingProviderCrypto = 171,
+    SiblingProviderEntropy = 172,
+    SiblingProviderClock = 173,
+    SiblingProviderNonce = 174,
+    SiblingProviderRecoveryPlan = 175,
+    SiblingProviderPreparedStateChanged = 176,
+    SiblingProviderIntentUnavailable = 177,
+    SiblingProviderAccountViewUnavailable = 178,
+    SiblingProviderInvalidAccountView = 179,
+    SiblingProviderInvalidPrepared = 180,
+    SiblingProviderStore = 181,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        matches!(self as u16, 120..=155)
+        matches!(self as u16, 120..=155 | 165..=181)
     }
 
     const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
@@ -1197,6 +1214,23 @@ fn decode_room_sync_failure(
         162 => LocalDiagnosticRoomSyncFailure::SessionDocumentBudget,
         163 => LocalDiagnosticRoomSyncFailure::SessionDocumentStore,
         164 => LocalDiagnosticRoomSyncFailure::SessionDocumentEngine,
+        165 => LocalDiagnosticRoomSyncFailure::SiblingProviderCurrentAuthorityChanged,
+        166 => LocalDiagnosticRoomSyncFailure::SiblingProviderPeerAuthorityInvalid,
+        167 => LocalDiagnosticRoomSyncFailure::SiblingProviderManifest,
+        168 => LocalDiagnosticRoomSyncFailure::SiblingProviderRoomAuthority,
+        169 => LocalDiagnosticRoomSyncFailure::SiblingProviderRoomReference,
+        170 => LocalDiagnosticRoomSyncFailure::SiblingProviderShape,
+        171 => LocalDiagnosticRoomSyncFailure::SiblingProviderCrypto,
+        172 => LocalDiagnosticRoomSyncFailure::SiblingProviderEntropy,
+        173 => LocalDiagnosticRoomSyncFailure::SiblingProviderClock,
+        174 => LocalDiagnosticRoomSyncFailure::SiblingProviderNonce,
+        175 => LocalDiagnosticRoomSyncFailure::SiblingProviderRecoveryPlan,
+        176 => LocalDiagnosticRoomSyncFailure::SiblingProviderPreparedStateChanged,
+        177 => LocalDiagnosticRoomSyncFailure::SiblingProviderIntentUnavailable,
+        178 => LocalDiagnosticRoomSyncFailure::SiblingProviderAccountViewUnavailable,
+        179 => LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidAccountView,
+        180 => LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidPrepared,
+        181 => LocalDiagnosticRoomSyncFailure::SiblingProviderStore,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1457,6 +1491,44 @@ mod tests {
                 observation
             );
         }
+
+        let provider_failures = [
+            LocalDiagnosticRoomSyncFailure::SiblingProviderCurrentAuthorityChanged,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderPeerAuthorityInvalid,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderManifest,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderRoomAuthority,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderRoomReference,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderShape,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderCrypto,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderEntropy,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderClock,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderNonce,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderRecoveryPlan,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderPreparedStateChanged,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderIntentUnavailable,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderAccountViewUnavailable,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidAccountView,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderInvalidPrepared,
+            LocalDiagnosticRoomSyncFailure::SiblingProviderStore,
+        ];
+        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
+        observation.outcome = LocalDiagnosticOutcome::Rejected;
+        for (offset, failure) in provider_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(165_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 30).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        observation.protocol = LocalDiagnosticProtocol::RoomSync;
 
         for retired in [33_u16, 34] {
             let mut encoded = encode_record(9, observation, None);
