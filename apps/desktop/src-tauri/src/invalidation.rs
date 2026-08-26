@@ -237,6 +237,9 @@ fn map_scope(scope: StateInvalidationScope) -> InvalidationScope {
                 space_id: encode_id(room_id.as_bytes()),
             }
         }
+        StateInvalidationScope::SpaceDocumentContent { room_id, .. } => InvalidationScope::Space {
+            space_id: encode_id(room_id.as_bytes()),
+        },
         StateInvalidationScope::SpaceLiveOutbox { room_id } => InvalidationScope::Space {
             space_id: encode_id(room_id.as_bytes()),
         },
