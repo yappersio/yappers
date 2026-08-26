@@ -1282,9 +1282,14 @@ async function waitForConvergence(
       clientId: current.client.clientId,
       state,
     }));
+    const comparableBaseline = comparableCanonicalState(states[0].state);
     for (const current of states.slice(1)) {
       try {
-        assert.deepEqual(current.state, states[0].state, "canonical state differs");
+        assert.deepEqual(
+          comparableCanonicalState(current.state),
+          comparableBaseline,
+          "canonical state differs",
+        );
       } catch {
         failureKind = "state_mismatch";
         return null;
@@ -1318,6 +1323,12 @@ async function waitForConvergence(
       );
     });
   });
+}
+
+function comparableCanonicalState(state) {
+  // Revision is a client-local stale-write token, not distributed convergence identity.
+  const { revision: _revision, ...comparable } = state;
+  return comparable;
 }
 
 async function canonicalState(current, spaceId, channelId) {
