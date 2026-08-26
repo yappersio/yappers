@@ -335,6 +335,24 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SiblingDriverFlowStream = 249,
     SiblingDriverFlowAuthorityTransfer = 250,
     SiblingDriverFlowResource = 251,
+    ConnectionConnectResource = 252,
+    ConnectionConnectTimeout = 253,
+    ConnectionConnectIrohSetup = 254,
+    ConnectionConnectIrohConnecting = 255,
+    ConnectionConnectIrohConnection = 256,
+    ConnectionConnectIrohOther = 257,
+    ConnectionFrameReadTimeout = 258,
+    ConnectionFrameWriteTimeout = 259,
+    ConnectionFrameHeaderEarly = 260,
+    ConnectionFrameHeaderTransport = 261,
+    ConnectionFrameBodyEarly = 262,
+    ConnectionFrameBodyTransport = 263,
+    ConnectionFrameWriteStopped = 264,
+    ConnectionFrameWriteConnectionLost = 265,
+    ConnectionFrameUnexpectedMessageType = 266,
+    ConnectionFrameResource = 267,
+    ConnectionFrameShape = 268,
+    ConnectionFrameCanonical = 269,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1378,6 +1396,24 @@ fn decode_room_sync_failure(
         249 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowStream,
         250 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowAuthorityTransfer,
         251 => LocalDiagnosticRoomSyncFailure::SiblingDriverFlowResource,
+        252 => LocalDiagnosticRoomSyncFailure::ConnectionConnectResource,
+        253 => LocalDiagnosticRoomSyncFailure::ConnectionConnectTimeout,
+        254 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohSetup,
+        255 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnecting,
+        256 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnection,
+        257 => LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohOther,
+        258 => LocalDiagnosticRoomSyncFailure::ConnectionFrameReadTimeout,
+        259 => LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteTimeout,
+        260 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderEarly,
+        261 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderTransport,
+        262 => LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyEarly,
+        263 => LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyTransport,
+        264 => LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteStopped,
+        265 => LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteConnectionLost,
+        266 => LocalDiagnosticRoomSyncFailure::ConnectionFrameUnexpectedMessageType,
+        267 => LocalDiagnosticRoomSyncFailure::ConnectionFrameResource,
+        268 => LocalDiagnosticRoomSyncFailure::ConnectionFrameShape,
+        269 => LocalDiagnosticRoomSyncFailure::ConnectionFrameCanonical,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1868,6 +1904,48 @@ mod tests {
             decode_record(account_id, &diagnostic_key(account_id, 210), &encoded).is_err(),
             "sibling flow subtype must be rejected for RoomSync protocol"
         );
+        let connection_failures = [
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectResource,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectTimeout,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohSetup,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnecting,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohConnection,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectIrohOther,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameReadTimeout,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteTimeout,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderEarly,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderTransport,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyEarly,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameBodyTransport,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteStopped,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameWriteConnectionLost,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameUnexpectedMessageType,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameResource,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameShape,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameCanonical,
+        ];
+        for (offset, failure) in connection_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(252_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 220).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
+        let encoded = encode_record(9, observation, None);
+        assert!(
+            decode_record(account_id, &diagnostic_key(account_id, 250), &encoded).is_err(),
+            "RoomSync connection subtype must be rejected for sibling protocol"
+        );
+        observation.protocol = LocalDiagnosticProtocol::RoomSync;
 
         for retired in [33_u16, 34] {
             let mut encoded = encode_record(9, observation, None);
