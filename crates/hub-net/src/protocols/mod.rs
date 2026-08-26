@@ -98,10 +98,10 @@ pub use room_live_io::{
 };
 pub use room_sibling_bootstrap::{
     RoomSiblingBootstrapClient, RoomSiblingBootstrapClientError,
-    RoomSiblingBootstrapClientServiceStage, RoomSiblingBootstrapHandler,
-    RoomSiblingBootstrapInitiatorService, RoomSiblingBootstrapProtocolError,
-    RoomSiblingBootstrapResponderService, RoomSiblingBootstrapServiceError,
-    RoomSiblingBootstrapSession,
+    RoomSiblingBootstrapClientFrameStage, RoomSiblingBootstrapClientServiceStage,
+    RoomSiblingBootstrapHandler, RoomSiblingBootstrapInitiatorService,
+    RoomSiblingBootstrapProtocolError, RoomSiblingBootstrapResponderService,
+    RoomSiblingBootstrapServiceError, RoomSiblingBootstrapSession,
 };
 pub use room_sibling_bootstrap_io::{RoomSiblingBootstrapIoError, RoomSiblingBootstrapSessionIo};
 pub use room_sync::{
