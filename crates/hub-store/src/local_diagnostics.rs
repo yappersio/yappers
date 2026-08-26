@@ -311,11 +311,22 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionDocumentSegmentAlreadyAccepted = 225,
     SessionDocumentNoNewOperations = 226,
     SessionDocumentPendingRetentionConflict = 227,
+    SiblingDriverIoAuthority = 228,
+    SiblingDriverIoTerminal = 229,
+    SiblingDriverIoInvalidSession = 230,
+    SiblingDriverIoInstalledBindingMismatch = 231,
+    SiblingDriverIoNotComplete = 232,
+    SiblingDriverIoSequenceExhausted = 233,
+    SiblingDriverIoRecord = 234,
+    SiblingDriverIoFlow = 235,
+    SiblingDriverIoFrame = 236,
+    SiblingDriverIoStream = 237,
+    SiblingDriverIoResource = 238,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
     const fn is_sibling(self) -> bool {
-        matches!(self as u16, 120..=155 | 165..=220)
+        matches!(self as u16, 120..=155 | 165..=220 | 228..=238)
     }
 
     const fn accepts_outcome(self, outcome: LocalDiagnosticOutcome) -> bool {
@@ -1330,6 +1341,17 @@ fn decode_room_sync_failure(
         225 => LocalDiagnosticRoomSyncFailure::SessionDocumentSegmentAlreadyAccepted,
         226 => LocalDiagnosticRoomSyncFailure::SessionDocumentNoNewOperations,
         227 => LocalDiagnosticRoomSyncFailure::SessionDocumentPendingRetentionConflict,
+        228 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoAuthority,
+        229 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoTerminal,
+        230 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoInvalidSession,
+        231 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoInstalledBindingMismatch,
+        232 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoNotComplete,
+        233 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoSequenceExhausted,
+        234 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoRecord,
+        235 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoFlow,
+        236 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoFrame,
+        237 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoStream,
+        238 => LocalDiagnosticRoomSyncFailure::SiblingDriverIoResource,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1749,7 +1771,40 @@ mod tests {
                 observation
             );
         }
+        let sibling_io_failures = [
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoAuthority,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoTerminal,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoInvalidSession,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoInstalledBindingMismatch,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoNotComplete,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoSequenceExhausted,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoRecord,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoFlow,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoFrame,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoStream,
+            LocalDiagnosticRoomSyncFailure::SiblingDriverIoResource,
+        ];
+        for (offset, failure) in sibling_io_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(228_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 160).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
         observation.protocol = LocalDiagnosticProtocol::RoomSync;
+        let encoded = encode_record(9, observation, None);
+        assert!(
+            decode_record(account_id, &diagnostic_key(account_id, 180), &encoded).is_err(),
+            "sibling IO subtype must be rejected for RoomSync protocol"
+        );
 
         for retired in [33_u16, 34] {
             let mut encoded = encode_record(9, observation, None);
