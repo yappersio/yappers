@@ -1159,7 +1159,7 @@ async function sendMessage(current, spaceId, channelId, text) {
   if (!result.ok) {
     const network = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
     throw new Error(
-      `send_space_message failed with backend code ${errorCode(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
+      `send_space_message failed with ${describeBackendError(result.error)}; network=${JSON.stringify(diagnosticValue(network))}`,
     );
   }
   const response = result.value;
