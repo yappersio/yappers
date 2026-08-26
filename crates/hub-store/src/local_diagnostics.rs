@@ -304,6 +304,13 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SiblingDriverDocument = 218,
     SiblingDriverAuthorityTransfer = 219,
     SiblingDriverStore = 220,
+    SessionDocumentSessionSnapshotChanged = 221,
+    SessionDocumentRegistryRevisionChanged = 222,
+    SessionDocumentCommitRevisionConflict = 223,
+    SessionDocumentPeerStateConflict = 224,
+    SessionDocumentSegmentAlreadyAccepted = 225,
+    SessionDocumentNoNewOperations = 226,
+    SessionDocumentPendingRetentionConflict = 227,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -315,7 +322,14 @@ impl LocalDiagnosticRoomSyncFailure {
         match self {
             Self::SessionDocumentMissingDependencies
             | Self::SessionDocumentRemoteHeadsMismatch
-            | Self::SessionDocumentConcurrentChange => {
+            | Self::SessionDocumentConcurrentChange
+            | Self::SessionDocumentSessionSnapshotChanged
+            | Self::SessionDocumentRegistryRevisionChanged
+            | Self::SessionDocumentCommitRevisionConflict
+            | Self::SessionDocumentPeerStateConflict
+            | Self::SessionDocumentSegmentAlreadyAccepted
+            | Self::SessionDocumentNoNewOperations
+            | Self::SessionDocumentPendingRetentionConflict => {
                 matches!(outcome, LocalDiagnosticOutcome::RetryScheduled)
             }
             Self::SessionDocumentScope
@@ -1309,6 +1323,13 @@ fn decode_room_sync_failure(
         218 => LocalDiagnosticRoomSyncFailure::SiblingDriverDocument,
         219 => LocalDiagnosticRoomSyncFailure::SiblingDriverAuthorityTransfer,
         220 => LocalDiagnosticRoomSyncFailure::SiblingDriverStore,
+        221 => LocalDiagnosticRoomSyncFailure::SessionDocumentSessionSnapshotChanged,
+        222 => LocalDiagnosticRoomSyncFailure::SessionDocumentRegistryRevisionChanged,
+        223 => LocalDiagnosticRoomSyncFailure::SessionDocumentCommitRevisionConflict,
+        224 => LocalDiagnosticRoomSyncFailure::SessionDocumentPeerStateConflict,
+        225 => LocalDiagnosticRoomSyncFailure::SessionDocumentSegmentAlreadyAccepted,
+        226 => LocalDiagnosticRoomSyncFailure::SessionDocumentNoNewOperations,
+        227 => LocalDiagnosticRoomSyncFailure::SessionDocumentPendingRetentionConflict,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1569,6 +1590,38 @@ mod tests {
                 observation
             );
         }
+        let document_conflict_failures = [
+            LocalDiagnosticRoomSyncFailure::SessionDocumentSessionSnapshotChanged,
+            LocalDiagnosticRoomSyncFailure::SessionDocumentRegistryRevisionChanged,
+            LocalDiagnosticRoomSyncFailure::SessionDocumentCommitRevisionConflict,
+            LocalDiagnosticRoomSyncFailure::SessionDocumentPeerStateConflict,
+            LocalDiagnosticRoomSyncFailure::SessionDocumentSegmentAlreadyAccepted,
+            LocalDiagnosticRoomSyncFailure::SessionDocumentNoNewOperations,
+            LocalDiagnosticRoomSyncFailure::SessionDocumentPendingRetentionConflict,
+        ];
+        observation.outcome = LocalDiagnosticOutcome::RetryScheduled;
+        for (offset, failure) in document_conflict_failures.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(221_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 120).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        observation.protocol = LocalDiagnosticProtocol::RoomSiblingBootstrap;
+        let encoded = encode_record(9, observation, None);
+        assert!(
+            decode_record(account_id, &diagnostic_key(account_id, 140), &encoded).is_err(),
+            "RoomSync document subtype must be rejected for sibling protocol"
+        );
+        observation.protocol = LocalDiagnosticProtocol::RoomSync;
 
         let provider_failures = [
             LocalDiagnosticRoomSyncFailure::SiblingProviderCurrentAuthorityChanged,
