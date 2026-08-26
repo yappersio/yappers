@@ -404,6 +404,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceProjection
             | DesktopStateError::SpaceCreate(_)
             | DesktopStateError::SpaceMessageAuthoring(_) => "backend_unavailable",
+            DesktopStateError::SpaceIdempotencyEntropyUnavailable => {
+                "space_idempotency_entropy_unavailable"
+            }
             DesktopStateError::SpaceInviteNotFound => "space_invite_not_found",
             DesktopStateError::SpaceInviteInactive => "space_invite_inactive",
             DesktopStateError::SpaceJoinRequestNotFound => "space_join_request_not_found",
@@ -3009,6 +3012,10 @@ mod tests {
                 "space_attachment_selection_in_use",
             ),
             (DesktopStateError::SpaceProjection, "backend_unavailable"),
+            (
+                DesktopStateError::SpaceIdempotencyEntropyUnavailable,
+                "space_idempotency_entropy_unavailable",
+            ),
             (
                 DesktopStateError::PlatformVaultUnavailable,
                 "platform_vault_unavailable",
