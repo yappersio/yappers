@@ -168,7 +168,7 @@ impl HubApp {
     }
 }
 
-fn validate_import(
+pub(crate) fn validate_import(
     card: &HubCard,
 ) -> Result<
     (

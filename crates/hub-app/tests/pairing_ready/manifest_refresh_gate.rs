@@ -197,7 +197,7 @@ impl Fixture {
 }
 
 #[tokio::test]
-async fn current_ingress_serves_new_route_and_rejects_expired_or_conflicted_selection() {
+async fn same_account_refresh_serves_exact_committed_current_route() {
     let first_secret = IrohSecretKey::from_bytes(&[114; 32]);
     let second_secret = IrohSecretKey::from_bytes(&[115; 32]);
     let first_endpoint = endpoint_id(&first_secret);

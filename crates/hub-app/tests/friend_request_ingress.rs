@@ -3796,6 +3796,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
             receiver.proof.governance_operations.as_slice(),
             &receiver_manifest,
             &verified_refresh_card,
+            1,
         )
         .unwrap();
     assert_eq!(baseline.peer_account(), receiver_account);
@@ -3849,6 +3850,7 @@ async fn accepted_contact_manifest_adoption_denies_stale_published_source() {
             receiver.proof.governance_operations.as_slice(),
             &receiver_manifest,
             &verified_refresh_card,
+            1,
         ),
         Err(AcceptedContactManifestAdoptionError::AccountViewUnavailable)
     ));

@@ -18,8 +18,8 @@ use hub_crypto::{
 };
 use hub_net::{IrohEndpoint, ManifestRefreshClient, endpoint_addr_from_device_route};
 use hub_viewbase::{
-    ManifestCatalog, ValidatedGovernanceClosure, ValidatedManifest,
-    validate_hub_card_governance_bootstrap,
+    ManifestCatalog, ValidatedGovernanceClosure, ValidatedHubCardGovernanceBootstrap,
+    ValidatedManifest, validate_hub_card_governance_bootstrap,
 };
 
 use crate::{HubApp, ImportedHubCard};
@@ -42,6 +42,90 @@ impl HubApp {
             .store()
             .local_identity()?
             .ok_or(HubCardBootstrapImportError::LocalIdentityUnavailable)?;
+        if local_identity.account_id() == card.unsigned.account_id {
+            return Err(HubCardBootstrapImportError::SelfAccount);
+        }
+        let validated = self
+            .fetch_validated_hub_card_bootstrap(endpoint, card, local_identity)
+            .await?;
+        persist_verified_bootstrap(
+            self,
+            local_identity.account_id(),
+            card,
+            validated.manifest(),
+            validated.governance_envelopes(),
+        )
+    }
+
+    pub(crate) async fn adopt_accepted_contact_hub_card(
+        &self,
+        endpoint: &IrohEndpoint,
+        local_account: AccountId,
+        card: &HubCard,
+        observed_now_ms: u64,
+        local_authority: &hub_viewbase::GovernanceAuthoritySnapshot,
+        local_route_token: &hub_store::DeviceRouteCommitToken,
+        local_endpoint_id: hub_core::ids::IrohEndpointId,
+    ) -> Result<hub_store::AcceptedContactManifestAdoption, AcceptedContactHubCardAdoptionError>
+    {
+        if local_account == card.unsigned.account_id {
+            return Err(HubCardBootstrapImportError::SelfAccount.into());
+        }
+        let local_identity = self
+            .store()
+            .local_identity()
+            .map_err(HubCardBootstrapImportError::from)?
+            .ok_or(HubCardBootstrapImportError::LocalIdentityUnavailable)?;
+        if local_identity.account_id() != local_account {
+            return Err(HubCardBootstrapImportError::AuthorityMismatch.into());
+        }
+        let (validated_manifest, verified_card, governance) =
+            if card.unsigned.inline_manifest_proof.is_some() {
+                crate::friends::validate_import(card)
+                    .map_err(AcceptedContactHubCardAdoptionError::inline_import)?
+            } else {
+                let validated = self
+                    .fetch_validated_hub_card_bootstrap(endpoint, card, local_identity)
+                    .await?;
+                let governance = validated.governance_envelopes().to_vec();
+                let verified_card = validated.verified_card().clone();
+                let mut catalog = ManifestCatalog::new();
+                catalog
+                    .validate_and_insert(validated.manifest(), &governance)
+                    .map_err(HubCardBootstrapImportError::catalog)?;
+                let validated_manifest = catalog
+                    .validated_manifest(validated.manifest().manifest_id)
+                    .ok_or(HubCardBootstrapImportError::AuthorityMismatch)?;
+                (validated_manifest, verified_card, governance)
+            };
+        let adopted = self
+            .store()
+            .adopt_accepted_contact_manifest_for_publication(
+                local_account,
+                card.unsigned.account_id,
+                &governance,
+                &validated_manifest,
+                &verified_card,
+                observed_now_ms,
+                local_authority,
+                local_route_token,
+                local_endpoint_id,
+            )
+            .map_err(AcceptedContactHubCardAdoptionError::adoption)?;
+        self.rebuild_account_view(local_account)
+            .map_err(AcceptedContactHubCardAdoptionError::account_view_rebuild)?;
+        Ok(adopted)
+    }
+
+    async fn fetch_validated_hub_card_bootstrap(
+        &self,
+        endpoint: &IrohEndpoint,
+        card: &HubCard,
+        local_identity: hub_store::LocalIdentity,
+    ) -> Result<ValidatedHubCardGovernanceBootstrap, HubCardBootstrapImportError> {
+        if card.unsigned.inline_manifest_proof.is_some() {
+            return Err(HubCardBootstrapImportError::InlineProofPresent);
+        }
         if local_identity.account_id() == card.unsigned.account_id {
             return Err(HubCardBootstrapImportError::SelfAccount);
         }
@@ -82,15 +166,8 @@ impl HubApp {
             response.pages(),
         )
         .map_err(HubCardBootstrapImportError::crypto)?;
-        let validated = validate_hub_card_governance_bootstrap(evidence)
-            .map_err(HubCardBootstrapImportError::authority)?;
-        persist_verified_bootstrap(
-            self,
-            local_identity.account_id(),
-            card,
-            validated.manifest(),
-            validated.governance_envelopes(),
-        )
+        validate_hub_card_governance_bootstrap(evidence)
+            .map_err(HubCardBootstrapImportError::authority)
     }
 
     /// Prepares a proofless return HubCard from the sealed governance closure
@@ -214,5 +291,31 @@ impl HubCardBootstrapImportError {
 
     fn hub_card_store(error: hub_store::HubCardStoreError) -> Self {
         Self::HubCardStore(Box::new(error))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AcceptedContactHubCardAdoptionError {
+    #[error(transparent)]
+    Bootstrap(#[from] HubCardBootstrapImportError),
+    #[error("inline HubCard import validation failed: {0}")]
+    InlineImport(Box<crate::ImportHubCardError>),
+    #[error("accepted-contact HubCard adoption failed: {0}")]
+    Adoption(Box<hub_store::AcceptedContactManifestAdoptionError>),
+    #[error("accepted-contact account-view rebuild failed: {0}")]
+    AccountViewRebuild(Box<crate::RebuildAccountViewError>),
+}
+
+impl AcceptedContactHubCardAdoptionError {
+    fn inline_import(error: crate::ImportHubCardError) -> Self {
+        Self::InlineImport(Box::new(error))
+    }
+
+    fn adoption(error: hub_store::AcceptedContactManifestAdoptionError) -> Self {
+        Self::Adoption(Box::new(error))
+    }
+
+    fn account_view_rebuild(error: crate::RebuildAccountViewError) -> Self {
+        Self::AccountViewRebuild(Box::new(error))
     }
 }

@@ -33,6 +33,26 @@ pub struct ManifestRefreshConnection {
     remote: AuthenticatedTransportPeer,
 }
 
+pub(crate) struct AcceptedContactPublicationGuard {
+    authority: hub_viewbase::GovernanceAuthoritySnapshot,
+    route_token: hub_store::DeviceRouteCommitToken,
+    endpoint_id: IrohEndpointId,
+}
+
+impl AcceptedContactPublicationGuard {
+    pub(crate) fn new(
+        authority: hub_viewbase::GovernanceAuthoritySnapshot,
+        route_token: hub_store::DeviceRouteCommitToken,
+        endpoint_id: IrohEndpointId,
+    ) -> Self {
+        Self {
+            authority,
+            route_token,
+            endpoint_id,
+        }
+    }
+}
+
 impl ManifestRefreshConnection {
     #[must_use]
     pub const fn new(
@@ -63,6 +83,35 @@ impl HubApp {
         connection: ManifestRefreshConnection,
         request: &ManifestRefreshRequest,
         pages: &[ManifestRefreshPage],
+        now_ms: u64,
+    ) -> Result<AcceptedContactManifestRefreshReport, AcceptedContactManifestRefreshError> {
+        self.adopt_accepted_contact_manifest_refresh_inner(connection, request, pages, now_ms, None)
+    }
+
+    pub(crate) fn adopt_accepted_contact_manifest_refresh_for_publication(
+        &self,
+        connection: ManifestRefreshConnection,
+        request: &ManifestRefreshRequest,
+        pages: &[ManifestRefreshPage],
+        now_ms: u64,
+        publication_guard: AcceptedContactPublicationGuard,
+    ) -> Result<AcceptedContactManifestRefreshReport, AcceptedContactManifestRefreshError> {
+        self.adopt_accepted_contact_manifest_refresh_inner(
+            connection,
+            request,
+            pages,
+            now_ms,
+            Some(publication_guard),
+        )
+    }
+
+    fn adopt_accepted_contact_manifest_refresh_inner(
+        &self,
+        connection: ManifestRefreshConnection,
+        request: &ManifestRefreshRequest,
+        pages: &[ManifestRefreshPage],
+        now_ms: u64,
+        publication_guard: Option<AcceptedContactPublicationGuard>,
     ) -> Result<AcceptedContactManifestRefreshReport, AcceptedContactManifestRefreshError> {
         request.validate_shape()?;
         let unsigned = &request.unsigned;
@@ -141,13 +190,27 @@ impl HubApp {
             .load_current_checkpoint(unsigned.requester_account)
             .ok()
             .flatten();
-        let durable = self.store.adopt_accepted_contact_manifest(
-            unsigned.requester_account,
-            unsigned.responder_account,
-            &assembled.envelopes,
-            &validated_manifest,
-            &verified_card,
-        )?;
+        let durable = match publication_guard {
+            Some(guard) => self.store.adopt_accepted_contact_manifest_for_publication(
+                unsigned.requester_account,
+                unsigned.responder_account,
+                &assembled.envelopes,
+                &validated_manifest,
+                &verified_card,
+                now_ms,
+                &guard.authority,
+                &guard.route_token,
+                guard.endpoint_id,
+            )?,
+            None => self.store.adopt_accepted_contact_manifest(
+                unsigned.requester_account,
+                unsigned.responder_account,
+                &assembled.envelopes,
+                &validated_manifest,
+                &verified_card,
+                now_ms,
+            )?,
+        };
         let rebuilt = match self.rebuild_account_view(unsigned.requester_account) {
             Ok(rebuilt) => rebuilt,
             Err(source) => {

@@ -145,6 +145,43 @@ impl ManifestRefreshUseCases {
             responder_device_id,
             responder_device_generation,
             baseline,
+            None,
+            entropy,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn refresh_accepted_contact_for_publication<E: EntropySource>(
+        &self,
+        endpoint: &IrohEndpoint,
+        destination: IrohEndpointAddr,
+        local_account: AccountId,
+        local_device: &DeviceKeyBundle,
+        peer_account: AccountId,
+        responder_device_id: DeviceId,
+        responder_device_generation: u32,
+        expected_local_route_digest: hub_core::ids::DeviceRouteEnvelopeDigest,
+        entropy: &mut E,
+    ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
+        let baseline = self
+            .app
+            .store()
+            .hub_cards()
+            .current(peer_account)?
+            .ok_or(ManifestRefreshNetworkError::Unavailable)?
+            .manifest()
+            .clone();
+        self.refresh_accepted_contact_from_manifest(
+            endpoint,
+            destination,
+            local_account,
+            local_device,
+            peer_account,
+            responder_device_id,
+            responder_device_generation,
+            baseline,
+            Some(expected_local_route_digest),
             entropy,
         )
         .await
@@ -161,6 +198,7 @@ impl ManifestRefreshUseCases {
         responder_device_id: DeviceId,
         responder_device_generation: u32,
         peer_manifest: DeviceManifest,
+        expected_local_route_digest: Option<hub_core::ids::DeviceRouteEnvelopeDigest>,
         entropy: &mut E,
     ) -> Result<AcceptedContactManifestRefreshReport, ManifestRefreshNetworkError> {
         if local_account == peer_account {
@@ -174,7 +212,8 @@ impl ManifestRefreshUseCases {
         let requester_encryption_key = local_device.encryption_key().public_key();
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
-        let manifest = tokio::task::spawn_blocking(move || {
+        let publication_observed_now_ms = system_now_ms();
+        let (manifest, publication_guard) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
             require_accepted_contact(&app, local_account, peer_account)?;
             let loaded = load_governance(app.store(), local_account)?;
@@ -182,7 +221,8 @@ impl ManifestRefreshUseCases {
             if complete.reduction().governance_heads != loaded.frontier {
                 return Err(ManifestRefreshNetworkError::Unavailable);
             }
-            let manifest = complete.authority_snapshot()?.manifest().clone();
+            let authority = complete.authority_snapshot()?;
+            let manifest = authority.manifest().clone();
             let requester =
                 active_device(&manifest, requester_device_id, requester_device_generation)?;
             let trusted_peer_manifest = app
@@ -205,7 +245,32 @@ impl ManifestRefreshUseCases {
             {
                 return Err(ManifestRefreshNetworkError::Unauthorized);
             }
-            Ok(manifest)
+            let publication_guard = expected_local_route_digest
+                .map(|expected| {
+                    let (route, token) = app.store().device_routes().selected_with_token(
+                        &authority,
+                        hub_store::DeviceRouteSelector {
+                            account_id: local_account,
+                            device_id: requester_device_id,
+                            device_generation: requester_device_generation,
+                        },
+                        local_endpoint_id,
+                        publication_observed_now_ms,
+                    )?;
+                    if hub_core::manifest::derive_device_route_envelope_digest(&route)? != expected
+                    {
+                        return Err(ManifestRefreshNetworkError::ConcurrentMutation);
+                    }
+                    Ok(
+                        crate::manifest_refresh::AcceptedContactPublicationGuard::new(
+                            authority.clone(),
+                            token,
+                            local_endpoint_id,
+                        ),
+                    )
+                })
+                .transpose()?;
+            Ok((manifest, publication_guard))
         })
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)??;
@@ -231,10 +296,17 @@ impl ManifestRefreshUseCases {
         let connection = ManifestRefreshConnection::new(local_endpoint_id, authenticated_peer);
         let app = Arc::clone(&self.app);
         let permit = acquire_manifest_refresh_blocking_permit().await?;
+        let now_ms = system_now_ms();
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            app.adopt_accepted_contact_manifest_refresh(connection, &request, &pages)
-                .map_err(ManifestRefreshNetworkError::from)
+            match publication_guard {
+                Some(guard) => app.adopt_accepted_contact_manifest_refresh_for_publication(
+                    connection, &request, &pages, now_ms, guard,
+                ),
+                None => app
+                    .adopt_accepted_contact_manifest_refresh(connection, &request, &pages, now_ms),
+            }
+            .map_err(ManifestRefreshNetworkError::from)
         })
         .await
         .map_err(|_| ManifestRefreshNetworkError::Unavailable)?

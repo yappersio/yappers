@@ -214,22 +214,19 @@ impl ManifestRefreshIngress {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let (route, route_token) = if same_account {
-            let selector = DeviceRouteSelector {
-                account_id: current_manifest.id_body.account_id,
-                device_id: responder.device_id,
-                device_generation: responder.device_generation,
-            };
-            let (route, token) = self.app.store().device_routes().selected_with_token(
-                &current_authority,
-                selector,
-                responder.iroh_endpoint_id,
-                system_now_ms()?,
-            )?;
-            (Some(route), Some(token))
-        } else {
-            (None, None)
+        let selector = DeviceRouteSelector {
+            account_id: current_manifest.id_body.account_id,
+            device_id: responder.device_id,
+            device_generation: responder.device_generation,
         };
+        let (route, route_token) = self.app.store().device_routes().selected_with_token(
+            &current_authority,
+            selector,
+            responder.iroh_endpoint_id,
+            system_now_ms()?,
+        )?;
+        let route = Some(route);
+        let route_token = Some(route_token);
         let route_card = self.route_card(&current_manifest, responder, route.clone())?;
         let closure = closure_body(&current_manifest, &loaded.operations, &route_card)?;
         let response = paginate_response(

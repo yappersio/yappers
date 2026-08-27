@@ -1,12 +1,12 @@
 use hub_core::{
     friend_code::FriendCode,
     friend_invite::FriendInvite,
-    ids::{AccountId, MailboxRequestId},
+    ids::{AccountId, IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
-    wire::{MailboxOutcome, WireVersion},
+    wire::{FriendSubmissionSecret, MailboxOutcome, WireVersion},
 };
 use hub_crypto::{EntropyError, EntropySource, OsEntropy};
-use hub_net::{IrohEndpoint, MailboxClient, MailboxClientError};
+use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError};
 
 use crate::{DefaultMailboxRoute, HubApp, ImportHubCardError, ImportedHubCard, LocalDeviceNode};
 
@@ -85,6 +85,62 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
     Ok(ResolvedFriendCode { imported })
 }
 
+pub(crate) async fn refresh_accepted_contact_from_resolver(
+    app: &HubApp,
+    endpoint: &IrohEndpoint,
+    destination: IrohEndpointAddr,
+    local_account: AccountId,
+    peer_account: AccountId,
+    secret: FriendSubmissionSecret,
+    observed_now_ms: u64,
+    local_authority: &hub_viewbase::GovernanceAuthoritySnapshot,
+    local_route_token: &hub_store::DeviceRouteCommitToken,
+    local_endpoint_id: IrohEndpointId,
+) -> Result<hub_store::AcceptedContactManifestAdoption, AcceptedContactResolverError> {
+    if local_account == peer_account {
+        return Err(AcceptedContactResolverError::InvalidResolverResponse);
+    }
+    let mut request_id = [0_u8; 16];
+    OsEntropy.fill(&mut request_id)?;
+    let result = MailboxClient::new()
+        .resolve(
+            endpoint,
+            destination,
+            MailboxRequestId::from_bytes(request_id),
+            &MailboxResolveRequest {
+                version: WireVersion::new(),
+                friend_submission_secret: secret,
+            },
+        )
+        .await?;
+    match result.response.outcome {
+        MailboxOutcome::FOUND => {}
+        MailboxOutcome::NOT_FOUND => return Err(AcceptedContactResolverError::NotFound),
+        outcome => return Err(AcceptedContactResolverError::ResolverRejected(outcome)),
+    }
+    let card = result
+        .card
+        .as_deref()
+        .ok_or(AcceptedContactResolverError::InvalidResolverResponse)?;
+    if card.unsigned.account_id != peer_account
+        || card.unsigned.friend_submission_secret != secret
+        || result.response.manifest_proof.as_ref() != card.unsigned.inline_manifest_proof.as_ref()
+    {
+        return Err(AcceptedContactResolverError::InvalidResolverResponse);
+    }
+    app.adopt_accepted_contact_hub_card(
+        endpoint,
+        local_account,
+        card,
+        observed_now_ms,
+        local_authority,
+        local_route_token,
+        local_endpoint_id,
+    )
+    .await
+    .map_err(AcceptedContactResolverError::adoption)
+}
+
 pub(crate) async fn import_friend_invite_on_endpoint(
     app: &HubApp,
     endpoint: &IrohEndpoint,
@@ -130,5 +186,29 @@ pub enum FriendCodeResolutionError {
 impl FriendCodeResolutionError {
     fn bootstrap_import(error: crate::HubCardBootstrapImportError) -> Self {
         Self::BootstrapImport(Box::new(error))
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AcceptedContactResolverError {
+    #[error("accepted-contact resolver record was not found")]
+    NotFound,
+    #[error("accepted-contact resolver returned outcome {0:?}")]
+    ResolverRejected(MailboxOutcome),
+    #[error("accepted-contact resolver response is invalid")]
+    InvalidResolverResponse,
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Network(#[from] MailboxClientError),
+    #[error("accepted-contact resolver adoption failed: {0}")]
+    Adoption(Box<crate::hub_card_bootstrap_import::AcceptedContactHubCardAdoptionError>),
+}
+
+impl AcceptedContactResolverError {
+    fn adoption(
+        error: crate::hub_card_bootstrap_import::AcceptedContactHubCardAdoptionError,
+    ) -> Self {
+        Self::Adoption(Box::new(error))
     }
 }

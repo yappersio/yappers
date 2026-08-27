@@ -53,6 +53,7 @@ impl ContactRetrieveUseCases {
                 candidate.device_id,
                 candidate.device_generation,
                 candidate.manifest,
+                None,
                 entropy,
             )
             .await?;
