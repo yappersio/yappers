@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, OnceLock},
+    time::SystemTime,
 };
 
 use hub_core::{
@@ -28,6 +29,7 @@ use hub_net::{
     ManifestRefreshServiceError, PreparedHubCardGovernanceBootstrapResponse,
     PreparedManifestRefreshResponse,
 };
+use hub_store::DeviceRouteSelector;
 use hub_viewbase::{ManifestCatalog, validate_complete_governance};
 
 use super::{AcceptedContactManifestRefreshError, SameAccountManifestRefreshError};
@@ -182,7 +184,8 @@ impl ManifestRefreshIngress {
         if complete.reduction().governance_heads != loaded.frontier {
             return Err(ManifestRefreshNetworkError::Unavailable);
         }
-        let current_manifest = complete.authority_snapshot()?.manifest().clone();
+        let current_authority = complete.authority_snapshot()?;
+        let current_manifest = current_authority.manifest().clone();
         let responder = active_device(
             &current_manifest,
             self.local_device.device_id(),
@@ -211,7 +214,23 @@ impl ManifestRefreshIngress {
             return Err(ManifestRefreshNetworkError::Unauthorized);
         }
 
-        let route_card = self.route_card(&current_manifest, responder, None)?;
+        let (route, route_token) = if same_account {
+            let selector = DeviceRouteSelector {
+                account_id: current_manifest.id_body.account_id,
+                device_id: responder.device_id,
+                device_generation: responder.device_generation,
+            };
+            let (route, token) = self.app.store().device_routes().selected_with_token(
+                &current_authority,
+                selector,
+                responder.iroh_endpoint_id,
+                system_now_ms()?,
+            )?;
+            (Some(route), Some(token))
+        } else {
+            (None, None)
+        };
+        let route_card = self.route_card(&current_manifest, responder, route.clone())?;
         let closure = closure_body(&current_manifest, &loaded.operations, &route_card)?;
         let response = paginate_response(
             request,
@@ -238,6 +257,17 @@ impl ManifestRefreshIngress {
             )? != expected
         {
             return Err(ManifestRefreshNetworkError::ConcurrentMutation);
+        }
+        if let (Some(expected), Some(token)) = (route, route_token) {
+            let rechecked = self.app.store().device_routes().recheck_token(
+                &current_authority,
+                &token,
+                responder.iroh_endpoint_id,
+                system_now_ms()?,
+            )?;
+            if rechecked != expected {
+                return Err(ManifestRefreshNetworkError::ConcurrentMutation);
+            }
         }
         Ok(response)
     }
@@ -267,6 +297,14 @@ impl ManifestRefreshIngress {
             friend_submission_secret: self.route.friend_submission_secret,
         })?)
     }
+}
+
+fn system_now_ms() -> Result<u64, ManifestRefreshNetworkError> {
+    let millis = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(|_| ManifestRefreshNetworkError::ClockUnavailable)?
+        .as_millis();
+    u64::try_from(millis).map_err(|_| ManifestRefreshNetworkError::ClockOverflow)
 }
 
 fn require_accepted_contact(
@@ -612,10 +650,16 @@ pub enum ManifestRefreshNetworkError {
     ConcurrentMutation,
     #[error("manifest-refresh pagination is invalid")]
     InvalidPagination,
+    #[error("system clock is unavailable")]
+    ClockUnavailable,
+    #[error("system clock exceeds the supported range")]
+    ClockOverflow,
     #[error(transparent)]
     Rebuild(#[from] crate::AccountRebuildError),
     #[error(transparent)]
     GovernanceStore(#[from] hub_store::GovernanceStoreError),
+    #[error(transparent)]
+    DeviceRouteStore(#[from] hub_store::DeviceRouteStoreError),
     #[error(transparent)]
     ManifestStore(#[from] hub_store::ManifestStoreError),
     #[error(transparent)]

@@ -1,19 +1,32 @@
 use super::*;
-use hub_app::{ManifestRefreshConnection, SameAccountManifestRefreshError};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
+
+use hub_app::{
+    ManifestRefreshConnection, ManifestRefreshIngress, ManifestRefreshRoute,
+    SameAccountManifestRefreshError,
+};
 use hub_core::{
     governance::RootGovernanceEnvelope,
-    manifest::DeviceRouteEnvelope,
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteEnvelope, DeviceRouteHintMode, DeviceRouteUnsigned,
+        DirectAddresses, DirectRouteAddress, RelayUrls,
+    },
     manifest_refresh::{
         ManifestRefreshPage, ManifestRefreshPageEnvelopes, ManifestRefreshPageUnsigned,
         ManifestRefreshRequest, ManifestRefreshRequestUnsigned, derive_manifest_refresh_closure_id,
         derive_manifest_refresh_route_hash,
     },
-    wire::{Ed25519Signature, ManifestRefreshRequestNonce, WireVersion},
+    wire::{Ed25519Signature, FriendSubmissionSecret, ManifestRefreshRequestNonce, WireVersion},
 };
 use hub_net::{
     AuthenticatedTransportPeer, EndpointConfig, EndpointMode, HubConnection, HubDialer,
-    HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohSecretKey,
+    HubProtocol, HubProtocolHandler, HubRouterBuilder, IrohSecretKey, ManifestRefreshClient,
+    ManifestRefreshHandler,
 };
+use hub_store::DeviceRouteSelector;
 use iroh::protocol::AcceptError;
 
 #[derive(Debug)]
@@ -30,6 +43,42 @@ fn endpoint_id(secret: &IrohSecretKey) -> IrohEndpointId {
 }
 
 impl Fixture {
+    fn responder_route(
+        &self,
+        route_generation: u64,
+        direct_addresses: Vec<DirectRouteAddress>,
+    ) -> DeviceRouteEnvelope {
+        self.responder_route_at(route_generation, 1, 600_001, direct_addresses)
+    }
+
+    fn responder_route_at(
+        &self,
+        route_generation: u64,
+        issued_at_ms: u64,
+        expires_at_ms: u64,
+        direct_addresses: Vec<DirectRouteAddress>,
+    ) -> DeviceRouteEnvelope {
+        let hint_mode = if direct_addresses.is_empty() {
+            DeviceRouteHintMode::ENDPOINT_ONLY
+        } else {
+            DeviceRouteHintMode::DIRECT_ONLY
+        };
+        self.first
+            .sign_device_route(DeviceRouteUnsigned {
+                version: WireVersion::new(),
+                account_id: self.account_id(),
+                device_id: self.first.device_id(),
+                device_generation: self.first.generation(),
+                route_generation,
+                issued_at_ms,
+                expires_at_ms,
+                hint_mode,
+                direct_addresses: DeviceRouteDirectAddresses::new(direct_addresses).unwrap(),
+                relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+            })
+            .unwrap()
+    }
+
     fn signed_refresh(
         &self,
         governance: Vec<RootGovernanceEnvelope>,
@@ -66,6 +115,7 @@ impl Fixture {
         &self,
         governance: Vec<RootGovernanceEnvelope>,
         requester_manifest_id: ManifestId,
+        route_binding: Option<DeviceRouteEnvelope>,
     ) -> (
         hub_core::manifest::DeviceManifest,
         ManifestRefreshRequest,
@@ -76,7 +126,7 @@ impl Fixture {
             requester_manifest_id,
             self.second_endpoint,
             self.first_endpoint,
-            None,
+            route_binding,
             [126; 32],
         )
     }
@@ -147,6 +197,153 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn current_ingress_serves_new_route_and_rejects_expired_or_conflicted_selection() {
+    let first_secret = IrohSecretKey::from_bytes(&[114; 32]);
+    let second_secret = IrohSecretKey::from_bytes(&[115; 32]);
+    let first_endpoint = endpoint_id(&first_secret);
+    let second_endpoint = endpoint_id(&second_secret);
+    let fixture = Fixture::new_at(
+        first_endpoint,
+        second_endpoint,
+        IrohEndpointSecret::from_bytes([115; 32]),
+    );
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let evidence = fixture.empty_evidence();
+    fixture.install_and_record(&app, &evidence);
+    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    app.rebuild_current_account_authority(fixture.account_id())
+        .unwrap();
+    let current_authority = app
+        .current_manifest_authority(fixture.account_id())
+        .unwrap();
+    let authority = current_authority.governance().authority_snapshot().unwrap();
+    let now_ms = current_time_ms();
+    let initial_route = fixture.responder_route_at(1, now_ms, now_ms + 600_000, Vec::new());
+    app.store()
+        .device_routes()
+        .admit(&authority, &initial_route, now_ms)
+        .unwrap();
+
+    let responder_device = Arc::new(
+        DeviceKeyBundle::generate(1, &mut PatternEntropy(10)).expect("deterministic first device"),
+    );
+    assert_eq!(responder_device.device_id(), fixture.first.device_id());
+    let ingress = ManifestRefreshIngress::new(
+        Arc::clone(&app),
+        responder_device,
+        ManifestRefreshRoute::new(
+            1,
+            IrohEndpointId::from_bytes([90; 32]),
+            DirectAddresses::new(Vec::new()).unwrap(),
+            RelayUrls::new(Vec::new()).unwrap(),
+            FriendSubmissionSecret::from_bytes([91; 16]),
+        ),
+    );
+
+    let current_address = DirectRouteAddress::Ipv4 {
+        octets: [127, 0, 0, 1],
+        port: 41_115,
+    };
+    let current_route =
+        fixture.responder_route_at(2, now_ms, now_ms + 600_000, vec![current_address]);
+    app.store()
+        .device_routes()
+        .admit(&authority, &current_route, now_ms)
+        .unwrap();
+
+    let server = EndpointConfig::new(first_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let router = HubRouterBuilder::new(server)
+        .accept_handler(
+            HubProtocol::ManifestRefresh,
+            ManifestRefreshHandler::new(ingress),
+        )
+        .unwrap()
+        .spawn()
+        .unwrap();
+    let client = EndpointConfig::new(second_secret, EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let (_, request, _) = fixture.signed_refresh(fixture.governance.clone());
+    let response = ManifestRefreshClient::new()
+        .fetch(&client, router.endpoint().addr(), &request)
+        .await
+        .unwrap();
+    assert_eq!(
+        response
+            .pages()
+            .last()
+            .unwrap()
+            .unsigned
+            .route_card
+            .as_ref()
+            .unwrap()
+            .unsigned
+            .route,
+        Some(current_route)
+    );
+
+    let short_now_ms = current_time_ms();
+    let expiring_route = fixture.responder_route_at(
+        3,
+        short_now_ms,
+        short_now_ms + 2,
+        vec![DirectRouteAddress::Ipv4 {
+            octets: [127, 0, 0, 1],
+            port: 41_116,
+        }],
+    );
+    app.store()
+        .device_routes()
+        .admit(&authority, &expiring_route, short_now_ms)
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    assert!(
+        ManifestRefreshClient::new()
+            .fetch(&client, router.endpoint().addr(), &request)
+            .await
+            .is_err()
+    );
+
+    let conflicting_route = fixture.responder_route_at(
+        3,
+        short_now_ms,
+        short_now_ms + 2,
+        vec![DirectRouteAddress::Ipv4 {
+            octets: [127, 0, 0, 1],
+            port: 41_117,
+        }],
+    );
+    app.store()
+        .device_routes()
+        .admit(&authority, &conflicting_route, current_time_ms())
+        .unwrap();
+    assert!(
+        ManifestRefreshClient::new()
+            .fetch(&client, router.endpoint().addr(), &request)
+            .await
+            .is_err()
+    );
+
+    client.close().await;
+    router.shutdown().await.unwrap();
+}
+
+fn current_time_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
 async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     let first_secret = IrohSecretKey::from_bytes(&[110; 32]);
     let second_secret = IrohSecretKey::from_bytes(&[111; 32]);
@@ -202,6 +399,18 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     app.complete_pairing_catch_up(fixture.account_id()).unwrap();
     app.rebuild_current_account_authority(fixture.account_id())
         .unwrap();
+    let initial_current_authority = app
+        .current_manifest_authority(fixture.account_id())
+        .unwrap();
+    let initial_authority = initial_current_authority
+        .governance()
+        .authority_snapshot()
+        .unwrap();
+    let old_route = fixture.responder_route(1, Vec::new());
+    app.store()
+        .device_routes()
+        .admit(&initial_authority, &old_route, 1)
+        .unwrap();
     let old_context = app
         .authorize_sync_peer(
             fixture.account_id(),
@@ -223,8 +432,28 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
         .unwrap();
     let mut governance = fixture.governance.clone();
     governance.push(authorization);
-    let (target, request, mut pages) = fixture.signed_refresh(governance.clone());
+    let refreshed_address = DirectRouteAddress::Ipv4 {
+        octets: [127, 0, 0, 1],
+        port: 41_119,
+    };
+    let refreshed_route = fixture.responder_route(2, vec![refreshed_address.clone()]);
+    let (target, request, mut pages) = fixture.signed_refresh_at(
+        governance.clone(),
+        second_endpoint,
+        first_endpoint,
+        Some(refreshed_route.clone()),
+    );
 
+    let (_, absent_route_request, absent_route_pages) = fixture.signed_refresh(governance.clone());
+    assert!(matches!(
+        app.adopt_same_account_manifest_refresh(
+            transport,
+            &absent_route_request,
+            &absent_route_pages,
+            1,
+        ),
+        Err(SameAccountManifestRefreshError::RouteCardAuthorityMismatch)
+    ));
     let wrong_endpoint = ManifestRefreshConnection::new(
         IrohEndpointId::from_bytes([99; 32]),
         AuthenticatedTransportPeer::from_connection(&connection),
@@ -285,13 +514,50 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     );
     assert_eq!(report.durable.manifest_id, target.manifest_id);
     assert_eq!(report.live.manifest_id, target.manifest_id);
+    assert_eq!(
+        report.durable.device_route.selector,
+        Some(DeviceRouteSelector {
+            account_id: fixture.account_id(),
+            device_id: fixture.first.device_id(),
+            device_generation: fixture.first.generation(),
+        })
+    );
+    let current_manifest_authority = app
+        .current_manifest_authority(fixture.account_id())
+        .unwrap();
+    let current_authority = current_manifest_authority
+        .governance()
+        .authority_snapshot()
+        .unwrap();
+    let selected = app
+        .store()
+        .device_routes()
+        .selected_for_dial(
+            &current_authority,
+            DeviceRouteSelector {
+                account_id: fixture.account_id(),
+                device_id: fixture.first.device_id(),
+                device_generation: fixture.first.generation(),
+            },
+            1,
+        )
+        .unwrap();
+    assert_eq!(selected.endpoint_id(), first_endpoint);
+    assert_eq!(selected.route(), &refreshed_route);
+    assert_eq!(
+        selected.route().unsigned.direct_addresses.as_slice(),
+        &[refreshed_address]
+    );
     let checkpoint_before_replay = app
         .store()
         .account_views()
         .load_current_checkpoint(fixture.account_id())
         .unwrap();
-    let (_, replay_request, replay_pages) =
-        fixture.signed_refresh_for_requester_manifest(governance, target.manifest_id);
+    let (_, replay_request, replay_pages) = fixture.signed_refresh_for_requester_manifest(
+        governance,
+        target.manifest_id,
+        Some(refreshed_route),
+    );
     let replay = app
         .adopt_same_account_manifest_refresh(transport, &replay_request, &replay_pages, 1)
         .unwrap();

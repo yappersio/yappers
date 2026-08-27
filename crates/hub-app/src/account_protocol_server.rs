@@ -231,7 +231,6 @@ impl AccountProtocolServer {
                 identity.account_id(),
                 Arc::clone(&device),
             ));
-        let (_, _, endpoint) = node.into_runtime_parts();
         let manifest_refresh_route = prepared_card.map(|prepared| {
             let card = prepared.card();
             ManifestRefreshRoute::new(
@@ -242,6 +241,7 @@ impl AccountProtocolServer {
                 card.unsigned.friend_submission_secret,
             )
         });
+        let (_, _, endpoint) = node.into_runtime_parts();
         let shutdown_endpoint = endpoint.clone();
         let builder = (|| -> Result<HubRouterBuilder, hub_net::HubRouterBuildError> {
             HubRouterBuilder::new(endpoint)

@@ -253,15 +253,18 @@ impl HubApp {
         }
         hub_crypto::verify_hub_card(&assembled.route_card, target.manifest())?;
         let route_card = &assembled.route_card.unsigned;
+        let advertised_route = route_card
+            .route
+            .as_ref()
+            .ok_or(SameAccountManifestRefreshError::RouteCardAuthorityMismatch)?;
         if route_card.account_id != unsigned.responder_account
             || route_card.signer_device_id != unsigned.responder_device_id
             || route_card.signer_device_generation != unsigned.responder_device_generation
             || route_card.iroh_endpoint_id != unsigned.responder_endpoint_id
-            || route_card.route.as_ref().is_some_and(|route| {
-                route.unsigned.account_id != unsigned.responder_account
-                    || route.unsigned.device_id != unsigned.responder_device_id
-                    || route.unsigned.device_generation != unsigned.responder_device_generation
-            })
+            || responder.iroh_endpoint_id != route_card.iroh_endpoint_id
+            || advertised_route.unsigned.account_id != unsigned.responder_account
+            || advertised_route.unsigned.device_id != unsigned.responder_device_id
+            || advertised_route.unsigned.device_generation != unsigned.responder_device_generation
         {
             return Err(SameAccountManifestRefreshError::RouteCardAuthorityMismatch);
         }

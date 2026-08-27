@@ -16,7 +16,10 @@ use hub_core::{
     hub_card::HubCardUnsigned,
     ids::{AccountId, IrohEndpointId, MailboxInboxId, ManifestId, PairingSessionId},
     limits::DIRECT_ADDRESS_STRING_BYTES,
-    manifest::{DirectAddresses, RelayUrls},
+    manifest::{
+        DeviceRouteDirectAddresses, DeviceRouteHintMode, DeviceRouteUnsigned, DirectAddresses,
+        RelayUrls,
+    },
     manifest_refresh::{
         AssembledManifestRefreshClosure, ManifestRefreshClosureIdBody,
         ManifestRefreshEvidenceEntry, ManifestRefreshEvidenceSetHashBody, ManifestRefreshRequest,
@@ -78,6 +81,32 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     app.complete_pairing_catch_up(fixture.account_id()).unwrap();
     app.rebuild_current_account_authority(fixture.account_id())
         .unwrap();
+    let current_manifest_authority = app
+        .current_manifest_authority(fixture.account_id())
+        .unwrap();
+    let current_authority = current_manifest_authority
+        .governance()
+        .authority_snapshot()
+        .unwrap();
+    let responder_route = fixture
+        .first
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id(),
+            device_id: fixture.first.device_id(),
+            device_generation: fixture.first.generation(),
+            route_generation: 1,
+            issued_at_ms: 1,
+            expires_at_ms: 600_001,
+            hint_mode: DeviceRouteHintMode::ENDPOINT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(Vec::new()).unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    app.store()
+        .device_routes()
+        .admit(&current_authority, &responder_route, 1)
+        .unwrap();
     let old_context = app
         .authorize_sync_peer(
             fixture.account_id(),
@@ -100,9 +129,15 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
         .unwrap();
     let mut governance = fixture.governance.clone();
     governance.push(authorization);
-    let (target, refresh) = fixture.refresh(governance);
+    let (target, mut refresh) = fixture.refresh(governance);
+    let mut route_card = refresh.route_card.unsigned.clone();
+    route_card.route = Some(responder_route);
+    refresh.route_card = fixture.first.sign_hub_card(route_card).unwrap();
+    refresh.closure.route_hash = derive_manifest_refresh_route_hash(&refresh.route_card).unwrap();
 
     let request = fixture.same_account_manifest_refresh_request();
+    let replay_request =
+        fixture.same_account_manifest_refresh_request_for_manifest(target.manifest_id);
     let adopted = app
         .store()
         .adopt_same_account_manifest(&request, &refresh, 1)
@@ -135,7 +170,7 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     .unwrap();
     assert_eq!(
         app.store()
-            .adopt_same_account_manifest(&request, &refresh, 1)
+            .adopt_same_account_manifest(&replay_request, &refresh, 1)
             .unwrap()
             .writer,
         PairingWriterManifestOutcome::AlreadyCurrent
@@ -421,13 +456,20 @@ impl Fixture {
     }
 
     fn same_account_manifest_refresh_request(&self) -> ManifestRefreshRequest {
+        self.same_account_manifest_refresh_request_for_manifest(self.bundle.manifest.manifest_id)
+    }
+
+    fn same_account_manifest_refresh_request_for_manifest(
+        &self,
+        requester_manifest_id: ManifestId,
+    ) -> ManifestRefreshRequest {
         self.second
             .sign_manifest_refresh_request(ManifestRefreshRequestUnsigned {
                 version: WireVersion::new(),
                 requester_account: self.account_id(),
                 requester_device_id: self.second.device_id(),
                 requester_device_generation: self.second.generation(),
-                requester_manifest_id: self.bundle.manifest.manifest_id,
+                requester_manifest_id,
                 initiator_endpoint_id: self.second_endpoint,
                 responder_account: self.account_id(),
                 responder_device_id: self.first.device_id(),
