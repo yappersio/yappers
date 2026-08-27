@@ -1349,8 +1349,11 @@ async function waitForConvergence(
       const querySummary = failures.length === 0
         ? ""
         : `; lastQueries=${JSON.stringify(failures)}`;
+      const diagnostics = participants
+        .map((current) => failureDiagnostics.get(current.client.clientId))
+        .filter((diagnostic) => diagnostic !== undefined);
       throw new Error(
-        `${label} timed out${querySummary}; stateSummary=${JSON.stringify(stateSummary)}`,
+        `${label} timed out${querySummary}; stateSummary=${JSON.stringify(stateSummary)}; failureDiagnostics=${JSON.stringify(diagnostics)}`,
       );
     });
   });
