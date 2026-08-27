@@ -7,6 +7,15 @@ use tokio::sync::broadcast;
 
 pub const MAX_STATE_INVALIDATION_SCOPES: usize = 16;
 pub(crate) const STATE_INVALIDATION_BROADCAST_CAPACITY: usize = 64;
+pub(crate) const ROOM_LIVE_HEAD_REANNOUNCE_BROADCAST_CAPACITY: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RoomLiveHeadReannounceWake {
+    pub(crate) local_account_id: AccountId,
+    pub(crate) room_id: RoomId,
+    pub(crate) document_id: RoomDocumentId,
+    pub(crate) origin_endpoint_id: IrohEndpointId,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum StateInvalidationScope {
@@ -126,6 +135,7 @@ pub enum StateInvalidationPublishError {
 pub(crate) struct StateInvalidationPublisher {
     state: Mutex<StateInvalidationPublisherState>,
     sender: broadcast::Sender<StateInvalidation>,
+    room_live_head_reannounce_sender: broadcast::Sender<RoomLiveHeadReannounceWake>,
 }
 
 #[derive(Default)]
@@ -137,14 +147,27 @@ struct StateInvalidationPublisherState {
 impl StateInvalidationPublisher {
     pub(crate) fn new() -> Self {
         let (sender, _) = broadcast::channel(STATE_INVALIDATION_BROADCAST_CAPACITY);
+        let (room_live_head_reannounce_sender, _) =
+            broadcast::channel(ROOM_LIVE_HEAD_REANNOUNCE_BROADCAST_CAPACITY);
         Self {
             state: Mutex::new(StateInvalidationPublisherState::default()),
             sender,
+            room_live_head_reannounce_sender,
         }
     }
 
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<StateInvalidation> {
         self.sender.subscribe()
+    }
+
+    pub(crate) fn subscribe_room_live_head_reannouncements(
+        &self,
+    ) -> broadcast::Receiver<RoomLiveHeadReannounceWake> {
+        self.room_live_head_reannounce_sender.subscribe()
+    }
+
+    pub(crate) fn publish_room_live_head_reannouncement(&self, wake: RoomLiveHeadReannounceWake) {
+        let _ = self.room_live_head_reannounce_sender.send(wake);
     }
 
     pub(crate) fn current_room_authority_generation(
@@ -206,6 +229,31 @@ impl StateInvalidationPublisher {
         }
         let _ = self.sender.send(event.clone());
         Ok(event)
+    }
+}
+
+impl crate::HubApp {
+    pub(crate) fn subscribe_room_live_head_reannouncements(
+        &self,
+    ) -> broadcast::Receiver<RoomLiveHeadReannounceWake> {
+        self.state_invalidations
+            .subscribe_room_live_head_reannouncements()
+    }
+
+    pub(crate) fn publish_room_live_head_reannouncement(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        document_id: RoomDocumentId,
+        origin_endpoint_id: IrohEndpointId,
+    ) {
+        self.state_invalidations
+            .publish_room_live_head_reannouncement(RoomLiveHeadReannounceWake {
+                local_account_id,
+                room_id,
+                document_id,
+                origin_endpoint_id,
+            });
     }
 }
 
@@ -301,6 +349,34 @@ mod tests {
             assert_ne!(event.sequence, 0);
             assert_eq!(receiver.try_recv().unwrap(), event);
         }
+    }
+
+    #[test]
+    fn head_reannouncement_wake_preserves_exact_authenticated_origin() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = crate::HubApp::open(Some(directory.path())).unwrap();
+        let mut receiver = app.subscribe_room_live_head_reannouncements();
+        let local_account_id = account(21);
+        let room_id = RoomId::from_bytes([22; RoomId::BYTE_LEN]);
+        let document_id = RoomDocumentId::from_bytes([23; RoomDocumentId::BYTE_LEN]);
+        let origin_endpoint_id = IrohEndpointId::from_bytes([24; IrohEndpointId::BYTE_LEN]);
+
+        app.publish_room_live_head_reannouncement(
+            local_account_id,
+            room_id,
+            document_id,
+            origin_endpoint_id,
+        );
+
+        assert_eq!(
+            receiver.try_recv().unwrap(),
+            RoomLiveHeadReannounceWake {
+                local_account_id,
+                room_id,
+                document_id,
+                origin_endpoint_id,
+            }
+        );
     }
 
     #[test]
