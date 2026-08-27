@@ -639,8 +639,30 @@ impl<'store> HubCardRepository<'store> {
         &self,
         account_id: AccountId,
     ) -> Result<Option<HubCardSnapshot>, HubCardStoreError> {
-        self.current_with_descriptor(account_id)
-            .map(|(snapshot, _)| snapshot)
+        let (mut snapshot, _) = self.current_with_descriptor(account_id)?;
+        if let Some(snapshot) = snapshot.as_mut() {
+            let mut canonical = Vec::with_capacity(snapshot.device_routes.len());
+            for route in std::mem::take(&mut snapshot.device_routes) {
+                let selector = crate::DeviceRouteSelector {
+                    account_id: route.unsigned.account_id,
+                    device_id: route.unsigned.device_id,
+                    device_generation: route.unsigned.device_generation,
+                };
+                match self.store.device_routes().state(selector)? {
+                    None => {}
+                    Some(state)
+                        if !state.expired()
+                            && state.conflict_digests().is_empty()
+                            && state.selected_envelope() == Some(&route) =>
+                    {
+                        canonical.push(route);
+                    }
+                    Some(_) => {}
+                }
+            }
+            snapshot.device_routes = canonical;
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn current_with_descriptor(
@@ -2095,21 +2117,30 @@ pub(crate) fn prepare_accepted_contacts_batch_in_read(
     let mut accounts = BTreeSet::new();
     for contact in contacts {
         let card = contact.verified_card.card();
-        if card.unsigned.inline_manifest_proof.is_some()
-            || contact.validated_manifest.manifest() != contact.verified_card.resolved_manifest()
+        if contact.validated_manifest.manifest() != contact.verified_card.resolved_manifest()
             || card.unsigned.account_id != contact.validated_manifest.manifest().id_body.account_id
             || !accounts.insert(card.unsigned.account_id)
         {
             return Err(HubCardStoreError::AuthorityMismatch);
         }
         verify_hub_card(card, contact.validated_manifest.manifest())?;
-        let authority = detached_authority(
+        let detached = detached_authority(
             local_account,
             contact.validated_manifest.manifest(),
             contact.governance,
         )?;
         let canonical = encode_canonical_body(card)?;
-        let encoded = encode_detached_value(&canonical, &authority)?;
+        let (authority, encoded) = if card.unsigned.inline_manifest_proof.is_some() {
+            let authority = card_authority(card).ok_or(HubCardStoreError::AuthorityMismatch)?;
+            if authority.manifest != detached.manifest || authority.reachable != detached.reachable
+            {
+                return Err(HubCardStoreError::AuthorityMismatch);
+            }
+            (authority, encode_value(&canonical)?)
+        } else {
+            let encoded = encode_detached_value(&canonical, &detached)?;
+            (detached, encoded)
+        };
         proposals.push(propose_cross_account(
             &audit, card, &authority, &canonical, &encoded,
         )?);
