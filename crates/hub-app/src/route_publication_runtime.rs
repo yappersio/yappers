@@ -194,6 +194,7 @@ pub(super) enum RuntimeCommand {
     Shutdown { reply: oneshot::Sender<()> },
 }
 
+#[derive(Clone)]
 pub(super) struct PreparedPublication {
     pub prepared: PreparedLocalHubCard,
     pub route: DeviceRouteEnvelope,
@@ -203,7 +204,7 @@ pub(super) struct PreparedPublication {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum CarrierKind {
     MailboxResolver,
-    SameAccountManifestRefresh,
+    AcceptedContactManifestRefresh,
     AcceptedContactResolver,
     RoomProviderHint,
 }
@@ -211,7 +212,6 @@ pub(super) enum CarrierKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum TargetScope {
     Local(AccountId),
-    SameAccount(AccountId),
     Contact(AccountId),
     Room(RoomId),
 }
@@ -265,6 +265,12 @@ pub enum RoutePublicationRuntimeError {
     CompleteGovernance(#[from] hub_viewbase::CompleteGovernanceError),
     #[error(transparent)]
     Manifest(#[from] hub_viewbase::ManifestError),
+    #[error(transparent)]
+    ManifestRefresh(#[from] crate::ManifestRefreshNetworkError),
+    #[error(transparent)]
+    EndpointHints(#[from] hub_net::EndpointHintError),
+    #[error("accepted-contact resolver reconciliation failed")]
+    AcceptedContactResolver,
     #[error("route publication room-live wake failed")]
     RoomLive,
 }

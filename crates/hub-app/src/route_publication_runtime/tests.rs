@@ -4,7 +4,10 @@ use std::{
 };
 
 use hub_core::{ids::DeviceRouteEnvelopeDigest, limits::DEVICE_ROUTE_ENVELOPE_BODY_BYTES};
+use hub_crypto::{OsEntropy, VaultPassword};
+use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 
 use super::{
     CarrierKind, LogicalWorkKey, MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
@@ -12,8 +15,8 @@ use super::{
     ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
     RoutePublicationRuntimeConfig, RuntimeCommand, StableTargetSelector, TargetScope,
     scheduler::{
-        record_prepare_failure, retry_delay_ms, round_robin_indices, select_due_work,
-        trusted_completion_is_current,
+        earliest_retry_deadline, has_due_work_now, record_prepare_failure, retry_delay_ms,
+        round_robin_indices, select_due_work, trusted_completion_is_current,
     },
 };
 
@@ -158,6 +161,31 @@ fn publication_retry_schedule_respects_route_age_and_jitter() {
         .collect::<Vec<_>>();
     assert!(delays.iter().all(|delay| (800..=300_000).contains(delay)));
     assert!(delays.windows(2).all(|pair| pair[0] <= pair[1]));
+
+    let key = work(6, false);
+    let terminal = BTreeSet::new();
+    let in_flight = BTreeSet::new();
+    let attempts = BTreeMap::from([(key, 1)]);
+    let now = Instant::now();
+    let due = now + Duration::from_secs(1);
+    let retry_after = BTreeMap::from([(key, due)]);
+    assert_eq!(earliest_retry_deadline(None, &retry_after), Some(due));
+    assert!(!has_due_work_now(
+        &[key],
+        &terminal,
+        &in_flight,
+        &attempts,
+        &retry_after,
+        now,
+    ));
+    assert!(has_due_work_now(
+        &[key],
+        &terminal,
+        &in_flight,
+        &attempts,
+        &retry_after,
+        due,
+    ));
 }
 
 #[test]
@@ -235,21 +263,92 @@ fn unchanged_digest_new_target_is_not_hidden_by_terminal_cache() {
 
 #[tokio::test]
 async fn delayed_resolver_address_change_commits_n_plus_one_and_stale_n_has_zero_wake() {
-    let mut carrier_jobs = tokio::task::JoinSet::new();
-    carrier_jobs.spawn(std::future::pending::<()>());
-    let committed = tokio::time::timeout(Duration::from_millis(50), async { digest(2) })
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let directory = tempfile::tempdir().unwrap();
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("route-publication-delayed-resolver-test");
+    app.import_account(MNEMONIC, crate::InitialVaultProtector::Password(&password))
+        .unwrap();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
         .await
         .unwrap();
-    assert_eq!(committed, digest(2));
+    let mailbox = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[211; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let mailbox = crate::DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+
+    let first = app
+        .prepare_local_hub_card_for_active_device_through(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            &mailbox,
+            1_000,
+            361_000,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let first_route = first.card().unsigned.route.as_ref().unwrap();
+    let first_digest =
+        hub_core::manifest::derive_device_route_envelope_digest(first_route).unwrap();
+    let mut delayed_resolver = tokio::spawn(std::future::pending::<()>());
+
+    let second = app
+        .prepare_local_hub_card_for_active_device_through(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            &mailbox,
+            250_000,
+            610_001,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let second_route = second.card().unsigned.route.as_ref().unwrap();
+    let second_digest =
+        hub_core::manifest::derive_device_route_envelope_digest(second_route).unwrap();
+    assert!(second_route.unsigned.route_generation > first_route.unsigned.route_generation);
+    assert_eq!(
+        app.store()
+            .hub_cards()
+            .local_route_card(node.identity().account_id())
+            .unwrap()
+            .unwrap()
+            .unsigned
+            .route
+            .as_ref(),
+        Some(second_route)
+    );
+
+    let mut provider_hint_wakes = 0_u8;
     assert!(!trusted_completion_is_current(
-        committed,
-        digest(1),
-        1,
-        10,
+        second_digest,
+        first_digest,
+        second_route.unsigned.expires_at_ms,
+        250_000,
         true
     ));
-    carrier_jobs.abort_all();
-    while carrier_jobs.join_next().await.is_some() {}
+    if trusted_completion_is_current(
+        second_digest,
+        first_digest,
+        second_route.unsigned.expires_at_ms,
+        250_000,
+        true,
+    ) {
+        provider_hint_wakes += 1;
+    }
+    assert_eq!(provider_hint_wakes, 0);
+
+    delayed_resolver.abort();
+    let _ = (&mut delayed_resolver).await;
+    node.shutdown().await;
 }
 
 #[test]

@@ -7,7 +7,10 @@ use std::{
 
 use hub_core::{manifest::derive_device_route_envelope_digest, wire::ContactState};
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
-use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
+use hub_net::{
+    IrohEndpoint, endpoint_addr_from_device_route, endpoint_addr_from_hints,
+    wait_for_endpoint_addr_change,
+};
 use hub_store::LocalIdentity;
 use tokio::{
     sync::{mpsc, oneshot, watch},
@@ -106,12 +109,13 @@ async fn run(
     );
     interval.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut debounce_deadline = None;
-    let mut retry_deadline = None;
+    let mut prepare_retry_deadline = None;
     let mut pending_trigger = Some(RoutePublicationTrigger::Startup);
     let mut prepared_pending = Some(startup);
     let mut terminal = BTreeSet::<LogicalWorkKey>::new();
     let mut in_flight = BTreeSet::<LogicalWorkKey>::new();
     let mut attempts = BTreeMap::<LogicalWorkKey, u8>::new();
+    let mut retry_after = BTreeMap::<LogicalWorkKey, Instant>::new();
     let mut prepare_failures = 0_u8;
     let mut cursor = 0_usize;
     let mut current_digest = None;
@@ -127,7 +131,7 @@ async fn run(
             match cycle {
                 Ok(cycle) => {
                     prepare_failures = 0;
-                    retry_deadline = None;
+                    prepare_retry_deadline = None;
                     let digest = cycle.publication.digest;
                     if current_digest != Some(digest) {
                         epoch = epoch.wrapping_add(1);
@@ -136,13 +140,21 @@ async fn run(
                         in_flight.clear();
                         terminal.retain(|key| key.inner_route_digest == digest);
                         attempts.retain(|key, _| key.inner_route_digest == digest);
+                        retry_after.retain(|key, _| key.inner_route_digest == digest);
                     }
                     let current_keys = cycle.work.iter().copied().collect::<BTreeSet<_>>();
                     terminal.retain(|key| current_keys.contains(key));
                     attempts.retain(|key, _| current_keys.contains(key));
+                    retry_after.retain(|key, _| current_keys.contains(key));
                     latest_work = cycle.work;
-                    let selected = select_due_work(
-                        &latest_work,
+                    let now = Instant::now();
+                    let eligible_work = latest_work
+                        .iter()
+                        .copied()
+                        .filter(|key| retry_after.get(key).is_none_or(|due| *due <= now))
+                        .collect::<Vec<_>>();
+                    let mut selected = select_due_work(
+                        &eligible_work,
                         &terminal,
                         &in_flight,
                         &attempts,
@@ -159,6 +171,10 @@ async fn run(
                             degraded: false,
                         }));
                     } else if jobs.len() < MAX_ROUTE_PUBLICATION_CONCURRENCY {
+                        selected.truncate(MAX_ROUTE_PUBLICATION_CONCURRENCY - jobs.len());
+                        for key in &selected {
+                            retry_after.remove(key);
+                        }
                         in_flight.extend(selected.iter().copied());
                         spawn_carriers(
                             &mut jobs,
@@ -184,7 +200,7 @@ async fn run(
                         degraded: true,
                     }));
                     if retryable {
-                        retry_deadline = Some(
+                        prepare_retry_deadline = Some(
                             Instant::now()
                                 + std::time::Duration::from_millis(retry_delay_ms(
                                     prepare_failures,
@@ -221,8 +237,10 @@ async fn run(
             _ = interval.tick() => {
                 pending_trigger = Some(RoutePublicationTrigger::Horizon);
             }
-            _ = optional_deadline(retry_deadline) => {
-                retry_deadline = None;
+            _ = optional_deadline(earliest_retry_deadline(prepare_retry_deadline, &retry_after)) => {
+                if prepare_retry_deadline.is_some_and(|deadline| deadline <= Instant::now()) {
+                    prepare_retry_deadline = None;
+                }
                 pending_trigger = Some(RoutePublicationTrigger::Retry);
             }
             completed = jobs.join_next(), if !jobs.is_empty() => {
@@ -239,22 +257,37 @@ async fn run(
                         for key in completed.keys {
                             terminal.insert(key);
                             attempts.remove(&key);
+                            retry_after.remove(&key);
                         }
                         snapshots.send_replace(Some(RoutePublicationSnapshot {
                             trigger: completed.trigger,
                             report,
                             degraded: false,
                         }));
-                        if has_due_work(&latest_work, &terminal, &in_flight, &attempts) {
+                        if has_due_work_now(
+                            &latest_work,
+                            &terminal,
+                            &in_flight,
+                            &attempts,
+                            &retry_after,
+                            Instant::now(),
+                        ) {
                             pending_trigger = Some(RoutePublicationTrigger::AuthorityWake);
                         }
                     }
                     Err(_) => {
-                        let mut retryable = false;
                         for key in completed.keys {
                             let count = attempts.entry(key).or_default();
                             *count = count.saturating_add(1);
-                            retryable |= *count < MAX_ROUTE_PUBLICATION_ATTEMPTS;
+                            if *count < MAX_ROUTE_PUBLICATION_ATTEMPTS {
+                                retry_after.insert(
+                                    key,
+                                    Instant::now()
+                                        + std::time::Duration::from_millis(retry_delay_ms(*count)),
+                                );
+                            } else {
+                                retry_after.remove(&key);
+                            }
                         }
                         snapshots.send_replace(Some(RoutePublicationSnapshot {
                             trigger: completed.trigger,
@@ -264,13 +297,6 @@ async fn run(
                             },
                             degraded: true,
                         }));
-                        if retryable {
-                            let attempt = attempts.values().copied().min().unwrap_or(1);
-                            retry_deadline = Some(
-                                Instant::now()
-                                    + std::time::Duration::from_millis(retry_delay_ms(attempt)),
-                            );
-                        }
                     }
                 }
             }
@@ -283,6 +309,16 @@ async fn optional_deadline(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => pending::<()>().await,
     }
+}
+
+pub(super) fn earliest_retry_deadline(
+    prepare: Option<Instant>,
+    retry_after: &BTreeMap<LogicalWorkKey, Instant>,
+) -> Option<Instant> {
+    prepare
+        .into_iter()
+        .chain(retry_after.values().copied())
+        .min()
 }
 
 async fn prepare_cycle(
@@ -342,24 +378,6 @@ fn derive_work(
         target_scope: TargetScope::Local(identity.account_id()),
         stable_target_selector: local_selector,
     }]);
-    let authority = app.current_manifest_authority(identity.account_id())?;
-    for device in authority.manifest().id_body.active_devices.as_slice() {
-        if device.device_id == identity.device_id()
-            && device.device_generation == identity.device_generation()
-        {
-            continue;
-        }
-        work.insert(LogicalWorkKey {
-            inner_route_digest: digest,
-            carrier_kind: CarrierKind::SameAccountManifestRefresh,
-            target_scope: TargetScope::SameAccount(identity.account_id()),
-            stable_target_selector: StableTargetSelector {
-                account_id: identity.account_id(),
-                device_id: device.device_id,
-                device_generation: device.device_generation,
-            },
-        });
-    }
     let checkpoint = app
         .store()
         .account_views()
@@ -383,15 +401,43 @@ fn derive_work(
             continue;
         };
         for device in peer.manifest().id_body.active_devices.as_slice() {
+            let selector = StableTargetSelector {
+                account_id: contact.peer_account,
+                device_id: device.device_id,
+                device_generation: device.device_generation,
+            };
+            if !peer.device_routes().iter().any(|route| {
+                route.unsigned.account_id == selector.account_id
+                    && route.unsigned.device_id == selector.device_id
+                    && route.unsigned.device_generation == selector.device_generation
+            }) {
+                continue;
+            }
+            work.insert(LogicalWorkKey {
+                inner_route_digest: digest,
+                carrier_kind: CarrierKind::AcceptedContactManifestRefresh,
+                target_scope: TargetScope::Contact(contact.peer_account),
+                stable_target_selector: selector,
+            });
+        }
+        for card in peer.cards() {
+            let selector = StableTargetSelector {
+                account_id: contact.peer_account,
+                device_id: card.unsigned.signer_device_id,
+                device_generation: card.unsigned.signer_device_generation,
+            };
+            if peer.device_routes().iter().any(|route| {
+                route.unsigned.account_id == selector.account_id
+                    && route.unsigned.device_id == selector.device_id
+                    && route.unsigned.device_generation == selector.device_generation
+            }) {
+                continue;
+            }
             work.insert(LogicalWorkKey {
                 inner_route_digest: digest,
                 carrier_kind: CarrierKind::AcceptedContactResolver,
                 target_scope: TargetScope::Contact(contact.peer_account),
-                stable_target_selector: StableTargetSelector {
-                    account_id: contact.peer_account,
-                    device_id: device.device_id,
-                    device_generation: device.device_generation,
-                },
+                stable_target_selector: selector,
             });
         }
     }
@@ -426,14 +472,17 @@ pub(super) fn select_due_work(
     indexes.into_iter().map(|index| due[index]).collect()
 }
 
-fn has_due_work(
+pub(super) fn has_due_work_now(
     work: &[LogicalWorkKey],
     terminal: &BTreeSet<LogicalWorkKey>,
     in_flight: &BTreeSet<LogicalWorkKey>,
     attempts: &BTreeMap<LogicalWorkKey, u8>,
+    retry_after: &BTreeMap<LogicalWorkKey, Instant>,
+    now: Instant,
 ) -> bool {
     work.iter().any(|key| {
-        !terminal.contains(key)
+        retry_after.get(key).is_none_or(|due| *due <= now)
+            && !terminal.contains(key)
             && !in_flight.contains(key)
             && attempts.get(key).copied().unwrap_or_default() < MAX_ROUTE_PUBLICATION_ATTEMPTS
     })
@@ -448,64 +497,236 @@ fn spawn_carriers(
     keys: Vec<LogicalWorkKey>,
     attempts: &BTreeMap<LogicalWorkKey, u8>,
 ) {
-    let app = Arc::clone(&inputs.app);
-    let endpoint = inputs.endpoint.clone();
-    let identity = inputs.identity;
-    let device = Arc::clone(&inputs.device);
-    let mailbox = inputs.mailbox.clone();
-    let sessions = inputs.sessions.clone();
-    let attempt = keys
+    for key in keys {
+        let app = Arc::clone(&inputs.app);
+        let endpoint = inputs.endpoint.clone();
+        let identity = inputs.identity;
+        let device = Arc::clone(&inputs.device);
+        let mailbox = inputs.mailbox.clone();
+        let sessions = inputs.sessions.clone();
+        let prepared = prepared.clone();
+        let attempt = attempts
+            .get(&key)
+            .copied()
+            .unwrap_or_default()
+            .saturating_add(1);
+        jobs.spawn(async move {
+            let digest = prepared.digest;
+            let result = run_carrier(
+                &app, &endpoint, identity, &device, &mailbox, &sessions, &prepared, key, attempt,
+            )
+            .await;
+            CarrierCompletion {
+                epoch,
+                digest,
+                trigger,
+                keys: vec![key],
+                result,
+            }
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_carrier(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    device: &Arc<DeviceKeyBundle>,
+    mailbox: &DefaultMailboxRoute,
+    sessions: &RoomLiveSessionHandle,
+    prepared: &PreparedPublication,
+    key: LogicalWorkKey,
+    attempt: u8,
+) -> Result<RoutePublicationReport, RoutePublicationRuntimeError> {
+    let mut report = RoutePublicationReport {
+        route_generation: prepared.route.unsigned.route_generation,
+        attempts: attempt,
+        ..RoutePublicationReport::default()
+    };
+    match key.carrier_kind {
+        CarrierKind::MailboxResolver => {
+            app.publish_local_hub_card_for_active_device(
+                identity,
+                endpoint,
+                device,
+                mailbox,
+                &prepared.prepared,
+                system_now_ms()?,
+            )
+            .await?;
+            report.resolver_accepted = true;
+        }
+        CarrierKind::AcceptedContactManifestRefresh => {
+            refresh_accepted_contact_target(app, endpoint, identity, device, key).await?;
+        }
+        CarrierKind::AcceptedContactResolver => {
+            refresh_accepted_contact_resolver(app, endpoint, identity, key).await?;
+            report.resolver_accepted = true;
+        }
+        CarrierKind::RoomProviderHint => {
+            let TargetScope::Room(room_id) = key.target_scope else {
+                return Err(RoutePublicationRuntimeError::TargetDerivation);
+            };
+            sessions
+                .renew_provider_hints_for_room(room_id)
+                .await
+                .map_err(|_| RoutePublicationRuntimeError::RoomLive)?;
+            report.provider_hint_wake_accepted = true;
+        }
+    }
+    require_current_digest(app, identity, prepared.digest)?;
+    Ok(report)
+}
+
+async fn refresh_accepted_contact_target(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    device: &DeviceKeyBundle,
+    key: LogicalWorkKey,
+) -> Result<(), RoutePublicationRuntimeError> {
+    let peer_account = contact_account(key)?;
+    require_accepted_contact(app, identity.account_id(), peer_account)?;
+    let peer = app
+        .store()
+        .hub_cards()
+        .current(peer_account)
+        .map_err(|_| RoutePublicationRuntimeError::TargetDerivation)?
+        .ok_or(RoutePublicationRuntimeError::TargetDerivation)?;
+    let entry = peer
+        .manifest()
+        .id_body
+        .active_devices
+        .as_slice()
         .iter()
-        .filter_map(|key| attempts.get(key).copied())
-        .max()
-        .unwrap_or_default()
-        .saturating_add(1);
-    jobs.spawn(async move {
-        let digest = prepared.digest;
-        let route_generation = prepared.route.unsigned.route_generation;
-        let resolver_needed = keys
-            .iter()
-            .any(|key| key.carrier_kind != CarrierKind::RoomProviderHint);
-        let room_needed = keys
-            .iter()
-            .any(|key| key.carrier_kind == CarrierKind::RoomProviderHint);
-        let result = async {
-            if resolver_needed {
-                app.publish_local_hub_card_for_active_device(
-                    identity,
-                    &endpoint,
-                    &device,
-                    &mailbox,
-                    &prepared.prepared,
-                    system_now_ms()?,
-                )
-                .await?;
-                require_current_digest(&app, identity, digest)?;
-            }
-            if room_needed {
-                sessions
-                    .renew_provider_hints()
-                    .await
-                    .map_err(|_| RoutePublicationRuntimeError::RoomLive)?;
-                require_current_digest(&app, identity, digest)?;
-            }
-            Ok(RoutePublicationReport {
-                route_generation,
-                resolver_accepted: resolver_needed,
-                provider_hint_wake_accepted: room_needed,
-                already_current: false,
-                attempts: attempt,
-            })
-        }
-        .await;
-        CarrierCompletion {
-            epoch,
-            digest,
-            trigger,
-            keys,
-            result,
-        }
+        .find(|entry| {
+            entry.device_id == key.stable_target_selector.device_id
+                && entry.device_generation == key.stable_target_selector.device_generation
+        })
+        .ok_or(RoutePublicationRuntimeError::TargetDerivation)?;
+    let route = peer.device_routes().iter().find(|route| {
+        route.unsigned.account_id == peer_account
+            && route.unsigned.device_id == entry.device_id
+            && route.unsigned.device_generation == entry.device_generation
     });
+    let destination = endpoint_addr_from_device_route(entry.iroh_endpoint_id, route)?;
+    let mut entropy = OsEntropy;
+    app.manifest_refresh()
+        .refresh_accepted_contact_for_publication(
+            endpoint,
+            destination,
+            identity.account_id(),
+            device,
+            peer_account,
+            entry.device_id,
+            entry.device_generation,
+            key.inner_route_digest,
+            &mut entropy,
+        )
+        .await?;
+    Ok(())
+}
+
+async fn refresh_accepted_contact_resolver(
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    identity: LocalIdentity,
+    key: LogicalWorkKey,
+) -> Result<(), RoutePublicationRuntimeError> {
+    let peer_account = contact_account(key)?;
+    require_accepted_contact(app, identity.account_id(), peer_account)?;
+    let peer = app
+        .store()
+        .hub_cards()
+        .current(peer_account)
+        .map_err(|_| RoutePublicationRuntimeError::TargetDerivation)?
+        .ok_or(RoutePublicationRuntimeError::TargetDerivation)?;
+    let card = peer
+        .cards()
+        .iter()
+        .find(|card| {
+            card.unsigned.signer_device_id == key.stable_target_selector.device_id
+                && card.unsigned.signer_device_generation
+                    == key.stable_target_selector.device_generation
+        })
+        .or_else(|| peer.cards().first())
+        .ok_or(RoutePublicationRuntimeError::TargetDerivation)?;
+    let destination = endpoint_addr_from_hints(
+        card.unsigned.mailbox_service_endpoint_id,
+        &card.unsigned.mailbox_service_direct_addresses,
+        &card.unsigned.mailbox_service_relay_urls,
+    )?;
+    let observed_now_ms = system_now_ms()?;
+    let local_authority = app
+        .current_manifest_authority(identity.account_id())?
+        .governance()
+        .authority_snapshot()?;
+    let (local_route, local_route_token) = app.store().device_routes().selected_with_token(
+        &local_authority,
+        hub_store::DeviceRouteSelector {
+            account_id: identity.account_id(),
+            device_id: identity.device_id(),
+            device_generation: identity.device_generation(),
+        },
+        identity.iroh_endpoint_id(),
+        observed_now_ms,
+    )?;
+    if derive_device_route_envelope_digest(&local_route)? != key.inner_route_digest {
+        return Err(RoutePublicationRuntimeError::Superseded);
+    }
+    crate::friend_code_resolution::refresh_accepted_contact_from_resolver(
+        app,
+        endpoint,
+        destination,
+        identity.account_id(),
+        peer_account,
+        card.unsigned.friend_submission_secret,
+        observed_now_ms,
+        &local_authority,
+        &local_route_token,
+        identity.iroh_endpoint_id(),
+    )
+    .await
+    .map_err(|_| RoutePublicationRuntimeError::AcceptedContactResolver)?;
+    Ok(())
+}
+
+fn contact_account(
+    key: LogicalWorkKey,
+) -> Result<hub_core::ids::AccountId, RoutePublicationRuntimeError> {
+    let TargetScope::Contact(peer_account) = key.target_scope else {
+        return Err(RoutePublicationRuntimeError::TargetDerivation);
+    };
+    if peer_account != key.stable_target_selector.account_id {
+        return Err(RoutePublicationRuntimeError::TargetDerivation);
+    }
+    Ok(peer_account)
+}
+
+fn require_accepted_contact(
+    app: &HubApp,
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+) -> Result<(), RoutePublicationRuntimeError> {
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)
+        .map_err(|_| RoutePublicationRuntimeError::TargetDerivation)?
+        .ok_or(RoutePublicationRuntimeError::TargetDerivation)?;
+    checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .binary_search_by_key(&peer_account, |contact| contact.peer_account)
+        .ok()
+        .filter(|index| {
+            checkpoint.snapshot.id_body.contacts.as_slice()[*index].state == ContactState::ACCEPTED
+        })
+        .map(|_| ())
+        .ok_or(RoutePublicationRuntimeError::TargetDerivation)
 }
 
 fn require_current_digest(
