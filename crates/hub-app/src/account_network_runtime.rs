@@ -31,6 +31,7 @@ use crate::room_durability_repair_runtime::{
 };
 use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
 use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
+use crate::route_publication_runtime::RoutePublicationRuntime;
 use crate::sync::{
     RoomSyncNetworkAuth, RoomSyncNetworkError, RoomTerminalGovernanceAcceptanceNetworkClientError,
     RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
@@ -53,7 +54,8 @@ use crate::{
     RoomBrandingRecoveryRuntime, RoomBrandingRecoveryRuntimeConfig,
     RoomTerminalGovernanceRetryFailure, RoomTerminalGovernanceRetryFailureStage,
     RoomTerminalGovernanceRetryRuntime, RoomTerminalGovernanceRetryRuntimeConfig,
-    RoomTerminalGovernanceRetryRuntimeError,
+    RoomTerminalGovernanceRetryRuntimeError, RoutePublicationRuntimeConfig,
+    RoutePublicationRuntimeError,
     delivery_retry_runtime::RoomControlRetryDrivers,
     room_join_bootstrap_runtime::{
         RoomJoinBootstrapRoute, RoomJoinBootstrapRuntime, RoomJoinBootstrapRuntimeConfig,
@@ -133,6 +135,7 @@ pub struct AccountNetworkRuntimeConfig {
     pub relationship_publication: RelationshipPublicationRuntimeConfig,
     pub room_terminal_governance_retry: RoomTerminalGovernanceRetryRuntimeConfig,
     pub inbox_processing: InboxProcessingRuntimeConfig,
+    pub route_publication: RoutePublicationRuntimeConfig,
 }
 
 pub struct AccountNetworkRuntime {
@@ -147,6 +150,7 @@ pub struct AccountNetworkRuntime {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    route_publication: RoutePublicationRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
     room_live_prewarm: RoomLivePrewarmRuntime,
     room_durability_repair: RoomDurabilityRepairRuntime,
@@ -378,7 +382,7 @@ impl AccountNetworkRuntime {
             },
         };
         debug_assert_eq!(server.identity().account_id(), local_account);
-        match Self::start_backgrounds(Arc::clone(&app), &server, mode, config).await {
+        match Self::start_backgrounds(Arc::clone(&app), &server, mailbox, mode, config).await {
             Ok(backgrounds) => {
                 let mut inbox_processing = match InboxProcessingRuntime::spawn(
                     Arc::clone(&app),
@@ -439,6 +443,7 @@ impl AccountNetworkRuntime {
                     mailbox_poll: backgrounds.mailbox_poll,
                     manifest_refresh: backgrounds.manifest_refresh,
                     account_sync: backgrounds.account_sync,
+                    route_publication: backgrounds.route_publication,
                     room_live_delivery: backgrounds.room_live_delivery,
                     room_live_prewarm: backgrounds.room_live_prewarm,
                     room_durability_repair: backgrounds.room_durability_repair,
@@ -530,6 +535,7 @@ impl AccountNetworkRuntime {
     async fn start_backgrounds(
         app: Arc<HubApp>,
         server: &AccountProtocolServer,
+        mailbox: &DefaultMailboxRoute,
         mode: EndpointMode,
         config: AccountNetworkRuntimeConfig,
     ) -> Result<AccountNetworkBackgrounds, AccountNetworkRuntimeError> {
@@ -640,7 +646,11 @@ impl AccountNetworkRuntime {
             Err(error) => return Err(backgrounds.fail(error.into()).await),
         };
         backgrounds.room_terminal_governance_retry = Some(room_terminal_governance_retry);
-        let inbox = match MailboxInbox::new_with_authority(Arc::clone(&app), device, authority) {
+        let inbox = match MailboxInbox::new_with_authority(
+            Arc::clone(&app),
+            Arc::clone(&device),
+            authority,
+        ) {
             Ok(inbox) => Arc::new(inbox),
             Err(error) => return Err(backgrounds.fail(error.into()).await),
         };
@@ -688,6 +698,29 @@ impl AccountNetworkRuntime {
             identity,
             server.room_live_sessions(),
         ));
+        let mut route_publication = match RoutePublicationRuntime::spawn(
+            Arc::clone(&app),
+            server.endpoint().clone(),
+            identity,
+            Arc::clone(&device),
+            mailbox.clone(),
+            server.room_live_sessions(),
+            config.route_publication,
+        ) {
+            Ok(runtime) => runtime,
+            Err(error) => return Err(backgrounds.fail(error.into()).await),
+        };
+        if let Err(error) = route_publication.wait_startup().await {
+            if route_publication.shutdown().await.is_err() {
+                return Err(backgrounds
+                    .fail(AccountNetworkRuntimeError::StartupCleanup {
+                        startup: Box::new(error.into()),
+                    })
+                    .await);
+            }
+            return Err(backgrounds.fail(error.into()).await);
+        }
+        backgrounds.route_publication = Some(route_publication);
         Ok(backgrounds.into_backgrounds(
             authority_manifest_id,
             delivery_peers,
@@ -729,6 +762,15 @@ impl AccountNetworkRuntime {
     #[must_use]
     pub fn room_live_diagnostic_snapshot(&self) -> crate::RoomLiveDiagnosticSnapshot {
         self.server.room_live_sessions().diagnostic_snapshot()
+    }
+
+    #[must_use]
+    pub fn route_publication_snapshot(&self) -> Option<crate::RoutePublicationSnapshot> {
+        self.route_publication
+            .subscribe()
+            .borrow()
+            .as_ref()
+            .copied()
     }
 
     #[must_use]
@@ -895,6 +937,7 @@ impl AccountNetworkRuntime {
         self.joined_space_lifecycle.wake().await?;
         self.room_durability_repair.wake().await?;
         self.room_terminal_governance_retry.wake().await?;
+        let _ = self.route_publication.wake()?;
         Ok(AccountNetworkReconcileReport {
             routes: self.route_report,
             mailbox_destinations_changed,
@@ -916,6 +959,7 @@ impl AccountNetworkRuntime {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            route_publication,
             room_live_delivery,
             room_live_prewarm,
             room_durability_repair,
@@ -938,6 +982,7 @@ impl AccountNetworkRuntime {
         failed |= room_live_prewarm.shutdown().await.is_err();
         failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
+        failed |= route_publication.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
         failed |= room_terminal_governance_retry.shutdown().await.is_err();
@@ -1186,6 +1231,7 @@ struct AccountNetworkBackgrounds {
     mailbox_poll: MailboxPollRuntime,
     manifest_refresh: ManifestRefreshRetryRuntime,
     account_sync: AccountSyncRuntime,
+    route_publication: RoutePublicationRuntime,
     room_live_delivery: RoomLiveDeliveryRuntime,
     room_live_prewarm: RoomLivePrewarmRuntime,
     room_durability_repair: RoomDurabilityRepairRuntime,
@@ -1200,6 +1246,7 @@ struct StartingBackgrounds {
     mailbox_poll: Option<MailboxPollRuntime>,
     manifest_refresh: Option<ManifestRefreshRetryRuntime>,
     account_sync: Option<AccountSyncRuntime>,
+    route_publication: Option<RoutePublicationRuntime>,
     room_live_delivery: Option<RoomLiveDeliveryRuntime>,
     room_live_prewarm: Option<RoomLivePrewarmRuntime>,
     room_durability_repair: Option<RoomDurabilityRepairRuntime>,
@@ -1216,6 +1263,7 @@ impl StartingBackgrounds {
             mailbox_poll: None,
             manifest_refresh: None,
             account_sync: None,
+            route_publication: None,
             room_live_delivery: None,
             room_live_prewarm: None,
             room_durability_repair: None,
@@ -1260,6 +1308,9 @@ impl StartingBackgrounds {
                 .manifest_refresh
                 .expect("staged manifest refresh is present"),
             account_sync: self.account_sync.expect("staged account sync is present"),
+            route_publication: self
+                .route_publication
+                .expect("staged route publication is present"),
             room_live_delivery: self
                 .room_live_delivery
                 .expect("staged room live delivery is present"),
@@ -1305,6 +1356,9 @@ impl StartingBackgrounds {
         if let Some(account_sync) = self.account_sync {
             failed |= account_sync.shutdown().await.is_err();
         }
+        if let Some(route_publication) = self.route_publication {
+            failed |= route_publication.shutdown().await.is_err();
+        }
         if let Some(manifest_refresh) = self.manifest_refresh {
             failed |= manifest_refresh.shutdown().await.is_err();
         }
@@ -1326,6 +1380,7 @@ impl AccountNetworkBackgrounds {
             mailbox_poll,
             manifest_refresh,
             account_sync,
+            route_publication,
             room_live_delivery,
             room_live_prewarm,
             room_durability_repair,
@@ -1344,6 +1399,7 @@ impl AccountNetworkBackgrounds {
         failed |= room_live_prewarm.shutdown().await.is_err();
         failed |= room_join_bootstrap.shutdown().await.is_err();
         failed |= account_sync.shutdown().await.is_err();
+        failed |= route_publication.shutdown().await.is_err();
         failed |= manifest_refresh.shutdown().await.is_err();
         failed |= delivery_retry.shutdown().await.is_err();
         failed |= room_terminal_governance_retry.shutdown().await.is_err();
@@ -2097,6 +2153,8 @@ pub enum AccountNetworkRuntimeError {
     ManifestRefresh(#[from] ManifestRefreshRetryRuntimeError),
     #[error(transparent)]
     AccountSync(#[from] AccountSyncRuntimeError),
+    #[error(transparent)]
+    RoutePublication(#[from] RoutePublicationRuntimeError),
     #[error(transparent)]
     JoinedSpaceLifecycle(#[from] JoinedSpaceLifecycleRuntimeError),
     #[error(transparent)]

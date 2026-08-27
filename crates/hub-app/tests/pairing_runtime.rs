@@ -1,4 +1,4 @@
-use hub_app::{HubApp, InitialVaultProtector, PairingRuntimeError};
+use hub_app::{DefaultMailboxRoute, HubApp, InitialVaultProtector, PairingRuntimeError};
 use hub_core::{
     bounded::BoundedString,
     ids::{IrohEndpointId, PairingSessionId},
@@ -10,7 +10,7 @@ use hub_core::{
     wire::{PairingMode, PairingNonce, WireVersion},
 };
 use hub_crypto::{DeviceKeyBundle, EntropyError, EntropySource, VaultPassword};
-use hub_net::EndpointMode;
+use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -65,6 +65,64 @@ async fn approver_preparation_binds_offer_to_current_local_authority() {
         Err(PairingRuntimeError::ExpiredOffer)
     ));
     node.shutdown().await;
+}
+
+#[tokio::test]
+async fn pairing_route_commit_includes_matching_local_hub_card_and_restart_reconciles() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("pairing-route-card-atomicity");
+    app.import_account(MNEMONIC, InitialVaultProtector::Password(&password))
+        .unwrap();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let mailbox_endpoint = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[0x95; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
+    node.prepare_local_hub_card(&app, &mailbox, 1).unwrap();
+
+    let prepared = app
+        .prepare_pairing_transcript(
+            &node,
+            &qr_payload(1_000_000),
+            600_001,
+            &mut PatternEntropy(92),
+        )
+        .unwrap();
+    let paired_route = prepared
+        .transcript()
+        .challenge
+        .approver_route
+        .clone()
+        .unwrap();
+    let current = app
+        .store()
+        .hub_cards()
+        .local_route_card(node.identity().account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.unsigned.route.as_ref(), Some(&paired_route));
+
+    mailbox_endpoint.close().await;
+    node.shutdown().await;
+    drop(app);
+    let reopened = HubApp::open(Some(directory.path())).unwrap();
+    let retained = reopened
+        .store()
+        .hub_cards()
+        .local_route_card(current.unsigned.account_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(retained.unsigned.route.as_ref(), Some(&paired_route));
 }
 
 fn qr_payload(expires_at_ms: u64) -> PairingQrPayload {

@@ -241,25 +241,6 @@ impl HubApp {
         Ok(route)
     }
 
-    pub(crate) fn prepare_local_device_route(
-        &self,
-        identity: LocalIdentity,
-        endpoint: &IrohEndpoint,
-        device: &hub_crypto::DeviceKeyBundle,
-        observed_now_ms: u64,
-    ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
-        let minimum_selection_expires_at_ms = observed_now_ms
-            .checked_add(1)
-            .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
-        self.prepare_local_device_route_through(
-            identity,
-            endpoint,
-            device,
-            observed_now_ms,
-            minimum_selection_expires_at_ms,
-        )
-    }
-
     pub(crate) fn prepare_local_device_route_through(
         &self,
         identity: LocalIdentity,

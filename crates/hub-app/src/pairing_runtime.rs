@@ -1,6 +1,6 @@
 //! Runtime preparation shared by desktop and CLI device pairing flows.
 
-use crate::{HubApp, LocalDeviceNode, LocalDeviceRouteEnvelopeError};
+use crate::{HubApp, LocalDeviceNode, LocalDeviceRouteEnvelopeError, LocalHubCardError};
 use hub_core::{
     bounded::LimitError,
     manifest_authority::ManifestAuthorityPage,
@@ -84,7 +84,17 @@ impl HubApp {
         if qr.offer.mode != PairingMode::QR || now_ms >= qr.offer.expires_at_ms {
             return Err(PairingRuntimeError::ExpiredOffer);
         }
-        let approver_route = self.refresh_local_device_route(identity, endpoint, device, now_ms)?;
+        let minimum_selection_expires_at_ms = now_ms
+            .checked_add(1)
+            .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
+        let approver_route = self.refresh_local_hub_card_route_through_for_active_device(
+            identity,
+            endpoint,
+            device,
+            now_ms,
+            minimum_selection_expires_at_ms,
+            entropy,
+        )?;
         let authority = self.current_manifest_authority(identity.account_id())?;
         let approver = authority
             .manifest()
@@ -163,4 +173,6 @@ pub enum PairingRuntimeError {
     Authority(#[from] crate::ManifestAuthorityError),
     #[error(transparent)]
     LocalBinding(#[from] LocalDeviceRouteEnvelopeError),
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
 }

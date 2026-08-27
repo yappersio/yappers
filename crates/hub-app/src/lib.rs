@@ -107,6 +107,7 @@ mod room_terminal_governance_retry_runtime;
 mod rooms;
 #[cfg(test)]
 mod rooms_tests;
+mod route_publication_runtime;
 mod search;
 #[cfg(test)]
 mod space_attachment_acceptance_tests;
@@ -519,6 +520,14 @@ pub use rooms::{
     RoomSegmentRotateOutcome, RoomSegmentRotateWrite, RoomSummary, RoomUnreadReason,
     RoomUnreadState, RoomUnreadSummary, RoomUseCases, RoomWriteOperation, RoomWriteOperationWait,
     StagedAttachmentMessage, StagedRoomAvatarUpdate,
+};
+pub use route_publication_runtime::{
+    MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
+    MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM,
+    MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP, ROUTE_PUBLICATION_DEBOUNCE,
+    ROUTE_PUBLICATION_INTERVAL, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
+    ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
+    RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{

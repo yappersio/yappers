@@ -49,6 +49,7 @@ pub enum AccountNetworkFailureClass {
     LocalMailboxRoute,
     MailboxPoll,
     ManifestRefresh,
+    RoutePublication,
     AccountSync,
     JoinedSpaceLifecycleRuntimeClosed,
     JoinedSpaceLifecycle,
@@ -108,6 +109,7 @@ impl AccountNetworkFailureClass {
             Self::LocalMailboxRoute => "local_mailbox_route",
             Self::MailboxPoll => "mailbox_poll",
             Self::ManifestRefresh => "manifest_refresh",
+            Self::RoutePublication => "route_publication",
             Self::AccountSync => "account_sync",
             Self::JoinedSpaceLifecycleRuntimeClosed => "joined_space_lifecycle_runtime_closed",
             Self::JoinedSpaceLifecycle => "joined_space_lifecycle",
@@ -655,6 +657,9 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::MailboxPoll(_) => AccountNetworkFailureClass::MailboxPoll,
         AccountNetworkRuntimeError::ManifestRefresh(_) => {
             AccountNetworkFailureClass::ManifestRefresh
+        }
+        AccountNetworkRuntimeError::RoutePublication(_) => {
+            AccountNetworkFailureClass::RoutePublication
         }
         AccountNetworkRuntimeError::AccountSync(_) => AccountNetworkFailureClass::AccountSync,
         AccountNetworkRuntimeError::JoinedSpaceLifecycle(

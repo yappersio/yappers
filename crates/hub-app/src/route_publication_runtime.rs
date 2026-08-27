@@ -1,0 +1,270 @@
+use std::{sync::Arc, time::Duration};
+
+use hub_core::ids::{AccountId, DeviceId, RoomId};
+use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::DeviceRouteEnvelope};
+use hub_crypto::DeviceKeyBundle;
+use hub_net::IrohEndpoint;
+use hub_store::LocalIdentity;
+use tokio::{
+    sync::{mpsc, oneshot, watch},
+    task::JoinHandle,
+};
+
+use crate::{
+    DefaultMailboxRoute, HubApp, LocalHubCardError, PreparedLocalHubCard,
+    room_live_session_runtime::RoomLiveSessionHandle,
+};
+
+mod scheduler;
+#[cfg(test)]
+mod tests;
+
+pub const ROUTE_PUBLICATION_DEBOUNCE: Duration = Duration::from_secs(1);
+pub const ROUTE_PUBLICATION_INTERVAL: Duration = Duration::from_secs(60);
+pub const ROUTE_PUBLICATION_REFRESH_HORIZON_MS: u64 = 360_000;
+pub const ROUTE_PUBLICATION_SHUTDOWN_DEADLINE: Duration = Duration::from_secs(3);
+pub const MAX_ROUTE_PUBLICATION_ATTEMPTS: u8 = 9;
+pub const MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP: usize = 32;
+pub const MAX_ROUTE_PUBLICATION_CONCURRENCY: usize = 4;
+pub const MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT: usize = 4;
+pub const MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM: usize = 4;
+
+const COMMAND_CAPACITY: usize = 1;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoutePublicationRuntimeConfig {
+    pub debounce: Duration,
+    pub interval: Duration,
+    pub refresh_horizon_ms: u64,
+    pub shutdown_deadline: Duration,
+}
+
+impl RoutePublicationRuntimeConfig {
+    pub fn validate(self) -> Result<Self, RoutePublicationRuntimeError> {
+        if self.debounce != ROUTE_PUBLICATION_DEBOUNCE
+            || self.interval != ROUTE_PUBLICATION_INTERVAL
+            || self.refresh_horizon_ms != ROUTE_PUBLICATION_REFRESH_HORIZON_MS
+            || self.shutdown_deadline != ROUTE_PUBLICATION_SHUTDOWN_DEADLINE
+        {
+            return Err(RoutePublicationRuntimeError::InvalidConfig);
+        }
+        Ok(self)
+    }
+}
+
+impl Default for RoutePublicationRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            debounce: ROUTE_PUBLICATION_DEBOUNCE,
+            interval: ROUTE_PUBLICATION_INTERVAL,
+            refresh_horizon_ms: ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
+            shutdown_deadline: ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoutePublicationTrigger {
+    Startup,
+    EndpointAddressChanged,
+    Horizon,
+    AuthorityWake,
+    Retry,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoutePublicationReport {
+    pub route_generation: u64,
+    pub resolver_accepted: bool,
+    pub provider_hint_wake_accepted: bool,
+    pub already_current: bool,
+    pub attempts: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoutePublicationSnapshot {
+    pub trigger: RoutePublicationTrigger,
+    pub report: RoutePublicationReport,
+    pub degraded: bool,
+}
+
+pub struct RoutePublicationRuntime {
+    commands: mpsc::Sender<RuntimeCommand>,
+    snapshots: watch::Receiver<Option<RoutePublicationSnapshot>>,
+    startup:
+        Option<oneshot::Receiver<Result<RoutePublicationReport, RoutePublicationRuntimeError>>>,
+    join: Option<JoinHandle<()>>,
+    shutdown_deadline: Duration,
+}
+
+impl RoutePublicationRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn(
+        app: Arc<HubApp>,
+        endpoint: IrohEndpoint,
+        identity: LocalIdentity,
+        device: Arc<DeviceKeyBundle>,
+        mailbox: DefaultMailboxRoute,
+        sessions: RoomLiveSessionHandle,
+        config: RoutePublicationRuntimeConfig,
+    ) -> Result<Self, RoutePublicationRuntimeError> {
+        let config = config.validate()?;
+        let (commands, command_rx) = mpsc::channel(COMMAND_CAPACITY);
+        let (snapshot_tx, snapshots) = watch::channel(None);
+        let (startup_reply, startup) = oneshot::channel();
+        let join = scheduler::spawn_runtime(
+            app,
+            endpoint,
+            identity,
+            device,
+            mailbox,
+            sessions,
+            config,
+            command_rx,
+            snapshot_tx,
+            startup_reply,
+        );
+        Ok(Self {
+            commands,
+            snapshots,
+            startup: Some(startup),
+            join: Some(join),
+            shutdown_deadline: config.shutdown_deadline,
+        })
+    }
+
+    pub async fn wait_startup(
+        &mut self,
+    ) -> Result<RoutePublicationReport, RoutePublicationRuntimeError> {
+        self.startup
+            .take()
+            .ok_or(RoutePublicationRuntimeError::StartupAlreadyObserved)?
+            .await
+            .map_err(|_| RoutePublicationRuntimeError::RuntimeClosed)?
+    }
+
+    #[must_use]
+    pub fn subscribe(&self) -> watch::Receiver<Option<RoutePublicationSnapshot>> {
+        self.snapshots.clone()
+    }
+
+    pub fn wake(&self) -> Result<bool, RoutePublicationRuntimeError> {
+        match self.commands.try_send(RuntimeCommand::Wake) {
+            Ok(()) => Ok(true),
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(false),
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                Err(RoutePublicationRuntimeError::RuntimeClosed)
+            }
+        }
+    }
+
+    pub async fn shutdown(mut self) -> Result<(), RoutePublicationRuntimeError> {
+        let (reply, response) = oneshot::channel();
+        tokio::time::timeout(
+            self.shutdown_deadline,
+            self.commands.send(RuntimeCommand::Shutdown { reply }),
+        )
+        .await
+        .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?
+        .map_err(|_| RoutePublicationRuntimeError::RuntimeClosed)?;
+        tokio::time::timeout(self.shutdown_deadline, response)
+            .await
+            .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?
+            .map_err(|_| RoutePublicationRuntimeError::RuntimeClosed)?;
+        if let Some(join) = self.join.take() {
+            tokio::time::timeout(self.shutdown_deadline, join)
+                .await
+                .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?
+                .map_err(|_| RoutePublicationRuntimeError::RuntimeJoin)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for RoutePublicationRuntime {
+    fn drop(&mut self) {
+        if let Some(join) = self.join.take() {
+            join.abort();
+        }
+    }
+}
+
+pub(super) enum RuntimeCommand {
+    Wake,
+    Shutdown { reply: oneshot::Sender<()> },
+}
+
+pub(super) struct PreparedPublication {
+    pub prepared: PreparedLocalHubCard,
+    pub route: DeviceRouteEnvelope,
+    pub digest: DeviceRouteEnvelopeDigest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum CarrierKind {
+    MailboxResolver,
+    SameAccountManifestRefresh,
+    AcceptedContactResolver,
+    RoomProviderHint,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TargetScope {
+    Local(AccountId),
+    SameAccount(AccountId),
+    Contact(AccountId),
+    Room(RoomId),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct StableTargetSelector {
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct LogicalWorkKey {
+    pub inner_route_digest: DeviceRouteEnvelopeDigest,
+    pub carrier_kind: CarrierKind,
+    pub target_scope: TargetScope,
+    pub stable_target_selector: StableTargetSelector,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoutePublicationRuntimeError {
+    #[error("route publication runtime configuration is invalid")]
+    InvalidConfig,
+    #[error("route publication runtime is closed")]
+    RuntimeClosed,
+    #[error("route publication startup result was already observed")]
+    StartupAlreadyObserved,
+    #[error("route publication runtime task failed")]
+    RuntimeJoin,
+    #[error("route publication shutdown deadline elapsed")]
+    ShutdownTimeout,
+    #[error("route publication clock is unavailable")]
+    ClockUnavailable,
+    #[error("route publication clock exceeds supported range")]
+    ClockOverflow,
+    #[error("route publication blocking task failed")]
+    BlockingTask,
+    #[error("route publication work was superseded by a newer canonical route")]
+    Superseded,
+    #[error("route publication target derivation failed")]
+    TargetDerivation,
+    #[error(transparent)]
+    LocalHubCard(#[from] LocalHubCardError),
+    #[error(transparent)]
+    Canonical(#[from] hub_core::codec::CanonicalWireError),
+    #[error(transparent)]
+    DeviceRoute(#[from] hub_store::DeviceRouteStoreError),
+    #[error(transparent)]
+    ManifestAuthority(#[from] crate::ManifestAuthorityError),
+    #[error(transparent)]
+    CompleteGovernance(#[from] hub_viewbase::CompleteGovernanceError),
+    #[error(transparent)]
+    Manifest(#[from] hub_viewbase::ManifestError),
+    #[error("route publication room-live wake failed")]
+    RoomLive,
+}

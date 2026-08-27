@@ -334,8 +334,41 @@ async fn provider_hint_renewal_embeds_route_valid_through_hint_expiry() {
         .await
         .unwrap();
     let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
-    let initial = node.refresh_device_route(&app, now_ms).unwrap();
+    let mailbox_endpoint = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[0x94; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
+    let initial = app
+        .prepare_local_hub_card_for_active_device_through(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            &mailbox,
+            now_ms,
+            now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+            &mut OsEntropy,
+        )
+        .unwrap()
+        .card()
+        .unsigned
+        .route
+        .clone()
+        .unwrap();
     let renewal_issued_at_ms = now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS + 1;
+    app.prepare_local_hub_card_for_active_device_through(
+        node.identity(),
+        node.endpoint(),
+        node.signing_device(),
+        &mailbox,
+        renewal_issued_at_ms,
+        renewal_issued_at_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+        &mut OsEntropy,
+    )
+    .unwrap();
     let renewed_route = refresh_provider_hint_renewal_route(
         &app,
         node.endpoint(),
@@ -361,6 +394,82 @@ async fn provider_hint_renewal_embeds_route_valid_through_hint_expiry() {
         .expect("horizon refresh keeps local route selectable");
     assert_eq!(embedded, renewed_route);
     assert!(embedded.unsigned.expires_at_ms >= hint.unsigned.expires_at_ms);
+    mailbox_endpoint.close().await;
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn room_live_renewal_cannot_commit_route_without_matching_local_hub_card() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("provider-route-card-atomicity");
+    let identity = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap()
+        .into_account()
+        .identity();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let mailbox_endpoint = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[0x93; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
+    let now_ms = unix_time_ms().unwrap();
+    let initial = app
+        .prepare_local_hub_card_for_active_device(
+            identity,
+            node.endpoint(),
+            node.signing_device(),
+            &mailbox,
+            now_ms,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let initial_route = initial.card().unsigned.route.clone().unwrap();
+    let renewal_issued_at_ms = now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS + 1;
+    let prepared = app
+        .prepare_local_hub_card_for_active_device_through(
+            identity,
+            node.endpoint(),
+            node.signing_device(),
+            &mailbox,
+            renewal_issued_at_ms,
+            renewal_issued_at_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+            &mut OsEntropy,
+        )
+        .unwrap();
+    let renewed_route = refresh_provider_hint_renewal_route(
+        &app,
+        node.endpoint(),
+        node.signing_device(),
+        identity,
+        renewal_issued_at_ms,
+    )
+    .unwrap();
+    assert_eq!(renewed_route.unsigned.route_generation, 2);
+    assert_ne!(renewed_route, initial_route);
+    assert_eq!(
+        prepared.card().unsigned.route.as_ref(),
+        Some(&renewed_route)
+    );
+
+    let current = app
+        .store()
+        .hub_cards()
+        .local_route_card(identity.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(current.unsigned.route.as_ref(), Some(&renewed_route));
+
+    mailbox_endpoint.close().await;
     node.shutdown().await;
 }
 

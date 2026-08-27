@@ -65,7 +65,7 @@ impl DefaultMailboxRoute {
         })
     }
 
-    fn from_hub_card(card: &HubCard) -> Result<Self, LocalHubCardError> {
+    pub(crate) fn from_hub_card(card: &HubCard) -> Result<Self, LocalHubCardError> {
         let endpoint_id = card.unsigned.mailbox_service_endpoint_id;
         Ok(Self {
             destination: endpoint_addr_from_hints(
@@ -338,6 +338,31 @@ impl HubApp {
         now_ms: u64,
         entropy: &mut impl EntropySource,
     ) -> Result<PreparedLocalHubCard, LocalHubCardError> {
+        let minimum_selection_expires_at_ms = now_ms
+            .checked_add(1)
+            .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
+        self.prepare_local_hub_card_for_active_device_through(
+            identity,
+            endpoint,
+            device,
+            mailbox,
+            now_ms,
+            minimum_selection_expires_at_ms,
+            entropy,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn prepare_local_hub_card_for_active_device_through(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &DeviceKeyBundle,
+        mailbox: &DefaultMailboxRoute,
+        now_ms: u64,
+        minimum_selection_expires_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedLocalHubCard, LocalHubCardError> {
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
@@ -347,7 +372,13 @@ impl HubApp {
             .local_device_route_operations
             .lock()
             .map_err(|_| LocalDeviceRouteEnvelopeError::OperationUnavailable)?;
-        let route = self.prepare_local_device_route(identity, endpoint, device, now_ms)?;
+        let route = self.prepare_local_device_route_through(
+            identity,
+            endpoint,
+            device,
+            now_ms,
+            minimum_selection_expires_at_ms,
+        )?;
         let account_id = identity.account_id();
         let current = refreshable_local_card(self, account_id)?;
         let loaded = load_governance(self.store(), account_id)?;
@@ -431,6 +462,44 @@ impl HubApp {
         };
         self.install_local_hub_card(&card, now_ms)?;
         Ok(prepared(card))
+    }
+
+    pub(crate) fn refresh_local_hub_card_route_through_for_active_device(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &DeviceKeyBundle,
+        now_ms: u64,
+        minimum_selection_expires_at_ms: u64,
+        entropy: &mut impl EntropySource,
+    ) -> Result<DeviceRouteEnvelope, LocalHubCardError> {
+        let Some(card) = refreshable_local_card(self, identity.account_id())? else {
+            return self
+                .refresh_local_device_route_through(
+                    identity,
+                    endpoint,
+                    device,
+                    now_ms,
+                    minimum_selection_expires_at_ms,
+                )
+                .map_err(Into::into);
+        };
+        let mailbox = DefaultMailboxRoute::from_hub_card(&card)?;
+        let prepared = self.prepare_local_hub_card_for_active_device_through(
+            identity,
+            endpoint,
+            device,
+            &mailbox,
+            now_ms,
+            minimum_selection_expires_at_ms,
+            entropy,
+        )?;
+        prepared
+            .card()
+            .unsigned
+            .route
+            .clone()
+            .ok_or(LocalHubCardError::LocalRouteUnavailable)
     }
 }
 

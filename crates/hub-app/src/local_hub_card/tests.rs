@@ -269,11 +269,12 @@ async fn refreshed_device_route_is_not_persisted_before_atomic_hub_card_install(
         .await
         .unwrap();
     let candidate = app
-        .prepare_local_device_route(
+        .prepare_local_device_route_through(
             second_node.identity(),
             second_node.endpoint(),
             second_node.signing_device(),
             11,
+            12,
         )
         .unwrap();
     assert!(candidate.unsigned.route_generation > selected_before.unsigned.route_generation);
