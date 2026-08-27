@@ -353,6 +353,16 @@ pub enum LocalDiagnosticRoomSyncFailure {
     ConnectionFrameResource = 267,
     ConnectionFrameShape = 268,
     ConnectionFrameCanonical = 269,
+    ConnectionConnectSetupSelfConnect = 270,
+    ConnectionConnectSetupNoAddress = 271,
+    ConnectionConnectSetupNoq = 272,
+    ConnectionConnectSetupInternal = 273,
+    ConnectionConnectSetupLocallyRejected = 274,
+    ConnectionConnectSetupEndpointClosed = 275,
+    ConnectionConnectSetupInvalidAlpn = 276,
+    ConnectionConnectSetupOther = 277,
+    ConnectionFrameHeaderReset = 278,
+    ConnectionFrameHeaderConnectionLost = 279,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1414,6 +1424,16 @@ fn decode_room_sync_failure(
         267 => LocalDiagnosticRoomSyncFailure::ConnectionFrameResource,
         268 => LocalDiagnosticRoomSyncFailure::ConnectionFrameShape,
         269 => LocalDiagnosticRoomSyncFailure::ConnectionFrameCanonical,
+        270 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupSelfConnect,
+        271 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoAddress,
+        272 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoq,
+        273 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInternal,
+        274 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupLocallyRejected,
+        275 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupEndpointClosed,
+        276 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInvalidAlpn,
+        277 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupOther,
+        278 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderReset,
+        279 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderConnectionLost,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1932,6 +1952,33 @@ mod tests {
                 decode_record(
                     account_id,
                     &diagnostic_key(account_id, u64::try_from(offset + 220).unwrap()),
+                    &encoded,
+                )
+                .unwrap()
+                .observation,
+                observation
+            );
+        }
+        let connection_refinements = [
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupSelfConnect,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoAddress,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupNoq,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInternal,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupLocallyRejected,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupEndpointClosed,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupInvalidAlpn,
+            LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupOther,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderReset,
+            LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderConnectionLost,
+        ];
+        for (offset, failure) in connection_refinements.into_iter().enumerate() {
+            observation.room_sync_failure = Some(failure);
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &(270_u16 + offset as u16).to_be_bytes());
+            assert_eq!(
+                decode_record(
+                    account_id,
+                    &diagnostic_key(account_id, u64::try_from(offset + 240).unwrap()),
                     &encoded,
                 )
                 .unwrap()
