@@ -341,6 +341,12 @@ impl HubApp {
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalHubCardError::LocalIdentityMismatch);
         }
+        #[cfg(test)]
+        crate::local_device::run_before_local_device_route_operation_hook(identity.account_id());
+        let _route_operation = self
+            .local_device_route_operations
+            .lock()
+            .map_err(|_| LocalDeviceRouteEnvelopeError::OperationUnavailable)?;
         let route = self.prepare_local_device_route(identity, endpoint, device, now_ms)?;
         let account_id = identity.account_id();
         let current = refreshable_local_card(self, account_id)?;

@@ -199,7 +199,40 @@ impl HubApp {
         device: &hub_crypto::DeviceKeyBundle,
         observed_now_ms: u64,
     ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
-        let route = self.prepare_local_device_route(identity, endpoint, device, observed_now_ms)?;
+        let minimum_selection_expires_at_ms = observed_now_ms
+            .checked_add(1)
+            .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
+        self.refresh_local_device_route_through(
+            identity,
+            endpoint,
+            device,
+            observed_now_ms,
+            minimum_selection_expires_at_ms,
+        )
+    }
+
+    pub(crate) fn refresh_local_device_route_through(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &hub_crypto::DeviceKeyBundle,
+        observed_now_ms: u64,
+        minimum_selection_expires_at_ms: u64,
+    ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
+        #[cfg(test)]
+        run_before_local_device_route_operation_hook(identity.account_id());
+        let _operation = self
+            .local_device_route_operations
+            .lock()
+            .map_err(|_| LocalDeviceRouteEnvelopeError::OperationUnavailable)?;
+        let route = self.prepare_local_device_route_through(
+            identity,
+            endpoint,
+            device,
+            observed_now_ms,
+            minimum_selection_expires_at_ms,
+        )?;
+        run_after_local_device_route_prepare_hook(identity.account_id());
         let current = self.current_manifest_authority(identity.account_id())?;
         let authority = current.governance().authority_snapshot()?;
         self.store()
@@ -214,6 +247,26 @@ impl HubApp {
         endpoint: &IrohEndpoint,
         device: &hub_crypto::DeviceKeyBundle,
         observed_now_ms: u64,
+    ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
+        let minimum_selection_expires_at_ms = observed_now_ms
+            .checked_add(1)
+            .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
+        self.prepare_local_device_route_through(
+            identity,
+            endpoint,
+            device,
+            observed_now_ms,
+            minimum_selection_expires_at_ms,
+        )
+    }
+
+    pub(crate) fn prepare_local_device_route_through(
+        &self,
+        identity: LocalIdentity,
+        endpoint: &IrohEndpoint,
+        device: &hub_crypto::DeviceKeyBundle,
+        observed_now_ms: u64,
+        minimum_selection_expires_at_ms: u64,
     ) -> Result<DeviceRouteEnvelope, LocalDeviceRouteEnvelopeError> {
         if self.store().local_identity()? != Some(identity) {
             return Err(LocalDeviceRouteEnvelopeError::LocalIdentityMismatch);
@@ -238,7 +291,10 @@ impl HubApp {
             && current.conflict_digests().is_empty()
             && current
                 .selection_expires_at_ms()
-                .is_some_and(|expires_at_ms| observed_now_ms < expires_at_ms)
+                .is_some_and(|expires_at_ms| {
+                    observed_now_ms < expires_at_ms
+                        && minimum_selection_expires_at_ms <= expires_at_ms
+                })
             && let Some(route) = current.selected_envelope()
             && route.unsigned.direct_addresses == direct_addresses
             && route.unsigned.relay_urls == relay_urls
@@ -253,6 +309,9 @@ impl HubApp {
         let expires_at_ms = observed_now_ms
             .checked_add(DEVICE_ROUTE_LIFETIME_MS)
             .ok_or(LocalDeviceRouteEnvelopeError::ExpiryOverflow)?;
+        if expires_at_ms < minimum_selection_expires_at_ms {
+            return Err(LocalDeviceRouteEnvelopeError::MinimumValidityHorizonTooLong);
+        }
         let route = device.sign_device_route(DeviceRouteUnsigned {
             version: WireVersion::new(),
             account_id: identity.account_id(),
@@ -623,6 +682,8 @@ pub enum LocalDeviceBindError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum LocalDeviceRouteEnvelopeError {
+    #[error("local device route operation lock is unavailable")]
+    OperationUnavailable,
     #[error("local node and application identity differ")]
     LocalIdentityMismatch,
     #[error("bound Iroh endpoint does not match the durable local identity")]
@@ -633,6 +694,8 @@ pub enum LocalDeviceRouteEnvelopeError {
     GenerationExhausted,
     #[error("local route expiry overflowed")]
     ExpiryOverflow,
+    #[error("local route minimum-validity horizon exceeds the signed route lifetime")]
+    MinimumValidityHorizonTooLong,
     #[error(transparent)]
     Limit(#[from] LimitError),
     #[error(transparent)]
@@ -646,6 +709,77 @@ pub enum LocalDeviceRouteEnvelopeError {
     #[error(transparent)]
     Governance(#[from] hub_viewbase::ManifestError),
 }
+
+#[cfg(test)]
+type AfterLocalDeviceRoutePrepareHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+type BeforeLocalDeviceRouteOperationHook = Box<dyn FnOnce() + Send + 'static>;
+
+#[cfg(test)]
+static BEFORE_LOCAL_DEVICE_ROUTE_OPERATION_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<
+        std::collections::BTreeMap<hub_core::ids::AccountId, BeforeLocalDeviceRouteOperationHook>,
+    >,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+static AFTER_LOCAL_DEVICE_ROUTE_PREPARE_HOOKS: std::sync::OnceLock<
+    std::sync::Mutex<
+        std::collections::BTreeMap<hub_core::ids::AccountId, AfterLocalDeviceRoutePrepareHook>,
+    >,
+> = std::sync::OnceLock::new();
+
+#[cfg(test)]
+fn set_before_local_device_route_operation_hook(
+    account_id: hub_core::ids::AccountId,
+    hook: BeforeLocalDeviceRouteOperationHook,
+) {
+    BEFORE_LOCAL_DEVICE_ROUTE_OPERATION_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("local device route operation hook lock")
+        .insert(account_id, hook);
+}
+
+#[cfg(test)]
+pub(crate) fn run_before_local_device_route_operation_hook(account_id: hub_core::ids::AccountId) {
+    let hook = BEFORE_LOCAL_DEVICE_ROUTE_OPERATION_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("local device route operation hook lock")
+        .remove(&account_id);
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+fn set_after_local_device_route_prepare_hook(
+    account_id: hub_core::ids::AccountId,
+    hook: AfterLocalDeviceRoutePrepareHook,
+) {
+    AFTER_LOCAL_DEVICE_ROUTE_PREPARE_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("local device route prepare hook lock")
+        .insert(account_id, hook);
+}
+
+#[cfg(test)]
+fn run_after_local_device_route_prepare_hook(account_id: hub_core::ids::AccountId) {
+    let hook = AFTER_LOCAL_DEVICE_ROUTE_PREPARE_HOOKS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::BTreeMap::new()))
+        .lock()
+        .expect("local device route prepare hook lock")
+        .remove(&account_id);
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(not(test))]
+fn run_after_local_device_route_prepare_hook(_account_id: hub_core::ids::AccountId) {}
 
 #[cfg(test)]
 mod tests;

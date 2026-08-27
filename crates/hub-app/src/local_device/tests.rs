@@ -1,14 +1,23 @@
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
+    mpsc::{RecvTimeoutError, sync_channel},
 };
+use std::time::Duration;
 
+use hub_core::{
+    limits::ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+    room::{RoomJoinPolicy, RoomLimitProfile, RoomVisibility},
+};
 use hub_crypto::VaultPassword;
-use hub_net::EndpointMode;
+use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
 
 use super::*;
 use crate::account_initialization::set_after_relationship_publication_preflight_hook;
-use crate::{AccountInitializationOutcome, InitialVaultProtector};
+use crate::{
+    AccountInitializationOutcome, DefaultMailboxRoute, InitialVaultProtector,
+    room_live_session_runtime::refresh_provider_hint_renewal_route, rooms::RoomCreate,
+};
 
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -124,6 +133,235 @@ async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
         1
     );
     restarted.shutdown().await;
+}
+
+#[tokio::test]
+async fn route_horizon_reuses_sufficient_route_and_rotates_insufficient_route() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("local-route-horizon");
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let now_ms = unix_time_ms().unwrap();
+    let first = app
+        .refresh_local_device_route_through(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            now_ms,
+            now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+        )
+        .unwrap();
+
+    let reused = app
+        .refresh_local_device_route_through(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            now_ms + 1,
+            first.unsigned.expires_at_ms,
+        )
+        .unwrap();
+    assert_eq!(reused, first);
+
+    let rotated = app
+        .refresh_local_device_route_through(
+            node.identity(),
+            node.endpoint(),
+            node.signing_device(),
+            now_ms + 1,
+            first.unsigned.expires_at_ms + 1,
+        )
+        .unwrap();
+    assert!(now_ms + 1 < first.unsigned.expires_at_ms);
+    assert_eq!(rotated.unsigned.route_generation, 2);
+    assert_eq!(rotated.unsigned.hint_mode, first.unsigned.hint_mode);
+    assert_eq!(
+        rotated.unsigned.direct_addresses,
+        first.unsigned.direct_addresses
+    );
+    assert_eq!(rotated.unsigned.relay_urls, first.unsigned.relay_urls);
+    assert!(rotated.unsigned.expires_at_ms > first.unsigned.expires_at_ms);
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn refresh_and_hub_card_publication_serialize_route_generation_and_admission() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("concurrent-route-refresh");
+    let identity = app
+        .create_account(InitialVaultProtector::Password(&password))
+        .unwrap()
+        .into_account()
+        .identity();
+    let node = app
+        .unlock_local_device_password(&password, 1)
+        .unwrap()
+        .bind(EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let endpoint = node.endpoint().clone();
+    let device = node.shared_signing_device();
+    let mailbox_endpoint = EndpointConfig::new(
+        IrohSecretKey::from_bytes(&[0x92; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .unwrap();
+    let mailbox = DefaultMailboxRoute::from_endpoint_addr(mailbox_endpoint.addr()).unwrap();
+    let app = Arc::new(app);
+    let now_ms = unix_time_ms().unwrap();
+    let (prepared_tx, prepared_rx) = sync_channel(0);
+    let (release_tx, release_rx) = sync_channel(0);
+    set_after_local_device_route_prepare_hook(
+        identity.account_id(),
+        Box::new(move || {
+            prepared_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        }),
+    );
+
+    let first_app = Arc::clone(&app);
+    let first_endpoint = endpoint.clone();
+    let first_device = Arc::clone(&device);
+    let first = std::thread::spawn(move || {
+        first_app.refresh_local_device_route_through(
+            identity,
+            &first_endpoint,
+            &first_device,
+            now_ms,
+            now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS,
+        )
+    });
+    prepared_rx.recv().unwrap();
+
+    let second_app = Arc::clone(&app);
+    let second_endpoint = endpoint.clone();
+    let second_device = Arc::clone(&device);
+    let (attempted_tx, attempted_rx) = sync_channel(0);
+    set_before_local_device_route_operation_hook(
+        identity.account_id(),
+        Box::new(move || attempted_tx.send(()).unwrap()),
+    );
+    let (second_done_tx, second_done_rx) = sync_channel(0);
+    let second = std::thread::spawn(move || {
+        let result = second_app.prepare_local_hub_card_for_active_device(
+            identity,
+            &second_endpoint,
+            &second_device,
+            &mailbox,
+            now_ms + DEVICE_ROUTE_LIFETIME_MS,
+            &mut OsEntropy,
+        );
+        second_done_tx.send(result).unwrap();
+    });
+    attempted_rx.recv().unwrap();
+    assert!(matches!(
+        second_done_rx.recv_timeout(Duration::from_millis(50)),
+        Err(RecvTimeoutError::Timeout)
+    ));
+
+    release_tx.send(()).unwrap();
+    let first = first.join().unwrap().unwrap();
+    let second_card = second_done_rx.recv().unwrap().unwrap();
+    second.join().unwrap();
+    let second_route = second_card.card().unsigned.route.clone().unwrap();
+    assert_eq!(first.unsigned.route_generation, 1);
+    assert_eq!(second_route.unsigned.route_generation, 2);
+
+    let selector = DeviceRouteSelector {
+        account_id: identity.account_id(),
+        device_id: identity.device_id(),
+        device_generation: identity.device_generation(),
+    };
+    let state = app
+        .store()
+        .device_routes()
+        .state(selector)
+        .unwrap()
+        .unwrap();
+    assert_eq!(state.maximum_generation(), 2);
+    assert!(state.conflict_digests().is_empty());
+    let authority = app
+        .current_manifest_authority(identity.account_id())
+        .unwrap();
+    let authority = authority.governance().authority_snapshot().unwrap();
+    let selected = app
+        .store()
+        .device_routes()
+        .selected_for_dial(&authority, selector, now_ms + DEVICE_ROUTE_LIFETIME_MS)
+        .unwrap();
+    assert_eq!(selected.route(), &second_route);
+    mailbox_endpoint.close().await;
+    node.shutdown().await;
+}
+
+#[tokio::test]
+async fn provider_hint_renewal_embeds_route_valid_through_hint_expiry() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("provider-route-horizon");
+    app.create_account(InitialVaultProtector::Password(&password))
+        .unwrap();
+    let unlocked = app.unlock_local_device_password(&password, 1).unwrap();
+    let now_ms = unix_time_ms().unwrap();
+    let room = app
+        .rooms()
+        .create_room(
+            unlocked.signing_device(),
+            RoomCreate {
+                idempotency_key: [0x91; 32],
+                name: "Route horizon".to_owned(),
+                visibility: RoomVisibility::UNLISTED,
+                join_policy: RoomJoinPolicy::APPROVAL_REQUIRED,
+                limits: RoomLimitProfile {
+                    max_channels: 8,
+                    max_categories: 8,
+                    segment_max_operations: 128,
+                    segment_max_bytes: RoomLimitProfile::MIN_SEGMENT_BYTES,
+                },
+            },
+            now_ms,
+        )
+        .await
+        .unwrap();
+    let node = unlocked.bind(EndpointMode::LocalOnly).await.unwrap();
+    let initial = node.refresh_device_route(&app, now_ms).unwrap();
+    let renewal_issued_at_ms = now_ms + ROOM_LIVE_PROVIDER_HINT_TTL_MS + 1;
+    let renewed_route = refresh_provider_hint_renewal_route(
+        &app,
+        node.endpoint(),
+        node.signing_device(),
+        node.identity(),
+        renewal_issued_at_ms,
+    )
+    .unwrap();
+    assert!(renewal_issued_at_ms < initial.unsigned.expires_at_ms);
+    assert_eq!(renewed_route.unsigned.route_generation, 2);
+
+    let hint = app
+        .author_room_provider_hint(
+            node.signing_device(),
+            room.room_id,
+            true,
+            renewal_issued_at_ms,
+        )
+        .unwrap();
+    let embedded = hint
+        .unsigned
+        .route
+        .expect("horizon refresh keeps local route selectable");
+    assert_eq!(embedded, renewed_route);
+    assert!(embedded.unsigned.expires_at_ms >= hint.unsigned.expires_at_ms);
+    node.shutdown().await;
 }
 
 #[test]
