@@ -363,6 +363,9 @@ pub enum LocalDiagnosticRoomSyncFailure {
     ConnectionConnectSetupOther = 277,
     ConnectionFrameHeaderReset = 278,
     ConnectionFrameHeaderConnectionLost = 279,
+    ProviderNoPath = 280,
+    AuthorityCrossAccountNoPath = 281,
+    AuthoritySameAccountNoPath = 282,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1434,6 +1437,9 @@ fn decode_room_sync_failure(
         277 => LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupOther,
         278 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderReset,
         279 => LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderConnectionLost,
+        280 => LocalDiagnosticRoomSyncFailure::ProviderNoPath,
+        281 => LocalDiagnosticRoomSyncFailure::AuthorityCrossAccountNoPath,
+        282 => LocalDiagnosticRoomSyncFailure::AuthoritySameAccountNoPath,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -1970,6 +1976,9 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::ConnectionConnectSetupOther,
             LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderReset,
             LocalDiagnosticRoomSyncFailure::ConnectionFrameHeaderConnectionLost,
+            LocalDiagnosticRoomSyncFailure::ProviderNoPath,
+            LocalDiagnosticRoomSyncFailure::AuthorityCrossAccountNoPath,
+            LocalDiagnosticRoomSyncFailure::AuthoritySameAccountNoPath,
         ];
         for (offset, failure) in connection_refinements.into_iter().enumerate() {
             observation.room_sync_failure = Some(failure);
