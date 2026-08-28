@@ -10,7 +10,7 @@ use redb::{ReadableTable, WriteTransaction};
 
 use crate::{
     RoomAccountAuthoritySnapshot, account_view, governance::AppliedGovernanceAuthority,
-    peer_governance,
+    peer_governance, room_device_route::CurrentRoomCandidateAuthorityProof,
 };
 
 use super::{
@@ -88,6 +88,7 @@ enum ScopedRouteAuthorityScope {
         proposed_frontier: hub_core::peer_governance::PeerGovernanceFrontier,
     },
     Room,
+    RoomCurrentCandidate,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,6 +261,34 @@ pub(crate) fn prove_room_route_authority_in_write<'authority, 'write>(
     })
 }
 
+/// Converts one exact current-candidate capability into the canonical route
+/// scope proof consumed below. The capability is constructible only after the
+/// current room candidate, membership, and durable foreign authority guard
+/// have been revalidated in this same write transaction.
+pub(crate) fn prove_current_room_candidate_route_authority_in_write<'authority, 'write>(
+    proof: CurrentRoomCandidateAuthorityProof<'_, '_, 'write>,
+    authority: &'authority GovernanceAuthoritySnapshot,
+) -> Result<ScopedRouteAuthorityProof<'authority, 'write>, DeviceRouteStoreError> {
+    if !proof.matches_current_scope() {
+        return Err(DeviceRouteStoreError::GovernanceChanged);
+    }
+    let scoped_authority = proof
+        .authority()
+        .authority()
+        .governance()
+        .authority_snapshot()
+        .map_err(|_| DeviceRouteStoreError::CurrentAuthorityUnavailable)?;
+    if authority_digest(&scoped_authority)? != authority_digest(authority)? {
+        return Err(DeviceRouteStoreError::GovernanceChanged);
+    }
+    Ok(ScopedRouteAuthorityProof {
+        write: proof.write(),
+        authority,
+        scope: ScopedRouteAuthorityScope::RoomCurrentCandidate,
+        _seal: ScopedRouteAuthorityProofSeal,
+    })
+}
+
 /// Checks a prepared route only after a scoped authority source has been
 /// atomically revalidated by one of the sealed proof constructors above.
 pub(crate) fn check_route_admission_for_scoped_authority_in_write<'prepared, 'write>(
@@ -330,7 +359,7 @@ fn validate_scoped_proof_for_use(
                 return Err(DeviceRouteStoreError::GovernanceChanged);
             }
         }
-        ScopedRouteAuthorityScope::Room => {}
+        ScopedRouteAuthorityScope::Room | ScopedRouteAuthorityScope::RoomCurrentCandidate => {}
     }
     Ok(())
 }
