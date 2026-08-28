@@ -21,6 +21,7 @@ import {
   withTimeout,
   writeSanitizedEvidence,
 } from "./harness.mjs";
+import { SPACE_PROJECTION_PROVENANCE_CODES } from "./room-detail-correlation.mjs";
 
 const owner = await createRuntimeRoot("hub-runtime-harness-test-");
 const root = owner.path;
@@ -662,6 +663,24 @@ try {
       { clientLabel: "D", expectedRoomState: "absent_expected" },
     ],
     firstFailure: null,
+    terminalFailure: null,
+    clientSummaries: ["A1", "A2", "B", "C", "D"].map((clientLabel) => ({
+      clientLabel,
+      expectedRoomState: clientLabel === "D" ? "absent_expected" : "installed_required",
+      totalAttempts: "0",
+      attemptsSaturated: false,
+      correlationStatus: clientLabel === "D" ? "expected_absence" : "unavailable",
+      firstSpaceProjectionFailure: null,
+      lastSpaceProjectionFailure: null,
+      countsByClosedVariant: SPACE_PROJECTION_PROVENANCE_CODES.map((provenance) => ({
+        provenance,
+        count: "0",
+      })),
+      lastSuccessAttemptOrdinal: null,
+      droppedGeneralEvents: "0",
+      expectedAbsenceObserved: false,
+    })),
+    selectedBranch: "SP-G",
     events: [],
   });
   await writeSanitizedEvidence(

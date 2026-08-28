@@ -561,6 +561,8 @@ pub struct SpaceNetworkDiagnostic {
     last_refresh_failure: Option<&'static str>,
     lifecycle: NetworkLifecycleTraceDiagnostic,
     metadata_session: MetadataSessionTraceDiagnostic,
+    #[cfg(debug_assertions)]
+    space_projection: Option<SpaceProjectionSummaryDiagnostic>,
     account_created_rooms: Option<u16>,
     sibling_recovery_sources: Option<u16>,
     sibling_recovery_candidates: Option<u16>,
@@ -693,6 +695,80 @@ struct MetadataSessionEventDiagnostic {
     metadata_commit_outcome: Option<&'static str>,
     projection_invalidation_outcome: Option<&'static str>,
     visible_channel_count: Option<u16>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpaceProjectionSummaryDiagnostic {
+    variant_capacity: u16,
+    total_attempts: String,
+    attempts_saturated: bool,
+    first_failure: Option<SpaceProjectionFailureDiagnostic>,
+    last_failure: Option<SpaceProjectionFailureDiagnostic>,
+    counts_by_closed_variant: Vec<SpaceProjectionCountDiagnostic>,
+    last_success_attempt_ordinal: Option<String>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpaceProjectionFailureDiagnostic {
+    attempt_ordinal: String,
+    relative_time_bucket: u32,
+    provenance: &'static str,
+    response_built: bool,
+    query_exited: bool,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SpaceProjectionCountDiagnostic {
+    provenance: &'static str,
+    count: String,
+}
+
+#[cfg(debug_assertions)]
+fn space_projection_diagnostic(
+    snapshot: crate::state::SpaceProjectionDiagnosticSnapshot,
+) -> SpaceProjectionSummaryDiagnostic {
+    SpaceProjectionSummaryDiagnostic {
+        variant_capacity: u16::try_from(crate::state::SPACE_PROJECTION_PROVENANCE_COUNT)
+            .expect("Space projection provenance count fits u16"),
+        total_attempts: snapshot.total_attempts.to_string(),
+        attempts_saturated: snapshot.attempts_saturated,
+        first_failure: snapshot
+            .first_failure
+            .map(space_projection_failure_diagnostic),
+        last_failure: snapshot
+            .last_failure
+            .map(space_projection_failure_diagnostic),
+        counts_by_closed_variant: snapshot
+            .counts
+            .into_iter()
+            .map(|entry| SpaceProjectionCountDiagnostic {
+                provenance: entry.provenance.code(),
+                count: entry.count.to_string(),
+            })
+            .collect(),
+        last_success_attempt_ordinal: snapshot
+            .last_success_attempt_ordinal
+            .map(|ordinal| ordinal.to_string()),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn space_projection_failure_diagnostic(
+    record: crate::state::SpaceProjectionFailureRecord,
+) -> SpaceProjectionFailureDiagnostic {
+    SpaceProjectionFailureDiagnostic {
+        attempt_ordinal: record.attempt_ordinal.to_string(),
+        relative_time_bucket: record.relative_time_bucket,
+        provenance: record.provenance.code(),
+        response_built: record.response_built,
+        query_exited: record.query_exited,
+    }
 }
 
 fn metadata_session_diagnostic(
@@ -1297,6 +1373,10 @@ pub async fn get_space_network_diagnostic(
     let network_diagnostic = state.space_network_diagnostic_snapshot().await;
     let metadata_session =
         metadata_session_diagnostic(state.metadata_session_correlation_snapshot());
+    #[cfg(debug_assertions)]
+    let space_projection = state
+        .space_projection_diagnostic_snapshot()
+        .map(space_projection_diagnostic);
     let routes = network_diagnostic.routes.map(network_route_diagnostic);
     let room_sync = state
         .room_sync_diagnostics()
@@ -1338,6 +1418,8 @@ pub async fn get_space_network_diagnostic(
         last_refresh_failure,
         lifecycle: network_lifecycle_diagnostic(network_diagnostic.lifecycle),
         metadata_session,
+        #[cfg(debug_assertions)]
+        space_projection,
         account_created_rooms: recovery.account_created_rooms,
         sibling_recovery_sources: recovery.sources,
         sibling_recovery_candidates: recovery.candidates,
@@ -2773,6 +2855,8 @@ mod tests {
                 dropped: "0".to_owned(),
                 events: Vec::new(),
             },
+            #[cfg(debug_assertions)]
+            space_projection: None,
             account_created_rooms: None,
             sibling_recovery_sources: None,
             sibling_recovery_candidates: None,
@@ -2983,6 +3067,54 @@ mod tests {
     }
 
     #[test]
+    fn space_projection_diagnostic_serialization_is_closed_and_redacted() {
+        let first = crate::state::SpaceProjectionFailureRecord {
+            attempt_ordinal: 7,
+            relative_time_bucket: 3,
+            provenance: crate::state::SpaceProjectionProvenance::RoomQueryProjectionChanged,
+            response_built: false,
+            query_exited: true,
+        };
+        let snapshot = crate::state::SpaceProjectionDiagnosticSnapshot {
+            total_attempts: 9,
+            attempts_saturated: false,
+            first_failure: Some(first),
+            last_failure: Some(first),
+            counts: std::array::from_fn(|index| crate::state::SpaceProjectionFailureCount {
+                provenance: crate::state::SpaceProjectionProvenance::ALL[index],
+                count: u64::from(index == 0),
+            }),
+            last_success_attempt_ordinal: Some(9),
+        };
+        let value = serde_json::to_value(super::space_projection_diagnostic(snapshot)).unwrap();
+        assert_eq!(
+            value["variantCapacity"],
+            crate::state::SPACE_PROJECTION_PROVENANCE_COUNT
+        );
+        assert_eq!(value["totalAttempts"], "9");
+        assert_eq!(
+            value["firstFailure"]["provenance"],
+            "room_query_projection_changed"
+        );
+        assert_eq!(
+            value["countsByClosedVariant"].as_array().unwrap().len(),
+            crate::state::SPACE_PROJECTION_PROVENANCE_COUNT
+        );
+        let encoded = serde_json::to_string(&value).unwrap();
+        for forbidden in [
+            "accountId",
+            "roomId",
+            "deviceId",
+            "path",
+            "address",
+            "text",
+            "secret",
+        ] {
+            assert!(!encoded.contains(forbidden));
+        }
+    }
+
+    #[test]
     fn space_network_diagnostic_uses_closed_route_labels_and_redacts_room_ids() {
         let value = serde_json::to_value(SpaceNetworkDiagnostic {
             routes: Some(network_route_diagnostic(
@@ -3028,6 +3160,8 @@ mod tests {
                 dropped: "0".to_owned(),
                 events: Vec::new(),
             },
+            #[cfg(debug_assertions)]
+            space_projection: None,
             account_created_rooms: Some(2),
             sibling_recovery_sources: Some(2),
             sibling_recovery_candidates: Some(3),
@@ -3437,6 +3571,14 @@ mod tests {
                 })
             );
         }
+        assert_eq!(
+            serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
+            serde_json::json!({ "code": "backend_unavailable" })
+        );
+    }
+
+    #[test]
+    fn space_projection_public_error_shape_is_unchanged() {
         assert_eq!(
             serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
             serde_json::json!({ "code": "backend_unavailable" })

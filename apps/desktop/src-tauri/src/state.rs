@@ -77,6 +77,7 @@ mod device;
 pub use device::DeviceRevokeResponse;
 mod profile;
 mod rooms;
+mod space_projection_diagnostic;
 pub use rooms::{
     AcceptSpaceInviteResponse, ApplySpaceMessageActionResponse, ApproveSpaceJoinRequestResponse,
     CreateSpaceResponse, DiscardSpaceAttachmentSelectionResponse, ExportSpaceAttachmentResponse,
@@ -90,6 +91,12 @@ pub use rooms::{
     SpaceLinkExportResponse, SpaceLinkRevokeResponse, SpaceLinkWriteResponse,
     SpaceMembersPageResponse, SpaceMessageActionInput, SpaceMessageSearchPageResponse,
     SpaceMessagesPageResponse, SpaceMetadataMutationResponse, SpaceVisibility, SpacesPageResponse,
+};
+#[cfg(test)]
+pub(crate) use space_projection_diagnostic::SpaceProjectionFailureCount;
+pub(crate) use space_projection_diagnostic::{
+    SPACE_PROJECTION_PROVENANCE_COUNT, SpaceProjectionDiagnosticSnapshot,
+    SpaceProjectionFailureRecord, SpaceProjectionProvenance,
 };
 
 pub struct DesktopState {
@@ -112,6 +119,7 @@ pub struct DesktopState {
     lifecycle_serialization: AsyncMutex<()>,
     terminal_shutdown_outcome: Mutex<Option<DesktopShutdownOutcome>>,
     shutdown_failure: Mutex<Option<DesktopNetworkFailure>>,
+    space_projection_diagnostic: space_projection_diagnostic::SpaceProjectionDiagnosticRuntime,
     #[cfg(test)]
     content_test_gates: AsyncMutex<rooms::DesktopContentTestGates>,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
@@ -955,6 +963,13 @@ impl DesktopState {
         self.app.metadata_session_correlation_snapshot()
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn space_projection_diagnostic_snapshot(
+        &self,
+    ) -> Option<SpaceProjectionDiagnosticSnapshot> {
+        self.space_projection_diagnostic.snapshot()
+    }
+
     pub async fn device_sync_diagnostics(
         &self,
     ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {
@@ -1089,6 +1104,8 @@ impl DesktopState {
             lifecycle_serialization: AsyncMutex::new(()),
             terminal_shutdown_outcome: Mutex::new(None),
             shutdown_failure: Mutex::new(None),
+            space_projection_diagnostic:
+                space_projection_diagnostic::SpaceProjectionDiagnosticRuntime::default(),
             #[cfg(test)]
             content_test_gates: AsyncMutex::new(rooms::DesktopContentTestGates::default()),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),

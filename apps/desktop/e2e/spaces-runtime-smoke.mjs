@@ -395,6 +395,8 @@ try {
   activeSecondChannelId = liveChannelId;
   await waitForConvergence(memberApps(), spaceId, channelId, "live channel create convergence");
   evidence.metadataCorrelation = await captureMetadataCorrelation(spaceId, liveChannelId);
+  await captureExpectedRoomAbsence(app("invitee-d1"), spaceId);
+  roomDetailCorrelation.markMetadataConverged();
   step("online", "create_channel", "converged");
 
   if (!metadataOnly) {
@@ -766,7 +768,7 @@ try {
 } catch (error) {
   primaryFailure = error;
   workflowPhase = "failure_diagnostic_capture";
-  if (activeSpaceId !== null && activeSecondChannelId !== null) {
+  if (!metadataOnly && activeSpaceId !== null && activeSecondChannelId !== null) {
     try {
       evidence.metadataCorrelation = await captureMetadataCorrelation(
         activeSpaceId,
@@ -784,6 +786,12 @@ try {
       recordFailureDiagnostic(current, activeSpaceId, "workflow", "workflow_failed"),
     ),
   );
+  if (metadataOnly && activeSpaceId !== null) {
+    const expectedAbsent = failureDiagnostics.get("invitee-d1");
+    if (expectedAbsent?.authorityState === "missing_room") {
+      roomDetailCorrelation.markExpectedAbsence("D");
+    }
+  }
   step("teardown", "sync", "failed");
 }
 
@@ -907,6 +915,7 @@ async function captureMetadataCorrelation(spaceId, expectedSecondChannelId) {
       const detail = await invoke(current, "get_space_detail", { spaceId });
       const diagnostic = await invoke(current, "get_space_network_diagnostic", { spaceId });
       assert.ok(diagnostic.metadataSession, `${clientId} metadata correlation is absent`);
+      roomDetailCorrelation.observePrivateSummary(clientLabel, diagnostic.spaceProjection);
       return {
         clientLabel,
         visibleChannelCount: detail.space.channels.length,
@@ -918,6 +927,13 @@ async function captureMetadataCorrelation(spaceId, expectedSecondChannelId) {
       };
     }),
   );
+}
+
+async function captureExpectedRoomAbsence(current, spaceId) {
+  const diagnostic = await invoke(current, "get_space_network_diagnostic", { spaceId });
+  assert.equal(diagnostic.targetAuthorityState, "missing_room", "D unexpectedly gained room authority");
+  roomDetailCorrelation.observePrivateSummary("D", diagnostic.spaceProjection);
+  roomDetailCorrelation.markExpectedAbsence("D");
 }
 
 async function createReadyAccount(current, displayName, registry) {
@@ -1168,6 +1184,10 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
   const result = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
   if (result.ok) {
     const diagnostic = result.value;
+    const clientLabel = roomDetailClientLabel(current);
+    if (diagnostic.spaceProjection !== undefined) {
+      roomDetailCorrelation.observePrivateSummary(clientLabel, diagnostic.spaceProjection);
+    }
     if (typeof diagnostic.networkState === "string") {
       record.networkState = diagnostic.networkState;
     }
@@ -1207,6 +1227,9 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
     }
     if (typeof diagnostic.targetAuthorityState === "string") {
       record.authorityState = diagnostic.targetAuthorityState;
+      if (clientLabel === "D" && diagnostic.targetAuthorityState === "missing_room") {
+        roomDetailCorrelation.markExpectedAbsence("D");
+      }
     }
 
     const roomSync = sanitizeSyncDiagnostics(diagnostic.roomSync);
@@ -1381,6 +1404,7 @@ async function waitForConvergence(
           lastSuccessfulStates.set(current.client.clientId, state);
           return { current, state };
         } catch (error) {
+          if (metadataOnly && roomDetailCorrelation.shouldStopMetadataProbe()) throw error;
           rethrowIfOperationTimeout(error);
           const failure = canonicalQueryFailure(error);
           lastQueryFailures.set(current.client.clientId, failure);
@@ -1849,6 +1873,12 @@ async function expectCommandErrorOneOf(current, command, args, expectedCodes) {
 }
 
 async function captureInvoke(current, command, args = {}) {
+  const correlationClientLabel = command === "get_space_detail"
+    ? roomDetailClientLabel(current)
+    : null;
+  const correlationAttempt = correlationClientLabel === null
+    ? null
+    : roomDetailCorrelation.beginAttempt(correlationClientLabel, workflowPhase);
   const attempt = withTimeout(
     current.page.evaluate(
       async ({ command: invokeCommand, args: invokeArgs }) => {
@@ -1866,17 +1896,12 @@ async function captureInvoke(current, command, args = {}) {
     invokeTimeoutMs,
     `${command} IPC timed out`,
   );
-  const correlationClientLabel = command === "get_space_detail"
-    ? roomDetailClientLabel(current)
-    : null;
-  if (correlationClientLabel === null || correlationClientLabel === "D") return attempt;
+  if (correlationClientLabel === null) return attempt;
 
   try {
     const result = await attempt;
     const processAlive = desktopProcessAlive(current);
-    roomDetailCorrelation.record({
-      clientLabel: correlationClientLabel,
-      workflowPhase,
+    roomDetailCorrelation.finishAttempt(correlationAttempt, {
       result,
       processAlive,
       windowOrIpcState: roomDetailWindowOrIpcState(current, processAlive),
@@ -1884,9 +1909,7 @@ async function captureInvoke(current, command, args = {}) {
     return result;
   } catch (error) {
     const processAlive = desktopProcessAlive(current);
-    roomDetailCorrelation.record({
-      clientLabel: correlationClientLabel,
-      workflowPhase,
+    roomDetailCorrelation.finishAttempt(correlationAttempt, {
       thrown: error,
       processAlive,
       windowOrIpcState: roomDetailWindowOrIpcState(current, processAlive),
