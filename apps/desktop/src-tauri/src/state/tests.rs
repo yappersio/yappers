@@ -2128,279 +2128,1737 @@ async fn created_account_can_approve_real_local_pairing() {
 }
 
 #[cfg(windows)]
-#[tokio::test]
-async fn desktop_pairing_reuses_account_network_and_returns_real_device() {
-    use std::sync::Arc;
+struct PairedLifecycleApproverPhase {
+    _mailbox_directory: tempfile::TempDir,
+    mailbox: hub_mailbox::MailboxService,
+    route: hub_app::DefaultMailboxRoute,
+    _approver_directory: tempfile::TempDir,
+    approver: Arc<DesktopState>,
+}
 
+#[cfg(windows)]
+struct PairedLifecyclePeerPhase {
+    approver: Box<PairedLifecycleApproverPhase>,
+    _peer_directory: tempfile::TempDir,
+    peer: Arc<DesktopState>,
+    friend_invite: String,
+    peer_account_id: hub_core::ids::AccountId,
+}
+
+#[cfg(windows)]
+struct PairedLifecycleSetupPhase {
+    _mailbox_directory: tempfile::TempDir,
+    mailbox: hub_mailbox::MailboxService,
+    route: hub_app::DefaultMailboxRoute,
+    _approver_directory: tempfile::TempDir,
+    approver: Arc<DesktopState>,
+    peer_account_id: hub_core::ids::AccountId,
+}
+
+#[cfg(windows)]
+struct PairedLifecyclePairingPhase {
+    setup: Box<PairedLifecycleSetupPhase>,
+    _joiner_directory: tempfile::TempDir,
+    joiner: Arc<DesktopState>,
+    owner_card: Box<PairedLifecycleOwnerCardBaseline>,
+    paired_device_id: String,
+    paired_device_generation: u32,
+}
+
+#[cfg(windows)]
+struct PairedLifecycleOwnerCardBaseline {
+    friend_submission_secret: hub_core::wire::FriendSubmissionSecret,
+    rotation_epoch: u32,
+    manifest_generation: u32,
+}
+
+#[cfg(windows)]
+type PairedLifecyclePhaseOutput = Box<dyn std::any::Any + Send + 'static>;
+
+#[cfg(windows)]
+type PairedLifecyclePhaseFuture = std::pin::Pin<
+    Box<dyn std::future::Future<Output = PairedLifecyclePhaseOutput> + Send + 'static>,
+>;
+
+#[cfg(windows)]
+type PairedLifecyclePhaseCommand = Box<dyn FnOnce() -> PairedLifecyclePhaseFuture + Send + 'static>;
+
+#[cfg(windows)]
+#[derive(Debug, Default)]
+struct PairedLifecycleFailureEvidence {
+    network_snapshot: Option<&'static str>,
+    network_failure_code: Option<&'static str>,
+    supervisor_failure_class: Option<&'static str>,
+    network_owner: Option<&'static str>,
+    network_generation: Option<u64>,
+    full_owner_generation: Option<u64>,
+    registered_child_domain_result: Option<&'static str>,
+    registered_child_abort_requested: bool,
+    registered_child_join_result: Option<&'static str>,
+    wrapper_phase: Option<&'static str>,
+    wrapper_abort_requested: bool,
+    wrapper_join_result: Option<&'static str>,
+    body_result: Option<&'static str>,
+    cleanup_result: Option<&'static str>,
+}
+
+#[cfg(windows)]
+struct PairedLifecycleDropSignal(Arc<std::sync::atomic::AtomicBool>);
+
+#[cfg(windows)]
+impl Drop for PairedLifecycleDropSignal {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+#[cfg(windows)]
+struct PairedLifecycleLateChildOnDrop {
+    lifecycle: Arc<std::sync::Mutex<PairedLifecycleGroupLifecycle>>,
+    registered: Arc<PairedLifecycleRegisteredTaskOwner>,
+    registration: Arc<std::sync::Mutex<Option<PairedLifecycleTaskRegistration>>>,
+}
+
+#[cfg(windows)]
+impl Drop for PairedLifecycleLateChildOnDrop {
+    fn drop(&mut self) {
+        let child = tokio::spawn(std::future::pending::<()>());
+        let outcome = paired_lifecycle_transfer_registered_task(
+            self.lifecycle.as_ref(),
+            self.registered.as_ref(),
+            child,
+        );
+        *self
+            .registration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(outcome);
+    }
+}
+
+#[cfg(windows)]
+struct PairedLifecycleAbortOnDropTask<T> {
+    task: Option<tokio::task::JoinHandle<T>>,
+}
+
+#[cfg(windows)]
+impl<T> PairedLifecycleAbortOnDropTask<T> {
+    fn new(task: tokio::task::JoinHandle<T>) -> Self {
+        Self { task: Some(task) }
+    }
+
+    fn abort(&self) {
+        if let Some(task) = self.task.as_ref() {
+            task.abort();
+        }
+    }
+
+    fn poll(
+        &mut self,
+        context: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<T, tokio::task::JoinError>> {
+        let poll = std::future::Future::poll(
+            std::pin::Pin::new(
+                self.task
+                    .as_mut()
+                    .expect("owned task should exist while polling"),
+            ),
+            context,
+        );
+        if poll.is_ready() {
+            self.task.take();
+        }
+        poll
+    }
+}
+
+#[cfg(windows)]
+impl<T> Drop for PairedLifecycleAbortOnDropTask<T> {
+    fn drop(&mut self) {
+        self.abort();
+    }
+}
+
+#[cfg(windows)]
+struct PairedLifecycleTaskOwner<T> {
+    tasks: std::sync::Mutex<Vec<PairedLifecycleAbortOnDropTask<T>>>,
+}
+
+#[cfg(windows)]
+impl<T> Default for PairedLifecycleTaskOwner<T> {
+    fn default() -> Self {
+        Self {
+            tasks: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl<T> PairedLifecycleTaskOwner<T> {
+    fn register(&self, task: tokio::task::JoinHandle<T>) -> bool {
+        let mut tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let unique = tasks.is_empty();
+        tasks.push(PairedLifecycleAbortOnDropTask::new(task));
+        unique
+    }
+
+    fn abort_all(&self) -> usize {
+        let tasks = self
+            .tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for task in tasks.iter() {
+            task.abort();
+        }
+        tasks.len()
+    }
+
+    async fn join_all(&self) -> Vec<Result<T, tokio::task::JoinError>> {
+        let mut outcomes = Vec::new();
+        std::future::poll_fn(|context| {
+            let mut tasks = self
+                .tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut index = 0;
+            while index < tasks.len() {
+                match tasks[index].poll(context) {
+                    std::task::Poll::Ready(outcome) => {
+                        tasks.swap_remove(index);
+                        outcomes.push(outcome);
+                    }
+                    std::task::Poll::Pending => index += 1,
+                }
+            }
+            if tasks.is_empty() {
+                std::task::Poll::Ready(())
+            } else {
+                std::task::Poll::Pending
+            }
+        })
+        .await;
+        outcomes
+    }
+
+    fn is_empty(&self) -> bool {
+        self.tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .is_empty()
+    }
+}
+
+#[cfg(windows)]
+type PairedLifecycleRegisteredTaskOwner = PairedLifecycleTaskOwner<()>;
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairedLifecycleGroupLifecycle {
+    Open,
+    Closing,
+    Drained,
+}
+
+#[cfg(windows)]
+struct PairedLifecycleTaskGroup {
+    lifecycle: Arc<std::sync::Mutex<PairedLifecycleGroupLifecycle>>,
+    wrappers: PairedLifecycleTaskOwner<PairedLifecyclePhaseOutput>,
+    registered: Arc<PairedLifecycleRegisteredTaskOwner>,
+    evidence: Arc<std::sync::Mutex<PairedLifecycleFailureEvidence>>,
+}
+
+#[cfg(windows)]
+impl Default for PairedLifecycleTaskGroup {
+    fn default() -> Self {
+        Self {
+            lifecycle: Arc::new(std::sync::Mutex::new(PairedLifecycleGroupLifecycle::Open)),
+            wrappers: PairedLifecycleTaskOwner::default(),
+            registered: Arc::new(PairedLifecycleRegisteredTaskOwner::default()),
+            evidence: Arc::new(std::sync::Mutex::new(
+                PairedLifecycleFailureEvidence::default(),
+            )),
+        }
+    }
+}
+
+#[cfg(windows)]
+enum PairedLifecycleWrapperFailure {
+    Closed {
+        phase: &'static str,
+    },
+    Cancelled {
+        phase: &'static str,
+    },
+    Panicked {
+        phase: &'static str,
+        payload: Box<dyn std::any::Any + Send + 'static>,
+    },
+    JoinFailed {
+        phase: &'static str,
+        error: String,
+    },
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PairedLifecycleTaskRegistration {
+    Accepted,
+    Overlapping,
+    RejectedClosed,
+}
+
+#[cfg(windows)]
+enum PairedLifecycleTerminalTaskOutcome {
+    Absent,
+    Completed,
+    CompletedAfterAbort,
+    Cancelled,
+    Panicked(Box<dyn std::any::Any + Send + 'static>),
+    JoinFailed(String),
+}
+
+#[cfg(windows)]
+struct PairedLifecycleDrainOutcome {
+    wrapper: PairedLifecycleTerminalTaskOutcome,
+    registered_child: PairedLifecycleTerminalTaskOutcome,
+}
+
+#[cfg(windows)]
+enum PairedLifecycleBodyOutcome {
+    Completed,
+    TimedOut,
+    WrapperFailed(PairedLifecycleWrapperFailure),
+}
+
+#[cfg(windows)]
+enum PairedLifecyclePhaseFailure {
+    TimedOut,
+    WrapperFailed(PairedLifecycleWrapperFailure),
+    UnexpectedPanic(Box<dyn std::any::Any + Send + 'static>),
+}
+
+#[cfg(windows)]
+impl PairedLifecyclePhaseFailure {
+    fn into_body_result(
+        self,
+    ) -> Result<PairedLifecycleBodyOutcome, Box<dyn std::any::Any + Send + 'static>> {
+        match self {
+            Self::TimedOut => Ok(PairedLifecycleBodyOutcome::TimedOut),
+            Self::WrapperFailed(failure) => Ok(PairedLifecycleBodyOutcome::WrapperFailed(failure)),
+            Self::UnexpectedPanic(payload) => Err(payload),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl PairedLifecycleBodyOutcome {
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::TimedOut => "timeout",
+            Self::WrapperFailed(PairedLifecycleWrapperFailure::Closed { .. }) => {
+                "wrapper_rejected_closed"
+            }
+            Self::WrapperFailed(PairedLifecycleWrapperFailure::Cancelled { .. }) => {
+                "wrapper_cancelled"
+            }
+            Self::WrapperFailed(PairedLifecycleWrapperFailure::Panicked { .. }) => {
+                "wrapper_panicked"
+            }
+            Self::WrapperFailed(PairedLifecycleWrapperFailure::JoinFailed { .. }) => {
+                "wrapper_join_error"
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+enum PairedLifecycleCleanupFailure {
+    Panicked {
+        task: &'static str,
+        payload: Box<dyn std::any::Any + Send + 'static>,
+    },
+    JoinFailed {
+        task: &'static str,
+        error: String,
+    },
+}
+
+#[cfg(windows)]
+impl PairedLifecycleTerminalTaskOutcome {
+    fn from_join_results<T>(
+        mut results: Vec<Result<T, tokio::task::JoinError>>,
+        abort_requested: bool,
+        task: &'static str,
+    ) -> Self {
+        if results.is_empty() {
+            return Self::Absent;
+        }
+        if results.len() != 1 {
+            return Self::JoinFailed(format!(
+                "{task} owner observed {} terminal results",
+                results.len()
+            ));
+        }
+        match results.pop().expect("one terminal result was retained") {
+            Ok(_) if abort_requested => Self::CompletedAfterAbort,
+            Ok(_) => Self::Completed,
+            Err(error) if error.is_cancelled() => Self::Cancelled,
+            Err(error) if error.is_panic() => Self::Panicked(error.into_panic()),
+            Err(error) => Self::JoinFailed(error.to_string()),
+        }
+    }
+
+    const fn label(&self) -> &'static str {
+        match self {
+            Self::Absent => "absent",
+            Self::Completed => "completed",
+            Self::CompletedAfterAbort => "completed_after_abort",
+            Self::Cancelled => "cancelled",
+            Self::Panicked(_) => "panicked",
+            Self::JoinFailed(_) => "join_error",
+        }
+    }
+
+    fn into_cleanup_failure(self, task: &'static str) -> Result<(), PairedLifecycleCleanupFailure> {
+        match self {
+            Self::Panicked(payload) => {
+                Err(PairedLifecycleCleanupFailure::Panicked { task, payload })
+            }
+            Self::JoinFailed(error) => {
+                Err(PairedLifecycleCleanupFailure::JoinFailed { task, error })
+            }
+            Self::Absent | Self::Completed | Self::CompletedAfterAbort | Self::Cancelled => Ok(()),
+        }
+    }
+
+    const fn is_absent(&self) -> bool {
+        matches!(self, Self::Absent)
+    }
+}
+
+#[cfg(windows)]
+impl PairedLifecycleDrainOutcome {
+    fn into_cleanup_result(self) -> Result<(), PairedLifecycleCleanupFailure> {
+        let PairedLifecycleDrainOutcome {
+            wrapper,
+            registered_child,
+        } = self;
+        wrapper.into_cleanup_failure("wrapper")?;
+        registered_child.into_cleanup_failure("registered_child")
+    }
+
+    fn is_empty(&self) -> bool {
+        self.wrapper.is_absent() && self.registered_child.is_absent()
+    }
+}
+
+#[cfg(windows)]
+impl PairedLifecycleTaskGroup {
+    fn spawn_phase(
+        &self,
+        runtime: &tokio::runtime::Runtime,
+        phase: &'static str,
+        command: PairedLifecyclePhaseCommand,
+    ) -> Result<(), PairedLifecycleWrapperFailure> {
+        let lifecycle = self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *lifecycle != PairedLifecycleGroupLifecycle::Open {
+            self.with_evidence(|evidence| {
+                evidence.wrapper_phase = Some(phase);
+                evidence.wrapper_join_result = Some("rejected_closed");
+            });
+            return Err(PairedLifecycleWrapperFailure::Closed { phase });
+        }
+        self.with_evidence(|evidence| {
+            evidence.wrapper_phase = Some(phase);
+            evidence.wrapper_abort_requested = false;
+            evidence.wrapper_join_result = Some("running");
+        });
+        let task = runtime.spawn(async move { command().await });
+        if !self.wrappers.register(task) {
+            return Err(PairedLifecycleWrapperFailure::JoinFailed {
+                phase,
+                error: "task group accepted overlapping phase wrappers".to_owned(),
+            });
+        }
+        drop(lifecycle);
+        Ok(())
+    }
+
+    async fn wait_active_wrapper<T: Send + 'static>(
+        &self,
+        phase: &'static str,
+    ) -> Result<T, PairedLifecycleWrapperFailure> {
+        let mut results = self.wrappers.join_all().await;
+        if results.len() != 1 {
+            self.with_evidence(|evidence| {
+                evidence.wrapper_join_result = Some("join_error");
+            });
+            return Err(PairedLifecycleWrapperFailure::JoinFailed {
+                phase,
+                error: format!("wrapper owner observed {} terminal results", results.len()),
+            });
+        }
+        let result = results.pop().expect("one wrapper result was retained");
+        match result {
+            Ok(output) => {
+                self.with_evidence(|evidence| {
+                    evidence.wrapper_join_result = Some("completed");
+                });
+                output.downcast::<T>().map(|output| *output).map_err(|_| {
+                    PairedLifecycleWrapperFailure::JoinFailed {
+                        phase,
+                        error: "wrapper output type mismatch".to_owned(),
+                    }
+                })
+            }
+            Err(error) if error.is_cancelled() => {
+                self.with_evidence(|evidence| {
+                    evidence.wrapper_join_result = Some("cancelled");
+                });
+                Err(PairedLifecycleWrapperFailure::Cancelled { phase })
+            }
+            Err(error) if error.is_panic() => {
+                self.with_evidence(|evidence| {
+                    evidence.wrapper_join_result = Some("panicked");
+                });
+                Err(PairedLifecycleWrapperFailure::Panicked {
+                    phase,
+                    payload: error.into_panic(),
+                })
+            }
+            Err(error) => {
+                self.with_evidence(|evidence| {
+                    evidence.wrapper_join_result = Some("join_error");
+                });
+                Err(PairedLifecycleWrapperFailure::JoinFailed {
+                    phase,
+                    error: error.to_string(),
+                })
+            }
+        }
+    }
+
+    async fn abort_and_join_active(&self) -> PairedLifecycleDrainOutcome {
+        let (wrapper_abort_count, mut registered_abort_count) = {
+            let mut lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *lifecycle == PairedLifecycleGroupLifecycle::Open {
+                *lifecycle = PairedLifecycleGroupLifecycle::Closing;
+            }
+            (self.wrappers.abort_all(), self.registered.abort_all())
+        };
+        self.with_evidence(|evidence| {
+            evidence.wrapper_abort_requested = wrapper_abort_count > 0;
+            evidence.registered_child_abort_requested = registered_abort_count > 0;
+        });
+
+        let wrapper_results = self.wrappers.join_all().await;
+        registered_abort_count += {
+            let _lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            self.registered.abort_all()
+        };
+        if registered_abort_count > 0 {
+            self.with_evidence(|evidence| {
+                evidence.registered_child_abort_requested = true;
+            });
+        }
+        let registered_results = self.registered.join_all().await;
+        let wrapper = PairedLifecycleTerminalTaskOutcome::from_join_results(
+            wrapper_results,
+            wrapper_abort_count > 0,
+            "wrapper",
+        );
+        let registered_child = PairedLifecycleTerminalTaskOutcome::from_join_results(
+            registered_results,
+            registered_abort_count > 0,
+            "registered child",
+        );
+        self.with_evidence(|evidence| {
+            if !wrapper.is_absent() || evidence.wrapper_join_result.is_none() {
+                evidence.wrapper_join_result = Some(wrapper.label());
+            }
+            if !registered_child.is_absent() || evidence.registered_child_join_result.is_none() {
+                evidence.registered_child_join_result = Some(registered_child.label());
+            }
+        });
+        {
+            let mut lifecycle = self
+                .lifecycle
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *lifecycle = PairedLifecycleGroupLifecycle::Drained;
+        }
+        PairedLifecycleDrainOutcome {
+            wrapper,
+            registered_child,
+        }
+    }
+
+    fn is_accepting(&self) -> bool {
+        *self
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            == PairedLifecycleGroupLifecycle::Open
+    }
+
+    fn is_empty(&self) -> bool {
+        self.wrappers.is_empty() && self.registered.is_empty()
+    }
+
+    fn with_evidence(&self, update: impl FnOnce(&mut PairedLifecycleFailureEvidence)) {
+        let mut evidence = self
+            .evidence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        update(&mut evidence);
+    }
+
+    fn emit_evidence(&self) {
+        let evidence = self
+            .evidence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        eprintln!("paired lifecycle bounded evidence: {evidence:?}");
+    }
+}
+
+#[cfg(windows)]
+async fn paired_lifecycle_mailbox_approver_phase() -> Box<PairedLifecycleApproverPhase> {
     use hub_mailbox::{MailboxService, MailboxServiceConfig};
     use hub_net::EndpointMode;
 
-    tokio::time::timeout(std::time::Duration::from_secs(90), async {
-        let mailbox_directory = tempfile::tempdir().unwrap();
-        let mailbox = MailboxService::start(
-            MailboxServiceConfig::load_or_create(
-                Some(mailbox_directory.path()),
-                EndpointMode::LocalOnly,
-            )
-            .unwrap(),
+    let mailbox_directory = tempfile::tempdir().unwrap();
+    let mailbox = MailboxService::start(
+        MailboxServiceConfig::load_or_create(
+            Some(mailbox_directory.path()),
+            EndpointMode::LocalOnly,
         )
-        .await
-        .unwrap();
-        let route =
-            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
-        let approver_directory = tempfile::tempdir().unwrap();
-        let state = DesktopState::open_with_network(
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let route = hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+    let approver_directory = tempfile::tempdir().unwrap();
+    let approver = Arc::new(
+        DesktopState::open_with_network(
             Some(approver_directory.path()),
             Some(DesktopNetworkConfig::local(route.clone())),
         )
-        .unwrap();
-        state.import_account(MNEMONIC.to_owned()).await.unwrap();
-        state.start_network().await.unwrap();
+        .unwrap(),
+    );
+    approver.import_account(MNEMONIC.to_owned()).await.unwrap();
+    approver.start_network().await.unwrap();
 
-        let peer_directory = tempfile::tempdir().unwrap();
-        let peer_state = DesktopState::open_with_network(
+    Box::new(PairedLifecycleApproverPhase {
+        _mailbox_directory: mailbox_directory,
+        mailbox,
+        route,
+        _approver_directory: approver_directory,
+        approver,
+    })
+}
+
+#[cfg(windows)]
+async fn paired_lifecycle_peer_init_phase(
+    approver_phase: Box<PairedLifecycleApproverPhase>,
+) -> Box<PairedLifecyclePeerPhase> {
+    let peer_directory = tempfile::tempdir().unwrap();
+    let peer = Arc::new(
+        DesktopState::open_with_network(
             Some(peer_directory.path()),
-            Some(DesktopNetworkConfig::local(route.clone())),
+            Some(DesktopNetworkConfig::local(approver_phase.route.clone())),
         )
-        .unwrap();
-        peer_state
-            .import_account(
-                "legal winner thank year wave sausage worth useful legal winner thank yellow"
-                    .to_owned(),
-            )
-            .await
-            .unwrap();
-        peer_state.start_network().await.unwrap();
-        let published = peer_state.prepare_friend_invite().await.unwrap();
-        let AccountSnapshot::Ready(peer_account) = published.account else {
-            panic!("peer account should be ready");
-        };
-        let peer_account_id = peer_state
-            .app
-            .store()
-            .local_identity()
-            .unwrap()
-            .unwrap()
-            .account_id();
-        let requested = state
-            .request_friend(
-                peer_account.friend_invite.unwrap(),
-                "Owner account".to_owned(),
-            )
-            .await
-            .unwrap();
-        peer_state
-            .accept_contact(requested.request_id)
-            .await
-            .unwrap();
-        let AccountSnapshot::Ready(owner_account) = state.snapshot().unwrap().account else {
-            panic!("owner account should remain ready");
-        };
-        assert_eq!(
-            serde_json::to_value(owner_account).unwrap()["contacts"][0]["state"],
-            "accepted"
-        );
-        assert!(peer_state.shutdown_network().await.is_clean());
+        .unwrap(),
+    );
+    peer.import_account(
+        "legal winner thank year wave sausage worth useful legal winner thank yellow".to_owned(),
+    )
+    .await
+    .unwrap();
+    peer.start_network().await.unwrap();
+    let published = peer.prepare_friend_invite().await.unwrap();
+    let AccountSnapshot::Ready(peer_account) = published.account else {
+        panic!("peer account should be ready");
+    };
+    let peer_account_id = peer
+        .app
+        .store()
+        .local_identity()
+        .unwrap()
+        .unwrap()
+        .account_id();
 
-        let joiner_directory = tempfile::tempdir().unwrap();
-        let joiner_state = Arc::new(
-            DesktopState::open_with_network(
-                Some(joiner_directory.path()),
-                Some(DesktopNetworkConfig::local(route)),
-            )
-            .unwrap(),
-        );
-        let started = joiner_state.prepare_joiner_pairing().await.unwrap();
-        let AccountSnapshot::Uninitialized {
-            pairing:
-                Some(JoinerPairingSnapshot::Waiting {
-                    pairing_code,
-                    expires_at_ms,
-                }),
-        } = &started.snapshot.account
-        else {
-            panic!("joiner should expose a waiting pairing code");
-        };
-        assert!(*expires_at_ms > 0);
-        let pairing_code = pairing_code.to_string();
-        assert!(matches!(
-            joiner_state.prepare_joiner_pairing().await,
-            Err(DesktopStateError::PairingInProgress)
-        ));
-        assert!(matches!(
-            joiner_state.create_account().await,
-            Err(DesktopStateError::PairingInProgress)
-        ));
+    Box::new(PairedLifecyclePeerPhase {
+        approver: approver_phase,
+        _peer_directory: peer_directory,
+        peer,
+        friend_invite: peer_account.friend_invite.unwrap(),
+        peer_account_id,
+    })
+}
 
-        let attempt_id = started.attempt_id;
-        let attempt = started.attempt;
-        let cancel = started.cancel;
-        let task_registration = started.task_registration;
-        let task_state = Arc::clone(&joiner_state);
-        let progress_state = Arc::clone(&joiner_state);
-        let task = tokio::spawn(async move {
-            let result = attempt
-                .complete(cancel, move |progress| {
-                    progress_state.update_joiner_pairing_progress(attempt_id, progress);
-                })
-                .await;
-            task_state.finish_joiner_pairing(attempt_id, result).await;
-        });
-        task_registration.send(task).unwrap();
-
-        let approved = state.approve_pairing(pairing_code).await.unwrap();
-        let owner_card = state
-            .app
-            .prepared_local_hub_card(now_ms().unwrap())
-            .unwrap()
-            .unwrap()
-            .card()
-            .clone();
-        let joined = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                let snapshot = joiner_state.snapshot().unwrap();
-                if let AccountSnapshot::Ready(account) = snapshot.account {
-                    break account;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            }
-        })
+#[cfg(windows)]
+async fn paired_lifecycle_relationship_phase(
+    peer_phase: Box<PairedLifecyclePeerPhase>,
+) -> Box<PairedLifecycleSetupPhase> {
+    let PairedLifecyclePeerPhase {
+        approver,
+        _peer_directory,
+        peer,
+        friend_invite,
+        peer_account_id,
+    } = *peer_phase;
+    let requested = approver
+        .approver
+        .request_friend(friend_invite, "Owner account".to_owned())
         .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "joiner should become ready: {}",
-                serde_json::to_string(&joiner_state.snapshot().unwrap()).unwrap()
-            )
-        });
-        assert_eq!(approved.paired_device_id, joined.device_id);
-        assert_eq!(approved.paired_device_generation, joined.device_generation);
-        assert!(matches!(
-            approved.snapshot.backend.network,
-            NetworkSnapshot::Ready
-        ));
-        state.network.lock().await.shutdown().await.unwrap();
-        joiner_state.start_network().await.unwrap();
-        assert!(matches!(
-            joiner_state.snapshot().unwrap().backend.network,
-            NetworkSnapshot::Ready
-        ));
-        let inherited_peer = joiner_state
-            .app
-            .store()
-            .hub_cards()
-            .current(peer_account_id)
-            .unwrap()
-            .expect("paired device should inherit accepted peer route");
-        assert_eq!(inherited_peer.account_id(), peer_account_id);
-        let routes = joiner_state
-            .network
-            .lock()
-            .await
-            .route_report()
-            .expect("paired account network should be running");
-        assert_eq!(routes.delivery_routes, 1);
-        assert_eq!(routes.unresolved_delivery_peers, 0);
-        let joiner_friend_invite = joiner_state
-            .network
-            .lock()
-            .await
-            .prepare_friend_invite(Arc::clone(&joiner_state.app), now_ms().unwrap())
+        .unwrap();
+    peer.accept_contact(requested.request_id).await.unwrap();
+    let AccountSnapshot::Ready(owner_account) = approver.approver.snapshot().unwrap().account
+    else {
+        panic!("owner account should remain ready");
+    };
+    assert_eq!(
+        serde_json::to_value(owner_account).unwrap()["contacts"][0]["state"],
+        "accepted"
+    );
+    assert!(peer.shutdown_network().await.is_clean());
+    drop(peer);
+    drop(_peer_directory);
+    let PairedLifecycleApproverPhase {
+        _mailbox_directory,
+        mailbox,
+        route,
+        _approver_directory,
+        approver,
+    } = *approver;
+
+    Box::new(PairedLifecycleSetupPhase {
+        _mailbox_directory,
+        mailbox,
+        route,
+        _approver_directory,
+        approver,
+        peer_account_id,
+    })
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_transfer_registered_task(
+    lifecycle: &std::sync::Mutex<PairedLifecycleGroupLifecycle>,
+    owner: &PairedLifecycleRegisteredTaskOwner,
+    task: tokio::task::JoinHandle<()>,
+) -> PairedLifecycleTaskRegistration {
+    let lifecycle = lifecycle
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let open = *lifecycle == PairedLifecycleGroupLifecycle::Open;
+    if !open {
+        task.abort();
+    }
+    let unique = owner.register(task);
+    drop(lifecycle);
+    if !open {
+        PairedLifecycleTaskRegistration::RejectedClosed
+    } else if unique {
+        PairedLifecycleTaskRegistration::Accepted
+    } else {
+        PairedLifecycleTaskRegistration::Overlapping
+    }
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_claim_registered_pairing_task(
+    joiner: &DesktopState,
+    lifecycle: &std::sync::Mutex<PairedLifecycleGroupLifecycle>,
+    owner: &PairedLifecycleRegisteredTaskOwner,
+) -> PairedLifecycleTaskRegistration {
+    let slot = joiner
+        .joiner_pairing_task
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+        .expect("pairing task registration should remain pending until claimed");
+    let task = match slot {
+        super::joiner_pairing::JoinerPairingTaskSlot::Pending(mut receiver) => receiver
+            .try_recv()
+            .expect("sent pairing task should be immediately claimable"),
+        super::joiner_pairing::JoinerPairingTaskSlot::Running(task) => task,
+    };
+    paired_lifecycle_transfer_registered_task(lifecycle, owner, task)
+}
+
+#[cfg(windows)]
+async fn paired_lifecycle_registered_pairing_task(
+    owner: &PairedLifecycleRegisteredTaskOwner,
+    evidence: &std::sync::Mutex<PairedLifecycleFailureEvidence>,
+    abort: bool,
+) -> PairedLifecycleTerminalTaskOutcome {
+    let abort_count = if abort { owner.abort_all() } else { 0 };
+    let results = owner.join_all().await;
+    let outcome = PairedLifecycleTerminalTaskOutcome::from_join_results(
+        results,
+        abort_count > 0,
+        "registered child",
+    );
+    let mut evidence = evidence
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if abort_count > 0 {
+        evidence.registered_child_abort_requested = true;
+    }
+    evidence.registered_child_join_result = Some(outcome.label());
+    outcome
+}
+
+#[cfg(windows)]
+async fn paired_lifecycle_pairing_phase(
+    setup: Box<PairedLifecycleSetupPhase>,
+    lifecycle: Arc<std::sync::Mutex<PairedLifecycleGroupLifecycle>>,
+    registered: Arc<PairedLifecycleRegisteredTaskOwner>,
+    evidence: Arc<std::sync::Mutex<PairedLifecycleFailureEvidence>>,
+) -> Box<PairedLifecyclePairingPhase> {
+    let joiner_directory = tempfile::tempdir().unwrap();
+    let joiner = Arc::new(
+        DesktopState::open_with_network(
+            Some(joiner_directory.path()),
+            Some(DesktopNetworkConfig::local(setup.route.clone())),
+        )
+        .unwrap(),
+    );
+    let started = joiner.prepare_joiner_pairing().await.unwrap();
+    let AccountSnapshot::Uninitialized {
+        pairing:
+            Some(JoinerPairingSnapshot::Waiting {
+                pairing_code,
+                expires_at_ms,
+            }),
+    } = &started.snapshot.account
+    else {
+        panic!("joiner should expose a waiting pairing code");
+    };
+    assert!(*expires_at_ms > 0);
+    let pairing_code = pairing_code.to_string();
+    assert!(matches!(
+        joiner.prepare_joiner_pairing().await,
+        Err(DesktopStateError::PairingInProgress)
+    ));
+    assert!(matches!(
+        joiner.create_account().await,
+        Err(DesktopStateError::PairingInProgress)
+    ));
+
+    let attempt_id = started.attempt_id;
+    let attempt = started.attempt;
+    let cancel = started.cancel;
+    let task_registration = started.task_registration;
+    let task_joiner = Arc::clone(&joiner);
+    let progress_joiner = Arc::clone(&joiner);
+    let task_evidence = Arc::clone(&evidence);
+    let task = tokio::spawn(async move {
+        let result = attempt
+            .complete(cancel, move |progress| {
+                progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
+            })
             .await;
-        assert!(
-            joiner_friend_invite.is_ok(),
-            "paired device should publish its friend code: {joiner_friend_invite:?}"
-        );
-        let joiner_card = joiner_state
-            .app
-            .prepared_local_hub_card(now_ms().unwrap())
-            .unwrap()
-            .unwrap()
-            .card()
-            .clone();
-        assert_eq!(
-            joiner_card.unsigned.friend_submission_secret,
-            owner_card.unsigned.friend_submission_secret
-        );
-        assert_eq!(
-            joiner_card.unsigned.rotation_epoch,
-            owner_card.unsigned.rotation_epoch
-        );
-        assert_eq!(
-            joiner_card.unsigned.manifest_generation,
-            owner_card.unsigned.manifest_generation
-        );
-        assert!(
-            !joiner_state
-                .app
-                .has_local_root(
-                    joiner_state
-                        .app
-                        .store()
-                        .local_identity()
-                        .unwrap()
-                        .unwrap()
-                        .account_id(),
-                )
-                .unwrap()
-        );
-        assert!(matches!(
-            joiner_state
-                .enable_device_admin(
-                    "legal winner thank year wave sausage worth useful legal winner thank yellow"
-                        .to_owned()
-                )
-                .await,
-            Err(DesktopStateError::RootSeedMismatch)
-        ));
-        let elevated = joiner_state
-            .enable_device_admin(MNEMONIC.to_owned())
-            .await
-            .unwrap();
-        let AccountSnapshot::Ready(elevated) = elevated.account else {
-            panic!("paired account should remain ready");
-        };
-        assert!(elevated.is_admin);
-        joiner_state.app.unlock_local_root_windows().unwrap().lock();
-        assert!(joiner_state.shutdown_network().await.is_clean());
-        drop(joiner_state);
+        task_evidence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .registered_child_domain_result = Some(match &result {
+            Ok(_) => "completed",
+            Err(super::joiner_pairing::JoinerPairingAttemptError::Fresh(_)) => "fresh_domain_error",
+            Err(super::joiner_pairing::JoinerPairingAttemptError::Recovery(_)) => {
+                "recovery_domain_error"
+            }
+            Err(super::joiner_pairing::JoinerPairingAttemptError::TaskFailed) => {
+                "task_domain_error"
+            }
+        });
+        task_joiner.finish_joiner_pairing(attempt_id, result).await;
+    });
+    let registration = match task_registration.send(task) {
+        Ok(()) => {
+            paired_lifecycle_claim_registered_pairing_task(&joiner, lifecycle.as_ref(), &registered)
+        }
+        Err(task) => {
+            let registration =
+                paired_lifecycle_transfer_registered_task(lifecycle.as_ref(), &registered, task);
+            evidence
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .registered_child_domain_result = Some("registration_error");
+            assert!(
+                matches!(registration, PairedLifecycleTaskRegistration::Accepted),
+                "pairing task registration failure overlapped an owned child"
+            );
+            panic!("pairing task registration channel closed before ownership transfer")
+        }
+    };
+    assert_eq!(
+        registration,
+        PairedLifecycleTaskRegistration::Accepted,
+        "registered task owner cannot hold overlapping pairing tasks"
+    );
 
-        state.start_network().await.unwrap();
-        state.prepare_friend_invite().await.unwrap();
-        let before_revoke = state.network.lock().await.authority_checkpoint().unwrap();
-
-        let revoked = state
-            .revoke_device(
-                approved.paired_device_id.clone(),
-                approved.paired_device_generation,
-            )
-            .await
-            .unwrap();
-        let revoked = serde_json::to_value(revoked).unwrap();
-        assert_eq!(revoked["deviceId"], approved.paired_device_id);
-        assert_eq!(revoked["viewRefreshDegraded"], false);
-        assert_eq!(revoked["snapshotRefreshFailed"], false);
-        assert_eq!(revoked["networkRefreshFailed"], false);
-        let after_revoke = state.network.lock().await.authority_checkpoint().unwrap();
-        assert_eq!(
-            data_encoding::HEXLOWER.encode(after_revoke.0.as_bytes()),
-            revoked["manifestId"].as_str().unwrap()
-        );
-        assert!(after_revoke.1 > before_revoke.1);
-        assert!(
-            revoked["snapshot"]["account"]["devices"]["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|device| {
-                    device["deviceId"] == approved.paired_device_id && device["status"] == "revoked"
-                })
-        );
-
-        assert!(state.shutdown_network().await.is_clean());
-        mailbox.shutdown().await.unwrap();
+    let approved = setup.approver.approve_pairing(pairing_code).await.unwrap();
+    let owner_card = setup
+        .approver
+        .app
+        .prepared_local_hub_card(now_ms().unwrap())
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    let owner_card = Box::new(PairedLifecycleOwnerCardBaseline {
+        friend_submission_secret: owner_card.unsigned.friend_submission_secret,
+        rotation_epoch: owner_card.unsigned.rotation_epoch,
+        manifest_generation: owner_card.unsigned.manifest_generation,
+    });
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let snapshot = joiner.snapshot().unwrap();
+            if let AccountSnapshot::Ready(account) = snapshot.account {
+                break account;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     })
     .await
-    .expect("desktop pairing must not hang");
+    .unwrap_or_else(|_| {
+        panic!(
+            "joiner should become ready: {}",
+            serde_json::to_string(&joiner.snapshot().unwrap()).unwrap()
+        )
+    });
+    assert_eq!(approved.paired_device_id, joined.device_id);
+    assert_eq!(approved.paired_device_generation, joined.device_generation);
+    assert!(matches!(
+        approved.snapshot.backend.network,
+        NetworkSnapshot::Ready
+    ));
+    match paired_lifecycle_registered_pairing_task(&registered, &evidence, false).await {
+        PairedLifecycleTerminalTaskOutcome::Completed => {}
+        PairedLifecycleTerminalTaskOutcome::Absent => {
+            panic!("registered pairing task was absent before normal join")
+        }
+        PairedLifecycleTerminalTaskOutcome::CompletedAfterAbort => {
+            panic!("registered pairing task completed after an unexpected abort")
+        }
+        PairedLifecycleTerminalTaskOutcome::Cancelled => {
+            panic!("registered pairing task was unexpectedly cancelled")
+        }
+        PairedLifecycleTerminalTaskOutcome::Panicked(payload) => std::panic::resume_unwind(payload),
+        PairedLifecycleTerminalTaskOutcome::JoinFailed(error) => {
+            panic!("registered pairing task join failed: {error}")
+        }
+    }
+
+    Box::new(PairedLifecyclePairingPhase {
+        setup,
+        _joiner_directory: joiner_directory,
+        joiner,
+        owner_card,
+        paired_device_id: approved.paired_device_id,
+        paired_device_generation: approved.paired_device_generation,
+    })
+}
+
+#[cfg(windows)]
+async fn paired_lifecycle_post_pair_phase(
+    phase: Box<PairedLifecyclePairingPhase>,
+    evidence: Arc<std::sync::Mutex<PairedLifecycleFailureEvidence>>,
+) -> Box<PairedLifecyclePairingPhase> {
+    phase
+        .setup
+        .approver
+        .network
+        .lock()
+        .await
+        .shutdown()
+        .await
+        .unwrap();
+    phase.joiner.start_network().await.unwrap();
+    let snapshot = phase.joiner.snapshot().unwrap();
+    let condition = phase.joiner.network_condition();
+    let (network_owner, full_owner_generation) = {
+        let network = phase
+            .joiner
+            .network
+            .try_lock()
+            .expect("network owner should be unlocked after restart");
+        (
+            network.space_diagnostic_snapshot().network_owner,
+            network.full_owner_generation(),
+        )
+    };
+    {
+        let mut evidence = evidence
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        evidence.network_snapshot = Some(match &snapshot.backend.network {
+            NetworkSnapshot::Unconfigured => "unconfigured",
+            NetworkSnapshot::WaitingForAccount => "waiting_for_account",
+            NetworkSnapshot::Starting => "starting",
+            NetworkSnapshot::Ready => "ready",
+            NetworkSnapshot::Error => "error",
+            NetworkSnapshot::Stopped => "stopped",
+        });
+        evidence.network_failure_code = condition.failure.map(DesktopNetworkFailure::as_code);
+        evidence.supervisor_failure_class = match condition.failure {
+            Some(DesktopNetworkFailure::Supervisor(failure)) => Some(failure.as_code()),
+            _ => None,
+        };
+        evidence.network_owner = Some(network_owner);
+        evidence.network_generation = Some(
+            phase
+                .joiner
+                .network_generation_value
+                .load(Ordering::Acquire),
+        );
+        evidence.full_owner_generation = full_owner_generation;
+    }
+    assert!(
+        matches!(snapshot.backend.network, NetworkSnapshot::Ready),
+        "paired joiner network restart should reach ready"
+    );
+    let inherited_peer = phase
+        .joiner
+        .app
+        .store()
+        .hub_cards()
+        .current(phase.setup.peer_account_id)
+        .unwrap()
+        .expect("paired device should inherit accepted peer route");
+    assert_eq!(inherited_peer.account_id(), phase.setup.peer_account_id);
+    let routes = phase
+        .joiner
+        .network
+        .lock()
+        .await
+        .route_report()
+        .expect("paired account network should be running");
+    assert_eq!(routes.delivery_routes, 1);
+    assert_eq!(routes.unresolved_delivery_peers, 0);
+    let joiner_friend_invite = phase
+        .joiner
+        .network
+        .lock()
+        .await
+        .prepare_friend_invite(Arc::clone(&phase.joiner.app), now_ms().unwrap())
+        .await;
+    assert!(
+        joiner_friend_invite.is_ok(),
+        "paired device should publish its friend code: {joiner_friend_invite:?}"
+    );
+    let joiner_card = phase
+        .joiner
+        .app
+        .prepared_local_hub_card(now_ms().unwrap())
+        .unwrap()
+        .unwrap()
+        .card()
+        .clone();
+    assert_eq!(
+        joiner_card.unsigned.friend_submission_secret,
+        phase.owner_card.friend_submission_secret
+    );
+    assert_eq!(
+        joiner_card.unsigned.rotation_epoch,
+        phase.owner_card.rotation_epoch
+    );
+    assert_eq!(
+        joiner_card.unsigned.manifest_generation,
+        phase.owner_card.manifest_generation
+    );
+    assert!(
+        !phase
+            .joiner
+            .app
+            .has_local_root(
+                phase
+                    .joiner
+                    .app
+                    .store()
+                    .local_identity()
+                    .unwrap()
+                    .unwrap()
+                    .account_id(),
+            )
+            .unwrap()
+    );
+    assert!(matches!(
+        phase
+            .joiner
+            .enable_device_admin(
+                "legal winner thank year wave sausage worth useful legal winner thank yellow"
+                    .to_owned()
+            )
+            .await,
+        Err(DesktopStateError::RootSeedMismatch)
+    ));
+    let elevated = phase
+        .joiner
+        .enable_device_admin(MNEMONIC.to_owned())
+        .await
+        .unwrap();
+    let AccountSnapshot::Ready(elevated) = elevated.account else {
+        panic!("paired account should remain ready");
+    };
+    assert!(elevated.is_admin);
+    phase.joiner.app.unlock_local_root_windows().unwrap().lock();
+    phase
+}
+
+#[cfg(windows)]
+async fn paired_lifecycle_revoke_cleanup_phase(phase: Box<PairedLifecyclePairingPhase>) {
+    let PairedLifecyclePairingPhase {
+        setup,
+        _joiner_directory,
+        joiner,
+        owner_card: _,
+        paired_device_id,
+        paired_device_generation,
+    } = *phase;
+    assert!(joiner.shutdown_network().await.is_clean());
+    drop(joiner);
+
+    let PairedLifecycleSetupPhase {
+        _mailbox_directory,
+        mailbox,
+        route: _,
+        _approver_directory,
+        approver,
+        peer_account_id: _,
+    } = *setup;
+    approver.start_network().await.unwrap();
+    approver.prepare_friend_invite().await.unwrap();
+    let before_revoke = approver
+        .network
+        .lock()
+        .await
+        .authority_checkpoint()
+        .unwrap();
+
+    let revoked = approver
+        .revoke_device(paired_device_id.clone(), paired_device_generation)
+        .await
+        .unwrap();
+    let revoked = serde_json::to_value(revoked).unwrap();
+    assert_eq!(revoked["deviceId"], paired_device_id);
+    assert_eq!(revoked["viewRefreshDegraded"], false);
+    assert_eq!(revoked["snapshotRefreshFailed"], false);
+    assert_eq!(revoked["networkRefreshFailed"], false);
+    let after_revoke = approver
+        .network
+        .lock()
+        .await
+        .authority_checkpoint()
+        .unwrap();
+    assert_eq!(
+        data_encoding::HEXLOWER.encode(after_revoke.0.as_bytes()),
+        revoked["manifestId"].as_str().unwrap()
+    );
+    assert!(after_revoke.1 > before_revoke.1);
+    assert!(
+        revoked["snapshot"]["account"]["devices"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|device| {
+                device["deviceId"] == paired_device_id && device["status"] == "revoked"
+            })
+    );
+
+    assert!(approver.shutdown_network().await.is_clean());
+    mailbox.shutdown().await.unwrap();
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_phase_command<T, F, Factory>(factory: Factory) -> PairedLifecyclePhaseCommand
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+    Factory: FnOnce() -> F + Send + 'static,
+{
+    Box::new(move || {
+        let future = factory();
+        Box::pin(async move { Box::new(future.await) as PairedLifecyclePhaseOutput })
+    })
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_block_on_phase<T>(
+    runtime: &tokio::runtime::Runtime,
+    group: &Arc<PairedLifecycleTaskGroup>,
+    deadline: tokio::time::Instant,
+    phase: &'static str,
+    command: PairedLifecyclePhaseCommand,
+) -> Result<T, PairedLifecyclePhaseFailure>
+where
+    T: Send + 'static,
+{
+    let body_group = Arc::clone(group);
+    let body = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Err(failure) = body_group.spawn_phase(runtime, phase, command) {
+            return Ok(Err(failure));
+        }
+        let body = async move {
+            tokio::time::timeout_at(deadline, body_group.wait_active_wrapper::<T>(phase)).await
+        };
+        tokio::pin!(body);
+        let body: std::pin::Pin<
+            &mut dyn std::future::Future<
+                Output = Result<
+                    Result<T, PairedLifecycleWrapperFailure>,
+                    tokio::time::error::Elapsed,
+                >,
+            >,
+        > = body;
+        runtime.block_on(body)
+    }));
+    match body {
+        Ok(Ok(Ok(output))) => Ok(output),
+        Ok(Ok(Err(failure))) => Err(PairedLifecyclePhaseFailure::WrapperFailed(failure)),
+        Ok(Err(_)) => Err(PairedLifecyclePhaseFailure::TimedOut),
+        Err(payload) => Err(PairedLifecyclePhaseFailure::UnexpectedPanic(payload)),
+    }
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("paired lifecycle test runtime should build")
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_finish_test(
+    group: &PairedLifecycleTaskGroup,
+    body: Result<PairedLifecycleBodyOutcome, Box<dyn std::any::Any + Send + 'static>>,
+    cleanup: Result<PairedLifecycleDrainOutcome, Box<dyn std::any::Any + Send + 'static>>,
+) {
+    group.with_evidence(|evidence| {
+        evidence.body_result = Some(match &body {
+            Ok(outcome) => outcome.label(),
+            Err(_) => "unexpected_panic",
+        });
+    });
+    let drain = match cleanup {
+        Ok(drain) => drain,
+        Err(payload) => {
+            group.with_evidence(|evidence| {
+                evidence.cleanup_result = Some("cleanup_panicked");
+            });
+            group.emit_evidence();
+            std::panic::resume_unwind(payload)
+        }
+    };
+    let empty = drain.is_empty();
+    if let Err(failure) = drain.into_cleanup_result() {
+        group.with_evidence(|evidence| {
+            evidence.cleanup_result = Some(match &failure {
+                PairedLifecycleCleanupFailure::Panicked { .. } => "task_panicked",
+                PairedLifecycleCleanupFailure::JoinFailed { .. } => "task_join_error",
+            });
+        });
+        group.emit_evidence();
+        match failure {
+            PairedLifecycleCleanupFailure::Panicked { task, payload } => {
+                eprintln!("{task} task panicked during terminal drain");
+                std::panic::resume_unwind(payload)
+            }
+            PairedLifecycleCleanupFailure::JoinFailed { task, error } => {
+                panic!("{task} terminal drain join failed: {error}")
+            }
+        }
+    }
+    group.with_evidence(|evidence| {
+        evidence.cleanup_result = Some("completed");
+    });
+
+    match body {
+        Ok(PairedLifecycleBodyOutcome::Completed) => {
+            assert!(
+                empty,
+                "completed paired lifecycle retained a task for terminal drain"
+            );
+        }
+        Ok(PairedLifecycleBodyOutcome::TimedOut) => {
+            group.emit_evidence();
+            panic!("desktop pairing timed out after task cancellation and join")
+        }
+        Ok(PairedLifecycleBodyOutcome::WrapperFailed(failure)) => {
+            group.emit_evidence();
+            match failure {
+                PairedLifecycleWrapperFailure::Closed { phase } => {
+                    panic!("{phase} phase task was rejected after task-group closure")
+                }
+                PairedLifecycleWrapperFailure::Cancelled { phase } => {
+                    panic!("{phase} phase task was unexpectedly cancelled")
+                }
+                PairedLifecycleWrapperFailure::Panicked { phase, payload } => {
+                    eprintln!("{phase} phase task panicked");
+                    std::panic::resume_unwind(payload)
+                }
+                PairedLifecycleWrapperFailure::JoinFailed { phase, error } => {
+                    panic!("{phase} phase task join failed: {error}")
+                }
+            }
+        }
+        Err(payload) => {
+            group.emit_evidence();
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_abort_after_phase_failure(
+    runtime: &tokio::runtime::Runtime,
+    group: &PairedLifecycleTaskGroup,
+    failure: PairedLifecyclePhaseFailure,
+) -> ! {
+    let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(group.abort_and_join_active())
+    }));
+    paired_lifecycle_finish_test(group, failure.into_body_result(), cleanup);
+    unreachable!("failed paired lifecycle phase should propagate after terminal drain")
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_start_pending_wrapper(
+    runtime: &tokio::runtime::Runtime,
+    group: &PairedLifecycleTaskGroup,
+    phase: &'static str,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let command = paired_lifecycle_phase_command(move || async move {
+        let _drop_signal = PairedLifecycleDropSignal(dropped);
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    assert!(group.spawn_phase(runtime, phase, command).is_ok());
+    started_rx
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_start_pending_child(
+    runtime: &tokio::runtime::Runtime,
+    group: &PairedLifecycleTaskGroup,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+) -> tokio::sync::oneshot::Receiver<()> {
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let child = runtime.spawn(async move {
+        let _drop_signal = PairedLifecycleDropSignal(dropped);
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    assert_eq!(
+        paired_lifecycle_transfer_registered_task(
+            group.lifecycle.as_ref(),
+            &group.registered,
+            child,
+        ),
+        PairedLifecycleTaskRegistration::Accepted
+    );
+    started_rx
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_wait_started(
+    runtime: &tokio::runtime::Runtime,
+    started: tokio::sync::oneshot::Receiver<()>,
+) {
+    runtime
+        .block_on(started)
+        .expect("synthetic task should report startup");
+}
+
+#[cfg(windows)]
+fn paired_lifecycle_test_drain(
+    runtime: &tokio::runtime::Runtime,
+    group: &PairedLifecycleTaskGroup,
+) -> PairedLifecycleDrainOutcome {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(group.abort_and_join_active())
+    }))
+    .expect("synthetic terminal drain should not panic")
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_phase_task_normal_completion_terminal_join() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let output: usize = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(90),
+        "synthetic-complete",
+        paired_lifecycle_phase_command(|| async { 7usize }),
+    )
+    .unwrap_or_else(|_| panic!("synthetic phase should complete"));
+    assert_eq!(output, 7);
+    let drain = paired_lifecycle_test_drain(&runtime, &group);
+    assert!(drain.is_empty());
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_timeout_aborts_and_joins_wrapper() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = paired_lifecycle_start_pending_wrapper(
+        &runtime,
+        &group,
+        "synthetic-timeout-wrapper",
+        Arc::clone(&dropped),
+    );
+    paired_lifecycle_wait_started(&runtime, started);
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        paired_lifecycle_abort_after_phase_failure(
+            &runtime,
+            &group,
+            PairedLifecyclePhaseFailure::TimedOut,
+        )
+    }));
+    assert!(failure.is_err());
+    assert!(dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_timeout_aborts_and_joins_registered_child() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = paired_lifecycle_start_pending_child(&runtime, &group, Arc::clone(&dropped));
+    paired_lifecycle_wait_started(&runtime, started);
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        paired_lifecycle_abort_after_phase_failure(
+            &runtime,
+            &group,
+            PairedLifecyclePhaseFailure::TimedOut,
+        )
+    }));
+    assert!(failure.is_err());
+    assert!(dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_registration_error_transfers_child_before_return() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    drop(receiver);
+    let child = runtime.spawn(std::future::pending::<()>());
+    let child = sender
+        .send(child)
+        .expect_err("closed registration should return the child handle");
+    assert_eq!(
+        paired_lifecycle_transfer_registered_task(
+            group.lifecycle.as_ref(),
+            &group.registered,
+            child,
+        ),
+        PairedLifecycleTaskRegistration::Accepted
+    );
+    let drain = paired_lifecycle_test_drain(&runtime, &group);
+    assert!(matches!(
+        drain.registered_child,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_panic_drains_all_tasks_before_rethrow() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let child_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started =
+        paired_lifecycle_start_pending_child(&runtime, &group, Arc::clone(&child_dropped));
+    paired_lifecycle_wait_started(&runtime, started);
+    let failure: Result<(), _> = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(90),
+        "synthetic-panic",
+        paired_lifecycle_phase_command(|| async move {
+            panic!("synthetic wrapper panic");
+        }),
+    );
+    let failure = failure.expect_err("synthetic wrapper should fail");
+    let propagated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    }));
+    assert!(propagated.is_err());
+    assert!(child_dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_phase_error_leaves_zero_tasks() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = paired_lifecycle_start_pending_wrapper(
+        &runtime,
+        &group,
+        "synthetic-cancelled",
+        Arc::clone(&dropped),
+    );
+    paired_lifecycle_wait_started(&runtime, started);
+    assert_eq!(group.wrappers.abort_all(), 1);
+    let failure = runtime
+        .block_on(group.wait_active_wrapper::<()>("synthetic-cancelled"))
+        .expect_err("aborted wrapper should return cancellation");
+    let propagated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        paired_lifecycle_abort_after_phase_failure(
+            &runtime,
+            &group,
+            PairedLifecyclePhaseFailure::WrapperFailed(failure),
+        )
+    }));
+    assert!(propagated.is_err());
+    assert!(dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_closed_group_rejects_late_registration() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let registration = Arc::new(std::sync::Mutex::new(None));
+    let registration_result = Arc::clone(&registration);
+    let lifecycle = Arc::clone(&group.lifecycle);
+    let registered = Arc::clone(&group.registered);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let command = paired_lifecycle_phase_command(move || async move {
+        let _late_child = PairedLifecycleLateChildOnDrop {
+            lifecycle,
+            registered,
+            registration: registration_result,
+        };
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    assert!(
+        group
+            .spawn_phase(&runtime, "synthetic-closing-registration", command)
+            .is_ok()
+    );
+    paired_lifecycle_wait_started(&runtime, started_rx);
+    let drain = paired_lifecycle_test_drain(&runtime, &group);
+    assert!(matches!(
+        drain.wrapper,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert!(matches!(
+        drain.registered_child,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert_eq!(
+        *registration
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        Some(PairedLifecycleTaskRegistration::RejectedClosed)
+    );
+    assert!(!group.is_accepting());
+
+    let factory_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let factory_signal = Arc::clone(&factory_called);
+    let late_phase: Result<(), _> = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        tokio::time::Instant::now() + std::time::Duration::from_secs(90),
+        "synthetic-late",
+        paired_lifecycle_phase_command(move || {
+            factory_signal.store(true, Ordering::Release);
+            async {}
+        }),
+    );
+    assert!(matches!(
+        late_phase,
+        Err(PairedLifecyclePhaseFailure::WrapperFailed(
+            PairedLifecycleWrapperFailure::Closed { .. }
+        ))
+    ));
+    assert!(!factory_called.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_runtime_drops_after_terminal_drain() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let wrapper_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let child_dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let wrapper_started = paired_lifecycle_start_pending_wrapper(
+        &runtime,
+        &group,
+        "synthetic-runtime-wrapper",
+        Arc::clone(&wrapper_dropped),
+    );
+    let child_started =
+        paired_lifecycle_start_pending_child(&runtime, &group, Arc::clone(&child_dropped));
+    paired_lifecycle_wait_started(&runtime, wrapper_started);
+    paired_lifecycle_wait_started(&runtime, child_started);
+    let drain = paired_lifecycle_test_drain(&runtime, &group);
+    assert!(matches!(
+        drain.wrapper,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert!(matches!(
+        drain.registered_child,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert!(wrapper_dropped.load(Ordering::Acquire));
+    assert!(child_dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+    drop(runtime);
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_no_detached_wrapper() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = paired_lifecycle_start_pending_wrapper(
+        &runtime,
+        &group,
+        "synthetic-owned-wrapper",
+        Arc::clone(&dropped),
+    );
+    paired_lifecycle_wait_started(&runtime, started);
+    let drain = paired_lifecycle_test_drain(&runtime, &group);
+    assert!(matches!(
+        drain.wrapper,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert!(dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn paired_lifecycle_no_detached_registered_child() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let started = paired_lifecycle_start_pending_child(&runtime, &group, Arc::clone(&dropped));
+    paired_lifecycle_wait_started(&runtime, started);
+    let drain = paired_lifecycle_test_drain(&runtime, &group);
+    assert!(matches!(
+        drain.registered_child,
+        PairedLifecycleTerminalTaskOutcome::Cancelled
+    ));
+    assert!(dropped.load(Ordering::Acquire));
+    assert!(group.is_empty());
+}
+
+#[cfg(windows)]
+#[test]
+fn desktop_pairing_reuses_account_network_and_returns_real_device() {
+    let runtime = paired_lifecycle_runtime();
+    let group = Arc::new(PairedLifecycleTaskGroup::default());
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(90);
+    let approver = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        deadline,
+        "mailbox/approver-init",
+        paired_lifecycle_phase_command(paired_lifecycle_mailbox_approver_phase),
+    )
+    .unwrap_or_else(|failure| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    });
+    let peer = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        deadline,
+        "peer-init",
+        paired_lifecycle_phase_command(move || paired_lifecycle_peer_init_phase(approver)),
+    )
+    .unwrap_or_else(|failure| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    });
+    let setup = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        deadline,
+        "relationship-establishment",
+        paired_lifecycle_phase_command(move || paired_lifecycle_relationship_phase(peer)),
+    )
+    .unwrap_or_else(|failure| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    });
+    let pairing = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        deadline,
+        "pairing",
+        paired_lifecycle_phase_command({
+            let lifecycle = Arc::clone(&group.lifecycle);
+            let registered = Arc::clone(&group.registered);
+            let evidence = Arc::clone(&group.evidence);
+            move || paired_lifecycle_pairing_phase(setup, lifecycle, registered, evidence)
+        }),
+    )
+    .unwrap_or_else(|failure| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    });
+    let post_pair = paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        deadline,
+        "post-pair",
+        paired_lifecycle_phase_command({
+            let evidence = Arc::clone(&group.evidence);
+            move || paired_lifecycle_post_pair_phase(pairing, evidence)
+        }),
+    )
+    .unwrap_or_else(|failure| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    });
+    paired_lifecycle_block_on_phase(
+        &runtime,
+        &group,
+        deadline,
+        "revoke/cleanup",
+        paired_lifecycle_phase_command(move || paired_lifecycle_revoke_cleanup_phase(post_pair)),
+    )
+    .unwrap_or_else(|failure| {
+        paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
+    });
+    let cleanup = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        runtime.block_on(group.abort_and_join_active())
+    }));
+    paired_lifecycle_finish_test(&group, Ok(PairedLifecycleBodyOutcome::Completed), cleanup);
 }
 
 #[cfg(windows)]
