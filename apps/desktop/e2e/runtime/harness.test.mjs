@@ -612,6 +612,8 @@ try {
         binarySha256: "2".repeat(64),
         harnessSha256: "3".repeat(64),
         runtimeHarnessSha256: "4".repeat(64),
+        roomDetailCorrelationSha256: "5".repeat(64),
+        terminalStopSha256: "6".repeat(64),
         platform: process.platform,
         profile: "debug",
         worktreeState: "dirty",

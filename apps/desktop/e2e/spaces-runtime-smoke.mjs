@@ -26,6 +26,14 @@ import {
   restoreLinuxVaultBaseline,
 } from "./runtime/linux-vault.mjs";
 import { createRoomDetailCorrelationTrace } from "./runtime/room-detail-correlation.mjs";
+import {
+  captureSummaryOnly,
+  isTerminalRoundOutcome,
+  isTypedCanonicalDetailBackendUnavailable,
+  MetadataTerminalQueryError,
+  settleOwnedQueryRound,
+  terminalStopEnabled,
+} from "./runtime/metadata-terminal-stop.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -393,7 +401,19 @@ try {
   assertMutationWrite(liveChannel, "inserted", beforeLiveChannel.space.revision);
   const liveChannelId = liveChannel.channel.channelId;
   activeSecondChannelId = liveChannelId;
-  await waitForConvergence(memberApps(), spaceId, channelId, "live channel create convergence");
+  await waitForConvergence(
+    memberApps(),
+    spaceId,
+    channelId,
+    "live channel create convergence",
+    [],
+    [],
+    {
+      terminalQueryError: terminalStopEnabled({ metadataOnly, workflowPhase })
+        ? isTypedCanonicalDetailBackendUnavailable
+        : null,
+    },
+  );
   evidence.metadataCorrelation = await captureMetadataCorrelation(spaceId, liveChannelId);
   await captureExpectedRoomAbsence(app("invitee-d1"), spaceId);
   roomDetailCorrelation.markMetadataConverged();
@@ -781,6 +801,25 @@ try {
       );
     }
   }
+  if (
+    metadataOnly
+    && error instanceof MetadataTerminalQueryError
+    && activeSpaceId !== null
+  ) {
+    try {
+      const capture = await captureTerminalCorrelationSummaries(
+        [...apps.values()],
+        activeSpaceId,
+      );
+      roomDetailCorrelation.recordSummaryCapture(capture.outcome);
+    } catch (correlationError) {
+      roomDetailCorrelation.recordSummaryCapture("unavailable");
+      primaryFailure = new AggregateError(
+        [error, correlationError],
+        "metadata terminal and summary-only correlation failed",
+      );
+    }
+  }
   await Promise.allSettled(
     [...apps.values()].map((current) =>
       recordFailureDiagnostic(current, activeSpaceId, "workflow", "workflow_failed"),
@@ -888,6 +927,12 @@ async function executionEvidence() {
     runtimeHarnessSha256: await sha256File(
       fileURLToPath(new URL("./runtime/harness.mjs", import.meta.url)),
     ),
+    roomDetailCorrelationSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/room-detail-correlation.mjs", import.meta.url)),
+    ),
+    terminalStopSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/metadata-terminal-stop.mjs", import.meta.url)),
+    ),
     platform: process.platform,
     profile,
     worktreeState: worktree.stdout.trim() === "" ? "clean" : "dirty",
@@ -934,6 +979,29 @@ async function captureExpectedRoomAbsence(current, spaceId) {
   assert.equal(diagnostic.targetAuthorityState, "missing_room", "D unexpectedly gained room authority");
   roomDetailCorrelation.observePrivateSummary("D", diagnostic.spaceProjection);
   roomDetailCorrelation.markExpectedAbsence("D");
+}
+
+async function captureTerminalCorrelationSummaries(participants, spaceId) {
+  return captureSummaryOnly(
+    participants,
+    async (current) => {
+      const diagnostic = await invoke(current, "get_space_network_diagnostic", { spaceId });
+      const clientLabel = roomDetailClientLabel(current);
+      if (clientLabel === "D") {
+        assert.equal(
+          diagnostic.targetAuthorityState,
+          "missing_room",
+          "D unexpectedly gained room authority",
+        );
+      }
+      return diagnostic;
+    },
+    (current, diagnostic) => {
+      const clientLabel = roomDetailClientLabel(current);
+      roomDetailCorrelation.observePrivateSummary(clientLabel, diagnostic.spaceProjection);
+      if (clientLabel === "D") roomDetailCorrelation.markExpectedAbsence("D");
+    },
+  );
 }
 
 async function createReadyAccount(current, displayName, registry) {
@@ -1391,29 +1459,144 @@ async function waitForConvergence(
   label,
   expectedMessageIds = [],
   expectedChannels = [],
+  { terminalQueryError = null } = {},
 ) {
   let failureKind = "query_failed";
+  let pollRound = 0;
+  let sealedTerminal = null;
   const lastQueryFailures = new Map();
   const lastSuccessfulStates = new Map();
-  return poll(`${label} timed out`, async () => {
-    const stateResults = await Promise.all(
-      participants.map(async (current) => {
-        try {
-          const state = await canonicalState(current, spaceId, channelId);
+  const setFailureKind = (value) => {
+    failureKind = value;
+  };
+  try {
+    const outcome = await poll(`${label} timed out`, async () => {
+      pollRound += 1;
+      if (terminalQueryError === null) {
+        const stateResults = await Promise.all(
+          participants.map(async (current) => {
+            try {
+              const state = await canonicalState(current, spaceId, channelId);
+              lastQueryFailures.delete(current.client.clientId);
+              lastSuccessfulStates.set(current.client.clientId, state);
+              return { current, state };
+            } catch (error) {
+              rethrowIfOperationTimeout(error);
+              const failure = canonicalQueryFailure(error);
+              lastQueryFailures.set(current.client.clientId, failure);
+              return { current, state: null };
+            }
+          }),
+        );
+        return convergedStateFromRound(stateResults, setFailureKind);
+      }
+
+      const round = await settleOwnedQueryRound(
+        participants,
+        (current) => canonicalState(current, spaceId, channelId),
+        terminalQueryError,
+      );
+      const stateResults = [];
+      let timeoutError = null;
+      for (const observation of round.observations) {
+        const current = observation.participant;
+        if (observation.status === "fulfilled") {
           lastQueryFailures.delete(current.client.clientId);
-          lastSuccessfulStates.set(current.client.clientId, state);
-          return { current, state };
-        } catch (error) {
-          if (metadataOnly && roomDetailCorrelation.shouldStopMetadataProbe()) throw error;
-          rethrowIfOperationTimeout(error);
-          const failure = canonicalQueryFailure(error);
-          lastQueryFailures.set(current.client.clientId, failure);
-          return { current, state: null };
+          lastSuccessfulStates.set(current.client.clientId, observation.value);
+          stateResults.push({ current, state: observation.value });
+          continue;
         }
-      }),
+        if (timeoutError === null) {
+          try {
+            rethrowIfOperationTimeout(observation.reason);
+          } catch (error) {
+            timeoutError = error;
+          }
+        }
+        lastQueryFailures.set(current.client.clientId, canonicalQueryFailure(observation.reason));
+        stateResults.push({ current, state: null });
+      }
+      if (isTerminalRoundOutcome(round)) {
+        const clientLabel = roomDetailClientLabel(round.terminal.participant);
+        sealedTerminal = roomDetailCorrelation.sealMetadataTerminal({
+          clientLabel,
+          pollRound,
+          participantCount: participants.length,
+          settledCount: round.observations.length,
+        });
+        return round;
+      }
+      if (timeoutError !== null) throw timeoutError;
+      return convergedStateFromRound(stateResults, setFailureKind);
+    });
+    if (isTerminalRoundOutcome(outcome)) {
+      assert.notEqual(sealedTerminal, null, "metadata terminal sentinel was not sealed");
+      throw new MetadataTerminalQueryError({
+        clientLabel: sealedTerminal.clientLabel,
+        pollRound,
+        attemptOrdinal: sealedTerminal.attemptOrdinal,
+      });
+    }
+    return outcome;
+  } catch (error) {
+    if (error instanceof MetadataTerminalQueryError) throw error;
+    await Promise.allSettled(
+      participants.map((current) =>
+        recordFailureDiagnostic(current, spaceId, "convergence", failureKind)
+      ),
     );
+    const failures = [...lastQueryFailures]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([clientId, failure]) => ({ clientId, ...failure }));
+    const stateSummary = [...lastSuccessfulStates]
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([clientId, state]) => ({
+        clientId,
+        revision: state.revision,
+        categoryCount: state.categories.length,
+        channelCount: state.channels.length,
+        messageCount: state.messages.length,
+        memberCount: state.members.length,
+        banCount: state.bans.length,
+        messagePresence: expectedMessageIds.map((messageId) =>
+          state.messages.some((message) => message.messageId === messageId)
+        ),
+        channelPresence: expectedChannels.map((expected) =>
+          state.channels.some((channel) => channel.channelId === expected.channelId)
+        ),
+        nameMatch: expectedChannels.map((expected) =>
+          state.channels.some(
+            (channel) => channel.channelId === expected.channelId && channel.name === expected.name,
+          )
+        ),
+        positionMatch: expectedChannels.map((expected) =>
+          state.channels.some(
+            (channel) =>
+              channel.channelId === expected.channelId && channel.position === expected.position,
+          )
+        ),
+        archivedMatch: expectedChannels.map((expected) =>
+          state.channels.some(
+            (channel) =>
+              channel.channelId === expected.channelId && channel.archived === expected.archived,
+          )
+        ),
+      }));
+    const querySummary = failures.length === 0
+      ? ""
+      : `; lastQueries=${JSON.stringify(failures)}`;
+    const diagnostics = participants
+      .map((current) => failureDiagnostics.get(current.client.clientId))
+      .filter((diagnostic) => diagnostic !== undefined);
+    throw new Error(
+      `${label} timed out${querySummary}; stateSummary=${JSON.stringify(stateSummary)}; failureDiagnostics=${JSON.stringify(diagnostics)}`,
+    );
+  }
+}
+
+function convergedStateFromRound(stateResults, setFailureKind) {
     if (stateResults.some(({ state }) => state === null)) {
-      failureKind = "query_failed";
+      setFailureKind("query_failed");
       return null;
     }
     const states = stateResults.map(({ current, state }) => ({
@@ -1429,66 +1612,11 @@ async function waitForConvergence(
           "canonical state differs",
         );
       } catch {
-        failureKind = "state_mismatch";
+        setFailureKind("state_mismatch");
         return null;
       }
     }
     return states[0].state;
-  }).catch(() => {
-    return Promise.allSettled(
-      participants.map((current) =>
-        recordFailureDiagnostic(current, spaceId, "convergence", failureKind),
-      ),
-    ).then(() => {
-      const failures = [...lastQueryFailures]
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([clientId, failure]) => ({ clientId, ...failure }));
-      const stateSummary = [...lastSuccessfulStates]
-        .sort(([left], [right]) => left.localeCompare(right))
-        .map(([clientId, state]) => ({
-          clientId,
-          revision: state.revision,
-          categoryCount: state.categories.length,
-          channelCount: state.channels.length,
-          messageCount: state.messages.length,
-          memberCount: state.members.length,
-          banCount: state.bans.length,
-          messagePresence: expectedMessageIds.map((messageId) =>
-            state.messages.some((message) => message.messageId === messageId),
-          ),
-          channelPresence: expectedChannels.map((expected) =>
-            state.channels.some((channel) => channel.channelId === expected.channelId),
-          ),
-          nameMatch: expectedChannels.map((expected) =>
-            state.channels.some(
-              (channel) =>
-                channel.channelId === expected.channelId && channel.name === expected.name,
-            ),
-          ),
-          positionMatch: expectedChannels.map((expected) =>
-            state.channels.some(
-              (channel) =>
-                channel.channelId === expected.channelId && channel.position === expected.position,
-            ),
-          ),
-          archivedMatch: expectedChannels.map((expected) =>
-            state.channels.some(
-              (channel) =>
-                channel.channelId === expected.channelId && channel.archived === expected.archived,
-            ),
-          ),
-        }));
-      const querySummary = failures.length === 0
-        ? ""
-        : `; lastQueries=${JSON.stringify(failures)}`;
-      const diagnostics = participants
-        .map((current) => failureDiagnostics.get(current.client.clientId))
-        .filter((diagnostic) => diagnostic !== undefined);
-      throw new Error(
-        `${label} timed out${querySummary}; stateSummary=${JSON.stringify(stateSummary)}; failureDiagnostics=${JSON.stringify(diagnostics)}`,
-      );
-    });
-  });
 }
 
 function comparableCanonicalState(state) {
@@ -1578,7 +1706,7 @@ async function canonicalState(current, spaceId, channelId) {
 async function canonicalInvoke(current, component, command, args) {
   const result = await captureInvoke(current, command, args);
   if (result.ok) return result.value;
-  throw new CanonicalQueryError(component, canonicalBackendCode(result.error));
+  throw new CanonicalQueryError(component, canonicalBackendCode(result.error), result.error);
 }
 
 function canonicalQueryFailure(error) {
@@ -1593,10 +1721,11 @@ function canonicalBackendCode(error) {
 }
 
 class CanonicalQueryError extends Error {
-  constructor(component, code) {
+  constructor(component, code, backendError = null) {
     super(`canonical ${component} query failed with ${code}`);
     this.component = component;
     this.code = code;
+    this.backendError = backendError;
   }
 }
 

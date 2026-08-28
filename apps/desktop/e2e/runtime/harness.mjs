@@ -1149,6 +1149,8 @@ function assertExecutionEvidence(value, location) {
       "binarySha256",
       "harnessSha256",
       "runtimeHarnessSha256",
+      "roomDetailCorrelationSha256",
+      "terminalStopSha256",
       "platform",
       "profile",
       "worktreeState",
@@ -1160,7 +1162,14 @@ function assertExecutionEvidence(value, location) {
     [],
     location,
   );
-  for (const key of ["sourceSha", "binarySha256", "harnessSha256", "runtimeHarnessSha256"]) {
+  for (const key of [
+    "sourceSha",
+    "binarySha256",
+    "harnessSha256",
+    "runtimeHarnessSha256",
+    "roomDetailCorrelationSha256",
+    "terminalStopSha256",
+  ]) {
     assert.match(value[key], /^[0-9a-f]{40,64}$/u, `${location}.${key} invalid`);
   }
   assert.match(value.platform, /^(?:win32|linux|darwin)$/u, `${location}.platform invalid`);
