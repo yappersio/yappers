@@ -620,7 +620,7 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
             AccountNetworkFailureClass::ClockUnavailable
         }
         AccountNetworkRuntimeError::ClockOverflow => AccountNetworkFailureClass::ClockOverflow,
-        AccountNetworkRuntimeError::Shutdown => AccountNetworkFailureClass::ChildShutdown,
+        AccountNetworkRuntimeError::Shutdown { .. } => AccountNetworkFailureClass::ChildShutdown,
         AccountNetworkRuntimeError::RelationshipPublicationStartupFatal { .. } => {
             AccountNetworkFailureClass::RelationshipPublicationStartupFatal
         }
@@ -698,6 +698,37 @@ fn classify_runtime_failure(error: &AccountNetworkRuntimeError) -> AccountNetwor
         AccountNetworkRuntimeError::LocalAccountActivation(_) => {
             AccountNetworkFailureClass::LocalAccountActivation
         }
+    }
+}
+
+fn classify_primary_runtime_failure(
+    error: &AccountNetworkRuntimeError,
+) -> AccountNetworkFailureClass {
+    match error {
+        AccountNetworkRuntimeError::StartupCleanup { startup, .. } => {
+            classify_primary_runtime_failure(startup)
+        }
+        _ => classify_runtime_failure(error),
+    }
+}
+
+fn runtime_cleanup_child(
+    error: &AccountNetworkRuntimeError,
+) -> Option<crate::AccountNetworkChildRuntime> {
+    match error {
+        AccountNetworkRuntimeError::Shutdown { child }
+        | AccountNetworkRuntimeError::StartupCleanup { child, .. } => Some(*child),
+        _ => None,
+    }
+}
+
+fn primary_runtime_detail(error: &AccountNetworkRuntimeError) -> Option<&'static str> {
+    match error {
+        AccountNetworkRuntimeError::StartupCleanup { startup, .. } => {
+            primary_runtime_detail(startup)
+        }
+        AccountNetworkRuntimeError::RoutePublication(error) => Some(error.as_code()),
+        _ => None,
     }
 }
 
@@ -867,11 +898,77 @@ impl AccountNetworkSupervisorError {
             | Self::RestartValidation(_) => CleanupDisposition::ProvenClean,
         }
     }
+
+    #[must_use]
+    pub fn primary_failure_class(&self) -> AccountNetworkFailureClass {
+        match self {
+            Self::Stopped => AccountNetworkFailureClass::SupervisorStopped,
+            Self::CleanupAmbiguous => AccountNetworkFailureClass::CleanupAmbiguous,
+            Self::RestartCounterExhausted => AccountNetworkFailureClass::RestartCounterExhausted,
+            Self::AuthorityUnstable => AccountNetworkFailureClass::AuthorityUnstable,
+            Self::MailboxRoute(_) => AccountNetworkFailureClass::MailboxRoute,
+            Self::RefreshDeferred { failure } => *failure,
+            Self::IncomingAudio(error)
+            | Self::Unhealthy(error)
+            | Self::RefreshStopped(error)
+            | Self::Shutdown(error)
+            | Self::Restart(error)
+            | Self::RestartValidation(error) => classify_primary_runtime_failure(error),
+            Self::RefreshStopFailed { refresh, .. } => classify_primary_runtime_failure(refresh),
+            Self::RestartValidationStopFailed { validation, .. } => {
+                classify_primary_runtime_failure(validation)
+            }
+        }
+    }
+
+    #[must_use]
+    pub fn primary_failure_code(&self) -> &'static str {
+        match self {
+            Self::IncomingAudio(error)
+            | Self::Unhealthy(error)
+            | Self::RefreshStopped(error)
+            | Self::Shutdown(error)
+            | Self::Restart(error)
+            | Self::RestartValidation(error) => primary_runtime_detail(error),
+            Self::RefreshStopFailed { refresh, .. } => primary_runtime_detail(refresh),
+            Self::RestartValidationStopFailed { validation, .. } => {
+                primary_runtime_detail(validation)
+            }
+            Self::Stopped
+            | Self::CleanupAmbiguous
+            | Self::RestartCounterExhausted
+            | Self::AuthorityUnstable
+            | Self::MailboxRoute(_)
+            | Self::RefreshDeferred { .. } => None,
+        }
+        .unwrap_or_else(|| self.primary_failure_class().as_code())
+    }
+
+    #[must_use]
+    pub fn cleanup_child_runtime(&self) -> Option<crate::AccountNetworkChildRuntime> {
+        match self {
+            Self::IncomingAudio(error)
+            | Self::Unhealthy(error)
+            | Self::RefreshStopped(error)
+            | Self::Shutdown(error)
+            | Self::Restart(error)
+            | Self::RestartValidation(error) => runtime_cleanup_child(error),
+            Self::RefreshStopFailed { shutdown, .. }
+            | Self::RestartValidationStopFailed { shutdown, .. } => runtime_cleanup_child(shutdown),
+            Self::Stopped
+            | Self::CleanupAmbiguous
+            | Self::RestartCounterExhausted
+            | Self::AuthorityUnstable
+            | Self::MailboxRoute(_)
+            | Self::RefreshDeferred { .. } => None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{AccountNetworkChildRuntime, RoutePublicationRuntimeError};
 
     #[test]
     fn only_candidate_changed_route_refresh_is_deferred() {
@@ -1005,10 +1102,15 @@ mod tests {
         ));
         let validation_stop = AccountNetworkSupervisorError::RestartValidationStopFailed {
             validation: Box::new(AccountNetworkRuntimeError::ClockOverflow),
-            shutdown: Box::new(AccountNetworkRuntimeError::Shutdown),
+            shutdown: Box::new(AccountNetworkRuntimeError::Shutdown {
+                child: AccountNetworkChildRuntime::ProtocolServer,
+            }),
         };
-        let shutdown =
-            AccountNetworkSupervisorError::Shutdown(Box::new(AccountNetworkRuntimeError::Shutdown));
+        let shutdown = AccountNetworkSupervisorError::Shutdown(Box::new(
+            AccountNetworkRuntimeError::Shutdown {
+                child: AccountNetworkChildRuntime::ProtocolServer,
+            },
+        ));
         let mailbox =
             AccountNetworkSupervisorError::MailboxRoute(LocalHubCardError::LocalRouteUnavailable);
 
@@ -1047,6 +1149,7 @@ mod tests {
         let stopped = AccountNetworkSupervisorError::RefreshStopped(Box::new(
             AccountNetworkRuntimeError::StartupCleanup {
                 startup: Box::new(AccountNetworkRuntimeError::AccountNotInitialized),
+                child: AccountNetworkChildRuntime::RelationshipPublication,
             },
         ));
         let stop_failed = AccountNetworkSupervisorError::RefreshStopFailed {
@@ -1054,7 +1157,9 @@ mod tests {
                 started_manifest_id: ManifestId::from_bytes([1; 32]),
                 current_manifest_id: ManifestId::from_bytes([2; 32]),
             }),
-            shutdown: Box::new(AccountNetworkRuntimeError::Shutdown),
+            shutdown: Box::new(AccountNetworkRuntimeError::Shutdown {
+                child: AccountNetworkChildRuntime::ProtocolServer,
+            }),
         };
 
         assert_eq!(
@@ -1075,6 +1180,7 @@ mod tests {
     fn cleanup_disposition_uses_cleanup_result_not_primary_failure() {
         let startup_cleanup = AccountNetworkRuntimeError::StartupCleanup {
             startup: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
+            child: AccountNetworkChildRuntime::RelationshipPublication,
         };
         assert_eq!(
             AccountNetworkSupervisorError::Restart(Box::new(startup_cleanup)).cleanup_disposition(),
@@ -1084,6 +1190,7 @@ mod tests {
             AccountNetworkSupervisorError::RefreshStopped(Box::new(
                 AccountNetworkRuntimeError::StartupCleanup {
                     startup: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
+                    child: AccountNetworkChildRuntime::RelationshipPublication,
                 },
             ))
             .cleanup_disposition(),
@@ -1091,7 +1198,9 @@ mod tests {
         );
         assert_eq!(
             AccountNetworkSupervisorError::RestartValidation(Box::new(
-                AccountNetworkRuntimeError::Shutdown,
+                AccountNetworkRuntimeError::Shutdown {
+                    child: AccountNetworkChildRuntime::ProtocolServer,
+                },
             ))
             .cleanup_disposition(),
             CleanupDisposition::ProvenClean
@@ -1099,10 +1208,33 @@ mod tests {
         assert_eq!(
             AccountNetworkSupervisorError::RestartValidationStopFailed {
                 validation: Box::new(AccountNetworkRuntimeError::ClockUnavailable),
-                shutdown: Box::new(AccountNetworkRuntimeError::Shutdown),
+                shutdown: Box::new(AccountNetworkRuntimeError::Shutdown {
+                    child: AccountNetworkChildRuntime::ProtocolServer,
+                }),
             }
             .cleanup_disposition(),
             CleanupDisposition::Ambiguous
+        );
+    }
+
+    #[test]
+    fn startup_cleanup_correlation_preserves_primary_and_child() {
+        let error = AccountNetworkSupervisorError::Restart(Box::new(
+            AccountNetworkRuntimeError::StartupCleanup {
+                startup: Box::new(AccountNetworkRuntimeError::RoutePublication(
+                    RoutePublicationRuntimeError::RuntimeClosed,
+                )),
+                child: AccountNetworkChildRuntime::RelationshipPublication,
+            },
+        ));
+
+        assert_eq!(
+            error.primary_failure_class(),
+            AccountNetworkFailureClass::RoutePublication
+        );
+        assert_eq!(
+            error.cleanup_child_runtime(),
+            Some(AccountNetworkChildRuntime::RelationshipPublication)
         );
     }
 

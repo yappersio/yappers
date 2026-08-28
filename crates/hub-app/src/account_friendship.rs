@@ -391,7 +391,7 @@ impl AccountFriendControlError {
 #[cfg(test)]
 mod cleanup_tests {
     use super::*;
-    use crate::AccountNetworkRuntimeError;
+    use crate::{AccountNetworkChildRuntime, AccountNetworkRuntimeError};
 
     #[test]
     fn friend_error_keeps_nested_refresh_cleanup_ambiguity() {
@@ -400,7 +400,9 @@ mod cleanup_tests {
                 AccountNetworkSupervisorError::Stopped,
             )),
             refresh: Box::new(AccountNetworkSupervisorError::Shutdown(Box::new(
-                AccountNetworkRuntimeError::Shutdown,
+                AccountNetworkRuntimeError::Shutdown {
+                    child: AccountNetworkChildRuntime::ProtocolServer,
+                },
             ))),
         };
 

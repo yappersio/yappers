@@ -559,6 +559,7 @@ pub struct SpaceNetworkDiagnostic {
     network_failure: Option<&'static str>,
     network_owner: &'static str,
     last_refresh_failure: Option<&'static str>,
+    lifecycle: NetworkLifecycleTraceDiagnostic,
     account_created_rooms: Option<u16>,
     sibling_recovery_sources: Option<u16>,
     sibling_recovery_candidates: Option<u16>,
@@ -572,6 +573,76 @@ pub struct SpaceNetworkDiagnostic {
     sibling_bootstrap: Vec<DeviceSyncDiagnostic>,
     room_sync: Vec<DeviceSyncDiagnostic>,
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkLifecycleTraceDiagnostic {
+    capacity: u16,
+    dropped: u64,
+    first_ambiguous: Option<NetworkLifecycleEventDiagnostic>,
+    events: Vec<NetworkLifecycleEventDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkLifecycleEventDiagnostic {
+    event_sequence: u64,
+    relative_monotonic_bucket: u64,
+    desktop_session_ordinal: u64,
+    network_generation: u64,
+    transition_id: u64,
+    account_state: &'static str,
+    owner_before: &'static str,
+    operation: &'static str,
+    primary_outcome: &'static str,
+    cleanup_disposition: &'static str,
+    cleanup_writer: &'static str,
+    child_runtime: Option<&'static str>,
+    join_outcome: &'static str,
+    caller_cancelled: bool,
+    owner_after: &'static str,
+    first_ambiguous: bool,
+}
+
+fn network_lifecycle_event_diagnostic(
+    event: crate::network::DesktopNetworkLifecycleEvent,
+) -> NetworkLifecycleEventDiagnostic {
+    NetworkLifecycleEventDiagnostic {
+        event_sequence: event.event_sequence,
+        relative_monotonic_bucket: event.relative_monotonic_bucket,
+        desktop_session_ordinal: event.desktop_session_ordinal,
+        network_generation: event.network_generation,
+        transition_id: event.transition_id,
+        account_state: event.account_state,
+        owner_before: event.owner_before,
+        operation: event.operation,
+        primary_outcome: event.primary_outcome,
+        cleanup_disposition: event.cleanup_disposition,
+        cleanup_writer: event.cleanup_writer,
+        child_runtime: event.child_runtime,
+        join_outcome: event.join_outcome,
+        caller_cancelled: event.caller_cancelled,
+        owner_after: event.owner_after,
+        first_ambiguous: event.first_ambiguous,
+    }
+}
+
+fn network_lifecycle_diagnostic(
+    trace: crate::network::DesktopNetworkLifecycleTraceSnapshot,
+) -> NetworkLifecycleTraceDiagnostic {
+    NetworkLifecycleTraceDiagnostic {
+        capacity: trace.capacity,
+        dropped: trace.dropped,
+        first_ambiguous: trace
+            .first_ambiguous
+            .map(network_lifecycle_event_diagnostic),
+        events: trace
+            .events
+            .into_iter()
+            .map(network_lifecycle_event_diagnostic)
+            .collect(),
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1142,6 +1213,7 @@ pub async fn get_space_network_diagnostic(
         network_failure,
         network_owner: network_diagnostic.network_owner,
         last_refresh_failure,
+        lifecycle: network_lifecycle_diagnostic(network_diagnostic.lifecycle),
         account_created_rooms: recovery.account_created_rooms,
         sibling_recovery_sources: recovery.sources,
         sibling_recovery_candidates: recovery.candidates,
@@ -2566,6 +2638,12 @@ mod tests {
             network_failure: None,
             network_owner: "full",
             last_refresh_failure: None,
+            lifecycle: super::NetworkLifecycleTraceDiagnostic {
+                capacity: 32,
+                dropped: 0,
+                first_ambiguous: None,
+                events: Vec::new(),
+            },
             account_created_rooms: None,
             sibling_recovery_sources: None,
             sibling_recovery_candidates: None,
@@ -2747,6 +2825,12 @@ mod tests {
             network_failure: None,
             network_owner: "full",
             last_refresh_failure: None,
+            lifecycle: super::NetworkLifecycleTraceDiagnostic {
+                capacity: 32,
+                dropped: 0,
+                first_ambiguous: None,
+                events: Vec::new(),
+            },
             account_created_rooms: Some(2),
             sibling_recovery_sources: Some(2),
             sibling_recovery_candidates: Some(3),

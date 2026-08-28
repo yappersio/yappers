@@ -379,11 +379,8 @@ fn derive_work(
         stable_target_selector: local_selector,
     }]);
     let checkpoint = app
-        .store()
-        .account_views()
-        .load_current_checkpoint(identity.account_id())
-        .map_err(|_| RoutePublicationRuntimeError::TargetDerivation)?
-        .ok_or(RoutePublicationRuntimeError::TargetDerivation)?;
+        .rebuild_account_view(identity.account_id())
+        .map_err(|_| RoutePublicationRuntimeError::TargetCheckpointRebuild)?;
     for contact in checkpoint
         .snapshot
         .id_body
@@ -396,7 +393,7 @@ fn derive_work(
             .store()
             .hub_cards()
             .current(contact.peer_account)
-            .map_err(|_| RoutePublicationRuntimeError::TargetDerivation)?
+            .map_err(|_| RoutePublicationRuntimeError::TargetPeerCardLoad)?
         else {
             continue;
         };

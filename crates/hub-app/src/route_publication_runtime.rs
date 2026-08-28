@@ -160,17 +160,18 @@ impl RoutePublicationRuntime {
 
     pub async fn shutdown(mut self) -> Result<(), RoutePublicationRuntimeError> {
         let (reply, response) = oneshot::channel();
-        tokio::time::timeout(
+        let command = tokio::time::timeout(
             self.shutdown_deadline,
             self.commands.send(RuntimeCommand::Shutdown { reply }),
         )
         .await
-        .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?
-        .map_err(|_| RoutePublicationRuntimeError::RuntimeClosed)?;
-        tokio::time::timeout(self.shutdown_deadline, response)
-            .await
-            .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?
-            .map_err(|_| RoutePublicationRuntimeError::RuntimeClosed)?;
+        .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?;
+        if command.is_ok() {
+            tokio::time::timeout(self.shutdown_deadline, response)
+                .await
+                .map_err(|_| RoutePublicationRuntimeError::ShutdownTimeout)?
+                .map_err(|_| RoutePublicationRuntimeError::RuntimeClosed)?;
+        }
         if let Some(join) = self.join.take() {
             tokio::time::timeout(self.shutdown_deadline, join)
                 .await
@@ -253,6 +254,10 @@ pub enum RoutePublicationRuntimeError {
     Superseded,
     #[error("route publication target derivation failed")]
     TargetDerivation,
+    #[error("route publication target checkpoint rebuild failed")]
+    TargetCheckpointRebuild,
+    #[error("route publication target peer-card load failed")]
+    TargetPeerCardLoad,
     #[error(transparent)]
     LocalHubCard(#[from] LocalHubCardError),
     #[error(transparent)]
@@ -273,4 +278,34 @@ pub enum RoutePublicationRuntimeError {
     AcceptedContactResolver,
     #[error("route publication room-live wake failed")]
     RoomLive,
+}
+
+impl RoutePublicationRuntimeError {
+    #[must_use]
+    pub const fn as_code(&self) -> &'static str {
+        match self {
+            Self::InvalidConfig => "route_publication_invalid_config",
+            Self::RuntimeClosed => "route_publication_runtime_closed",
+            Self::StartupAlreadyObserved => "route_publication_startup_already_observed",
+            Self::RuntimeJoin => "route_publication_runtime_join",
+            Self::ShutdownTimeout => "route_publication_shutdown_timeout",
+            Self::ClockUnavailable => "route_publication_clock_unavailable",
+            Self::ClockOverflow => "route_publication_clock_overflow",
+            Self::BlockingTask => "route_publication_blocking_task",
+            Self::Superseded => "route_publication_superseded",
+            Self::TargetDerivation => "route_publication_target_derivation",
+            Self::TargetCheckpointRebuild => "route_publication_target_checkpoint_rebuild",
+            Self::TargetPeerCardLoad => "route_publication_target_peer_card_load",
+            Self::LocalHubCard(_) => "route_publication_local_hub_card",
+            Self::Canonical(_) => "route_publication_canonical",
+            Self::DeviceRoute(_) => "route_publication_device_route",
+            Self::ManifestAuthority(_) => "route_publication_manifest_authority",
+            Self::CompleteGovernance(_) => "route_publication_complete_governance",
+            Self::Manifest(_) => "route_publication_manifest",
+            Self::ManifestRefresh(_) => "route_publication_manifest_refresh",
+            Self::EndpointHints(_) => "route_publication_endpoint_hints",
+            Self::AcceptedContactResolver => "route_publication_accepted_contact_resolver",
+            Self::RoomLive => "route_publication_room_live",
+        }
+    }
 }

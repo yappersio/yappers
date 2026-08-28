@@ -1062,9 +1062,10 @@ impl DesktopState {
         let (content_resource_signals, _) =
             tokio::sync::watch::channel(ContentResourceSignals::unknown());
         let (network_generation, _) = tokio::sync::broadcast::channel(1);
+        let session_id = NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed);
         Ok(Self {
             app,
-            session_id: NEXT_DESKTOP_SESSION_ID.fetch_add(1, Ordering::Relaxed),
+            session_id,
             revision: AtomicU64::new(0),
             schema_version,
             prerelease_data_archived: archived_data.is_some(),
@@ -1073,7 +1074,7 @@ impl DesktopState {
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
-            network: AsyncMutex::new(DesktopNetwork::new(network_config)),
+            network: AsyncMutex::new(DesktopNetwork::new(network_config, session_id)),
             embedded_mailbox: AsyncMutex::new(None),
             embedded_mailbox_config: None,
             network_owner_transition: AsyncMutex::new(()),

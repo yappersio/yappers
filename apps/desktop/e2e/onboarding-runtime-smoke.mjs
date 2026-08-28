@@ -183,6 +183,20 @@ try {
     readySnapshot.account.deviceId,
     "pairing reused owner device identity",
   );
+  const ownerNetwork = await networkCorrelation(owner.page);
+  const joinerNetwork = await networkCorrelation(joiner.page);
+  assert.equal(joinerNetwork.networkOwner, "full");
+  assert.equal(joinerNetwork.networkFailure, null);
+  assert.ok(
+    joinerNetwork.lifecycle.events.some(
+      (event) =>
+        event.operation === "full_start" &&
+        event.primaryOutcome === "completed" &&
+        event.cleanupDisposition === "proven_clean" &&
+        event.ownerAfter === "full",
+    ),
+    "A2 lifecycle correlation did not prove a clean full start",
+  );
 
   let governance = null;
   if (governanceMode) {
@@ -209,8 +223,11 @@ try {
       {
         dataDirectoriesDistinct: true,
         states: trace,
-        pairedDeviceId: readySnapshot.account.deviceId,
-        pairedDeviceGeneration: readySnapshot.account.deviceGeneration,
+        pairedDeviceReconciled: true,
+        networkLifecycle: {
+          a1: ownerNetwork,
+          a2: joinerNetwork,
+        },
         governance,
       },
       null,
@@ -636,6 +653,18 @@ async function snapshot(page) {
     }
   }
   throw new Error("snapshot retry budget exhausted");
+}
+
+async function networkCorrelation(page) {
+  const diagnostic = await page.evaluate(async () =>
+    window.__TAURI_INTERNALS__.invoke("get_space_network_diagnostic"),
+  );
+  return {
+    networkState: diagnostic.networkState,
+    networkFailure: diagnostic.networkFailure,
+    networkOwner: diagnostic.networkOwner,
+    lifecycle: diagnostic.lifecycle,
+  };
 }
 
 async function assertPairingPayloadAbsent(page, waitingSnapshot) {

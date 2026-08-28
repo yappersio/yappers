@@ -2192,6 +2192,17 @@ struct PairedLifecycleFailureEvidence {
     network_owner: Option<&'static str>,
     network_generation: Option<u64>,
     full_owner_generation: Option<u64>,
+    lifecycle_event_sequence: Option<u64>,
+    lifecycle_operation: Option<&'static str>,
+    lifecycle_primary_outcome: Option<&'static str>,
+    lifecycle_cleanup_disposition: Option<&'static str>,
+    lifecycle_cleanup_writer: Option<&'static str>,
+    lifecycle_child_runtime: Option<&'static str>,
+    lifecycle_join_outcome: Option<&'static str>,
+    lifecycle_caller_cancelled: bool,
+    lifecycle_owner_after: Option<&'static str>,
+    lifecycle_first_ambiguous: bool,
+    lifecycle_dropped: u64,
     registered_child_domain_result: Option<&'static str>,
     registered_child_abort_requested: bool,
     registered_child_join_result: Option<&'static str>,
@@ -3092,15 +3103,17 @@ async fn paired_lifecycle_post_pair_phase(
     phase.joiner.start_network().await.unwrap();
     let snapshot = phase.joiner.snapshot().unwrap();
     let condition = phase.joiner.network_condition();
-    let (network_owner, full_owner_generation) = {
+    let (network_owner, full_owner_generation, lifecycle) = {
         let network = phase
             .joiner
             .network
             .try_lock()
             .expect("network owner should be unlocked after restart");
+        let diagnostic = network.space_diagnostic_snapshot();
         (
-            network.space_diagnostic_snapshot().network_owner,
+            diagnostic.network_owner,
             network.full_owner_generation(),
+            diagnostic.lifecycle,
         )
     };
     {
@@ -3128,6 +3141,23 @@ async fn paired_lifecycle_post_pair_phase(
                 .load(Ordering::Acquire),
         );
         evidence.full_owner_generation = full_owner_generation;
+        evidence.lifecycle_dropped = lifecycle.dropped;
+        if let Some(event) = lifecycle
+            .first_ambiguous
+            .as_ref()
+            .or_else(|| lifecycle.events.last())
+        {
+            evidence.lifecycle_event_sequence = Some(event.event_sequence);
+            evidence.lifecycle_operation = Some(event.operation);
+            evidence.lifecycle_primary_outcome = Some(event.primary_outcome);
+            evidence.lifecycle_cleanup_disposition = Some(event.cleanup_disposition);
+            evidence.lifecycle_cleanup_writer = Some(event.cleanup_writer);
+            evidence.lifecycle_child_runtime = event.child_runtime;
+            evidence.lifecycle_join_outcome = Some(event.join_outcome);
+            evidence.lifecycle_caller_cancelled = event.caller_cancelled;
+            evidence.lifecycle_owner_after = Some(event.owner_after);
+            evidence.lifecycle_first_ambiguous = event.first_ambiguous;
+        }
     }
     assert!(
         matches!(snapshot.backend.network, NetworkSnapshot::Ready),
@@ -3845,7 +3875,7 @@ fn desktop_pairing_reuses_account_network_and_returns_real_device() {
     .unwrap_or_else(|failure| {
         paired_lifecycle_abort_after_phase_failure(&runtime, &group, failure)
     });
-    paired_lifecycle_block_on_phase(
+    paired_lifecycle_block_on_phase::<()>(
         &runtime,
         &group,
         deadline,

@@ -221,7 +221,7 @@ async fn generation_change_between_check_and_wait_cannot_be_lost() {
 async fn full_and_recovery_owners_cannot_coexist() {
     let (_mailbox_directory, mailbox, config) = local_network_config().await;
     let (_directory, state, identity) = ready_state(None).await;
-    let mut network = DesktopNetwork::new(Some(config));
+    let mut network = DesktopNetwork::new(Some(config), 0);
     network
         .ensure_recovery_running(Arc::clone(&state.app), identity.account_id())
         .unwrap();

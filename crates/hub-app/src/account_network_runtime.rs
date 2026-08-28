@@ -138,6 +138,70 @@ pub struct AccountNetworkRuntimeConfig {
     pub route_publication: RoutePublicationRuntimeConfig,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountNetworkChildRuntime {
+    AttachmentReconciliation,
+    ContentProviderLifecycle,
+    RoomContentProviderLive,
+    RoomBrandingProviderLifecycle,
+    RoomBrandingProviderLive,
+    RoomBrandingRecovery,
+    ProtocolServer,
+    MailboxPoll,
+    AccountRecoveryDiscovery,
+    JoinedSpaceLifecycle,
+    RoomDurabilityRepair,
+    RoomLiveDelivery,
+    RoomLivePrewarm,
+    RoomJoinBootstrap,
+    AccountSync,
+    RoutePublication,
+    ManifestRefresh,
+    DeliveryRetry,
+    RoomTerminalGovernanceRetry,
+    InboxProcessing,
+    RelationshipPublication,
+}
+
+impl AccountNetworkChildRuntime {
+    #[must_use]
+    pub const fn as_code(self) -> &'static str {
+        match self {
+            Self::AttachmentReconciliation => "attachment_reconciliation",
+            Self::ContentProviderLifecycle => "content_provider_lifecycle",
+            Self::RoomContentProviderLive => "room_content_provider_live",
+            Self::RoomBrandingProviderLifecycle => "room_branding_provider_lifecycle",
+            Self::RoomBrandingProviderLive => "room_branding_provider_live",
+            Self::RoomBrandingRecovery => "room_branding_recovery",
+            Self::ProtocolServer => "protocol_server",
+            Self::MailboxPoll => "mailbox_poll",
+            Self::AccountRecoveryDiscovery => "account_recovery_discovery",
+            Self::JoinedSpaceLifecycle => "joined_space_lifecycle",
+            Self::RoomDurabilityRepair => "room_durability_repair",
+            Self::RoomLiveDelivery => "room_live_delivery",
+            Self::RoomLivePrewarm => "room_live_prewarm",
+            Self::RoomJoinBootstrap => "room_join_bootstrap",
+            Self::AccountSync => "account_sync",
+            Self::RoutePublication => "route_publication",
+            Self::ManifestRefresh => "manifest_refresh",
+            Self::DeliveryRetry => "delivery_retry",
+            Self::RoomTerminalGovernanceRetry => "room_terminal_governance_retry",
+            Self::InboxProcessing => "inbox_processing",
+            Self::RelationshipPublication => "relationship_publication",
+        }
+    }
+}
+
+fn observe_child_shutdown(
+    first_failed: &mut Option<AccountNetworkChildRuntime>,
+    child: AccountNetworkChildRuntime,
+    failed: bool,
+) {
+    if failed && first_failed.is_none() {
+        *first_failed = Some(child);
+    }
+}
+
 pub struct AccountNetworkRuntime {
     app: Arc<HubApp>,
     authority_manifest_id: ManifestId,
@@ -457,15 +521,28 @@ impl AccountNetworkRuntime {
                 })
             }
             Err(error) => {
-                let publication_failed = relationship_publication.shutdown().await.is_err();
-                let content_failed = if let Some(content) = content {
+                let mut cleanup_child = None;
+                observe_child_shutdown(
+                    &mut cleanup_child,
+                    AccountNetworkChildRuntime::RelationshipPublication,
+                    relationship_publication.shutdown().await.is_err(),
+                );
+                let content_child = if let Some(content) = content {
                     content.shutdown(server).await
                 } else {
-                    server.shutdown().await.is_err()
+                    server
+                        .shutdown()
+                        .await
+                        .is_err()
+                        .then_some(AccountNetworkChildRuntime::ProtocolServer)
                 };
-                if publication_failed || content_failed {
+                if cleanup_child.is_none() {
+                    cleanup_child = content_child;
+                }
+                if let Some(child) = cleanup_child {
                     Err(AccountNetworkRuntimeError::StartupCleanup {
                         startup: Box::new(error),
+                        child,
                     })
                 } else {
                     Err(error)
@@ -481,6 +558,7 @@ impl AccountNetworkRuntime {
         if relationship_publication.shutdown().await.is_err() {
             AccountNetworkRuntimeError::StartupCleanup {
                 startup: Box::new(startup),
+                child: AccountNetworkChildRuntime::RelationshipPublication,
             }
         } else {
             startup
@@ -492,11 +570,16 @@ impl AccountNetworkRuntime {
         relationship_publication: RelationshipPublicationRuntime,
         startup: AccountNetworkRuntimeError,
     ) -> AccountNetworkRuntimeError {
-        let content_failed = content.shutdown().await;
-        let publication_failed = relationship_publication.shutdown().await.is_err();
-        if content_failed || publication_failed {
+        let mut cleanup_child = content.shutdown().await;
+        observe_child_shutdown(
+            &mut cleanup_child,
+            AccountNetworkChildRuntime::RelationshipPublication,
+            relationship_publication.shutdown().await.is_err(),
+        );
+        if let Some(child) = cleanup_child {
             AccountNetworkRuntimeError::StartupCleanup {
                 startup: Box::new(startup),
+                child,
             }
         } else {
             startup
@@ -511,21 +594,40 @@ impl AccountNetworkRuntime {
         server: AccountProtocolServer,
         startup: AccountNetworkRuntimeError,
     ) -> AccountNetworkRuntimeError {
-        let mut failed = if let Some(runtime) = inbox_processing {
-            runtime.shutdown().await.is_err()
-        } else {
-            false
-        };
-        failed |= backgrounds.shutdown().await;
-        failed |= relationship_publication.shutdown().await.is_err();
-        if let Some(content) = content {
-            failed |= content.shutdown(server).await;
-        } else {
-            failed |= server.shutdown().await.is_err();
+        let mut cleanup_child = None;
+        if let Some(runtime) = inbox_processing {
+            observe_child_shutdown(
+                &mut cleanup_child,
+                AccountNetworkChildRuntime::InboxProcessing,
+                runtime.shutdown().await.is_err(),
+            );
         }
-        if failed {
+        if let Some(child) = backgrounds.shutdown().await
+            && cleanup_child.is_none()
+        {
+            cleanup_child = Some(child);
+        }
+        observe_child_shutdown(
+            &mut cleanup_child,
+            AccountNetworkChildRuntime::RelationshipPublication,
+            relationship_publication.shutdown().await.is_err(),
+        );
+        if let Some(content) = content {
+            let child = content.shutdown(server).await;
+            if cleanup_child.is_none() {
+                cleanup_child = child;
+            }
+        } else {
+            observe_child_shutdown(
+                &mut cleanup_child,
+                AccountNetworkChildRuntime::ProtocolServer,
+                server.shutdown().await.is_err(),
+            );
+        }
+        if let Some(child) = cleanup_child {
             AccountNetworkRuntimeError::StartupCleanup {
                 startup: Box::new(startup),
+                child,
             }
         } else {
             startup
@@ -715,6 +817,7 @@ impl AccountNetworkRuntime {
                 return Err(backgrounds
                     .fail(AccountNetworkRuntimeError::StartupCleanup {
                         startup: Box::new(error.into()),
+                        child: AccountNetworkChildRuntime::RoutePublication,
                     })
                     .await);
             }
@@ -972,32 +1075,97 @@ impl AccountNetworkRuntime {
             server,
             ..
         } = self;
-        let mut failed = mailbox_poll.shutdown().await.is_err();
+        let mut first_failed = None;
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::MailboxPoll,
+            mailbox_poll.shutdown().await.is_err(),
+        );
         if let Some(recovery_discovery) = recovery_discovery {
-            failed |= recovery_discovery.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
+                recovery_discovery.shutdown().await.is_err(),
+            );
         }
         let joined_space_lifecycle_error = joined_space_lifecycle.shutdown().await.err();
-        failed |= room_durability_repair.shutdown().await.is_err();
-        failed |= room_live_delivery.shutdown().await.is_err();
-        failed |= room_live_prewarm.shutdown().await.is_err();
-        failed |= room_join_bootstrap.shutdown().await.is_err();
-        failed |= account_sync.shutdown().await.is_err();
-        failed |= route_publication.shutdown().await.is_err();
-        failed |= manifest_refresh.shutdown().await.is_err();
-        failed |= delivery_retry.shutdown().await.is_err();
-        failed |= room_terminal_governance_retry.shutdown().await.is_err();
-        failed |= inbox_processing.shutdown().await.is_err();
-        failed |= relationship_publication.shutdown().await.is_err();
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::JoinedSpaceLifecycle,
+            joined_space_lifecycle_error.is_some(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomDurabilityRepair,
+            room_durability_repair.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomLiveDelivery,
+            room_live_delivery.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomLivePrewarm,
+            room_live_prewarm.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomJoinBootstrap,
+            room_join_bootstrap.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::AccountSync,
+            account_sync.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoutePublication,
+            route_publication.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ManifestRefresh,
+            manifest_refresh.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::DeliveryRetry,
+            delivery_retry.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomTerminalGovernanceRetry,
+            room_terminal_governance_retry.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::InboxProcessing,
+            inbox_processing.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RelationshipPublication,
+            relationship_publication.shutdown().await.is_err(),
+        );
         if let Some(content) = content {
-            failed |= content.shutdown(server).await;
+            let child = content.shutdown(server).await;
+            if first_failed.is_none() {
+                first_failed = child;
+            }
         } else {
-            failed |= server.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::ProtocolServer,
+                server.shutdown().await.is_err(),
+            );
         }
         if let Some(error) = joined_space_lifecycle_error {
             return Err(AccountNetworkRuntimeError::JoinedSpaceLifecycle(error));
         }
-        if failed {
-            return Err(AccountNetworkRuntimeError::Shutdown);
+        if let Some(child) = first_failed {
+            return Err(AccountNetworkRuntimeError::Shutdown { child });
         }
         Ok(())
     }
@@ -1174,49 +1342,106 @@ impl StartingContent {
         (server, content)
     }
 
-    async fn shutdown(self) -> bool {
-        let mut failed = false;
+    async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
+        let mut first_failed = None;
         if let Some(attachment_reconciliation) = self.attachment_reconciliation {
-            failed |= attachment_reconciliation.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::AttachmentReconciliation,
+                attachment_reconciliation.shutdown().await.is_err(),
+            );
         }
         if let Some(lifecycle) = self.lifecycle {
-            failed |= lifecycle.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::ContentProviderLifecycle,
+                lifecycle.shutdown().await.is_err(),
+            );
         }
         if let Some(branding_lifecycle) = self.branding_lifecycle {
-            failed |= branding_lifecycle.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomBrandingProviderLifecycle,
+                branding_lifecycle.shutdown().await.is_err(),
+            );
         }
         if let Some(live) = self.live {
-            failed |= live.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomContentProviderLive,
+                live.shutdown().await.is_err(),
+            );
         }
         if let Some(branding_live) = self.branding_live {
-            failed |= branding_live.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomBrandingProviderLive,
+                branding_live.shutdown().await.is_err(),
+            );
         }
         if let Some(branding_recovery) = self.branding_recovery {
-            failed |= branding_recovery.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomBrandingRecovery,
+                branding_recovery.shutdown().await.is_err(),
+            );
         }
         if let Some(server) = self.server {
-            failed |= server.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::ProtocolServer,
+                server.shutdown().await.is_err(),
+            );
         }
         if let Some(serve) = self.serve {
             serve.shutdown().await;
         }
-        failed
+        first_failed
     }
 }
 
 impl AccountContentRuntimes {
-    async fn shutdown(self, server: AccountProtocolServer) -> bool {
-        let mut failed = self.attachment_reconciliation.shutdown().await.is_err();
-        failed |= self.lifecycle.shutdown().await.is_err();
-        failed |= self.branding_lifecycle.shutdown().await.is_err();
-        failed |= self.live.shutdown().await.is_err();
-        failed |= self.branding_live.shutdown().await.is_err();
+    async fn shutdown(self, server: AccountProtocolServer) -> Option<AccountNetworkChildRuntime> {
+        let mut first_failed = None;
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::AttachmentReconciliation,
+            self.attachment_reconciliation.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ContentProviderLifecycle,
+            self.lifecycle.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomBrandingProviderLifecycle,
+            self.branding_lifecycle.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomContentProviderLive,
+            self.live.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomBrandingProviderLive,
+            self.branding_live.shutdown().await.is_err(),
+        );
         if let Some(branding_recovery) = self.branding_recovery {
-            failed |= branding_recovery.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomBrandingRecovery,
+                branding_recovery.shutdown().await.is_err(),
+            );
         }
-        failed |= server.shutdown().await.is_err();
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ProtocolServer,
+            server.shutdown().await.is_err(),
+        );
         self.serve.shutdown().await;
-        failed
+        first_failed
     }
 }
 
@@ -1274,9 +1499,10 @@ impl StartingBackgrounds {
     }
 
     async fn fail(self, startup: AccountNetworkRuntimeError) -> AccountNetworkRuntimeError {
-        if self.shutdown().await {
+        if let Some(child) = self.shutdown().await {
             AccountNetworkRuntimeError::StartupCleanup {
                 startup: Box::new(startup),
+                child,
             }
         } else {
             startup
@@ -1330,50 +1556,98 @@ impl StartingBackgrounds {
         }
     }
 
-    async fn shutdown(self) -> bool {
-        let mut failed = false;
+    async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
+        let mut first_failed = None;
         if let Some(mailbox_poll) = self.mailbox_poll {
-            failed |= mailbox_poll.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::MailboxPoll,
+                mailbox_poll.shutdown().await.is_err(),
+            );
         }
         if let Some(recovery_discovery) = self.recovery_discovery {
-            failed |= recovery_discovery.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
+                recovery_discovery.shutdown().await.is_err(),
+            );
         }
         if let Some(joined_space_lifecycle) = self.joined_space_lifecycle {
-            failed |= joined_space_lifecycle.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::JoinedSpaceLifecycle,
+                joined_space_lifecycle.shutdown().await.is_err(),
+            );
         }
         if let Some(room_durability_repair) = self.room_durability_repair {
-            failed |= room_durability_repair.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomDurabilityRepair,
+                room_durability_repair.shutdown().await.is_err(),
+            );
         }
         if let Some(room_live_delivery) = self.room_live_delivery {
-            failed |= room_live_delivery.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomLiveDelivery,
+                room_live_delivery.shutdown().await.is_err(),
+            );
         }
         if let Some(room_live_prewarm) = self.room_live_prewarm {
-            failed |= room_live_prewarm.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomLivePrewarm,
+                room_live_prewarm.shutdown().await.is_err(),
+            );
         }
         if let Some(room_join_bootstrap) = self.room_join_bootstrap {
-            failed |= room_join_bootstrap.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomJoinBootstrap,
+                room_join_bootstrap.shutdown().await.is_err(),
+            );
         }
         if let Some(account_sync) = self.account_sync {
-            failed |= account_sync.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::AccountSync,
+                account_sync.shutdown().await.is_err(),
+            );
         }
         if let Some(route_publication) = self.route_publication {
-            failed |= route_publication.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoutePublication,
+                route_publication.shutdown().await.is_err(),
+            );
         }
         if let Some(manifest_refresh) = self.manifest_refresh {
-            failed |= manifest_refresh.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::ManifestRefresh,
+                manifest_refresh.shutdown().await.is_err(),
+            );
         }
         if let Some(delivery_retry) = self.delivery_retry {
-            failed |= delivery_retry.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::DeliveryRetry,
+                delivery_retry.shutdown().await.is_err(),
+            );
         }
         if let Some(room_terminal_governance_retry) = self.room_terminal_governance_retry {
-            failed |= room_terminal_governance_retry.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::RoomTerminalGovernanceRetry,
+                room_terminal_governance_retry.shutdown().await.is_err(),
+            );
         }
-        failed
+        first_failed
     }
 }
 
 impl AccountNetworkBackgrounds {
-    async fn shutdown(self) -> bool {
+    async fn shutdown(self) -> Option<AccountNetworkChildRuntime> {
         let Self {
             delivery_retry,
             room_join_bootstrap,
@@ -1389,21 +1663,70 @@ impl AccountNetworkBackgrounds {
             recovery_discovery,
             ..
         } = self;
-        let mut failed = mailbox_poll.shutdown().await.is_err();
+        let mut first_failed = None;
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::MailboxPoll,
+            mailbox_poll.shutdown().await.is_err(),
+        );
         if let Some(recovery_discovery) = recovery_discovery {
-            failed |= recovery_discovery.shutdown().await.is_err();
+            observe_child_shutdown(
+                &mut first_failed,
+                AccountNetworkChildRuntime::AccountRecoveryDiscovery,
+                recovery_discovery.shutdown().await.is_err(),
+            );
         }
-        failed |= joined_space_lifecycle.shutdown().await.is_err();
-        failed |= room_durability_repair.shutdown().await.is_err();
-        failed |= room_live_delivery.shutdown().await.is_err();
-        failed |= room_live_prewarm.shutdown().await.is_err();
-        failed |= room_join_bootstrap.shutdown().await.is_err();
-        failed |= account_sync.shutdown().await.is_err();
-        failed |= route_publication.shutdown().await.is_err();
-        failed |= manifest_refresh.shutdown().await.is_err();
-        failed |= delivery_retry.shutdown().await.is_err();
-        failed |= room_terminal_governance_retry.shutdown().await.is_err();
-        failed
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::JoinedSpaceLifecycle,
+            joined_space_lifecycle.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomDurabilityRepair,
+            room_durability_repair.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomLiveDelivery,
+            room_live_delivery.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomLivePrewarm,
+            room_live_prewarm.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomJoinBootstrap,
+            room_join_bootstrap.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::AccountSync,
+            account_sync.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoutePublication,
+            route_publication.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::ManifestRefresh,
+            manifest_refresh.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::DeliveryRetry,
+            delivery_retry.shutdown().await.is_err(),
+        );
+        observe_child_shutdown(
+            &mut first_failed,
+            AccountNetworkChildRuntime::RoomTerminalGovernanceRetry,
+            room_terminal_governance_retry.shutdown().await.is_err(),
+        );
+        first_failed
     }
 }
 
@@ -2106,8 +2429,8 @@ pub enum AccountNetworkRuntimeError {
     ClockUnavailable,
     #[error("system clock exceeds the supported range")]
     ClockOverflow,
-    #[error("account network runtime failed to shut down cleanly")]
-    Shutdown,
+    #[error("account network runtime child failed to shut down cleanly: {child:?}")]
+    Shutdown { child: AccountNetworkChildRuntime },
     #[error("inbox processing startup is fatal: {error}")]
     InboxProcessingStartupFatal { error: String },
     #[error("inbox processing runtime is fatal: {failure}")]
@@ -2119,6 +2442,7 @@ pub enum AccountNetworkRuntimeError {
     )]
     StartupCleanup {
         startup: Box<AccountNetworkRuntimeError>,
+        child: AccountNetworkChildRuntime,
     },
     #[error(
         "account network authority changed from {started_manifest_id:?} to {current_manifest_id:?}; runtime restart is required"

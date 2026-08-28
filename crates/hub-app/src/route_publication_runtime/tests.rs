@@ -6,14 +6,15 @@ use std::{
 use hub_core::{ids::DeviceRouteEnvelopeDigest, limits::DEVICE_ROUTE_ENVELOPE_BODY_BYTES};
 use hub_crypto::{OsEntropy, VaultPassword};
 use hub_net::{EndpointConfig, EndpointMode, IrohSecretKey};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::{
     CarrierKind, LogicalWorkKey, MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
     MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM,
     ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
-    RoutePublicationRuntimeConfig, RuntimeCommand, StableTargetSelector, TargetScope,
+    ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationRuntime, RoutePublicationRuntimeConfig,
+    RuntimeCommand, StableTargetSelector, TargetScope,
     scheduler::{
         earliest_retry_deadline, has_due_work_now, record_prepare_failure, retry_delay_ms,
         round_robin_indices, select_due_work, trusted_completion_is_current,
@@ -111,6 +112,23 @@ fn full_wake_slot_reloads_latest_committed_route() {
 #[test]
 fn publication_wake_contains_no_route_bytes_or_secret() {
     assert!(matches!(RuntimeCommand::Wake, RuntimeCommand::Wake));
+}
+
+#[tokio::test]
+async fn startup_failure_runtime_closed_is_terminal_clean_shutdown() {
+    let (commands, command_rx) = mpsc::channel(1);
+    drop(command_rx);
+    let (_snapshot_tx, snapshots) = watch::channel(None);
+    let (_startup_reply, startup) = oneshot::channel();
+    let runtime = RoutePublicationRuntime {
+        commands,
+        snapshots,
+        startup: Some(startup),
+        join: Some(tokio::spawn(async {})),
+        shutdown_deadline: ROUTE_PUBLICATION_SHUTDOWN_DEADLINE,
+    };
+
+    assert!(runtime.shutdown().await.is_ok());
 }
 
 #[test]
