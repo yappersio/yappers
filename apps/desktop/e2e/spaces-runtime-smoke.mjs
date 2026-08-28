@@ -25,6 +25,7 @@ import {
   captureLinuxVaultBaseline,
   restoreLinuxVaultBaseline,
 } from "./runtime/linux-vault.mjs";
+import { createRoomDetailCorrelationTrace } from "./runtime/room-detail-correlation.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -42,6 +43,13 @@ const invokeTimeoutMs = 60_000;
 const workflowTimeoutMs = parseWorkflowTimeout(process.env.HUB_SPACES_WORKFLOW_TIMEOUT_MS);
 const metadataOnly = process.env.HUB_SPACES_METADATA_ONLY === "1";
 const clientIds = ["owner-a1", "owner-a2", "member-b1", "member-c1", "invitee-d1"];
+const roomDetailClientLabels = new Map([
+  ["owner-a1", "A1"],
+  ["owner-a2", "A2"],
+  ["member-b1", "B"],
+  ["member-c1", "C"],
+  ["invitee-d1", "D"],
+]);
 
 class SecretRegistry {
   #records = [];
@@ -277,9 +285,11 @@ const accounts = new Map();
 const secrets = new SecretRegistry();
 const evidence = { clients: [], steps: [], complete: false, execution };
 const failureDiagnostics = new Map();
+const roomDetailCorrelation = createRoomDetailCorrelationTrace();
 let primaryFailure = null;
 let activeSpaceId = null;
 let activeSecondChannelId = null;
+let workflowPhase = "setup";
 
 try {
   for (const app of await launchDesktopClients({
@@ -328,6 +338,7 @@ try {
     await assertNetworkStable(app("owner-a1"), `owner-a1 after connecting ${targetId}`);
   }
 
+  workflowPhase = "initial_room_install";
   const createdSpace = await invoke(app("owner-a1"), "create_space", {
     name: "Runtime Space",
     visibility: "unlisted",
@@ -356,6 +367,7 @@ try {
   );
   step("setup", "sync", "converged");
 
+  workflowPhase = "initial_joined_convergence";
   for (const targetId of ["member-b1", "member-c1"]) {
     await joinSpace({
       owner: app("owner-a1"),
@@ -370,6 +382,7 @@ try {
   await waitForConvergence(memberApps(), spaceId, channelId, "initial joined convergence");
   step("online", "sync", "converged");
 
+  workflowPhase = "second_channel_metadata";
   const beforeLiveChannel = await spaceDetail(app("owner-a1"), spaceId);
   const liveChannel = await invoke(app("owner-a1"), "create_space_channel", {
     spaceId,
@@ -385,6 +398,7 @@ try {
   step("online", "create_channel", "converged");
 
   if (!metadataOnly) {
+  workflowPhase = "rename_reorder";
   await updateSpaceChannel(app("owner-a1"), spaceId, channelId, {
     name: null,
     topic: { kind: "unchanged" },
@@ -416,6 +430,7 @@ try {
   );
   step("online", "update_channel", "converged");
 
+  workflowPhase = "first_message";
   const ownerMessage = await sendMessage(app("owner-a1"), spaceId, channelId, "live-owner");
   await waitForConvergence(
     memberApps(),
@@ -445,6 +460,7 @@ try {
   );
   step("online", "send_message", "converged");
 
+  workflowPhase = "offline_restart";
   await stopClient("member-c1");
   const beforeOfflineMutation = await waitForReadableSpaceDetail(
     app("owner-a1"),
@@ -604,6 +620,7 @@ try {
   assert.deepEqual(tombstone.reactions, [], "delete tombstone retained reactions");
   step("online", "delete_message", "converged");
 
+  workflowPhase = "invite_revoke";
   const dInvite = await inviteMember(
     app("owner-a1"),
     app("invitee-d1"),
@@ -699,6 +716,7 @@ try {
   }, ["space_access_denied", "space_not_found"]);
   step("online", "revoke_invite", "passed");
 
+  workflowPhase = "governance";
   await changeGovernance(app("owner-a1"), spaceId, {
     kind: "remove",
     targetAccountId: account("member-b1").accountId,
@@ -740,12 +758,14 @@ try {
   step("online", "ban_member", "denied");
   }
 
+  workflowPhase = "final_convergence";
   await assertNoPageErrors();
   await assertEphemeralSecretsAbsentFromPages();
   await canonicalState(app("owner-a1"), spaceId, channelId);
   step("teardown", "sync", "passed");
 } catch (error) {
   primaryFailure = error;
+  workflowPhase = "failure_diagnostic_capture";
   if (activeSpaceId !== null && activeSecondChannelId !== null) {
     try {
       evidence.metadataCorrelation = await captureMetadataCorrelation(
@@ -801,6 +821,7 @@ try {
 evidence.execution.processLeak = apps.size !== 0;
 evidence.execution.teardownStatus = finalizationFailures.length === 0 ? "complete" : "failed";
 evidence.complete = primaryFailure === null && finalizationFailures.length === 0;
+evidence.roomDetailCorrelation = roomDetailCorrelation.snapshot();
 if (failureDiagnostics.size > 0) {
   evidence.failureDiagnostics = [...failureDiagnostics.values()];
 }
@@ -856,6 +877,9 @@ async function executionEvidence() {
     sourceSha: source.stdout.trim().toLowerCase(),
     binarySha256: await sha256File(desktopExecutable),
     harnessSha256: await sha256File(fileURLToPath(import.meta.url)),
+    runtimeHarnessSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/harness.mjs", import.meta.url)),
+    ),
     platform: process.platform,
     profile,
     worktreeState: worktree.stdout.trim() === "" ? "clean" : "dirty",
@@ -1825,7 +1849,7 @@ async function expectCommandErrorOneOf(current, command, args, expectedCodes) {
 }
 
 async function captureInvoke(current, command, args = {}) {
-  return withTimeout(
+  const attempt = withTimeout(
     current.page.evaluate(
       async ({ command: invokeCommand, args: invokeArgs }) => {
         try {
@@ -1842,6 +1866,49 @@ async function captureInvoke(current, command, args = {}) {
     invokeTimeoutMs,
     `${command} IPC timed out`,
   );
+  const correlationClientLabel = command === "get_space_detail"
+    ? roomDetailClientLabel(current)
+    : null;
+  if (correlationClientLabel === null || correlationClientLabel === "D") return attempt;
+
+  try {
+    const result = await attempt;
+    const processAlive = desktopProcessAlive(current);
+    roomDetailCorrelation.record({
+      clientLabel: correlationClientLabel,
+      workflowPhase,
+      result,
+      processAlive,
+      windowOrIpcState: roomDetailWindowOrIpcState(current, processAlive),
+    });
+    return result;
+  } catch (error) {
+    const processAlive = desktopProcessAlive(current);
+    roomDetailCorrelation.record({
+      clientLabel: correlationClientLabel,
+      workflowPhase,
+      thrown: error,
+      processAlive,
+      windowOrIpcState: roomDetailWindowOrIpcState(current, processAlive),
+    });
+    throw error;
+  }
+}
+
+function roomDetailClientLabel(current) {
+  const label = roomDetailClientLabels.get(current.client.clientId);
+  assert.notEqual(label, undefined, "room-detail client label is missing");
+  return label;
+}
+
+function desktopProcessAlive(current) {
+  return current.child.exitCode === null && current.child.signalCode === null;
+}
+
+function roomDetailWindowOrIpcState(current, processAlive) {
+  if (!processAlive) return "process_exited";
+  if (typeof current.page?.isClosed !== "function") return "unknown";
+  return current.page.isClosed() ? "closed" : "open";
 }
 
 function errorCode(error) {

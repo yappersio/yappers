@@ -21,6 +21,10 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
+import { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
+
+export { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
+
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
 const MAX_EVIDENCE_BYTES = 1_048_576;
@@ -1144,6 +1148,7 @@ function assertExecutionEvidence(value, location) {
       "sourceSha",
       "binarySha256",
       "harnessSha256",
+      "runtimeHarnessSha256",
       "platform",
       "profile",
       "worktreeState",
@@ -1155,7 +1160,7 @@ function assertExecutionEvidence(value, location) {
     [],
     location,
   );
-  for (const key of ["sourceSha", "binarySha256", "harnessSha256"]) {
+  for (const key of ["sourceSha", "binarySha256", "harnessSha256", "runtimeHarnessSha256"]) {
     assert.match(value[key], /^[0-9a-f]{40,64}$/u, `${location}.${key} invalid`);
   }
   assert.match(value.platform, /^(?:win32|linux|darwin)$/u, `${location}.platform invalid`);
@@ -1654,6 +1659,14 @@ function validateEvidence(value, location, diagnosticScope = null) {
     }
     if (location === "evidence" && key === "metadataCorrelation") {
       assertMetadataCorrelationEvidence(item, `${location}.${key}`);
+      continue;
+    }
+    if (location === "evidence" && key === "roomDetailCorrelation") {
+      assert.deepEqual(
+        sanitizeRoomDetailCorrelationTrace(item),
+        item,
+        `${location}.${key} is not sanitized`,
+      );
       continue;
     }
     if (key !== "clientId") {

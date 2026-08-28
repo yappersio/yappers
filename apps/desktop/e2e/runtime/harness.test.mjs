@@ -16,6 +16,7 @@ import {
   rethrowIfOperationTimeout,
   RuntimeOperationTimeoutError,
   sanitizeMetadataCorrelationTrace,
+  sanitizeRoomDetailCorrelationTrace,
   terminateOwnedProcess,
   withTimeout,
   writeSanitizedEvidence,
@@ -609,6 +610,7 @@ try {
         sourceSha: "1".repeat(40),
         binarySha256: "2".repeat(64),
         harnessSha256: "3".repeat(64),
+        runtimeHarnessSha256: "4".repeat(64),
         platform: process.platform,
         profile: "debug",
         worktreeState: "dirty",
@@ -648,6 +650,32 @@ try {
       },
       { secretValues: ["not-present-probe"] },
     ),
+  );
+  const roomDetailCorrelation = sanitizeRoomDetailCorrelationTrace({
+    capacity: 128,
+    dropped: "0",
+    expectedScopes: [
+      { clientLabel: "A1", expectedRoomState: "installed_required" },
+      { clientLabel: "A2", expectedRoomState: "installed_required" },
+      { clientLabel: "B", expectedRoomState: "installed_required" },
+      { clientLabel: "C", expectedRoomState: "installed_required" },
+      { clientLabel: "D", expectedRoomState: "absent_expected" },
+    ],
+    firstFailure: null,
+    events: [],
+  });
+  await writeSanitizedEvidence(
+    evidencePath,
+    { roomDetailCorrelation },
+    { secretValues: ["not-present-probe"] },
+  );
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      { roomDetailCorrelation: { ...roomDetailCorrelation, rawError: "secret-value" } },
+      { secretValues: ["not-present-probe"] },
+    ),
+    /shape is invalid/u,
   );
   await assert.rejects(
     writeSanitizedEvidence(
