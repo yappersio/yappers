@@ -55,6 +55,36 @@ async fn retryable_startup_owns_only_recovery_runtime() {
     assert_eq!(state.network.lock().await.owner_kind(), None);
 }
 
+#[tokio::test]
+async fn detached_recovery_drop_records_exact_first_writer() {
+    let (_directory, state, identity) = ready_state(None).await;
+    let mut network = state.network.lock().await;
+    network.set_lifecycle_generation(9);
+    network
+        .ensure_recovery_running(Arc::clone(&state.app), identity.account_id())
+        .unwrap();
+    let detached = network
+        .take_recovery(identity.account_id())
+        .unwrap()
+        .expect("recovery owner should detach");
+    drop(detached);
+
+    let trace = network.space_diagnostic_snapshot().lifecycle;
+    let event = trace.first_ambiguous.unwrap();
+    assert_eq!(event.network_generation, 9);
+    assert_eq!(event.account_state, "recovering");
+    assert_eq!(event.owner_before, "recovery");
+    assert_eq!(event.operation, "detached_recovery_drop");
+    assert_eq!(event.primary_outcome, "caller_cancelled");
+    assert_eq!(event.cleanup_disposition, "ambiguous");
+    assert_eq!(event.cleanup_writer, "detached_recovery_drop");
+    assert_eq!(event.child_runtime, Some("relationship_publication"));
+    assert_eq!(event.join_outcome, "not_observed");
+    assert!(event.caller_cancelled);
+    assert_eq!(event.owner_after, "stopped");
+    assert!(event.first_ambiguous);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn recovery_success_joins_before_full_network_start_boundary() {
     let (_mailbox_directory, mailbox, config) = local_network_config().await;

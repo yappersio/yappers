@@ -1590,6 +1590,7 @@ impl DesktopState {
             let _transition = self.network_owner_transition.lock().await;
             let stale_runtime = {
                 let mut network = self.network.lock().await;
+                network.set_lifecycle_generation(generation);
                 match network.recovery_account_id() {
                     Some(active_account) if active_account != account_id => {
                         network.take_recovery(active_account).ok().flatten()
@@ -1631,7 +1632,8 @@ impl DesktopState {
                             .await;
                     }
                     RelationshipRecoverySnapshotState::Fatal => {
-                        self.stop_relationship_recovery(account_id).await;
+                        self.stop_relationship_recovery(generation, account_id)
+                            .await;
                         self.set_recovery_required(generation, account_id, identity);
                         return RecoveryDriveOutcome::Fatal;
                     }
@@ -1655,7 +1657,7 @@ impl DesktopState {
                 }
                 changed = snapshots.changed() => {
                     if changed.is_err() {
-                        self.stop_relationship_recovery(account_id).await;
+                        self.stop_relationship_recovery(generation, account_id).await;
                         self.set_recovery_required(generation, account_id, identity);
                         return RecoveryDriveOutcome::Fatal;
                     }
@@ -1670,7 +1672,8 @@ impl DesktopState {
         identity: LocalIdentity,
     ) -> RecoveryDriveOutcome {
         let account_id = identity.account_id();
-        self.stop_relationship_recovery(account_id).await;
+        self.stop_relationship_recovery(generation, account_id)
+            .await;
         if !self.network_generation_is_current(generation)
             || !self.account_is_recovering(account_id)
         {
@@ -1696,10 +1699,11 @@ impl DesktopState {
         }
     }
 
-    async fn stop_relationship_recovery(&self, account_id: AccountId) {
+    async fn stop_relationship_recovery(&self, generation: u64, account_id: AccountId) {
         let _transition = self.network_owner_transition.lock().await;
         let runtime = {
             let mut network = self.network.lock().await;
+            network.set_lifecycle_generation(generation);
             network.take_recovery(account_id).ok().flatten()
         };
         if let Some(runtime) = runtime {
@@ -2004,11 +2008,11 @@ impl DesktopState {
         cleanup_drain_timeout: Duration,
     ) -> DesktopShutdownOutcome {
         self.app.close_content_operations();
-        {
+        let shutdown_generation = {
             let _operation = self.operations.lock().await;
             self.shutting_down.store(true, Ordering::Release);
-            self.begin_network_generation();
-        }
+            self.begin_network_generation()
+        };
         let _lifecycle = self.lifecycle_serialization.lock().await;
         let cached = self
             .terminal_shutdown_outcome
@@ -2050,6 +2054,7 @@ impl DesktopState {
         let (network_condition, network_clean) = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
+            network.set_lifecycle_generation(shutdown_generation);
             let configured = network.is_configured();
             match network.shutdown().await {
                 Ok(_) if configured => (NetworkCondition::healthy(NetworkStatus::Stopped), true),

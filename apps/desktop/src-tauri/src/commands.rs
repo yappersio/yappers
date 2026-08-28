@@ -2829,7 +2829,24 @@ mod tests {
                 capacity: 32,
                 dropped: 0,
                 first_ambiguous: None,
-                events: Vec::new(),
+                events: vec![super::NetworkLifecycleEventDiagnostic {
+                    event_sequence: 1,
+                    relative_monotonic_bucket: 1,
+                    desktop_session_ordinal: 2,
+                    network_generation: 3,
+                    transition_id: 1,
+                    account_state: "ready",
+                    owner_before: "stopped",
+                    operation: "full_start",
+                    primary_outcome: "completed",
+                    cleanup_disposition: "proven_clean",
+                    cleanup_writer: "guard_complete",
+                    child_runtime: None,
+                    join_outcome: "not_applicable",
+                    caller_cancelled: false,
+                    owner_after: "full",
+                    first_ambiguous: false,
+                }],
             },
             account_created_rooms: Some(2),
             sibling_recovery_sources: Some(2),
@@ -2879,6 +2896,22 @@ mod tests {
             serde_json::json!([{ "state": "ready", "authority": "current", "count": 2 }])
         );
         assert!(value["joinedSpaceStates"][0].get("roomId").is_none());
+        assert_eq!(value["lifecycle"]["events"][0]["operation"], "full_start");
+        let encoded = serde_json::to_string(&value).unwrap();
+        for forbidden in [
+            "accountId",
+            "deviceId",
+            "endpointId",
+            "directAddress",
+            "relayUrl",
+            "path",
+            "secret",
+        ] {
+            assert!(
+                !encoded.contains(forbidden),
+                "network lifecycle diagnostic exposed forbidden field {forbidden}"
+            );
+        }
     }
 
     #[test]

@@ -113,6 +113,7 @@ pub struct DesktopNetwork {
     content: Option<AccountContentRuntimeConfig>,
     owner: Option<DesktopNetworkOwner>,
     cleanup: CleanupLatch,
+    lifecycle_generation: u64,
     full_owner_generation: u64,
 }
 
@@ -122,7 +123,10 @@ enum DesktopNetworkOwner {
         account_id: AccountId,
         runtime: RelationshipPublicationRuntime,
     },
-    ShuttingDown(tokio::task::JoinHandle<Result<(), DesktopNetworkShutdownError>>),
+    ShuttingDown {
+        task: tokio::task::JoinHandle<Result<(), DesktopNetworkShutdownError>>,
+        attempt: LifecycleAttempt,
+    },
 }
 
 #[derive(Debug)]
@@ -154,12 +158,6 @@ impl CleanupLatch {
         }))
     }
 
-    fn observe(&self, disposition: CleanupDisposition) {
-        if matches!(disposition, CleanupDisposition::Ambiguous) {
-            self.0.ambiguous.store(true, Ordering::Release);
-        }
-    }
-
     fn is_ambiguous(&self) -> bool {
         self.0.ambiguous.load(Ordering::Acquire)
     }
@@ -172,13 +170,16 @@ impl CleanupLatch {
         }
     }
 
-    fn record(&self, mut event: DesktopNetworkLifecycleEvent) {
+    fn record(&self, mut event: DesktopNetworkLifecycleEvent, disposition: CleanupDisposition) {
+        let first_ambiguous = matches!(disposition, CleanupDisposition::Ambiguous)
+            && !self.0.ambiguous.swap(true, Ordering::AcqRel);
         let sequence = self.0.next_event.fetch_add(1, Ordering::AcqRel) + 1;
         event.event_sequence = sequence;
         event.relative_monotonic_bucket = sequence;
         event.transition_id = sequence;
         event.desktop_session_ordinal = self.0.process_session;
-        if event.first_ambiguous {
+        event.first_ambiguous = first_ambiguous;
+        if first_ambiguous {
             let _ = self.0.first_ambiguous.set(event.clone());
         }
         if let Some(slot) = self.0.events.get((sequence - 1) as usize) {
@@ -205,9 +206,10 @@ impl CleanupLatch {
 struct CleanupAttemptGuard {
     cleanup: CleanupLatch,
     completed: bool,
-    trace: Option<LifecycleAttempt>,
+    attempt: LifecycleAttempt,
 }
 
+#[derive(Clone, Copy)]
 struct LifecycleAttempt {
     network_generation: u64,
     account_state: &'static str,
@@ -216,24 +218,47 @@ struct LifecycleAttempt {
 }
 
 impl CleanupAttemptGuard {
-    fn new(cleanup: &CleanupLatch) -> Self {
+    fn new(cleanup: &CleanupLatch, attempt: LifecycleAttempt) -> Self {
         Self {
             cleanup: cleanup.clone(),
             completed: false,
-            trace: None,
-        }
-    }
-
-    fn traced(cleanup: &CleanupLatch, attempt: LifecycleAttempt) -> Self {
-        Self {
-            cleanup: cleanup.clone(),
-            completed: false,
-            trace: Some(attempt),
+            attempt,
         }
     }
 
     fn complete(mut self, disposition: CleanupDisposition) {
-        self.cleanup.observe(disposition);
+        let primary_outcome = if matches!(disposition, CleanupDisposition::ProvenClean) {
+            "completed"
+        } else {
+            "failed"
+        };
+        self.record(
+            primary_outcome,
+            disposition,
+            None,
+            "not_applicable",
+            false,
+            self.attempt.owner_before,
+        );
+        self.completed = true;
+    }
+
+    fn complete_observed(
+        mut self,
+        primary_outcome: &'static str,
+        disposition: CleanupDisposition,
+        child_runtime: Option<&'static str>,
+        join_outcome: &'static str,
+        owner_after: &'static str,
+    ) {
+        self.record(
+            primary_outcome,
+            disposition,
+            child_runtime,
+            join_outcome,
+            false,
+            owner_after,
+        );
         self.completed = true;
     }
 
@@ -242,71 +267,105 @@ impl CleanupAttemptGuard {
         result: &Result<AccountNetworkSupervisor, AccountNetworkSupervisorError>,
     ) {
         let disposition = supervisor_result_disposition(result);
-        self.cleanup.observe(disposition);
-        if let Some(attempt) = self.trace.take() {
-            let (primary_outcome, child_runtime) = match result {
-                Ok(_) => ("completed", None),
-                Err(error) => (
-                    error.primary_failure_code(),
-                    error.cleanup_child_runtime().map(|child| child.as_code()),
-                ),
-            };
-            self.cleanup.record(DesktopNetworkLifecycleEvent {
-                event_sequence: 0,
-                relative_monotonic_bucket: 0,
-                desktop_session_ordinal: 0,
-                network_generation: attempt.network_generation,
-                transition_id: 0,
-                account_state: attempt.account_state,
-                owner_before: attempt.owner_before,
-                operation: attempt.operation,
-                primary_outcome,
-                cleanup_disposition: cleanup_disposition_code(disposition),
-                cleanup_writer: "guard_complete",
-                child_runtime,
-                join_outcome: if child_runtime.is_some() {
-                    "failed"
-                } else {
-                    "not_applicable"
-                },
-                caller_cancelled: false,
-                owner_after: if result.is_ok() { "full" } else { "stopped" },
-                first_ambiguous: matches!(disposition, CleanupDisposition::Ambiguous),
-            });
-        }
+        let (primary_outcome, child_runtime) = match result {
+            Ok(_) => ("completed", None),
+            Err(error) => (
+                error.primary_failure_code(),
+                error.cleanup_child_runtime().map(|child| child.as_code()),
+            ),
+        };
+        self.record(
+            primary_outcome,
+            disposition,
+            child_runtime,
+            if child_runtime.is_some() {
+                "failed"
+            } else {
+                "not_applicable"
+            },
+            false,
+            if result.is_ok() { "full" } else { "stopped" },
+        );
         self.completed = true;
+    }
+
+    fn record(
+        &self,
+        primary_outcome: &'static str,
+        disposition: CleanupDisposition,
+        child_runtime: Option<&'static str>,
+        join_outcome: &'static str,
+        caller_cancelled: bool,
+        owner_after: &'static str,
+    ) {
+        self.cleanup.record(
+            lifecycle_event(
+                self.attempt,
+                primary_outcome,
+                disposition,
+                "guard_complete",
+                child_runtime,
+                join_outcome,
+                caller_cancelled,
+                owner_after,
+            ),
+            disposition,
+        );
     }
 }
 
 impl Drop for CleanupAttemptGuard {
     fn drop(&mut self) {
         if !self.completed {
-            self.cleanup.observe(CleanupDisposition::Ambiguous);
-            if let Some(attempt) = self.trace.take() {
-                self.cleanup.record(DesktopNetworkLifecycleEvent {
-                    event_sequence: 0,
-                    relative_monotonic_bucket: 0,
-                    desktop_session_ordinal: 0,
-                    network_generation: attempt.network_generation,
-                    transition_id: 0,
-                    account_state: attempt.account_state,
-                    owner_before: attempt.owner_before,
-                    operation: attempt.operation,
-                    primary_outcome: if std::thread::panicking() {
+            let panicking = std::thread::panicking();
+            self.cleanup.record(
+                lifecycle_event(
+                    self.attempt,
+                    if panicking {
                         "unwind"
                     } else {
                         "caller_cancelled"
                     },
-                    cleanup_disposition: "ambiguous",
-                    cleanup_writer: "guard_drop",
-                    child_runtime: None,
-                    join_outcome: "not_observed",
-                    caller_cancelled: !std::thread::panicking(),
-                    owner_after: "stopped",
-                    first_ambiguous: true,
-                });
-            }
+                    CleanupDisposition::Ambiguous,
+                    "guard_drop",
+                    None,
+                    "not_observed",
+                    !panicking,
+                    self.attempt.owner_before,
+                ),
+                CleanupDisposition::Ambiguous,
+            );
         }
+    }
+}
+
+fn lifecycle_event(
+    attempt: LifecycleAttempt,
+    primary_outcome: &'static str,
+    disposition: CleanupDisposition,
+    cleanup_writer: &'static str,
+    child_runtime: Option<&'static str>,
+    join_outcome: &'static str,
+    caller_cancelled: bool,
+    owner_after: &'static str,
+) -> DesktopNetworkLifecycleEvent {
+    DesktopNetworkLifecycleEvent {
+        event_sequence: 0,
+        relative_monotonic_bucket: 0,
+        desktop_session_ordinal: 0,
+        network_generation: attempt.network_generation,
+        transition_id: 0,
+        account_state: attempt.account_state,
+        owner_before: attempt.owner_before,
+        operation: attempt.operation,
+        primary_outcome,
+        cleanup_disposition: cleanup_disposition_code(disposition),
+        cleanup_writer,
+        child_runtime,
+        join_outcome,
+        caller_cancelled,
+        owner_after,
+        first_ambiguous: false,
     }
 }
 
@@ -324,6 +383,7 @@ impl DesktopNetwork {
             content: None,
             owner: None,
             cleanup: CleanupLatch::new(process_session),
+            lifecycle_generation: 0,
             full_owner_generation: 0,
         }
     }
@@ -381,7 +441,7 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Recovery { .. }) => {
                 return Err(DesktopRecoveryNetworkError::AccountMismatch);
             }
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
                 return Err(DesktopRecoveryNetworkError::ShuttingDown);
             }
             None => {}
@@ -418,7 +478,7 @@ impl DesktopNetwork {
             }) if *active_account != account_id => {
                 return Err(DesktopRecoveryNetworkError::AccountMismatch);
             }
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
                 return Err(DesktopRecoveryNetworkError::ShuttingDown);
             }
             _ => {}
@@ -427,10 +487,16 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Recovery { runtime, .. }) => Some(DetachedRecoveryRuntime {
                 runtime: Some(runtime),
                 cleanup: self.cleanup.clone(),
+                attempt: LifecycleAttempt {
+                    network_generation: self.lifecycle_generation,
+                    account_state: "recovering",
+                    owner_before: "recovery",
+                    operation: "detached_recovery_shutdown",
+                },
             }),
             None => None,
             Some(DesktopNetworkOwner::Full(_)) => unreachable!("full owner checked above"),
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
                 unreachable!("shutdown owner checked above")
             }
         })
@@ -456,7 +522,7 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Full(_)) => {
                 Err(DesktopRecoveryNetworkError::FullNetworkActive)
             }
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
                 Err(DesktopRecoveryNetworkError::ShuttingDown)
             }
             None => Err(DesktopRecoveryNetworkError::RecoveryNotRunning),
@@ -468,7 +534,7 @@ impl DesktopNetwork {
         match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(_)) => Some("full"),
             Some(DesktopNetworkOwner::Recovery { .. }) => Some("recovery"),
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => Some("shutting_down"),
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => Some("shutting_down"),
             None => None,
         }
     }
@@ -490,6 +556,10 @@ impl DesktopNetwork {
             return None;
         };
         Some(self.full_owner_generation)
+    }
+
+    pub(crate) fn set_lifecycle_generation(&mut self, generation: u64) {
+        self.lifecycle_generation = generation;
     }
 
     pub fn route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
@@ -522,11 +592,13 @@ impl DesktopNetwork {
                 lifecycle: self.cleanup.snapshot(),
                 ..DesktopSpaceNetworkDiagnosticSnapshot::default()
             },
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => DesktopSpaceNetworkDiagnosticSnapshot {
-                network_owner: "shutting_down",
-                lifecycle: self.cleanup.snapshot(),
-                ..DesktopSpaceNetworkDiagnosticSnapshot::default()
-            },
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
+                DesktopSpaceNetworkDiagnosticSnapshot {
+                    network_owner: "shutting_down",
+                    lifecycle: self.cleanup.snapshot(),
+                    ..DesktopSpaceNetworkDiagnosticSnapshot::default()
+                }
+            }
             None => DesktopSpaceNetworkDiagnosticSnapshot {
                 network_owner: "stopped",
                 lifecycle: self.cleanup.snapshot(),
@@ -591,6 +663,9 @@ impl DesktopNetwork {
         app: Arc<HubApp>,
         session: Option<u64>,
     ) -> Result<bool, AccountNetworkSupervisorError> {
+        if let Some(session) = session {
+            self.lifecycle_generation = session;
+        }
         let Some(config) = self.config.as_ref() else {
             return Ok(false);
         };
@@ -598,9 +673,9 @@ impl DesktopNetwork {
         let replacement_needed = match self.owner.as_ref() {
             Some(DesktopNetworkOwner::Full(supervisor)) => supervisor.identity().is_none(),
             None => true,
-            Some(DesktopNetworkOwner::Recovery { .. } | DesktopNetworkOwner::ShuttingDown(_)) => {
-                false
-            }
+            Some(
+                DesktopNetworkOwner::Recovery { .. } | DesktopNetworkOwner::ShuttingDown { .. },
+            ) => false,
         };
         if replacement_needed {
             self.cleanup.require_clear()?;
@@ -611,7 +686,15 @@ impl DesktopNetwork {
                 Ok(true)
             }
             Some(DesktopNetworkOwner::Full(supervisor)) => {
-                let guard = CleanupAttemptGuard::new(&self.cleanup);
+                let guard = CleanupAttemptGuard::new(
+                    &self.cleanup,
+                    LifecycleAttempt {
+                        network_generation: self.lifecycle_generation,
+                        account_state: "ready",
+                        owner_before: "full",
+                        operation: "full_recover",
+                    },
+                );
                 let result = supervisor.recover().await;
                 guard.complete(supervisor_result_disposition(&result));
                 result?;
@@ -620,7 +703,7 @@ impl DesktopNetwork {
             Some(DesktopNetworkOwner::Recovery { .. }) => {
                 Err(AccountNetworkSupervisorError::Stopped)
             }
-            Some(DesktopNetworkOwner::ShuttingDown(_)) => {
+            Some(DesktopNetworkOwner::ShuttingDown { .. }) => {
                 Err(AccountNetworkSupervisorError::Stopped)
             }
             None => {
@@ -634,10 +717,10 @@ impl DesktopNetwork {
                     .full_owner_generation
                     .checked_add(1)
                     .expect("desktop network generation overflow");
-                let guard = CleanupAttemptGuard::traced(
+                let guard = CleanupAttemptGuard::new(
                     &self.cleanup,
                     LifecycleAttempt {
-                        network_generation: attempted_generation,
+                        network_generation: self.lifecycle_generation,
                         account_state: "ready",
                         owner_before: "stopped",
                         operation: "full_start",
@@ -663,6 +746,7 @@ impl DesktopNetwork {
         &mut self,
         app: Arc<HubApp>,
     ) -> Result<bool, AccountNetworkSupervisorError> {
+        let lifecycle_generation = self.lifecycle_generation;
         let Some(owner) = self.owner.as_mut() else {
             return self.ensure_running(app).await;
         };
@@ -673,7 +757,15 @@ impl DesktopNetwork {
         let DesktopNetworkOwner::Full(supervisor) = owner else {
             return Err(AccountNetworkSupervisorError::Stopped);
         };
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "refresh_after_mutation",
+            },
+        );
         let result = if supervisor.identity().is_none() {
             supervisor.recover().await.map(|_| ())
         } else {
@@ -695,7 +787,15 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopPairingNetworkError::Unconfigured);
         }
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "approve_pairing",
+            },
+        );
         let approval = Box::pin(
             self.full_supervisor_mut()
                 .ok_or(DesktopPairingNetworkError::Unconfigured)?
@@ -718,7 +818,15 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "prepare_friend_invite",
+            },
+        );
         let result = self
             .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
@@ -735,7 +843,15 @@ impl DesktopNetwork {
         if !self.is_running() {
             return Ok(None);
         }
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "prepare_friend_invite_if_running",
+            },
+        );
         let result = self
             .full_supervisor_mut()
             .expect("running network has a full supervisor")
@@ -760,7 +876,15 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "request_friend_invite",
+            },
+        );
         let result = self
             .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
@@ -779,7 +903,15 @@ impl DesktopNetwork {
         if !self.ensure_running(app).await? {
             return Err(DesktopFriendNetworkError::Unconfigured);
         }
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(
+            &self.cleanup,
+            LifecycleAttempt {
+                network_generation: self.lifecycle_generation,
+                account_state: "ready",
+                owner_before: "full",
+                operation: "accept_friend",
+            },
+        );
         let result = self
             .full_supervisor_mut()
             .ok_or(DesktopFriendNetworkError::Unconfigured)?
@@ -956,7 +1088,24 @@ impl DesktopNetwork {
         let Some(owner) = self.owner.as_ref() else {
             return Ok(false);
         };
-        if !matches!(owner, DesktopNetworkOwner::ShuttingDown(_)) {
+        if !matches!(owner, DesktopNetworkOwner::ShuttingDown { .. }) {
+            let attempt = match owner {
+                DesktopNetworkOwner::Full(_) => LifecycleAttempt {
+                    network_generation: self.lifecycle_generation,
+                    account_state: "ready",
+                    owner_before: "full",
+                    operation: "full_shutdown",
+                },
+                DesktopNetworkOwner::Recovery { .. } => LifecycleAttempt {
+                    network_generation: self.lifecycle_generation,
+                    account_state: "recovering",
+                    owner_before: "recovery",
+                    operation: "recovery_shutdown",
+                },
+                DesktopNetworkOwner::ShuttingDown { .. } => {
+                    unreachable!("shutdown owner was checked")
+                }
+            };
             let owner = self.owner.take().expect("network owner was checked");
             let task = tokio::spawn(async move {
                 match owner {
@@ -966,24 +1115,40 @@ impl DesktopNetwork {
                     DesktopNetworkOwner::Recovery { runtime, .. } => {
                         runtime.shutdown().await.map_err(Into::into)
                     }
-                    DesktopNetworkOwner::ShuttingDown(_) => {
+                    DesktopNetworkOwner::ShuttingDown { .. } => {
                         unreachable!("shutdown task cannot contain another shutdown task")
                     }
                 }
             });
-            self.owner = Some(DesktopNetworkOwner::ShuttingDown(task));
+            self.owner = Some(DesktopNetworkOwner::ShuttingDown { task, attempt });
         }
-        let result = match self.owner.as_mut() {
-            Some(DesktopNetworkOwner::ShuttingDown(task)) => task
-                .await
-                .map_err(DesktopNetworkShutdownError::Join)
-                .and_then(std::convert::identity),
+        let (result, attempt) = match self.owner.as_mut() {
+            Some(DesktopNetworkOwner::ShuttingDown { task, attempt }) => (
+                task.await
+                    .map_err(DesktopNetworkShutdownError::Join)
+                    .and_then(std::convert::identity),
+                *attempt,
+            ),
             _ => unreachable!("network owner must be a shutdown task"),
         };
         self.owner = None;
-        if let Err(error) = &result {
-            self.cleanup.observe(error.cleanup_disposition());
-        }
+        let disposition = result.as_ref().err().map_or(
+            CleanupDisposition::ProvenClean,
+            DesktopNetworkShutdownError::cleanup_disposition,
+        );
+        self.cleanup.record(
+            lifecycle_event(
+                attempt,
+                shutdown_primary_outcome(&result),
+                disposition,
+                "desktop_shutdown_result",
+                shutdown_child_runtime(&result),
+                shutdown_join_outcome(&result),
+                false,
+                "stopped",
+            ),
+            disposition,
+        );
         result?;
         Ok(true)
     }
@@ -1022,6 +1187,7 @@ impl DesktopNetwork {
 pub struct DetachedRecoveryRuntime {
     runtime: Option<RelationshipPublicationRuntime>,
     cleanup: CleanupLatch,
+    attempt: LifecycleAttempt,
 }
 
 impl DetachedRecoveryRuntime {
@@ -1030,13 +1196,28 @@ impl DetachedRecoveryRuntime {
             .runtime
             .take()
             .expect("detached recovery runtime is present");
-        let guard = CleanupAttemptGuard::new(&self.cleanup);
+        let guard = CleanupAttemptGuard::new(&self.cleanup, self.attempt);
         let result = runtime.shutdown().await;
-        guard.complete(if result.is_ok() {
+        let disposition = if result.is_ok() {
             CleanupDisposition::ProvenClean
         } else {
             CleanupDisposition::Ambiguous
-        });
+        };
+        guard.complete_observed(
+            if result.is_ok() {
+                "completed"
+            } else {
+                "relationship_publication_shutdown_failed"
+            },
+            disposition,
+            result.as_ref().err().map(|_| "relationship_publication"),
+            if result.is_ok() {
+                "completed"
+            } else {
+                "failed"
+            },
+            "stopped",
+        );
         result
     }
 }
@@ -1044,7 +1225,23 @@ impl DetachedRecoveryRuntime {
 impl Drop for DetachedRecoveryRuntime {
     fn drop(&mut self) {
         if self.runtime.is_some() {
-            self.cleanup.observe(CleanupDisposition::Ambiguous);
+            let attempt = LifecycleAttempt {
+                operation: "detached_recovery_drop",
+                ..self.attempt
+            };
+            self.cleanup.record(
+                lifecycle_event(
+                    attempt,
+                    "caller_cancelled",
+                    CleanupDisposition::Ambiguous,
+                    "detached_recovery_drop",
+                    Some("relationship_publication"),
+                    "not_observed",
+                    true,
+                    "stopped",
+                ),
+                CleanupDisposition::Ambiguous,
+            );
         }
     }
 }
@@ -1082,6 +1279,36 @@ impl DesktopNetworkShutdownError {
             Self::Supervisor(error) => error.cleanup_disposition(),
             Self::Recovery(_) | Self::Join(_) => CleanupDisposition::Ambiguous,
         }
+    }
+}
+
+fn shutdown_primary_outcome(result: &Result<(), DesktopNetworkShutdownError>) -> &'static str {
+    match result {
+        Ok(()) => "completed",
+        Err(DesktopNetworkShutdownError::Supervisor(error)) => error.primary_failure_code(),
+        Err(DesktopNetworkShutdownError::Recovery(_)) => "relationship_publication_shutdown_failed",
+        Err(DesktopNetworkShutdownError::Join(_)) => "join_error",
+    }
+}
+
+fn shutdown_child_runtime(
+    result: &Result<(), DesktopNetworkShutdownError>,
+) -> Option<&'static str> {
+    match result {
+        Err(DesktopNetworkShutdownError::Supervisor(error)) => {
+            error.cleanup_child_runtime().map(|child| child.as_code())
+        }
+        Err(DesktopNetworkShutdownError::Recovery(_)) => Some("relationship_publication"),
+        Ok(()) | Err(DesktopNetworkShutdownError::Join(_)) => None,
+    }
+}
+
+fn shutdown_join_outcome(result: &Result<(), DesktopNetworkShutdownError>) -> &'static str {
+    match result {
+        Err(DesktopNetworkShutdownError::Join(_)) => "failed",
+        Ok(())
+        | Err(DesktopNetworkShutdownError::Supervisor(_))
+        | Err(DesktopNetworkShutdownError::Recovery(_)) => "completed",
     }
 }
 
@@ -1282,6 +1509,25 @@ pub enum DesktopSpaceFreshnessNetworkError {
 mod tests {
     use super::*;
 
+    fn test_attempt(operation: &'static str) -> LifecycleAttempt {
+        LifecycleAttempt {
+            network_generation: 7,
+            account_state: "ready",
+            owner_before: "full",
+            operation,
+        }
+    }
+
+    fn shutting_down_owner(
+        task: tokio::task::JoinHandle<Result<(), DesktopNetworkShutdownError>>,
+        operation: &'static str,
+    ) -> DesktopNetworkOwner {
+        DesktopNetworkOwner::ShuttingDown {
+            task,
+            attempt: test_attempt(operation),
+        }
+    }
+
     #[test]
     fn space_diagnostic_snapshot_marks_absent_owner_stopped() {
         let network = DesktopNetwork::new(None, 0);
@@ -1292,12 +1538,13 @@ mod tests {
     async fn shutdown_task_survives_caller_cancellation() {
         let (release, blocked) = tokio::sync::oneshot::channel();
         let mut network = DesktopNetwork::new(None, 0);
-        network.owner = Some(DesktopNetworkOwner::ShuttingDown(tokio::spawn(
-            async move {
+        network.owner = Some(shutting_down_owner(
+            tokio::spawn(async move {
                 blocked.await.expect("shutdown release sender");
                 Ok(())
-            },
-        )));
+            }),
+            "full_shutdown",
+        ));
 
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(1), network.shutdown())
@@ -1309,36 +1556,66 @@ mod tests {
         release.send(()).expect("release shutdown task");
         assert!(network.shutdown().await.unwrap());
         assert_eq!(network.owner_kind(), None);
+        let event = network.cleanup.snapshot().events.pop().unwrap();
+        assert_eq!(event.primary_outcome, "completed");
+        assert_eq!(event.cleanup_disposition, "proven_clean");
+        assert_eq!(event.join_outcome, "completed");
+        assert!(!event.caller_cancelled);
     }
 
     #[tokio::test]
-    async fn shutdown_join_failure_stickily_blocks_replacement() {
+    async fn shutdown_join_error_records_exact_outcome_and_stays_sticky() {
         let mut network = DesktopNetwork::new(None, 0);
-        network.owner = Some(DesktopNetworkOwner::ShuttingDown(tokio::spawn(
-            async move {
+        network.owner = Some(shutting_down_owner(
+            tokio::spawn(async move {
                 panic!("deterministic shutdown task failure");
                 #[allow(unreachable_code)]
                 Ok(())
-            },
-        )));
+            }),
+            "full_shutdown",
+        ));
 
         assert!(matches!(
             network.shutdown().await,
             Err(DesktopNetworkShutdownError::Join(_))
         ));
         assert!(network.cleanup.is_ambiguous());
-        network.cleanup.observe(CleanupDisposition::ProvenClean);
+        let trace = network.cleanup.snapshot();
+        let event = trace.first_ambiguous.as_ref().unwrap();
+        assert_eq!(event.operation, "full_shutdown");
+        assert_eq!(event.primary_outcome, "join_error");
+        assert_eq!(event.cleanup_writer, "desktop_shutdown_result");
+        assert_eq!(event.child_runtime, None);
+        assert_eq!(event.join_outcome, "failed");
+        assert_eq!(event.owner_after, "stopped");
+        network.cleanup.record(
+            lifecycle_event(
+                test_attempt("later_clean"),
+                "completed",
+                CleanupDisposition::ProvenClean,
+                "guard_complete",
+                None,
+                "not_applicable",
+                false,
+                "full",
+            ),
+            CleanupDisposition::ProvenClean,
+        );
         assert!(matches!(
             network.cleanup.require_clear(),
             Err(AccountNetworkSupervisorError::CleanupAmbiguous)
         ));
+        assert_eq!(
+            network.cleanup.snapshot().first_ambiguous,
+            trace.first_ambiguous
+        );
     }
 
     #[tokio::test]
-    async fn owner_cleanup_failure_poisons_latch() {
+    async fn owner_cleanup_failure_records_exact_child_and_join_outcome() {
         let mut network = DesktopNetwork::new(None, 0);
-        network.owner = Some(DesktopNetworkOwner::ShuttingDown(tokio::spawn(
-            async move {
+        network.owner = Some(shutting_down_owner(
+            tokio::spawn(async move {
                 Err(DesktopNetworkShutdownError::Supervisor(
                     AccountNetworkSupervisorError::Shutdown(Box::new(
                         hub_app::AccountNetworkRuntimeError::Shutdown {
@@ -1346,39 +1623,109 @@ mod tests {
                         },
                     )),
                 ))
-            },
-        )));
+            }),
+            "full_shutdown",
+        ));
 
         assert!(matches!(
             network.shutdown().await,
             Err(DesktopNetworkShutdownError::Supervisor(_))
         ));
         assert!(network.cleanup.is_ambiguous());
+        let event = network.cleanup.snapshot().first_ambiguous.unwrap();
+        assert_eq!(event.primary_outcome, "child_shutdown");
+        assert_eq!(event.child_runtime, Some("protocol_server"));
+        assert_eq!(event.join_outcome, "completed");
     }
 
     #[test]
-    fn cancelled_lifecycle_attempt_poisons_latch() {
+    fn incomplete_guard_records_exact_first_writer() {
         let cleanup = CleanupLatch::default();
-        let guard = CleanupAttemptGuard::new(&cleanup);
+        let guard = CleanupAttemptGuard::new(&cleanup, test_attempt("cancelled_operation"));
         drop(guard);
 
         assert!(cleanup.is_ambiguous());
-        cleanup.observe(CleanupDisposition::ProvenClean);
-        assert!(cleanup.is_ambiguous());
+        let event = cleanup.snapshot().first_ambiguous.unwrap();
+        assert_eq!(event.operation, "cancelled_operation");
+        assert_eq!(event.primary_outcome, "caller_cancelled");
+        assert_eq!(event.cleanup_writer, "guard_drop");
+        assert_eq!(event.join_outcome, "not_observed");
+        assert!(event.caller_cancelled);
     }
 
     #[test]
     fn completed_clean_lifecycle_attempt_keeps_latch_clear() {
         let cleanup = CleanupLatch::default();
-        CleanupAttemptGuard::new(&cleanup).complete(CleanupDisposition::ProvenClean);
+        CleanupAttemptGuard::new(&cleanup, test_attempt("clean_operation"))
+            .complete(CleanupDisposition::ProvenClean);
 
         assert!(!cleanup.is_ambiguous());
+        let event = cleanup.snapshot().events.pop().unwrap();
+        assert_eq!(event.cleanup_disposition, "proven_clean");
+        assert!(!event.first_ambiguous);
+    }
+
+    #[test]
+    fn lifecycle_trace_is_bounded_monotonic_and_keeps_first_writer() {
+        let cleanup = CleanupLatch::new(11);
+        for index in 0..=DESKTOP_NETWORK_LIFECYCLE_TRACE_CAPACITY {
+            let disposition = if index == 0 {
+                CleanupDisposition::Ambiguous
+            } else {
+                CleanupDisposition::ProvenClean
+            };
+            cleanup.record(
+                lifecycle_event(
+                    LifecycleAttempt {
+                        network_generation: index as u64,
+                        account_state: "ready",
+                        owner_before: "stopped",
+                        operation: if index == 0 {
+                            "first_failure"
+                        } else {
+                            "later_clean"
+                        },
+                    },
+                    if index == 0 { "failed" } else { "completed" },
+                    disposition,
+                    "guard_complete",
+                    None,
+                    "not_applicable",
+                    false,
+                    "stopped",
+                ),
+                disposition,
+            );
+        }
+
+        let snapshot = cleanup.snapshot();
+        assert_eq!(
+            snapshot.capacity as usize,
+            DESKTOP_NETWORK_LIFECYCLE_TRACE_CAPACITY
+        );
+        assert_eq!(
+            snapshot.events.len(),
+            DESKTOP_NETWORK_LIFECYCLE_TRACE_CAPACITY
+        );
+        assert_eq!(snapshot.dropped, 1);
+        assert!(
+            snapshot
+                .events
+                .windows(2)
+                .all(|pair| pair[0].event_sequence < pair[1].event_sequence)
+        );
+        let first = snapshot.first_ambiguous.unwrap();
+        assert_eq!(first.event_sequence, 1);
+        assert_eq!(first.desktop_session_ordinal, 11);
+        assert_eq!(first.operation, "first_failure");
+        assert!(first.first_ambiguous);
+        assert!(cleanup.is_ambiguous());
     }
 
     #[test]
     fn startup_cleanup_trace_names_primary_and_first_failed_child() {
         let cleanup = CleanupLatch::new(7);
-        let guard = CleanupAttemptGuard::traced(
+        let guard = CleanupAttemptGuard::new(
             &cleanup,
             LifecycleAttempt {
                 network_generation: 3,
