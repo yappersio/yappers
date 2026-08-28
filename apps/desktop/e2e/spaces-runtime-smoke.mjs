@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
-import { access, mkdir, rm } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { access, mkdir, readFile, rm } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +16,7 @@ import {
   prepareRuntimeClients,
   removeRuntimeRoot,
   rethrowIfOperationTimeout,
+  sanitizeMetadataCorrelationTrace,
   stopDesktopClient,
   withTimeout,
   writeSanitizedEvidence,
@@ -37,6 +40,7 @@ const desktopExecutable =
 const startupTimeoutMs = 60_000;
 const invokeTimeoutMs = 60_000;
 const workflowTimeoutMs = parseWorkflowTimeout(process.env.HUB_SPACES_WORKFLOW_TIMEOUT_MS);
+const metadataOnly = process.env.HUB_SPACES_METADATA_ONLY === "1";
 const clientIds = ["owner-a1", "owner-a2", "member-b1", "member-c1", "invitee-d1"];
 
 class SecretRegistry {
@@ -262,6 +266,7 @@ assert.equal(path.dirname(artifacts), targetRoot, "evidence path escaped reposit
 await access(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
+const execution = await executionEvidence();
 
 const linuxVaultBaseline = await captureLinuxVaultBaseline();
 const runtimeOwner = await createRuntimeRoot("hub-spaces-runtime-");
@@ -270,10 +275,11 @@ const clientById = new Map(clients.map((client) => [client.clientId, client]));
 const apps = new Map();
 const accounts = new Map();
 const secrets = new SecretRegistry();
-const evidence = { clients: [], steps: [], complete: false };
+const evidence = { clients: [], steps: [], complete: false, execution };
 const failureDiagnostics = new Map();
 let primaryFailure = null;
 let activeSpaceId = null;
+let activeSecondChannelId = null;
 
 try {
   for (const app of await launchDesktopClients({
@@ -373,9 +379,12 @@ try {
   });
   assertMutationWrite(liveChannel, "inserted", beforeLiveChannel.space.revision);
   const liveChannelId = liveChannel.channel.channelId;
+  activeSecondChannelId = liveChannelId;
   await waitForConvergence(memberApps(), spaceId, channelId, "live channel create convergence");
+  evidence.metadataCorrelation = await captureMetadataCorrelation(spaceId, liveChannelId);
   step("online", "create_channel", "converged");
 
+  if (!metadataOnly) {
   await updateSpaceChannel(app("owner-a1"), spaceId, channelId, {
     name: null,
     topic: { kind: "unchanged" },
@@ -729,6 +738,7 @@ try {
     "paired-owner terminal convergence",
   );
   step("online", "ban_member", "denied");
+  }
 
   await assertNoPageErrors();
   await assertEphemeralSecretsAbsentFromPages();
@@ -736,6 +746,19 @@ try {
   step("teardown", "sync", "passed");
 } catch (error) {
   primaryFailure = error;
+  if (activeSpaceId !== null && activeSecondChannelId !== null) {
+    try {
+      evidence.metadataCorrelation = await captureMetadataCorrelation(
+        activeSpaceId,
+        activeSecondChannelId,
+      );
+    } catch (correlationError) {
+      primaryFailure = new AggregateError(
+        [error, correlationError],
+        "workflow and metadata correlation failed",
+      );
+    }
+  }
   await Promise.allSettled(
     [...apps.values()].map((current) =>
       recordFailureDiagnostic(current, activeSpaceId, "workflow", "workflow_failed"),
@@ -775,6 +798,8 @@ try {
 } catch (error) {
   finalizationFailures.push(error);
 }
+evidence.execution.processLeak = apps.size !== 0;
+evidence.execution.teardownStatus = finalizationFailures.length === 0 ? "complete" : "failed";
 evidence.complete = primaryFailure === null && finalizationFailures.length === 0;
 if (failureDiagnostics.size > 0) {
   evidence.failureDiagnostics = [...failureDiagnostics.values()];
@@ -810,6 +835,65 @@ function account(clientId) {
 
 function memberApps() {
   return [app("owner-a1"), app("owner-a2"), app("member-b1"), app("member-c1")];
+}
+
+async function executionEvidence() {
+  const source = spawnSync("git", ["rev-parse", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(source.status, 0, "source SHA query failed");
+  const worktree = spawnSync("git", ["status", "--porcelain"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  });
+  assert.equal(worktree.status, 0, "worktree state query failed");
+  const profile = path.basename(path.dirname(desktopExecutable));
+  assert.match(profile, /^(?:debug|release)$/u, "desktop executable profile is unsupported");
+  return {
+    sourceSha: source.stdout.trim().toLowerCase(),
+    binarySha256: await sha256File(desktopExecutable),
+    harnessSha256: await sha256File(fileURLToPath(import.meta.url)),
+    platform: process.platform,
+    profile,
+    worktreeState: worktree.stdout.trim() === "" ? "clean" : "dirty",
+    manualRetryCount: 0,
+    isolatedClients: true,
+    teardownStatus: "failed",
+    processLeak: true,
+  };
+}
+
+async function sha256File(file) {
+  return createHash("sha256").update(await readFile(file)).digest("hex");
+}
+
+async function captureMetadataCorrelation(spaceId, expectedSecondChannelId) {
+  const labels = new Map([
+    ["owner-a1", "A1"],
+    ["owner-a2", "A2"],
+    ["member-b1", "B"],
+    ["member-c1", "C"],
+  ]);
+  return Promise.all(
+    [...labels].map(async ([clientId, clientLabel]) => {
+      const current = app(clientId);
+      const detail = await invoke(current, "get_space_detail", { spaceId });
+      const diagnostic = await invoke(current, "get_space_network_diagnostic", { spaceId });
+      assert.ok(diagnostic.metadataSession, `${clientId} metadata correlation is absent`);
+      return {
+        clientLabel,
+        visibleChannelCount: detail.space.channels.length,
+        expectedSecondChannelPresent: detail.space.channels.some(
+          (channel) => channel.channelId === expectedSecondChannelId,
+        ),
+        roomRevision: detail.space.revision,
+        trace: sanitizeMetadataCorrelationTrace(diagnostic.metadataSession, clientLabel),
+      };
+    }),
+  );
 }
 
 async function createReadyAccount(current, displayName, registry) {

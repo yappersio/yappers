@@ -40,6 +40,72 @@ const ALLOWED_EVIDENCE_NUMBER_KEY =
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
 const ALLOWED_EVIDENCE_CONTAINER_KEY =
   /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomLive|roomSync|routes|siblingBootstrap|steps|terminalGovernance)$/u;
+const METADATA_CORRELATION_EVENT_KEYS = new Set([
+  "eventSequence",
+  "relativeTimeBucket",
+  "clientLabel",
+  "roomPseudonym",
+  "metadataOperationPseudonym",
+  "metadataHeadPseudonym",
+  "channelMetadataGenerationOrRevision",
+  "localRoomRevision",
+  "remoteAdvertisedRoomRevision",
+  "accountManifestGeneration",
+  "canonicalRouteGeneration",
+  "canonicalRouteDigestPrefix",
+  "canonicalRouteExpiryBucket",
+  "scopedProviderSequence",
+  "scopedRouteMatchesCanonical",
+  "lifecycleStateBefore",
+  "lifecycleTransition",
+  "lifecycleStateAfter",
+  "selectionTrigger",
+  "candidateCount",
+  "candidateDisposition",
+  "selectedCandidatePseudonym",
+  "workerState",
+  "sessionState",
+  "connectOutcome",
+  "alpnOutcome",
+  "hubAuthorizationOutcome",
+  "authorityConflictVariant",
+  "roomSyncWorkIdPseudonym",
+  "roomSyncTrigger",
+  "roomSyncOutcome",
+  "metadataHeadSeen",
+  "metadataChangeSeen",
+  "metadataCommitOutcome",
+  "projectionInvalidationOutcome",
+  "visibleChannelCount",
+]);
+const METADATA_CORRELATION_DECIMAL_KEYS = new Set([
+  "eventSequence",
+  "channelMetadataGenerationOrRevision",
+  "localRoomRevision",
+  "remoteAdvertisedRoomRevision",
+  "accountManifestGeneration",
+  "canonicalRouteGeneration",
+  "scopedProviderSequence",
+]);
+const METADATA_CORRELATION_PSEUDONYM_KEYS = new Set([
+  "roomPseudonym",
+  "metadataOperationPseudonym",
+  "metadataHeadPseudonym",
+  "canonicalRouteDigestPrefix",
+  "selectedCandidatePseudonym",
+  "roomSyncWorkIdPseudonym",
+]);
+const METADATA_CORRELATION_BOOLEAN_KEYS = new Set([
+  "scopedRouteMatchesCanonical",
+  "metadataHeadSeen",
+  "metadataChangeSeen",
+]);
+const METADATA_CORRELATION_NUMBER_KEYS = new Set([
+  "relativeTimeBucket",
+  "canonicalRouteExpiryBucket",
+  "candidateCount",
+  "visibleChannelCount",
+]);
 const ALLOWED_EVIDENCE_STRING = /^[a-zA-Z0-9._:@/+\-=]{1,512}$/u;
 const ROUTE_COUNTER_KEYS = new Set([
   "deliveryRoutes",
@@ -980,6 +1046,135 @@ function linuxProcessGroupAlive(groupPid) {
   return false;
 }
 
+export function sanitizeMetadataCorrelationTrace(value, clientLabel) {
+  assert.match(clientLabel, /^(?:A1|A2|B|C|D)$/u, "metadata client label is invalid");
+  assertPlainObject(value, "metadata correlation trace");
+  assertExactEvidenceKeys(
+    value,
+    ["capacity", "dropped", "events"],
+    [],
+    "metadata correlation trace",
+  );
+  assert.equal(value.capacity, 128, "metadata correlation capacity changed");
+  assert.match(value.dropped, /^(?:0|[1-9][0-9]{0,19})$/u, "metadata dropped is invalid");
+  assert.ok(Array.isArray(value.events), "metadata events must be an array");
+  assert.ok(value.events.length <= 128, "metadata events exceed capacity");
+  let prior = 0n;
+  const events = value.events.map((event, index) => {
+    const location = `metadata correlation event ${index}`;
+    assertPlainObject(event, location);
+    assertExactEvidenceKeys(event, [...METADATA_CORRELATION_EVENT_KEYS], [], location);
+    const sequence = BigInt(event.eventSequence);
+    assert.ok(sequence > prior, `${location} sequence is not monotonic`);
+    prior = sequence;
+    for (const key of METADATA_CORRELATION_EVENT_KEYS) {
+      const item = event[key];
+      if (key === "clientLabel") {
+        assert.ok(
+          item === null || item === clientLabel,
+          `${location}.clientLabel must be collector-owned`,
+        );
+      } else if (item === null) {
+        continue;
+      } else if (METADATA_CORRELATION_DECIMAL_KEYS.has(key)) {
+        assert.match(item, /^(?:0|[1-9][0-9]{0,19})$/u, `${location}.${key} is invalid`);
+      } else if (METADATA_CORRELATION_PSEUDONYM_KEYS.has(key)) {
+        assert.match(item, /^[0-9a-f]{16}$/u, `${location}.${key} is not a safe prefix`);
+      } else if (METADATA_CORRELATION_BOOLEAN_KEYS.has(key)) {
+        assert.equal(typeof item, "boolean", `${location}.${key} is not boolean`);
+      } else if (METADATA_CORRELATION_NUMBER_KEYS.has(key)) {
+        assert.ok(
+          Number.isSafeInteger(item) && item >= 0 && item <= 4_294_967_295,
+          `${location}.${key} is not bounded`,
+        );
+      } else {
+        assert.match(item, /^[a-z0-9_]{1,64}$/u, `${location}.${key} label is invalid`);
+      }
+    }
+    return { ...event, clientLabel };
+  });
+  return { capacity: 128, dropped: value.dropped, events };
+}
+
+function assertMetadataCorrelationEvidence(value, location) {
+  assert.ok(Array.isArray(value), `${location} must be an array`);
+  assert.ok(value.length >= 1 && value.length <= 4, `${location} client count is invalid`);
+  const labels = new Set();
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = value[index];
+    const entryLocation = `${location}[${index}]`;
+    assertPlainObject(entry, entryLocation);
+    assertExactEvidenceKeys(
+      entry,
+      [
+        "clientLabel",
+        "visibleChannelCount",
+        "expectedSecondChannelPresent",
+        "roomRevision",
+        "trace",
+      ],
+      [],
+      entryLocation,
+    );
+    assert.match(entry.clientLabel, /^(?:A1|A2|B|C)$/u, `${entryLocation}.clientLabel invalid`);
+    assert.equal(labels.has(entry.clientLabel), false, `${entryLocation}.clientLabel duplicated`);
+    labels.add(entry.clientLabel);
+    assert.ok(
+      Number.isSafeInteger(entry.visibleChannelCount) &&
+        entry.visibleChannelCount >= 0 &&
+        entry.visibleChannelCount <= 65_535,
+      `${entryLocation}.visibleChannelCount invalid`,
+    );
+    assert.equal(
+      typeof entry.expectedSecondChannelPresent,
+      "boolean",
+      `${entryLocation}.expectedSecondChannelPresent invalid`,
+    );
+    assert.match(entry.roomRevision, /^(?:0|[1-9][0-9]{0,19})$/u, `${entryLocation}.roomRevision invalid`);
+    const sanitized = sanitizeMetadataCorrelationTrace(entry.trace, entry.clientLabel);
+    assert.deepEqual(sanitized, entry.trace, `${entryLocation}.trace is not sanitized`);
+  }
+}
+
+function assertExecutionEvidence(value, location) {
+  assertPlainObject(value, location);
+  assertExactEvidenceKeys(
+    value,
+    [
+      "sourceSha",
+      "binarySha256",
+      "harnessSha256",
+      "platform",
+      "profile",
+      "worktreeState",
+      "manualRetryCount",
+      "isolatedClients",
+      "teardownStatus",
+      "processLeak",
+    ],
+    [],
+    location,
+  );
+  for (const key of ["sourceSha", "binarySha256", "harnessSha256"]) {
+    assert.match(value[key], /^[0-9a-f]{40,64}$/u, `${location}.${key} invalid`);
+  }
+  assert.match(value.platform, /^(?:win32|linux|darwin)$/u, `${location}.platform invalid`);
+  assert.match(value.profile, /^(?:debug|release)$/u, `${location}.profile invalid`);
+  assert.match(value.worktreeState, /^(?:clean|dirty)$/u, `${location}.worktreeState invalid`);
+  assert.equal(value.manualRetryCount, 0, `${location}.manualRetryCount invalid`);
+  assert.equal(value.isolatedClients, true, `${location}.isolatedClients invalid`);
+  assert.match(value.teardownStatus, /^(?:complete|failed)$/u, `${location}.teardownStatus invalid`);
+  assert.equal(typeof value.processLeak, "boolean", `${location}.processLeak invalid`);
+}
+
+function assertPlainObject(value, location) {
+  assert.ok(
+    value !== null && typeof value === "object" && !Array.isArray(value) &&
+      Object.getPrototypeOf(value) === Object.prototype,
+    `${location} must be a plain object`,
+  );
+}
+
 export async function writeSanitizedEvidence(file, evidence, { secretValues } = {}) {
   assert.ok(
     Array.isArray(secretValues) && secretValues.length > 0,
@@ -1453,6 +1648,14 @@ function validateEvidence(value, location, diagnosticScope = null) {
     `${location} must contain plain JSON values`,
   );
   for (const [key, item] of Object.entries(value)) {
+    if (location === "evidence" && key === "execution") {
+      assertExecutionEvidence(item, `${location}.${key}`);
+      continue;
+    }
+    if (location === "evidence" && key === "metadataCorrelation") {
+      assertMetadataCorrelationEvidence(item, `${location}.${key}`);
+      continue;
+    }
     if (key !== "clientId") {
       assert.doesNotMatch(key, FORBIDDEN_EVIDENCE_KEY, `${location}.${key} is forbidden`);
     }

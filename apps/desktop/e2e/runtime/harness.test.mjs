@@ -15,6 +15,7 @@ import {
   removeRuntimeRoot,
   rethrowIfOperationTimeout,
   RuntimeOperationTimeoutError,
+  sanitizeMetadataCorrelationTrace,
   terminateOwnedProcess,
   withTimeout,
   writeSanitizedEvidence,
@@ -592,6 +593,62 @@ try {
       /forbidden/u,
     );
   }
+
+  const rawMetadataTrace = {
+    capacity: 128,
+    dropped: "0",
+    events: [metadataEvent("1"), metadataEvent("2")],
+  };
+  const metadataTrace = sanitizeMetadataCorrelationTrace(rawMetadataTrace, "B");
+  assert.equal(metadataTrace.events[0].clientLabel, "B");
+  assert.equal(metadataTrace.events[1].eventSequence, "2");
+  await writeSanitizedEvidence(
+    evidencePath,
+    {
+      execution: {
+        sourceSha: "1".repeat(40),
+        binarySha256: "2".repeat(64),
+        harnessSha256: "3".repeat(64),
+        platform: process.platform,
+        profile: "debug",
+        worktreeState: "dirty",
+        manualRetryCount: 0,
+        isolatedClients: true,
+        teardownStatus: "complete",
+        processLeak: false,
+      },
+      metadataCorrelation: [
+        {
+          clientLabel: "B",
+          visibleChannelCount: 1,
+          expectedSecondChannelPresent: false,
+          roomRevision: "2",
+          trace: metadataTrace,
+        },
+      ],
+    },
+    { secretValues: ["not-present-probe"] },
+  );
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      {
+        metadataCorrelation: [
+          {
+            clientLabel: "B",
+            visibleChannelCount: 1,
+            expectedSecondChannelPresent: false,
+            roomRevision: "2",
+            trace: {
+              ...metadataTrace,
+              events: [{ ...metadataTrace.events[0], roomPseudonym: "raw-room-id" }],
+            },
+          },
+        ],
+      },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
   await assert.rejects(
     writeSanitizedEvidence(
       evidencePath,
@@ -1017,6 +1074,47 @@ try {
     await terminateOwnedProcess(child, "ownership probe cleanup").catch(() => undefined);
   }
   await removeRuntimeRoot(owner);
+}
+
+function metadataEvent(sequence) {
+  return {
+    eventSequence: sequence,
+    relativeTimeBucket: 1,
+    clientLabel: null,
+    roomPseudonym: "0102030405060708",
+    metadataOperationPseudonym: null,
+    metadataHeadPseudonym: "1112131415161718",
+    channelMetadataGenerationOrRevision: "2",
+    localRoomRevision: "2",
+    remoteAdvertisedRoomRevision: null,
+    accountManifestGeneration: "1",
+    canonicalRouteGeneration: "3",
+    canonicalRouteDigestPrefix: "2122232425262728",
+    canonicalRouteExpiryBucket: 9,
+    scopedProviderSequence: "4",
+    scopedRouteMatchesCanonical: true,
+    lifecycleStateBefore: "locally_verified_stale",
+    lifecycleTransition: "catch_up_attempt_started",
+    lifecycleStateAfter: "catching_up",
+    selectionTrigger: "reconcile",
+    candidateCount: 1,
+    candidateDisposition: "selected",
+    selectedCandidatePseudonym: "3132333435363738",
+    workerState: "selected",
+    sessionState: "starting",
+    connectOutcome: "connected",
+    alpnOutcome: "accepted",
+    hubAuthorizationOutcome: "authorized",
+    authorityConflictVariant: null,
+    roomSyncWorkIdPseudonym: "4142434445464748",
+    roomSyncTrigger: "joined_lifecycle",
+    roomSyncOutcome: "progress",
+    metadataHeadSeen: true,
+    metadataChangeSeen: true,
+    metadataCommitOutcome: "committed",
+    projectionInvalidationOutcome: "published",
+    visibleChannelCount: 2,
+  };
 }
 
 async function waitForFile(file) {

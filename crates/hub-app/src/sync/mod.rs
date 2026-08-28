@@ -100,8 +100,9 @@ pub(crate) use room_durability::{
     reconcile_room_durability_outbox_page,
 };
 pub(crate) use room_lifecycle_directory::{
-    CurrentRoomLifecycleDial, CurrentRoomLifecycleDirectoryError, RoomLifecycleDirectoryPurpose,
-    current_room_lifecycle_directory, recheck_room_lifecycle_route_for_dial,
+    CurrentRoomLifecycleDial, CurrentRoomLifecycleDirectoryError, CurrentRoomLifecycleRoute,
+    RoomLifecycleDirectoryPurpose, current_room_lifecycle_directory,
+    recheck_room_lifecycle_route_for_dial,
 };
 pub use room_live_network::{
     AuthorizedRoomLiveClientSession, AuthorizedRoomLiveResponderSession, RoomLiveIngressHandler,

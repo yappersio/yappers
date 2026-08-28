@@ -62,6 +62,7 @@ mod manifest_authority;
 mod manifest_refresh;
 mod manifest_refresh_runtime;
 mod message_history;
+mod metadata_session_correlation;
 mod pairing_admission;
 mod pairing_approval;
 mod pairing_approver;
@@ -351,6 +352,11 @@ pub use manifest_refresh_runtime::{
 };
 pub use message_history::{
     ConversationHistoryPage, ConversationMessage, MessageHistoryError, MessageHistoryUseCases,
+};
+pub use metadata_session_correlation::{
+    METADATA_SESSION_CORRELATION_CAPACITY, MetadataCorrelationPseudonym,
+    MetadataSessionCorrelationEvent, MetadataSessionCorrelationObservation,
+    MetadataSessionCorrelationSnapshot, canonical_route_digest_prefix,
 };
 pub use pairing_admission::{
     PairingApproverAdmissionError, VerifiedPairingApproverProof, validate_pairing_approver,
@@ -664,6 +670,7 @@ pub struct HubApp {
     state_invalidations: state_invalidation::StateInvalidationPublisher,
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry,
+    metadata_session_correlation: metadata_session_correlation::MetadataSessionCorrelationTrace,
 }
 
 pub(crate) struct PhysicalBlobOperationPermit<'a> {
@@ -1005,7 +1012,20 @@ impl HubApp {
             state_invalidations: state_invalidation::StateInvalidationPublisher::new(),
             account_changes,
             room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry::default(),
+            metadata_session_correlation:
+                metadata_session_correlation::MetadataSessionCorrelationTrace::new(),
         }
+    }
+
+    pub(crate) fn metadata_session_correlation(
+        &self,
+    ) -> &metadata_session_correlation::MetadataSessionCorrelationTrace {
+        &self.metadata_session_correlation
+    }
+
+    #[must_use]
+    pub fn metadata_session_correlation_snapshot(&self) -> MetadataSessionCorrelationSnapshot {
+        self.metadata_session_correlation.snapshot()
     }
 
     pub(crate) async fn acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {

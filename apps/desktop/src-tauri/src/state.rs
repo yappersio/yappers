@@ -949,6 +949,12 @@ impl DesktopState {
         self.network.lock().await.space_diagnostic_snapshot()
     }
 
+    pub fn metadata_session_correlation_snapshot(
+        &self,
+    ) -> hub_app::MetadataSessionCorrelationSnapshot {
+        self.app.metadata_session_correlation_snapshot()
+    }
+
     pub async fn device_sync_diagnostics(
         &self,
     ) -> Result<Vec<hub_app::LocalDiagnosticRecord>, DesktopStateError> {

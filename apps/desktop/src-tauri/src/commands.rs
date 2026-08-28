@@ -560,6 +560,7 @@ pub struct SpaceNetworkDiagnostic {
     network_owner: &'static str,
     last_refresh_failure: Option<&'static str>,
     lifecycle: NetworkLifecycleTraceDiagnostic,
+    metadata_session: MetadataSessionTraceDiagnostic,
     account_created_rooms: Option<u16>,
     sibling_recovery_sources: Option<u16>,
     sibling_recovery_candidates: Option<u16>,
@@ -643,6 +644,126 @@ fn network_lifecycle_diagnostic(
             .map(network_lifecycle_event_diagnostic)
             .collect(),
     }
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataSessionTraceDiagnostic {
+    capacity: u16,
+    dropped: String,
+    events: Vec<MetadataSessionEventDiagnostic>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MetadataSessionEventDiagnostic {
+    event_sequence: String,
+    relative_time_bucket: u32,
+    client_label: Option<&'static str>,
+    room_pseudonym: Option<String>,
+    metadata_operation_pseudonym: Option<String>,
+    metadata_head_pseudonym: Option<String>,
+    channel_metadata_generation_or_revision: Option<String>,
+    local_room_revision: Option<String>,
+    remote_advertised_room_revision: Option<String>,
+    account_manifest_generation: Option<String>,
+    canonical_route_generation: Option<String>,
+    canonical_route_digest_prefix: Option<String>,
+    canonical_route_expiry_bucket: Option<u32>,
+    scoped_provider_sequence: Option<String>,
+    scoped_route_matches_canonical: Option<bool>,
+    lifecycle_state_before: Option<&'static str>,
+    lifecycle_transition: Option<&'static str>,
+    lifecycle_state_after: Option<&'static str>,
+    selection_trigger: Option<&'static str>,
+    candidate_count: Option<u16>,
+    candidate_disposition: Option<&'static str>,
+    selected_candidate_pseudonym: Option<String>,
+    worker_state: Option<&'static str>,
+    session_state: Option<&'static str>,
+    connect_outcome: Option<&'static str>,
+    alpn_outcome: Option<&'static str>,
+    hub_authorization_outcome: Option<&'static str>,
+    authority_conflict_variant: Option<&'static str>,
+    room_sync_work_id_pseudonym: Option<String>,
+    room_sync_trigger: Option<&'static str>,
+    room_sync_outcome: Option<&'static str>,
+    metadata_head_seen: Option<bool>,
+    metadata_change_seen: Option<bool>,
+    metadata_commit_outcome: Option<&'static str>,
+    projection_invalidation_outcome: Option<&'static str>,
+    visible_channel_count: Option<u16>,
+}
+
+fn metadata_session_diagnostic(
+    trace: hub_app::MetadataSessionCorrelationSnapshot,
+) -> MetadataSessionTraceDiagnostic {
+    MetadataSessionTraceDiagnostic {
+        capacity: trace.capacity,
+        dropped: trace.dropped.to_string(),
+        events: trace
+            .events
+            .into_iter()
+            .map(metadata_session_event_diagnostic)
+            .collect(),
+    }
+}
+
+fn metadata_session_event_diagnostic(
+    event: hub_app::MetadataSessionCorrelationEvent,
+) -> MetadataSessionEventDiagnostic {
+    MetadataSessionEventDiagnostic {
+        event_sequence: event.event_sequence.to_string(),
+        relative_time_bucket: event.relative_time_bucket,
+        client_label: event.client_label,
+        room_pseudonym: encode_metadata_pseudonym(event.room_pseudonym),
+        metadata_operation_pseudonym: encode_metadata_pseudonym(event.metadata_operation_pseudonym),
+        metadata_head_pseudonym: encode_metadata_pseudonym(event.metadata_head_pseudonym),
+        channel_metadata_generation_or_revision: encode_optional_u64(
+            event.channel_metadata_generation_or_revision,
+        ),
+        local_room_revision: encode_optional_u64(event.local_room_revision),
+        remote_advertised_room_revision: encode_optional_u64(event.remote_advertised_room_revision),
+        account_manifest_generation: encode_optional_u64(event.account_manifest_generation),
+        canonical_route_generation: encode_optional_u64(event.canonical_route_generation),
+        canonical_route_digest_prefix: event
+            .canonical_route_digest_prefix
+            .map(|prefix| data_encoding::HEXLOWER.encode(&prefix)),
+        canonical_route_expiry_bucket: event.canonical_route_expiry_bucket,
+        scoped_provider_sequence: encode_optional_u64(event.scoped_provider_sequence),
+        scoped_route_matches_canonical: event.scoped_route_matches_canonical,
+        lifecycle_state_before: event.lifecycle_state_before,
+        lifecycle_transition: event.lifecycle_transition,
+        lifecycle_state_after: event.lifecycle_state_after,
+        selection_trigger: event.selection_trigger,
+        candidate_count: event.candidate_count,
+        candidate_disposition: event.candidate_disposition,
+        selected_candidate_pseudonym: encode_metadata_pseudonym(event.selected_candidate_pseudonym),
+        worker_state: event.worker_state,
+        session_state: event.session_state,
+        connect_outcome: event.connect_outcome,
+        alpn_outcome: event.alpn_outcome,
+        hub_authorization_outcome: event.hub_authorization_outcome,
+        authority_conflict_variant: event.authority_conflict_variant,
+        room_sync_work_id_pseudonym: encode_metadata_pseudonym(event.room_sync_work_id_pseudonym),
+        room_sync_trigger: event.room_sync_trigger,
+        room_sync_outcome: event.room_sync_outcome,
+        metadata_head_seen: event.metadata_head_seen,
+        metadata_change_seen: event.metadata_change_seen,
+        metadata_commit_outcome: event.metadata_commit_outcome,
+        projection_invalidation_outcome: event.projection_invalidation_outcome,
+        visible_channel_count: event.visible_channel_count,
+    }
+}
+
+fn encode_metadata_pseudonym(
+    value: Option<hub_app::MetadataCorrelationPseudonym>,
+) -> Option<String> {
+    value.map(|value| data_encoding::HEXLOWER.encode(&value.as_bytes()))
+}
+
+fn encode_optional_u64(value: Option<u64>) -> Option<String> {
+    value.map(|value| value.to_string())
 }
 
 #[derive(serde::Serialize)]
@@ -1174,6 +1295,8 @@ pub async fn get_space_network_diagnostic(
     state: State<'_, DesktopState>,
 ) -> Result<SpaceNetworkDiagnostic, CommandError> {
     let network_diagnostic = state.space_network_diagnostic_snapshot().await;
+    let metadata_session =
+        metadata_session_diagnostic(state.metadata_session_correlation_snapshot());
     let routes = network_diagnostic.routes.map(network_route_diagnostic);
     let room_sync = state
         .room_sync_diagnostics()
@@ -1214,6 +1337,7 @@ pub async fn get_space_network_diagnostic(
         network_owner: network_diagnostic.network_owner,
         last_refresh_failure,
         lifecycle: network_lifecycle_diagnostic(network_diagnostic.lifecycle),
+        metadata_session,
         account_created_rooms: recovery.account_created_rooms,
         sibling_recovery_sources: recovery.sources,
         sibling_recovery_candidates: recovery.candidates,
@@ -2644,6 +2768,11 @@ mod tests {
                 first_ambiguous: None,
                 events: Vec::new(),
             },
+            metadata_session: super::MetadataSessionTraceDiagnostic {
+                capacity: 128,
+                dropped: "0".to_owned(),
+                events: Vec::new(),
+            },
             account_created_rooms: None,
             sibling_recovery_sources: None,
             sibling_recovery_candidates: None,
@@ -2808,6 +2937,52 @@ mod tests {
     }
 
     #[test]
+    fn metadata_session_diagnostic_serialization_is_bounded_and_redacted() {
+        let value = serde_json::to_value(super::metadata_session_diagnostic(
+            hub_app::MetadataSessionCorrelationSnapshot {
+                capacity: 128,
+                dropped: 0,
+                events: vec![hub_app::MetadataSessionCorrelationEvent {
+                    event_sequence: 1,
+                    relative_time_bucket: 2,
+                    room_pseudonym: Some(hub_app::MetadataCorrelationPseudonym::from_local_value(
+                        "room",
+                        b"raw-room-id",
+                    )),
+                    authority_conflict_variant: Some("peer_stale_room_authority"),
+                    visible_channel_count: Some(2),
+                    ..hub_app::MetadataSessionCorrelationEvent::default()
+                }],
+            },
+        ))
+        .unwrap();
+
+        assert_eq!(value["capacity"], 128);
+        assert_eq!(value["dropped"], "0");
+        assert_eq!(value["events"][0]["eventSequence"], "1");
+        assert_eq!(
+            value["events"][0]["roomPseudonym"].as_str().unwrap().len(),
+            16
+        );
+        assert_eq!(
+            value["events"][0]["authorityConflictVariant"],
+            "peer_stale_room_authority"
+        );
+        let encoded = serde_json::to_string(&value).unwrap();
+        assert!(!encoded.contains("raw-room-id"));
+        for forbidden in [
+            "accountId",
+            "deviceId",
+            "endpointId",
+            "address",
+            "path",
+            "secret",
+        ] {
+            assert!(!encoded.contains(forbidden));
+        }
+    }
+
+    #[test]
     fn space_network_diagnostic_uses_closed_route_labels_and_redacts_room_ids() {
         let value = serde_json::to_value(SpaceNetworkDiagnostic {
             routes: Some(network_route_diagnostic(
@@ -2847,6 +3022,11 @@ mod tests {
                     owner_after: "full",
                     first_ambiguous: false,
                 }],
+            },
+            metadata_session: super::MetadataSessionTraceDiagnostic {
+                capacity: 128,
+                dropped: "0".to_owned(),
+                events: Vec::new(),
             },
             account_created_rooms: Some(2),
             sibling_recovery_sources: Some(2),
