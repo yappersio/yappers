@@ -499,6 +499,8 @@ try {
   step("online", "create_channel", "converged");
 
   if (!metadataOnly) {
+  let firstMessageBaseline = liveMetadata;
+  if (!firstMessageOnly) {
   workflowPhase = "rename_reorder";
   await updateSpaceChannel(app("owner-a1"), spaceId, channelId, {
     name: null,
@@ -510,7 +512,7 @@ try {
     topic: { kind: "unchanged" },
     position: 0,
   });
-  const liveMetadata = await waitForConvergence(
+  firstMessageBaseline = await waitForConvergence(
     memberApps(),
     spaceId,
     channelId,
@@ -522,7 +524,7 @@ try {
     ],
   );
   assert.deepEqual(
-    liveMetadata.channels.map(({ channelId: id, name, position }) => ({ id, name, position })),
+    firstMessageBaseline.channels.map(({ channelId: id, name, position }) => ({ id, name, position })),
     [
       { id: liveChannelId, name: "operations", position: 0 },
       { id: channelId, name: "general", position: 1 },
@@ -530,9 +532,10 @@ try {
     "accepted channel product order did not converge",
   );
   step("online", "update_channel", "converged");
+  }
 
   workflowPhase = "first_message";
-  assert.equal(liveMetadata.messages.length, 0, "first-message barrier is not empty");
+  assert.equal(firstMessageBaseline.messages.length, 0, "first-message barrier is not empty");
   if (firstMessageCorrelationEnabled) {
     const begun = await Promise.all(
       memberApps().map((current) =>
