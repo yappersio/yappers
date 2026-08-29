@@ -499,7 +499,7 @@ try {
   step("online", "create_channel", "converged");
 
   if (!metadataOnly) {
-  let firstMessageBaseline = liveMetadata;
+  let firstMessageBaseline = liveMetadata.representativeState;
   if (!firstMessageOnly) {
   workflowPhase = "rename_reorder";
   await updateSpaceChannel(app("owner-a1"), spaceId, channelId, {
