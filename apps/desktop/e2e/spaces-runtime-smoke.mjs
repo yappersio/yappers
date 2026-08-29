@@ -38,6 +38,17 @@ import {
   settleOwnedQueryRound,
   terminalStopEnabled,
 } from "./runtime/metadata-terminal-stop.mjs";
+import {
+  captureSettledMetadataEvidence,
+  convergenceReturnValue,
+  convergedRoundFromStateResults,
+  createSettledMetadataRound,
+  finalizeSettledMetadataEvidence,
+  successfulDiagnosticObservation,
+  successfulDObservation,
+  unavailableDiagnosticObservation,
+  unavailableDObservation,
+} from "./runtime/settled-metadata-evidence.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
@@ -300,8 +311,9 @@ const failureDiagnostics = new Map();
 const roomDetailCorrelation = createRoomDetailCorrelationTrace();
 let primaryFailure = null;
 let activeSpaceId = null;
-let activeSecondChannelId = null;
 let workflowPhase = "setup";
+let metadataEvidenceCapture = null;
+let metadataDObservation = null;
 
 try {
   for (const app of await launchDesktopClients({
@@ -404,8 +416,7 @@ try {
   });
   assertMutationWrite(liveChannel, "inserted", beforeLiveChannel.space.revision);
   const liveChannelId = liveChannel.channel.channelId;
-  activeSecondChannelId = liveChannelId;
-  await waitForConvergence(
+  const liveMetadata = await waitForConvergence(
     memberApps(),
     spaceId,
     channelId,
@@ -416,10 +427,36 @@ try {
       terminalQueryError: terminalStopEnabled({ metadataOnly, workflowPhase })
         ? isTypedCanonicalDetailBackendUnavailable
         : null,
+      settledMetadata: {
+        defaultChannelId: channelId,
+        secondChannelId: liveChannelId,
+        readDetailAttemptHighWater: () => roomDetailCorrelation.detailAttemptHighWater(),
+      },
     },
   );
-  evidence.metadataCorrelation = await captureMetadataCorrelation(spaceId, liveChannelId);
-  await captureExpectedRoomAbsence(app("invitee-d1"), spaceId);
+  metadataEvidenceCapture = await captureMetadataCorrelationFromSettledRound(
+    spaceId,
+    liveMetadata.settledRound,
+  );
+  metadataDObservation = await captureExpectedRoomAbsence(app("invitee-d1"), spaceId);
+  evidence.metadataCorrelation = finalizeSettledMetadataEvidence({
+    capture: metadataEvidenceCapture,
+    finalDetailAttemptHighWater: roomDetailCorrelation.detailAttemptHighWater(),
+    metadataOnly,
+    dObservation: metadataDObservation,
+  });
+  assert.equal(
+    metadataEvidenceCapture.diagnosticObservations.every(
+      ({ diagnosticOutcome }) => diagnosticOutcome === "success",
+    ),
+    true,
+    "settled metadata diagnostics are unavailable",
+  );
+  assert.equal(
+    metadataDObservation.diagnosticOutcome,
+    "success",
+    "D expected-absence diagnostic is unavailable",
+  );
   roomDetailCorrelation.markMetadataConverged();
   step("online", "create_channel", "converged");
 
@@ -787,24 +824,11 @@ try {
   workflowPhase = "final_convergence";
   await assertNoPageErrors();
   await assertEphemeralSecretsAbsentFromPages();
-  await canonicalState(app("owner-a1"), spaceId, channelId);
+  if (!metadataOnly) await canonicalState(app("owner-a1"), spaceId, channelId);
   step("teardown", "sync", "passed");
 } catch (error) {
   primaryFailure = error;
   workflowPhase = "failure_diagnostic_capture";
-  if (!metadataOnly && activeSpaceId !== null && activeSecondChannelId !== null) {
-    try {
-      evidence.metadataCorrelation = await captureMetadataCorrelation(
-        activeSpaceId,
-        activeSecondChannelId,
-      );
-    } catch (correlationError) {
-      primaryFailure = new AggregateError(
-        [error, correlationError],
-        "workflow and metadata correlation failed",
-      );
-    }
-  }
   if (
     metadataOnly
     && error instanceof MetadataTerminalQueryError
@@ -872,6 +896,14 @@ try {
 evidence.execution.processLeak = apps.size !== 0;
 evidence.execution.teardownStatus = finalizationFailures.length === 0 ? "complete" : "failed";
 evidence.complete = primaryFailure === null && finalizationFailures.length === 0;
+if (metadataEvidenceCapture !== null && metadataDObservation !== null) {
+  evidence.metadataCorrelation = finalizeSettledMetadataEvidence({
+    capture: metadataEvidenceCapture,
+    finalDetailAttemptHighWater: roomDetailCorrelation.detailAttemptHighWater(),
+    metadataOnly,
+    dObservation: metadataDObservation,
+  });
+}
 evidence.roomDetailCorrelation = roomDetailCorrelation.snapshot();
 if (failureDiagnostics.size > 0) {
   evidence.failureDiagnostics = [...failureDiagnostics.values()];
@@ -940,6 +972,9 @@ async function executionEvidence() {
     canonicalBackendErrorSha256: await sha256File(
       fileURLToPath(new URL("./runtime/canonical-backend-error.mjs", import.meta.url)),
     ),
+    settledMetadataEvidenceSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/settled-metadata-evidence.mjs", import.meta.url)),
+    ),
     platform: process.platform,
     profile,
     worktreeState: worktree.stdout.trim() === "" ? "clean" : "dirty",
@@ -954,38 +989,52 @@ async function sha256File(file) {
   return createHash("sha256").update(await readFile(file)).digest("hex");
 }
 
-async function captureMetadataCorrelation(spaceId, expectedSecondChannelId) {
-  const labels = new Map([
-    ["owner-a1", "A1"],
-    ["owner-a2", "A2"],
-    ["member-b1", "B"],
-    ["member-c1", "C"],
+async function captureMetadataCorrelationFromSettledRound(spaceId, settledRound) {
+  const clientIdsByLabel = new Map([
+    ["A1", "owner-a1"],
+    ["A2", "owner-a2"],
+    ["B", "member-b1"],
+    ["C", "member-c1"],
   ]);
-  return Promise.all(
-    [...labels].map(async ([clientId, clientLabel]) => {
-      const current = app(clientId);
-      const detail = await invoke(current, "get_space_detail", { spaceId });
-      const diagnostic = await invoke(current, "get_space_network_diagnostic", { spaceId });
-      assert.ok(diagnostic.metadataSession, `${clientId} metadata correlation is absent`);
-      roomDetailCorrelation.observePrivateSummary(clientLabel, diagnostic.spaceProjection);
-      return {
-        clientLabel,
-        visibleChannelCount: detail.space.channels.length,
-        expectedSecondChannelPresent: detail.space.channels.some(
-          (channel) => channel.channelId === expectedSecondChannelId,
-        ),
-        roomRevision: detail.space.revision,
-        trace: sanitizeMetadataCorrelationTrace(diagnostic.metadataSession, clientLabel),
-      };
-    }),
-  );
+  return captureSettledMetadataEvidence({
+    settledRound,
+    readDetailAttemptHighWater: () => roomDetailCorrelation.detailAttemptHighWater(),
+    captureDiagnostic: async (clientLabel) => {
+      const clientId = clientIdsByLabel.get(clientLabel);
+      assert.notEqual(clientId, undefined, "metadata diagnostic client is unknown");
+      const result = await captureInvoke(
+        app(clientId),
+        "get_space_network_diagnostic",
+        { spaceId },
+      );
+      if (!result.ok) return unavailableDiagnosticObservation(clientLabel, "command_unavailable");
+      try {
+        assert.ok(result.value.metadataSession, `${clientId} metadata correlation is absent`);
+        const trace = sanitizeMetadataCorrelationTrace(result.value.metadataSession, clientLabel);
+        roomDetailCorrelation.observePrivateSummary(clientLabel, result.value.spaceProjection);
+        return successfulDiagnosticObservation({ clientLabel, trace });
+      } catch {
+        return unavailableDiagnosticObservation(clientLabel, "invalid_response");
+      }
+    },
+  });
 }
 
 async function captureExpectedRoomAbsence(current, spaceId) {
-  const diagnostic = await invoke(current, "get_space_network_diagnostic", { spaceId });
-  assert.equal(diagnostic.targetAuthorityState, "missing_room", "D unexpectedly gained room authority");
-  roomDetailCorrelation.observePrivateSummary("D", diagnostic.spaceProjection);
-  roomDetailCorrelation.markExpectedAbsence("D");
+  const result = await captureInvoke(current, "get_space_network_diagnostic", { spaceId });
+  if (!result.ok) return unavailableDObservation("command_unavailable");
+  try {
+    assert.equal(
+      result.value.targetAuthorityState,
+      "missing_room",
+      "D unexpectedly gained room authority",
+    );
+    roomDetailCorrelation.observePrivateSummary("D", result.value.spaceProjection);
+    roomDetailCorrelation.markExpectedAbsence("D");
+    return successfulDObservation();
+  } catch {
+    return unavailableDObservation("invalid_response");
+  }
 }
 
 async function captureTerminalCorrelationSummaries(participants, spaceId) {
@@ -1466,7 +1515,7 @@ async function waitForConvergence(
   label,
   expectedMessageIds = [],
   expectedChannels = [],
-  { terminalQueryError = null } = {},
+  { terminalQueryError = null, settledMetadata = null } = {},
 ) {
   let failureKind = "query_failed";
   let pollRound = 0;
@@ -1475,6 +1524,31 @@ async function waitForConvergence(
   const lastSuccessfulStates = new Map();
   const setFailureKind = (value) => {
     failureKind = value;
+  };
+  const convergenceOutcome = (stateResults) => {
+    const convergedRound = convergedRoundFromStateResults(
+      stateResults.map(({ current, state }) => ({
+        clientLabel: roomDetailClientLabel(current),
+        state,
+      })),
+      setFailureKind,
+    );
+    if (convergedRound === null) return null;
+    if (settledMetadata === null) {
+      return Object.freeze({ convergedRound, settledRound: null });
+    }
+    const settledRound = createSettledMetadataRound({
+      roundOrdinal: pollRound,
+      participantStates: convergedRound.participantStates,
+      defaultChannelId: settledMetadata.defaultChannelId,
+      secondChannelId: settledMetadata.secondChannelId,
+      detailAttemptHighWater: settledMetadata.readDetailAttemptHighWater(),
+    });
+    if (settledRound === null) {
+      setFailureKind("state_mismatch");
+      return null;
+    }
+    return Object.freeze({ convergedRound, settledRound });
   };
   try {
     const outcome = await poll(`${label} timed out`, async () => {
@@ -1495,7 +1569,7 @@ async function waitForConvergence(
             }
           }),
         );
-        return convergedStateFromRound(stateResults, setFailureKind);
+        return convergenceOutcome(stateResults);
       }
 
       const round = await settleOwnedQueryRound(
@@ -1540,7 +1614,7 @@ async function waitForConvergence(
         return round;
       }
       if (timeoutError !== null) throw timeoutError;
-      return convergedStateFromRound(stateResults, setFailureKind);
+      return convergenceOutcome(stateResults);
     });
     if (isTerminalRoundOutcome(outcome)) {
       assert.notEqual(sealedTerminal, null, "metadata terminal sentinel was not sealed");
@@ -1550,7 +1624,7 @@ async function waitForConvergence(
         attemptOrdinal: sealedTerminal.attemptOrdinal,
       });
     }
-    return outcome;
+    return convergenceReturnValue(outcome.convergedRound, outcome.settledRound);
   } catch (error) {
     if (error instanceof MetadataTerminalQueryError) throw error;
     await Promise.allSettled(
@@ -1605,37 +1679,6 @@ async function waitForConvergence(
       `${label} timed out${querySummary}; stateSummary=${JSON.stringify(stateSummary)}; failureDiagnostics=${JSON.stringify(diagnostics)}`,
     );
   }
-}
-
-function convergedStateFromRound(stateResults, setFailureKind) {
-    if (stateResults.some(({ state }) => state === null)) {
-      setFailureKind("query_failed");
-      return null;
-    }
-    const states = stateResults.map(({ current, state }) => ({
-      clientId: current.client.clientId,
-      state,
-    }));
-    const comparableBaseline = comparableCanonicalState(states[0].state);
-    for (const current of states.slice(1)) {
-      try {
-        assert.deepEqual(
-          comparableCanonicalState(current.state),
-          comparableBaseline,
-          "canonical state differs",
-        );
-      } catch {
-        setFailureKind("state_mismatch");
-        return null;
-      }
-    }
-    return states[0].state;
-}
-
-function comparableCanonicalState(state) {
-  // Revision is a client-local stale-write token, not distributed convergence identity.
-  const { revision: _revision, ...comparable } = state;
-  return comparable;
 }
 
 async function canonicalState(current, spaceId, channelId) {

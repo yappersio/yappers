@@ -22,6 +22,13 @@ import {
   writeSanitizedEvidence,
 } from "./harness.mjs";
 import { SPACE_PROJECTION_PROVENANCE_CODES } from "./room-detail-correlation.mjs";
+import {
+  captureSettledMetadataEvidence,
+  createSettledMetadataRound,
+  finalizeSettledMetadataEvidence,
+  successfulDiagnosticObservation,
+  successfulDObservation,
+} from "./settled-metadata-evidence.mjs";
 
 const owner = await createRuntimeRoot("hub-runtime-harness-test-");
 const root = owner.path;
@@ -601,9 +608,40 @@ try {
     dropped: "0",
     events: [metadataEvent("1"), metadataEvent("2")],
   };
-  const metadataTrace = sanitizeMetadataCorrelationTrace(rawMetadataTrace, "B");
-  assert.equal(metadataTrace.events[0].clientLabel, "B");
-  assert.equal(metadataTrace.events[1].eventSequence, "2");
+  const attemptHighWater = ["A1", "A2", "B", "C"].map((clientLabel) => ({
+    clientLabel,
+    attemptHighWater: "1",
+  }));
+  const settledRound = createSettledMetadataRound({
+    roundOrdinal: 3,
+    participantStates: ["A1", "A2", "B", "C"].map((clientLabel, index) => ({
+      clientLabel,
+      state: {
+        revision: String(index + 1),
+        channels: [{ channelId: "default" }, { channelId: "second" }],
+        messages: [],
+      },
+    })),
+    defaultChannelId: "default",
+    secondChannelId: "second",
+    detailAttemptHighWater: attemptHighWater,
+  });
+  const metadataCapture = await captureSettledMetadataEvidence({
+    settledRound,
+    readDetailAttemptHighWater: () => attemptHighWater,
+    captureDiagnostic: (clientLabel) => {
+      const trace = sanitizeMetadataCorrelationTrace(rawMetadataTrace, clientLabel);
+      return successfulDiagnosticObservation({ clientLabel, trace });
+    },
+  });
+  const metadataCorrelation = finalizeSettledMetadataEvidence({
+    capture: metadataCapture,
+    finalDetailAttemptHighWater: attemptHighWater,
+    metadataOnly: true,
+    dObservation: successfulDObservation(),
+  });
+  assert.equal(metadataCorrelation.diagnosticObservations[2].trace.events[0].clientLabel, "B");
+  assert.equal(metadataCorrelation.diagnosticObservations[2].trace.events[1].eventSequence, "2");
   await writeSanitizedEvidence(
     evidencePath,
     {
@@ -615,6 +653,7 @@ try {
         roomDetailCorrelationSha256: "5".repeat(64),
         terminalStopSha256: "6".repeat(64),
         canonicalBackendErrorSha256: "7".repeat(64),
+        settledMetadataEvidenceSha256: "8".repeat(64),
         platform: process.platform,
         profile: "debug",
         worktreeState: "dirty",
@@ -623,15 +662,7 @@ try {
         teardownStatus: "complete",
         processLeak: false,
       },
-      metadataCorrelation: [
-        {
-          clientLabel: "B",
-          visibleChannelCount: 1,
-          expectedSecondChannelPresent: false,
-          roomRevision: "2",
-          trace: metadataTrace,
-        },
-      ],
+      metadataCorrelation,
     },
     { secretValues: ["not-present-probe"] },
   );
@@ -639,21 +670,40 @@ try {
     writeSanitizedEvidence(
       evidencePath,
       {
-        metadataCorrelation: [
-          {
-            clientLabel: "B",
-            visibleChannelCount: 1,
-            expectedSecondChannelPresent: false,
-            roomRevision: "2",
-            trace: {
-              ...metadataTrace,
-              events: [{ ...metadataTrace.events[0], roomPseudonym: "raw-room-id" }],
-            },
-          },
-        ],
+        metadataCorrelation: {
+          ...metadataCorrelation,
+          diagnosticObservations: metadataCorrelation.diagnosticObservations.map((observation) =>
+            observation.clientLabel === "B"
+              ? {
+                ...observation,
+                trace: {
+                  ...observation.trace,
+                  events: [{ ...observation.trace.events[0], roomPseudonym: "raw-room-id" }],
+                },
+              }
+              : observation
+          ),
+        },
       },
       { secretValues: ["not-present-probe"] },
     ),
+  );
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      {
+        metadataCorrelation: {
+          ...metadataCorrelation,
+          diagnosticObservations: metadataCorrelation.diagnosticObservations.map(
+            (observation, index) => index === 0
+              ? { ...observation, rawError: "secret-value" }
+              : observation,
+          ),
+        },
+      },
+      { secretValues: ["not-present-probe"] },
+    ),
+    /shape is invalid/u,
   );
   const roomDetailCorrelation = sanitizeRoomDetailCorrelationTrace({
     capacity: 128,

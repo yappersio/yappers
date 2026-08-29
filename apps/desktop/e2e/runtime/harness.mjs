@@ -22,6 +22,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
 import { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
+import { sanitizeSettledMetadataEvidence } from "./settled-metadata-evidence.mjs";
 
 export { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
 
@@ -1101,43 +1102,14 @@ export function sanitizeMetadataCorrelationTrace(value, clientLabel) {
 }
 
 function assertMetadataCorrelationEvidence(value, location) {
-  assert.ok(Array.isArray(value), `${location} must be an array`);
-  assert.ok(value.length >= 1 && value.length <= 4, `${location} client count is invalid`);
-  const labels = new Set();
-  for (let index = 0; index < value.length; index += 1) {
-    const entry = value[index];
-    const entryLocation = `${location}[${index}]`;
-    assertPlainObject(entry, entryLocation);
-    assertExactEvidenceKeys(
-      entry,
-      [
-        "clientLabel",
-        "visibleChannelCount",
-        "expectedSecondChannelPresent",
-        "roomRevision",
-        "trace",
-      ],
-      [],
-      entryLocation,
-    );
-    assert.match(entry.clientLabel, /^(?:A1|A2|B|C)$/u, `${entryLocation}.clientLabel invalid`);
-    assert.equal(labels.has(entry.clientLabel), false, `${entryLocation}.clientLabel duplicated`);
-    labels.add(entry.clientLabel);
-    assert.ok(
-      Number.isSafeInteger(entry.visibleChannelCount) &&
-        entry.visibleChannelCount >= 0 &&
-        entry.visibleChannelCount <= 65_535,
-      `${entryLocation}.visibleChannelCount invalid`,
-    );
-    assert.equal(
-      typeof entry.expectedSecondChannelPresent,
-      "boolean",
-      `${entryLocation}.expectedSecondChannelPresent invalid`,
-    );
-    assert.match(entry.roomRevision, /^(?:0|[1-9][0-9]{0,19})$/u, `${entryLocation}.roomRevision invalid`);
-    const sanitized = sanitizeMetadataCorrelationTrace(entry.trace, entry.clientLabel);
-    assert.deepEqual(sanitized, entry.trace, `${entryLocation}.trace is not sanitized`);
-  }
+  assert.deepEqual(
+    sanitizeSettledMetadataEvidence(
+      value,
+      (trace, clientLabel) => sanitizeMetadataCorrelationTrace(trace, clientLabel),
+    ),
+    value,
+    `${location} is not sanitized settled evidence`,
+  );
 }
 
 function assertExecutionEvidence(value, location) {
@@ -1152,6 +1124,7 @@ function assertExecutionEvidence(value, location) {
       "roomDetailCorrelationSha256",
       "terminalStopSha256",
       "canonicalBackendErrorSha256",
+      "settledMetadataEvidenceSha256",
       "platform",
       "profile",
       "worktreeState",
@@ -1171,6 +1144,7 @@ function assertExecutionEvidence(value, location) {
     "roomDetailCorrelationSha256",
     "terminalStopSha256",
     "canonicalBackendErrorSha256",
+    "settledMetadataEvidenceSha256",
   ]) {
     assert.match(value[key], /^[0-9a-f]{40,64}$/u, `${location}.${key} invalid`);
   }
