@@ -326,15 +326,14 @@ pub(crate) fn selected_route_for_scoped_authority_in_write(
         return Ok(ScopedCanonicalRoute::Absent);
     };
     let current = decode_record(&record, selector)?;
-    if !current.conflict_digests.is_empty() {
+    if !current.conflict_digests().is_empty() {
         return Ok(ScopedCanonicalRoute::Conflicted);
     }
-    if current.expired || route_is_expired(&current, observed_now_ms) {
+    if current.expired() || route_is_expired(&current, observed_now_ms)? {
         return Ok(ScopedCanonicalRoute::Expired);
     }
     let route = current
-        .selected_envelope
-        .as_ref()
+        .selected_envelope()
         .ok_or(DeviceRouteStoreError::Corrupt(
             "selected device route is missing",
         ))?;

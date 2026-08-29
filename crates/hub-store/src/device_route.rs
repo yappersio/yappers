@@ -1,11 +1,15 @@
 //! Durable admission state for signed, expiring device routes.
 
-use std::{cmp::Ordering, collections::BTreeMap};
+use std::collections::BTreeMap;
 
 use hub_core::{
     codec::{CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    device_route_state::{
+        DeviceRouteStateError, DeviceRouteStateParts, observe_device_route_state,
+        reduce_device_route_state,
+    },
     ids::{AccountId, DeviceId, DeviceRouteEnvelopeDigest, IrohEndpointId},
-    limits::DEVICE_ROUTE_ENVELOPE_BODY_BYTES,
+    limits::{ALLOWED_CLOCK_SKEW_MS, DEVICE_ROUTE_ENVELOPE_BODY_BYTES},
     manifest::{ActiveDeviceEntry, DeviceRouteEnvelope, derive_device_route_envelope_digest},
 };
 use hub_crypto::verify_device_route_signature;
@@ -26,8 +30,8 @@ const DIGEST_BYTES: usize = DeviceRouteEnvelopeDigest::BYTE_LEN;
 const ROUTE_STATE_FIXED_BYTES: usize =
     2 + 8 + 1 + DIGEST_BYTES + 4 + 8 + 1 + 2 * DIGEST_BYTES + 8 + 1;
 const MAX_VALUE_BYTES: usize = ROUTE_STATE_FIXED_BYTES + DEVICE_ROUTE_ENVELOPE_BODY_BYTES;
-const MAX_ROUTE_LIFETIME_MS: u64 = 600_000;
-const ALLOWED_CLOCK_SKEW_MS: u64 = 300_000;
+
+pub use hub_core::device_route_state::{DeviceRouteInstallOutcome, DeviceRouteState};
 
 pub const MAX_DEVICE_ROUTES_PER_ACCOUNT: usize = 1_024;
 pub const MAX_DEVICE_ROUTES_TOTAL: usize = 4_096;
@@ -51,148 +55,6 @@ impl DeviceRouteSelector {
         }
         Ok(())
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeviceRouteState {
-    maximum_generation: u64,
-    selected_digest: Option<DeviceRouteEnvelopeDigest>,
-    selected_envelope: Option<DeviceRouteEnvelope>,
-    selection_expires_at_ms: Option<u64>,
-    conflict_digests: Vec<DeviceRouteEnvelopeDigest>,
-    generation_observed_time_high_water_ms: u64,
-    expired: bool,
-}
-
-impl DeviceRouteState {
-    #[must_use]
-    pub const fn maximum_generation(&self) -> u64 {
-        self.maximum_generation
-    }
-
-    #[must_use]
-    pub const fn selected_digest(&self) -> Option<DeviceRouteEnvelopeDigest> {
-        self.selected_digest
-    }
-
-    #[must_use]
-    pub const fn selected_envelope(&self) -> Option<&DeviceRouteEnvelope> {
-        self.selected_envelope.as_ref()
-    }
-
-    #[must_use]
-    pub const fn selection_expires_at_ms(&self) -> Option<u64> {
-        self.selection_expires_at_ms
-    }
-
-    #[must_use]
-    pub fn conflict_digests(&self) -> &[DeviceRouteEnvelopeDigest] {
-        &self.conflict_digests
-    }
-
-    #[must_use]
-    pub const fn generation_observed_time_high_water_ms(&self) -> u64 {
-        self.generation_observed_time_high_water_ms
-    }
-
-    #[must_use]
-    pub const fn expired(&self) -> bool {
-        self.expired
-    }
-
-    fn validate(&self, selector: DeviceRouteSelector) -> Result<(), DeviceRouteStoreError> {
-        if self.maximum_generation == 0
-            || self.generation_observed_time_high_water_ms == 0
-            || self.selected_digest.is_some_and(|digest| {
-                digest.as_bytes() == &[0; DeviceRouteEnvelopeDigest::BYTE_LEN]
-            })
-            || self
-                .conflict_digests
-                .iter()
-                .any(|digest| digest.as_bytes() == &[0; DeviceRouteEnvelopeDigest::BYTE_LEN])
-            || self.conflict_digests.len() == 1
-            || self.conflict_digests.len() > 2
-            || self
-                .conflict_digests
-                .windows(2)
-                .any(|pair| pair[0] >= pair[1])
-        {
-            return Err(DeviceRouteStoreError::Corrupt(
-                "device route row shape is invalid",
-            ));
-        }
-
-        match self.conflict_digests.as_slice() {
-            [] if self.expired => {
-                if self.selected_digest.is_none()
-                    || self.selected_envelope.is_some()
-                    || self.selection_expires_at_ms.is_some()
-                {
-                    return Err(DeviceRouteStoreError::Corrupt(
-                        "expired device route tombstone is invalid",
-                    ));
-                }
-            }
-            [] => {
-                let envelope =
-                    self.selected_envelope
-                        .as_ref()
-                        .ok_or(DeviceRouteStoreError::Corrupt(
-                            "selected device route is missing",
-                        ))?;
-                let digest = self.selected_digest.ok_or(DeviceRouteStoreError::Corrupt(
-                    "selected device route digest is missing",
-                ))?;
-                let selection_expires_at_ms =
-                    self.selection_expires_at_ms
-                        .ok_or(DeviceRouteStoreError::Corrupt(
-                            "selected device route expiry is missing",
-                        ))?;
-                if selector_from_route(envelope)? != selector
-                    || envelope.unsigned.route_generation != self.maximum_generation
-                    || selection_expires_at_ms == 0
-                    || selection_expires_at_ms > envelope.unsigned.expires_at_ms
-                    || self.generation_observed_time_high_water_ms >= selection_expires_at_ms
-                    || derive_device_route_envelope_digest(envelope)? != digest
-                {
-                    return Err(DeviceRouteStoreError::Corrupt(
-                        "selected device route row is inconsistent",
-                    ));
-                }
-            }
-            [_, _] => {
-                if self.selected_digest.is_some()
-                    || self.selected_envelope.is_some()
-                    || self.selection_expires_at_ms.is_some()
-                {
-                    return Err(DeviceRouteStoreError::Corrupt(
-                        "conflicted device route row retains a selection",
-                    ));
-                }
-            }
-            _ => unreachable!("validated conflict cardinality"),
-        }
-        Ok(())
-    }
-
-    fn expire(mut self, observed_now_ms: u64) -> Self {
-        self.generation_observed_time_high_water_ms = self
-            .generation_observed_time_high_water_ms
-            .max(observed_now_ms);
-        self.selected_envelope = None;
-        self.selection_expires_at_ms = None;
-        self.expired = true;
-        self
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeviceRouteInstallOutcome {
-    Inserted,
-    Updated,
-    AlreadyCurrent,
-    Expired,
-    Conflicted,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -370,25 +232,23 @@ impl<'store> DeviceRouteRepository<'store> {
                 .map(|value| value.value().to_vec())
                 .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
             let current = decode_record(&expected, selector)?;
-            if !current.conflict_digests.is_empty() {
+            if !current.conflict_digests().is_empty() {
                 return Err(DeviceRouteStoreError::RouteGenerationConflicted {
-                    generation: current.maximum_generation,
+                    generation: current.maximum_generation(),
                 });
             }
-            if current.expired {
+            if current.expired() {
                 return Err(DeviceRouteStoreError::RouteExpired {
-                    generation: current.maximum_generation,
+                    generation: current.maximum_generation(),
                 });
             }
-            let envelope =
-                current
-                    .selected_envelope
-                    .as_ref()
-                    .ok_or(DeviceRouteStoreError::Corrupt(
-                        "selected device route is missing",
-                    ))?;
+            let envelope = current
+                .selected_envelope()
+                .ok_or(DeviceRouteStoreError::Corrupt(
+                    "selected device route is missing",
+                ))?;
             validate_stored_selection(authority, selector, envelope)?;
-            if route_is_expired(&current, observed_now_ms) {
+            if route_is_expired(&current, observed_now_ms)? {
                 persist_expired_route(
                     &mut table,
                     &expected_table_state,
@@ -397,7 +257,7 @@ impl<'store> DeviceRouteRepository<'store> {
                     observed_now_ms,
                 )?;
                 selected = Err(DeviceRouteStoreError::RouteExpired {
-                    generation: current.maximum_generation,
+                    generation: current.maximum_generation(),
                 });
             } else {
                 selected = Ok((
@@ -483,12 +343,12 @@ pub(crate) fn recheck_token_in_write(
     }
     enforce_token_in_table(&table, token)?;
     let route_state = decode_record(&token.expected_record, token.selector)?;
-    if !route_state.conflict_digests.is_empty() {
+    if !route_state.conflict_digests().is_empty() {
         return Err(DeviceRouteStoreError::RouteGenerationConflicted {
-            generation: route_state.maximum_generation,
+            generation: route_state.maximum_generation(),
         });
     }
-    if route_state.expired || route_is_expired(&route_state, observed_now_ms) {
+    if route_state.expired() || route_is_expired(&route_state, observed_now_ms)? {
         persist_expired_route(
             &mut table,
             &expected_table_state,
@@ -497,11 +357,12 @@ pub(crate) fn recheck_token_in_write(
             observed_now_ms,
         )?;
         return Err(DeviceRouteStoreError::RouteExpired {
-            generation: route_state.maximum_generation,
+            generation: route_state.maximum_generation(),
         });
     }
     let route = route_state
-        .selected_envelope
+        .selected_envelope()
+        .cloned()
         .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
     validate_stored_selection(authority, token.selector, &route)?;
     Ok(route)
@@ -525,7 +386,7 @@ where
         return Ok(None);
     }
     let current = decode_record(&actual, token.selector)?;
-    Ok((!current.conflict_digests.is_empty()).then_some(current.maximum_generation))
+    Ok((!current.conflict_digests().is_empty()).then_some(current.maximum_generation()))
 }
 
 fn resolve_peer_route_in_write(
@@ -564,7 +425,7 @@ fn resolve_peer_route_in_write(
         Some(route) => {
             let digest = advertised_digest.expect("advertised route has a digest");
             match current.as_ref() {
-                Some(current) if current.maximum_generation > route.unsigned.route_generation => {
+                Some(current) if current.maximum_generation() > route.unsigned.route_generation => {
                     current.clone()
                 }
                 current => transition(current, route, digest, observed_now_ms)?.0,
@@ -579,17 +440,20 @@ fn resolve_peer_route_in_write(
         None => current.expect("checked current route state exists"),
     };
 
-    if proposed.conflict_digests.is_empty()
-        && !proposed.expired
-        && route_is_expired(&proposed, observed_now_ms)
+    if proposed.conflict_digests().is_empty()
+        && !proposed.expired()
+        && route_is_expired(&proposed, observed_now_ms)?
     {
-        proposed = proposed.expire(observed_now_ms);
+        proposed = observe_device_route_state(&proposed, observed_now_ms)
+            .map_err(map_route_state_error)?
+            .into_state();
     }
 
     let proposed_record = encode_record(&proposed, selector)?;
-    let selection = if proposed.conflict_digests.is_empty() && !proposed.expired {
+    let selection = if proposed.conflict_digests().is_empty() && !proposed.expired() {
         let route = proposed
-            .selected_envelope
+            .selected_envelope()
+            .cloned()
             .ok_or(DeviceRouteStoreError::Corrupt(
                 "fresh peer route selection is missing",
             ))?;
@@ -636,7 +500,9 @@ fn persist_expired_route(
     current: &DeviceRouteState,
     observed_now_ms: u64,
 ) -> Result<(), DeviceRouteStoreError> {
-    let expired = current.clone().expire(observed_now_ms);
+    let expired = observe_device_route_state(current, observed_now_ms)
+        .map_err(map_route_state_error)?
+        .into_state();
     let proposed = encode_record(&expired, selector)?;
     let key = selector_key(selector);
     let proposed_table_state = state::state_after_row_change(
@@ -779,131 +645,39 @@ pub(super) fn transition(
     incoming_digest: DeviceRouteEnvelopeDigest,
     observed_now_ms: u64,
 ) -> Result<(DeviceRouteState, DeviceRouteInstallOutcome), DeviceRouteStoreError> {
-    let incoming_generation = incoming.unsigned.route_generation;
-    let Some(current) = current else {
-        let (state, expired) = first_seen_state(incoming, incoming_digest, observed_now_ms);
-        return Ok((
-            state,
-            if expired {
-                DeviceRouteInstallOutcome::Expired
-            } else {
-                DeviceRouteInstallOutcome::Inserted
-            },
-        ));
-    };
-
-    match incoming_generation.cmp(&current.maximum_generation) {
-        Ordering::Less => Err(DeviceRouteStoreError::RouteGenerationRollback {
-            installed: current.maximum_generation,
-            proposed: incoming_generation,
-        }),
-        Ordering::Greater => {
-            let (state, expired) = first_seen_state(incoming, incoming_digest, observed_now_ms);
-            Ok((
-                state,
-                if expired {
-                    DeviceRouteInstallOutcome::Expired
-                } else {
-                    DeviceRouteInstallOutcome::Updated
-                },
-            ))
-        }
-        Ordering::Equal => transition_equal(current, incoming, incoming_digest, observed_now_ms),
+    if derive_device_route_envelope_digest(incoming)? != incoming_digest {
+        return Err(DeviceRouteStoreError::InvalidRoute);
     }
+    reduce_device_route_state(current, incoming, observed_now_ms).map_err(map_route_state_error)
 }
 
-fn transition_equal(
-    current: &DeviceRouteState,
-    incoming: &DeviceRouteEnvelope,
-    incoming_digest: DeviceRouteEnvelopeDigest,
+fn route_is_expired(
+    state: &DeviceRouteState,
     observed_now_ms: u64,
-) -> Result<(DeviceRouteState, DeviceRouteInstallOutcome), DeviceRouteStoreError> {
-    let high_water = current
-        .generation_observed_time_high_water_ms
-        .max(observed_now_ms);
-    if !current.conflict_digests.is_empty() {
-        if current.conflict_digests.contains(&incoming_digest) {
-            let mut accepted = current.clone();
-            accepted.generation_observed_time_high_water_ms = high_water;
-            accepted.expired |= high_water >= incoming.unsigned.expires_at_ms;
-            return Ok((accepted, DeviceRouteInstallOutcome::Conflicted));
+) -> Result<bool, DeviceRouteStoreError> {
+    observe_device_route_state(state, observed_now_ms)
+        .map(|observation| observation.expired_now())
+        .map_err(map_route_state_error)
+}
+
+fn map_route_state_error(error: DeviceRouteStateError) -> DeviceRouteStoreError {
+    match error {
+        DeviceRouteStateError::InvalidState => {
+            DeviceRouteStoreError::Corrupt("device route row shape is invalid")
         }
-        return Err(DeviceRouteStoreError::RouteGenerationConflicted {
-            generation: current.maximum_generation,
-        });
-    }
-
-    let retained_digest = current
-        .selected_digest
-        .ok_or(DeviceRouteStoreError::Corrupt(
-            "unconflicted device route digest is missing",
-        ))?;
-    let expiry_observed = !current.expired && route_is_expired(current, observed_now_ms);
-    let expired_current = if expiry_observed {
-        current.clone().expire(observed_now_ms)
-    } else {
-        let mut current = current.clone();
-        current.generation_observed_time_high_water_ms = high_water;
-        current
-    };
-
-    if incoming_digest == retained_digest {
-        let outcome = if expiry_observed {
-            DeviceRouteInstallOutcome::Expired
-        } else {
-            DeviceRouteInstallOutcome::AlreadyCurrent
-        };
-        return Ok((expired_current, outcome));
-    }
-
-    let incoming_expired = high_water >= incoming.unsigned.expires_at_ms;
-    let mut conflict_digests = vec![retained_digest, incoming_digest];
-    conflict_digests.sort_unstable();
-    Ok((
-        DeviceRouteState {
-            maximum_generation: current.maximum_generation,
-            selected_digest: None,
-            selected_envelope: None,
-            selection_expires_at_ms: None,
-            conflict_digests,
-            generation_observed_time_high_water_ms: high_water,
-            expired: expired_current.expired || incoming_expired,
+        DeviceRouteStateError::InvalidRoute => DeviceRouteStoreError::InvalidRoute,
+        DeviceRouteStateError::InvalidObservationTime => DeviceRouteStoreError::InvalidObservedTime,
+        DeviceRouteStateError::Canonical(error) => DeviceRouteStoreError::Canonical(error),
+        DeviceRouteStateError::RouteGenerationRollback {
+            installed,
+            proposed,
+        } => DeviceRouteStoreError::RouteGenerationRollback {
+            installed,
+            proposed,
         },
-        DeviceRouteInstallOutcome::Conflicted,
-    ))
-}
-
-fn first_seen_state(
-    incoming: &DeviceRouteEnvelope,
-    incoming_digest: DeviceRouteEnvelopeDigest,
-    observed_now_ms: u64,
-) -> (DeviceRouteState, bool) {
-    let expired = observed_now_ms >= incoming.unsigned.expires_at_ms;
-    let state = DeviceRouteState {
-        maximum_generation: incoming.unsigned.route_generation,
-        selected_digest: Some(incoming_digest),
-        selected_envelope: (!expired).then(|| incoming.clone()),
-        selection_expires_at_ms: (!expired).then(|| {
-            incoming
-                .unsigned
-                .expires_at_ms
-                .min(observed_now_ms.saturating_add(MAX_ROUTE_LIFETIME_MS))
-        }),
-        conflict_digests: Vec::new(),
-        generation_observed_time_high_water_ms: observed_now_ms,
-        expired,
-    };
-    (state, expired)
-}
-
-fn route_is_expired(state: &DeviceRouteState, observed_now_ms: u64) -> bool {
-    let effective_now_ms = observed_now_ms.max(state.generation_observed_time_high_water_ms);
-    match (&state.selected_envelope, state.selection_expires_at_ms) {
-        (Some(envelope), Some(selection_expires_at_ms)) => {
-            effective_now_ms >= selection_expires_at_ms
-                || effective_now_ms >= envelope.unsigned.expires_at_ms
+        DeviceRouteStateError::RouteGenerationConflicted { generation } => {
+            DeviceRouteStoreError::RouteGenerationConflicted { generation }
         }
-        _ => state.expired,
     }
 }
 
@@ -962,10 +736,9 @@ pub(super) fn encode_record(
     state: &DeviceRouteState,
     selector: DeviceRouteSelector,
 ) -> Result<Vec<u8>, DeviceRouteStoreError> {
-    state.validate(selector)?;
+    validate_state_selector(state, selector)?;
     let envelope = state
-        .selected_envelope
-        .as_ref()
+        .selected_envelope()
         .map(encode_canonical_body)
         .transpose()?;
     let envelope_len = envelope.as_ref().map_or(0, Vec::len);
@@ -974,8 +747,8 @@ pub(super) fn encode_record(
     }
     let mut encoded = Vec::with_capacity(ROUTE_STATE_FIXED_BYTES + envelope_len);
     encoded.extend_from_slice(&ROUTE_STATE_VALUE_VERSION.to_be_bytes());
-    encoded.extend_from_slice(&state.maximum_generation.to_be_bytes());
-    encode_optional_digest(&mut encoded, state.selected_digest);
+    encoded.extend_from_slice(&state.maximum_generation().to_be_bytes());
+    encode_optional_digest(&mut encoded, state.selected_digest());
     encoded.extend_from_slice(
         &u32::try_from(envelope_len)
             .map_err(|_| DeviceRouteStoreError::InvalidRoute)?
@@ -984,16 +757,16 @@ pub(super) fn encode_record(
     if let Some(envelope) = envelope {
         encoded.extend_from_slice(&envelope);
     }
-    encoded.extend_from_slice(&state.selection_expires_at_ms.unwrap_or(0).to_be_bytes());
-    encoded.push(state.conflict_digests.len() as u8);
+    encoded.extend_from_slice(&state.selection_expires_at_ms().unwrap_or(0).to_be_bytes());
+    encoded.push(state.conflict_digests().len() as u8);
     for index in 0..2 {
-        match state.conflict_digests.get(index) {
+        match state.conflict_digests().get(index) {
             Some(digest) => encoded.extend_from_slice(digest.as_bytes()),
             None => encoded.extend_from_slice(&[0; DIGEST_BYTES]),
         }
     }
-    encoded.extend_from_slice(&state.generation_observed_time_high_water_ms.to_be_bytes());
-    encoded.push(u8::from(state.expired));
+    encoded.extend_from_slice(&state.generation_observed_time_high_water_ms().to_be_bytes());
+    encoded.push(u8::from(state.expired()));
     Ok(encoded)
 }
 
@@ -1079,7 +852,7 @@ pub(super) fn decode_record(
             "device route value has trailing bytes",
         ));
     }
-    let state = DeviceRouteState {
+    let state = DeviceRouteState::from_parts(DeviceRouteStateParts {
         maximum_generation,
         selected_digest,
         selected_envelope,
@@ -1087,9 +860,27 @@ pub(super) fn decode_record(
         conflict_digests,
         generation_observed_time_high_water_ms,
         expired,
-    };
-    state.validate(selector)?;
+    })
+    .map_err(map_route_state_error)?;
+    validate_state_selector(&state, selector)?;
     Ok(state)
+}
+
+fn validate_state_selector(
+    state: &DeviceRouteState,
+    selector: DeviceRouteSelector,
+) -> Result<(), DeviceRouteStoreError> {
+    if let Some(envelope) = state.selected_envelope() {
+        let route_selector = selector_from_route(envelope).map_err(|_| {
+            DeviceRouteStoreError::Corrupt("selected device route row selector is invalid")
+        })?;
+        if route_selector != selector {
+            return Err(DeviceRouteStoreError::Corrupt(
+                "selected device route row selector is inconsistent",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn take_u8(encoded: &[u8], cursor: &mut usize) -> Result<u8, DeviceRouteStoreError> {

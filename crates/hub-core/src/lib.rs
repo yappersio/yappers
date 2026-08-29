@@ -13,6 +13,7 @@ pub mod content;
 pub mod content_provider;
 pub mod control;
 pub mod device_catalog;
+pub mod device_route_state;
 pub mod device_sync;
 pub mod document;
 pub mod domain;
