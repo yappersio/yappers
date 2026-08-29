@@ -91,6 +91,16 @@ const roomDetailClientLabels = new Map([
   ["member-c1", "C"],
   ["invitee-d1", "D"],
 ]);
+const canonicalBackendCodes = new Set([
+  "backend_unavailable",
+  "invalid_space_cursor",
+  "space_access_denied",
+  "space_authority_unavailable",
+  "space_channel_not_found",
+  "space_history_unavailable",
+  "space_not_found",
+  "space_page_limit_invalid",
+]);
 
 class SecretRegistry {
   #records = [];
@@ -334,7 +344,9 @@ let workflowPhase = "setup";
 let metadataEvidenceCapture = null;
 let metadataDObservation = null;
 const firstMessageBindings = firstMessageCorrelationEnabled
-  ? createFirstMessageBindings({ registerSecret: (value) => secrets.add(value, true) })
+  ? createFirstMessageBindings({
+      registerSecret: (value, ephemeral) => secrets.add(value, ephemeral),
+    })
   : null;
 let firstMessageCapture = null;
 let firstMessageCaptureFailure = null;
@@ -1999,17 +2011,6 @@ function canonicalBackendCode(error) {
   const code = errorCode(error);
   return canonicalBackendCodes.has(code) ? code : "other";
 }
-
-const canonicalBackendCodes = new Set([
-  "backend_unavailable",
-  "invalid_space_cursor",
-  "space_access_denied",
-  "space_authority_unavailable",
-  "space_channel_not_found",
-  "space_history_unavailable",
-  "space_not_found",
-  "space_page_limit_invalid",
-]);
 
 async function waitForSpaceReady(current, spaceId, label) {
   let failureKind = "query_failed";
