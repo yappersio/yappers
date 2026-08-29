@@ -136,6 +136,8 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionInvalidAutomergeMessage = 30,
     SessionForwardProviderMutation = 31,
     SessionIo = 32,
+    SessionScheduledAuthorityChanged = 33,
+    SessionScheduledLeaseChanged = 34,
     SessionRoomAuthority = 35,
     SessionInventory = 36,
     SessionRecord = 37,
@@ -203,6 +205,7 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionIoMemberProfileCache = 111,
     SessionIoNetworkTerminalScopeViolation = 112,
     ConnectionSigning = 113,
+    SessionNetwork = 114,
     SiblingPrepareAuthority = 120,
     SiblingEstablishAuthority = 121,
     SiblingEstablishConnect = 122,
@@ -1210,6 +1213,8 @@ fn decode_room_sync_failure(
         30 => LocalDiagnosticRoomSyncFailure::SessionInvalidAutomergeMessage,
         31 => LocalDiagnosticRoomSyncFailure::SessionForwardProviderMutation,
         32 => LocalDiagnosticRoomSyncFailure::SessionIo,
+        33 => LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
+        34 => LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
         35 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthority,
         36 => LocalDiagnosticRoomSyncFailure::SessionInventory,
         37 => LocalDiagnosticRoomSyncFailure::SessionRecord,
@@ -1277,6 +1282,7 @@ fn decode_room_sync_failure(
         111 => LocalDiagnosticRoomSyncFailure::SessionIoMemberProfileCache,
         112 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation,
         113 => LocalDiagnosticRoomSyncFailure::ConnectionSigning,
+        114 => LocalDiagnosticRoomSyncFailure::SessionNetwork,
         120 => LocalDiagnosticRoomSyncFailure::SiblingPrepareAuthority,
         121 => LocalDiagnosticRoomSyncFailure::SiblingEstablishAuthority,
         122 => LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect,
@@ -2003,16 +2009,21 @@ mod tests {
         );
         observation.protocol = LocalDiagnosticProtocol::RoomSync;
 
-        for retired in [33_u16, 34] {
-            let mut encoded = encode_record(9, observation, None);
-            encoded[14..16].copy_from_slice(&retired.to_be_bytes());
-            refresh_checksum(&mut encoded);
-            assert!(matches!(
-                decode_record(account_id, &diagnostic_key(account_id, 10), &encoded),
-                Err(LocalDiagnosticStoreError::Corrupt(
-                    "room-sync diagnostic failure is invalid"
-                ))
-            ));
+        for failure in [
+            LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
+            LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
+            LocalDiagnosticRoomSyncFailure::SessionNetwork,
+        ] {
+            observation.room_sync_failure = Some(failure);
+            observation.outcome = LocalDiagnosticOutcome::Rejected;
+            let encoded = encode_record(9, observation, None);
+            assert_eq!(&encoded[14..16], &failure.code().to_be_bytes());
+            assert_eq!(
+                decode_record(account_id, &diagnostic_key(account_id, 10), &encoded)
+                    .unwrap()
+                    .observation,
+                observation
+            );
         }
 
         observation.room_sync_failure =
@@ -2162,6 +2173,54 @@ mod tests {
             ),
             Err(LocalDiagnosticStoreError::InvalidObservation)
         ));
+    }
+
+    #[test]
+    fn refined_room_sync_failures_persist_across_reopen() {
+        let account_id = AccountId::from_bytes([10; 32]);
+        let failures = [
+            LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
+            LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
+            LocalDiagnosticRoomSyncFailure::SessionNetwork,
+        ];
+        assert_eq!(
+            failures.map(LocalDiagnosticRoomSyncFailure::code),
+            [33, 34, 114]
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            for (offset, failure) in failures.into_iter().enumerate() {
+                store
+                    .local_diagnostics()
+                    .append(
+                        account_id,
+                        u64::try_from(offset + 1).unwrap(),
+                        LocalDiagnosticObservation {
+                            direction: LocalDiagnosticDirection::Outbound,
+                            protocol: LocalDiagnosticProtocol::RoomSync,
+                            outcome: LocalDiagnosticOutcome::Rejected,
+                            room_sync_failure: Some(failure),
+                            byte_count: 0,
+                            provider_detail: None,
+                            stream_detail: None,
+                        },
+                    )
+                    .unwrap();
+            }
+        }
+
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let mut persisted = reopened
+            .local_diagnostics()
+            .recent(account_id, failures.len())
+            .unwrap()
+            .into_iter()
+            .map(|record| record.observation.room_sync_failure.unwrap().code())
+            .collect::<Vec<_>>();
+        persisted.sort_unstable();
+        assert_eq!(persisted, vec![33, 34, 114]);
     }
 
     #[test]
