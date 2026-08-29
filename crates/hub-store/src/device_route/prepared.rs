@@ -57,11 +57,45 @@ pub(crate) struct PreparedRouteAdmission {
 }
 
 #[derive(Clone, Debug)]
+pub(crate) struct PreparedScopedRouteSelection {
+    selector: DeviceRouteSelector,
+    endpoint_id: IrohEndpointId,
+    route: DeviceRouteEnvelope,
+    expected_record: Vec<u8>,
+    expected_state: DeviceRouteTableState,
+    digest: [u8; 32],
+}
+
+impl PreparedScopedRouteSelection {
+    pub(crate) const fn route(&self) -> &DeviceRouteEnvelope {
+        &self.route
+    }
+
+    pub(crate) const fn digest(&self) -> &[u8; 32] {
+        &self.digest
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum PreparedExactRouteDisposition {
+    Candidate,
+    RetainedHigher {
+        response_generation: u64,
+        retained_generation: u64,
+        retained_route: Box<DeviceRouteEnvelope>,
+    },
+}
+
+#[derive(Clone, Debug)]
 struct PreparedRouteAdmissionSeal;
 
 impl PreparedRouteAdmission {
     pub(crate) const fn digest(&self) -> &[u8; 32] {
         &self.digest
+    }
+
+    pub(crate) const fn selector(&self) -> DeviceRouteSelector {
+        self.selector
     }
 }
 
@@ -168,6 +202,127 @@ pub(crate) fn prepare_route_admission_in_read(
     };
     prepared.digest = prepared_digest(&prepared);
     Ok(prepared)
+}
+
+pub(crate) fn prepare_exact_route_admission_in_read(
+    read: &redb::ReadTransaction,
+    authority: &GovernanceAuthoritySnapshot,
+    response_route: &DeviceRouteEnvelope,
+    observed_now_ms: u64,
+) -> Result<(PreparedRouteAdmission, PreparedExactRouteDisposition), DeviceRouteStoreError> {
+    let selector = validate_route_candidate(authority, response_route, observed_now_ms)?;
+    let table = read
+        .open_table(crate::schema::DEVICE_ROUTES)
+        .map_err(crate::StoreError::from)?;
+    state::audit_table(&table)?;
+    let current = table
+        .get(selector_key(selector).as_slice())
+        .map_err(crate::StoreError::from)?
+        .map(|value| decode_record(value.value(), selector))
+        .transpose()?;
+    let Some(current) = current else {
+        return Ok((
+            prepare_route_admission_in_read(read, authority, response_route, observed_now_ms)?,
+            PreparedExactRouteDisposition::Candidate,
+        ));
+    };
+    if current.maximum_generation() <= response_route.unsigned.route_generation {
+        return Ok((
+            prepare_route_admission_in_read(read, authority, response_route, observed_now_ms)?,
+            PreparedExactRouteDisposition::Candidate,
+        ));
+    }
+    if !current.conflict_digests().is_empty() {
+        return Err(DeviceRouteStoreError::RouteGenerationConflicted {
+            generation: current.maximum_generation(),
+        });
+    }
+    if current.expired() || route_is_expired(&current, observed_now_ms)? {
+        return Err(DeviceRouteStoreError::RouteExpired {
+            generation: current.maximum_generation(),
+        });
+    }
+    let retained = current
+        .selected_envelope()
+        .ok_or(DeviceRouteStoreError::Corrupt(
+            "retained higher device route is missing",
+        ))?;
+    validate_stored_selection(authority, selector, retained)?;
+    let prepared = prepare_route_admission_in_read(read, authority, retained, observed_now_ms)?;
+    Ok((
+        prepared,
+        PreparedExactRouteDisposition::RetainedHigher {
+            response_generation: response_route.unsigned.route_generation,
+            retained_generation: retained.unsigned.route_generation,
+            retained_route: Box::new(retained.clone()),
+        },
+    ))
+}
+
+pub(crate) fn prepare_scoped_route_selection_in_read(
+    read: &redb::ReadTransaction,
+    authority: &GovernanceAuthoritySnapshot,
+    selector: DeviceRouteSelector,
+    endpoint_id: IrohEndpointId,
+    observed_now_ms: u64,
+) -> Result<PreparedScopedRouteSelection, DeviceRouteStoreError> {
+    let active = validate_authority_selector(authority, selector)?;
+    if active.iroh_endpoint_id != endpoint_id {
+        return Err(DeviceRouteStoreError::AuthenticatedEndpointMismatch);
+    }
+    let table = read
+        .open_table(crate::schema::DEVICE_ROUTES)
+        .map_err(crate::StoreError::from)?;
+    let (expected_state, _) = state::audit_table(&table)?;
+    let expected_record = table
+        .get(selector_key(selector).as_slice())
+        .map_err(crate::StoreError::from)?
+        .map(|value| value.value().to_vec())
+        .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
+    let current = decode_record(&expected_record, selector)?;
+    if !current.conflict_digests().is_empty() {
+        return Err(DeviceRouteStoreError::RouteGenerationConflicted {
+            generation: current.maximum_generation(),
+        });
+    }
+    if current.expired() || route_is_expired(&current, observed_now_ms)? {
+        return Err(DeviceRouteStoreError::RouteExpired {
+            generation: current.maximum_generation(),
+        });
+    }
+    let route = current
+        .selected_envelope()
+        .cloned()
+        .ok_or(DeviceRouteStoreError::Corrupt(
+            "scoped selected device route is missing",
+        ))?;
+    validate_stored_selection(authority, selector, &route)?;
+    let mut prepared = PreparedScopedRouteSelection {
+        selector,
+        endpoint_id,
+        route,
+        expected_record,
+        expected_state,
+        digest: [0; 32],
+    };
+    prepared.digest = scoped_selection_digest(&prepared)?;
+    Ok(prepared)
+}
+
+fn scoped_selection_digest(
+    prepared: &PreparedScopedRouteSelection,
+) -> Result<[u8; 32], DeviceRouteStoreError> {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.prepared-scoped-route-selection.v1");
+    hasher.update(prepared.selector.account_id.as_bytes());
+    hasher.update(prepared.selector.device_id.as_bytes());
+    hasher.update(&prepared.selector.device_generation.to_be_bytes());
+    hasher.update(prepared.endpoint_id.as_bytes());
+    hasher.update(&prepared.expected_state.revision().to_be_bytes());
+    hasher.update(&prepared.expected_state.fingerprint());
+    hasher.update(&(prepared.expected_record.len() as u64).to_be_bytes());
+    hasher.update(&prepared.expected_record);
+    hasher.update(derive_device_route_envelope_digest(&prepared.route)?.as_bytes());
+    Ok(*hasher.finalize().as_bytes())
 }
 
 pub(crate) fn check_route_admission_after_governance<'prepared, 'governance, 'write>(

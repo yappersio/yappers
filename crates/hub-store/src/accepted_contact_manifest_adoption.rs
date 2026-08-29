@@ -3,6 +3,7 @@
 use hub_core::{
     governance::RootGovernanceEnvelope,
     ids::{AccountId, IrohEndpointId, ManifestId},
+    manifest::{DeviceRouteEnvelope, derive_device_route_envelope_digest},
     peer_governance::PeerGovernanceFrontier,
 };
 use hub_crypto::CryptographicallyVerifiedHubCard;
@@ -10,12 +11,14 @@ use hub_viewbase::{ValidatedManifest, validate_complete_governance};
 use redb::ReadableDatabase;
 
 use crate::{
-    DeviceRouteCommitToken, HubCardPutOutcome, HubCardStoreError, ManifestStoreError,
-    PeerGovernanceStoreError, Store, StoreError, account_view,
+    DeviceRouteCommitToken, DeviceRouteInstallOutcome, DeviceRouteSelector, HubCardPutOutcome,
+    HubCardStoreError, ManifestStoreError, PeerGovernanceStoreError, Store, StoreError,
+    account_view,
     device_route::prepared::{
-        PreparedRouteAdmission, apply_checked_route_admission_in_write,
-        check_route_admission_for_scoped_authority_in_write, prepare_route_admission_in_read,
-        prove_accepted_contact_route_authority_in_write,
+        PreparedExactRouteDisposition, PreparedRouteAdmission,
+        apply_checked_route_admission_in_write,
+        check_route_admission_for_scoped_authority_in_write, prepare_exact_route_admission_in_read,
+        prepare_route_admission_in_read, prove_accepted_contact_route_authority_in_write,
     },
     hub_card, peer_governance,
 };
@@ -29,12 +32,60 @@ struct PreparedAcceptedContactAdoption {
     hub_card_outcome: HubCardPutOutcome,
     route_authority: hub_viewbase::GovernanceAuthoritySnapshot,
     route: Option<PreparedRouteAdmission>,
+    exact_route: Option<PreparedAcceptedContactExactRoute>,
     current_contact: account_view::PreparedCurrentAcceptedContact,
     digest: [u8; 32],
     _seal: PreparedAcceptedContactSeal,
 }
 
 struct PreparedAcceptedContactSeal;
+
+struct PreparedAcceptedContactExactRoute {
+    response_route: DeviceRouteEnvelope,
+    disposition: PreparedExactRouteDisposition,
+    selector: DeviceRouteSelector,
+    stable_endpoint: IrohEndpointId,
+    observed_now_ms: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AcceptedContactExactRouteOutcome {
+    Applied(DeviceRouteInstallOutcome),
+    RetainedHigher {
+        response_generation: u64,
+        retained_generation: u64,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcceptedContactExactRouteAdoption {
+    adoption: AcceptedContactManifestAdoption,
+    authority_adopted: bool,
+    exact_route_outcome: AcceptedContactExactRouteOutcome,
+}
+
+impl AcceptedContactExactRouteAdoption {
+    #[must_use]
+    pub const fn adoption(&self) -> &AcceptedContactManifestAdoption {
+        &self.adoption
+    }
+
+    #[must_use]
+    pub const fn authority_adopted(&self) -> bool {
+        self.authority_adopted
+    }
+
+    #[must_use]
+    pub const fn exact_route_outcome(&self) -> &AcceptedContactExactRouteOutcome {
+        &self.exact_route_outcome
+    }
+}
+
+struct AppliedAcceptedContactAdoption {
+    adoption: AcceptedContactManifestAdoption,
+    authority_adopted: bool,
+    exact_route_outcome: Option<AcceptedContactExactRouteOutcome>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AcceptedContactManifestAdoption {
@@ -132,6 +183,69 @@ impl Store {
     }
 
     #[allow(clippy::too_many_arguments)]
+    pub fn adopt_accepted_contact_manifest_with_detached_route_for_publication(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        governance: &[RootGovernanceEnvelope],
+        validated_manifest: &ValidatedManifest,
+        verified_card: &CryptographicallyVerifiedHubCard,
+        detached_route: &DeviceRouteEnvelope,
+        observed_now_ms: u64,
+        local_authority: &hub_viewbase::GovernanceAuthoritySnapshot,
+        local_route_token: &DeviceRouteCommitToken,
+        local_endpoint_id: IrohEndpointId,
+    ) -> Result<AcceptedContactExactRouteAdoption, AcceptedContactManifestAdoptionError> {
+        if local_authority.account_id() != local_account {
+            return Err(AcceptedContactManifestAdoptionError::AuthorityMismatch);
+        }
+        if local_account == peer_account
+            || validated_manifest.manifest().id_body.account_id != peer_account
+            || verified_card.card().unsigned.account_id != peer_account
+            || verified_card.resolved_manifest() != validated_manifest.manifest()
+        {
+            return Err(AcceptedContactManifestAdoptionError::AuthorityMismatch);
+        }
+        peer_governance::validate_closure(local_account, peer_account, governance)?;
+        let complete = validate_complete_governance(peer_account, governance)
+            .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
+        let authority = complete
+            .authority_snapshot()
+            .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
+        if authority.manifest() != validated_manifest.manifest() {
+            return Err(AcceptedContactManifestAdoptionError::AuthorityMismatch);
+        }
+        let prepared = prepare_accepted_contact_adoption_inner(
+            self,
+            local_account,
+            peer_account,
+            governance,
+            validated_manifest,
+            verified_card,
+            observed_now_ms,
+            Some(detached_route),
+        )?;
+        let applied = apply_prepared_accepted_contact_adoption_inner(
+            self,
+            &prepared,
+            false,
+            Some(LocalPublicationGuard {
+                authority: local_authority,
+                route_token: local_route_token,
+                endpoint_id: local_endpoint_id,
+                observed_now_ms,
+            }),
+        )?;
+        Ok(AcceptedContactExactRouteAdoption {
+            adoption: applied.adoption,
+            authority_adopted: applied.authority_adopted,
+            exact_route_outcome: applied
+                .exact_route_outcome
+                .ok_or(AcceptedContactManifestAdoptionError::InvalidPrepared)?,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn adopt_accepted_contact_manifest_inner(
         &self,
         local_account: AccountId,
@@ -187,24 +301,83 @@ fn prepare_accepted_contact_adoption(
     verified_card: &CryptographicallyVerifiedHubCard,
     observed_now_ms: u64,
 ) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
+    prepare_accepted_contact_adoption_inner(
+        store,
+        local_account,
+        peer_account,
+        governance,
+        validated_manifest,
+        verified_card,
+        observed_now_ms,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn prepare_accepted_contact_adoption_inner(
+    store: &Store,
+    local_account: AccountId,
+    peer_account: AccountId,
+    governance: &[RootGovernanceEnvelope],
+    validated_manifest: &ValidatedManifest,
+    verified_card: &CryptographicallyVerifiedHubCard,
+    observed_now_ms: u64,
+    detached_route: Option<&DeviceRouteEnvelope>,
+) -> Result<PreparedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
+    let read = store.database().begin_read().map_err(StoreError::from)?;
     let prepared_governance = store
         .peer_governance()
-        .prepare_merge(local_account, peer_account, governance)
+        .prepare_merge_in_read(&read, local_account, peer_account, governance)
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
-    let read = store.database().begin_read().map_err(StoreError::from)?;
     let route_authority = validate_complete_governance(peer_account, governance)
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?
         .authority_snapshot()
         .map_err(|_| AcceptedContactManifestAdoptionError::InvalidGovernance)?;
-    let route = verified_card
-        .card()
-        .unsigned
-        .route
-        .as_ref()
-        .map(|route| {
-            prepare_route_admission_in_read(&read, &route_authority, route, observed_now_ms)
-        })
-        .transpose()?;
+    let (route, exact_route) = match detached_route {
+        Some(detached) => {
+            let (prepared, disposition) = prepare_exact_route_admission_in_read(
+                &read,
+                &route_authority,
+                detached,
+                observed_now_ms,
+            )?;
+            let selector = prepared.selector();
+            let stable_endpoint = route_authority
+                .manifest()
+                .id_body
+                .active_devices
+                .as_slice()
+                .iter()
+                .find(|entry| {
+                    entry.device_id == selector.device_id
+                        && entry.device_generation == selector.device_generation
+                })
+                .map(|entry| entry.iroh_endpoint_id)
+                .ok_or(AcceptedContactManifestAdoptionError::AuthorityMismatch)?;
+            (
+                Some(prepared),
+                Some(PreparedAcceptedContactExactRoute {
+                    response_route: detached.clone(),
+                    disposition,
+                    selector,
+                    stable_endpoint,
+                    observed_now_ms,
+                }),
+            )
+        }
+        None => (
+            verified_card
+                .card()
+                .unsigned
+                .route
+                .as_ref()
+                .map(|route| {
+                    prepare_route_admission_in_read(&read, &route_authority, route, observed_now_ms)
+                })
+                .transpose()?,
+            None,
+        ),
+    };
     let current_contact =
         account_view::prepare_current_accepted_contact_in_read(&read, local_account, peer_account)
             .map_err(map_current_contact_error)?;
@@ -232,6 +405,7 @@ fn prepare_accepted_contact_adoption(
         hub_card_outcome,
         route_authority,
         route,
+        exact_route,
         current_contact,
         digest: [0; 32],
         _seal: PreparedAcceptedContactSeal,
@@ -246,6 +420,21 @@ fn apply_prepared_accepted_contact_adoption(
     inject_fault: bool,
     publication_guard: Option<LocalPublicationGuard<'_>>,
 ) -> Result<AcceptedContactManifestAdoption, AcceptedContactManifestAdoptionError> {
+    Ok(apply_prepared_accepted_contact_adoption_inner(
+        store,
+        prepared,
+        inject_fault,
+        publication_guard,
+    )?
+    .adoption)
+}
+
+fn apply_prepared_accepted_contact_adoption_inner(
+    store: &Store,
+    prepared: &PreparedAcceptedContactAdoption,
+    inject_fault: bool,
+    publication_guard: Option<LocalPublicationGuard<'_>>,
+) -> Result<AppliedAcceptedContactAdoption, AcceptedContactManifestAdoptionError> {
     verify_prepared_accepted_contact(prepared)?;
     #[cfg(test)]
     let _writer_activity = crate::peer_governance::begin_prepared_writer_activity();
@@ -311,25 +500,49 @@ fn apply_prepared_accepted_contact_adoption(
         }
         _ => return Err(AcceptedContactManifestAdoptionError::InvalidPrepared),
     };
-    let route_changed = checked_route
+    let route_report = checked_route
         .map(apply_checked_route_admission_in_write)
-        .transpose()?
-        .is_some_and(|report| report.changed());
+        .transpose()?;
+    let exact_route_outcome = match &prepared.exact_route {
+        Some(exact) => match &exact.disposition {
+            PreparedExactRouteDisposition::Candidate => {
+                let report = route_report
+                    .as_ref()
+                    .ok_or(AcceptedContactManifestAdoptionError::InvalidPrepared)?;
+                Some(AcceptedContactExactRouteOutcome::Applied(report.outcome()))
+            }
+            PreparedExactRouteDisposition::RetainedHigher {
+                response_generation,
+                retained_generation,
+                ..
+            } => Some(AcceptedContactExactRouteOutcome::RetainedHigher {
+                response_generation: *response_generation,
+                retained_generation: *retained_generation,
+            }),
+        },
+        None => None,
+    };
+    let route_changed = route_report.as_ref().is_some_and(|report| report.changed());
+    let authority_adopted = governance_outcome == crate::PeerGovernanceDeltaApplyOutcome::Applied
+        || hub_card_outcome != HubCardPutOutcome::AlreadyPresent;
     account_view::invalidate_in_write(&write, prepared.local_account)?;
     if inject_fault {
         return Err(AcceptedContactManifestAdoptionError::InjectedWriteFault);
     }
     write.commit().map_err(StoreError::from)?;
 
-    Ok(AcceptedContactManifestAdoption {
+    let adoption = AcceptedContactManifestAdoption {
         local_account: prepared.local_account,
         peer_account: prepared.peer_account,
         manifest_id: prepared.manifest_id,
         peer_governance_frontier: frontier,
         hub_card_outcome,
-        changed: governance_outcome == crate::PeerGovernanceDeltaApplyOutcome::Applied
-            || hub_card_outcome != HubCardPutOutcome::AlreadyPresent
-            || route_changed,
+        changed: authority_adopted || route_changed,
+    };
+    Ok(AppliedAcceptedContactAdoption {
+        adoption,
+        authority_adopted,
+        exact_route_outcome,
     })
 }
 
@@ -357,6 +570,44 @@ fn verify_prepared_accepted_contact(
         prepared.peer_account,
     )
     .map_err(map_current_contact_error)?;
+    if let Some(exact) = &prepared.exact_route {
+        let active = prepared
+            .route_authority
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .find(|entry| {
+                entry.device_id == exact.selector.device_id
+                    && entry.device_generation == exact.selector.device_generation
+            })
+            .ok_or(AcceptedContactManifestAdoptionError::InvalidPrepared)?;
+        if prepared
+            .route
+            .as_ref()
+            .map(PreparedRouteAdmission::selector)
+            != Some(exact.selector)
+            || exact.response_route.unsigned.account_id != prepared.peer_account
+            || exact.response_route.unsigned.device_id != exact.selector.device_id
+            || exact.response_route.unsigned.device_generation != exact.selector.device_generation
+            || active.iroh_endpoint_id != exact.stable_endpoint
+            || exact.observed_now_ms == 0
+            || matches!(
+                &exact.disposition,
+                PreparedExactRouteDisposition::RetainedHigher {
+                    response_generation,
+                    retained_generation,
+                    retained_route,
+                } if *retained_generation <= *response_generation
+                    || retained_route.unsigned.route_generation != *retained_generation
+                    || retained_route.unsigned.device_id != exact.selector.device_id
+                    || retained_route.unsigned.device_generation != exact.selector.device_generation
+            )
+        {
+            return Err(AcceptedContactManifestAdoptionError::InvalidPrepared);
+        }
+    }
     Ok(())
 }
 
@@ -374,6 +625,42 @@ fn accepted_contact_digest(
         Some(route) => {
             hasher.update(&[1]);
             hasher.update(route.digest());
+        }
+        None => {
+            hasher.update(&[0]);
+        }
+    }
+    match &prepared.exact_route {
+        Some(exact) => {
+            hasher.update(&[1]);
+            hasher.update(
+                derive_device_route_envelope_digest(&exact.response_route)
+                    .map_err(crate::DeviceRouteStoreError::from)?
+                    .as_bytes(),
+            );
+            hasher.update(exact.selector.device_id.as_bytes());
+            hasher.update(&exact.selector.device_generation.to_be_bytes());
+            hasher.update(exact.stable_endpoint.as_bytes());
+            hasher.update(&exact.observed_now_ms.to_be_bytes());
+            match &exact.disposition {
+                PreparedExactRouteDisposition::Candidate => {
+                    hasher.update(&[1]);
+                }
+                PreparedExactRouteDisposition::RetainedHigher {
+                    response_generation,
+                    retained_generation,
+                    retained_route,
+                } => {
+                    hasher.update(&[2]);
+                    hasher.update(&response_generation.to_be_bytes());
+                    hasher.update(&retained_generation.to_be_bytes());
+                    hasher.update(
+                        derive_device_route_envelope_digest(retained_route)
+                            .map_err(crate::DeviceRouteStoreError::from)?
+                            .as_bytes(),
+                    );
+                }
+            }
         }
         None => {
             hasher.update(&[0]);
@@ -541,9 +828,76 @@ mod tests {
             .unwrap()
     }
 
+    struct LocalRouteFixture {
+        account: AccountId,
+        authority: hub_viewbase::GovernanceAuthoritySnapshot,
+        token: DeviceRouteCommitToken,
+        endpoint: IrohEndpointId,
+        selector: DeviceRouteSelector,
+    }
+
+    fn local_route_fixture(store: &Store) -> LocalRouteFixture {
+        let root = AccountMnemonic::import(LOCAL_MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap();
+        let device = DeviceKeyBundle::generate(
+            1,
+            &mut ScriptEntropy {
+                values: [[41; 32], [42; 32], [43; 32]],
+                index: 0,
+            },
+        )
+        .unwrap();
+        let account = root.account_id();
+        let endpoint = IrohEndpointId::from_bytes([44; 32]);
+        let authorization = root
+            .authorize_device(
+                &device,
+                endpoint,
+                MailboxInboxId::from_bytes([45; 32]),
+                GovernanceRefs::new(Vec::new()).unwrap(),
+                0,
+            )
+            .unwrap();
+        store.governance().append(&authorization, &[]).unwrap();
+        let authority = validate_complete_governance(account, std::slice::from_ref(&authorization))
+            .unwrap()
+            .authority_snapshot()
+            .unwrap();
+        let route = device_route(account, &device, 1);
+        store.device_routes().admit(&authority, &route, 2).unwrap();
+        let selector = DeviceRouteSelector {
+            account_id: account,
+            device_id: device.device_id(),
+            device_generation: device.generation(),
+        };
+        let (_, token) = store
+            .device_routes()
+            .selected_with_token(&authority, selector, endpoint, 2)
+            .unwrap();
+        LocalRouteFixture {
+            account,
+            authority,
+            token,
+            endpoint,
+            selector,
+        }
+    }
+
+    fn local_route_fixture_account() -> AccountId {
+        AccountMnemonic::import(LOCAL_MNEMONIC)
+            .unwrap()
+            .derive_root_signing_key()
+            .unwrap()
+            .account_id()
+    }
+
     struct PeerFixture {
         account: AccountId,
         current_device: DeviceKeyBundle,
+        target_device: DeviceKeyBundle,
+        target_route: DeviceRouteEnvelope,
         governance: Vec<RootGovernanceEnvelope>,
         old_manifest: ValidatedManifest,
         old_card: CryptographicallyVerifiedHubCard,
@@ -574,11 +928,21 @@ mod tests {
                 },
             )
             .unwrap();
+            let target_device = DeviceKeyBundle::generate(
+                1,
+                &mut ScriptEntropy {
+                    values: [[16; 32], [17; 32], [18; 32]],
+                    index: 0,
+                },
+            )
+            .unwrap();
             let mailbox = MailboxInboxId::from_bytes([20; 32]);
             let old_endpoint = IrohEndpointId::from_bytes([21; 32]);
             let current_endpoint = IrohEndpointId::from_bytes([24; 32]);
+            let target_endpoint = IrohEndpointId::from_bytes([25; 32]);
             let old_route = device_route(root.account_id(), &old_device, 1);
             let current_route = device_route(root.account_id(), &current_device, 1);
+            let target_route = device_route(root.account_id(), &target_device, 1);
             let authorize_old = root
                 .authorize_device(
                     &old_device,
@@ -598,17 +962,31 @@ mod tests {
                     1,
                 )
                 .unwrap();
+            let authorize_target = root
+                .authorize_device(
+                    &target_device,
+                    target_endpoint,
+                    mailbox,
+                    GovernanceRefs::new(vec![authorize_current.unsigned.governance_op_id]).unwrap(),
+                    2,
+                )
+                .unwrap();
             let revoke_old = root
                 .revoke_device(
                     old_device.device_id(),
                     old_device.generation(),
                     0,
                     None,
-                    GovernanceRefs::new(vec![authorize_current.unsigned.governance_op_id]).unwrap(),
-                    2,
+                    GovernanceRefs::new(vec![authorize_target.unsigned.governance_op_id]).unwrap(),
+                    3,
                 )
                 .unwrap();
-            let governance = vec![authorize_old, authorize_current, revoke_old];
+            let governance = vec![
+                authorize_old,
+                authorize_current,
+                authorize_target,
+                revoke_old,
+            ];
             let old_complete =
                 validate_complete_governance(root.account_id(), &old_governance).unwrap();
             let old_manifest = old_complete
@@ -706,6 +1084,8 @@ mod tests {
             Self {
                 account: root.account_id(),
                 current_device,
+                target_device,
+                target_route,
                 governance,
                 old_manifest: old_validated,
                 old_card: verify_hub_card(&old_card, &old_manifest).unwrap(),
@@ -927,6 +1307,414 @@ mod tests {
                 Some(route)
             );
         }
+    }
+
+    #[test]
+    fn detached_exact_route_adopts_non_card_signer_atomically_and_survives_restart() {
+        let temp = tempfile::tempdir().unwrap();
+        let peer = PeerFixture::new();
+        let selector = DeviceRouteSelector {
+            account_id: peer.account,
+            device_id: peer.target_device.device_id(),
+            device_generation: peer.target_device.generation(),
+        };
+        {
+            let store = Store::open(Some(temp.path())).unwrap();
+            let local = local_route_fixture(&store);
+            let checkpoint = install_checkpoint(
+                &store,
+                local.account,
+                &peer,
+                peer.account,
+                peer.old_manifest.manifest_id(),
+                ContactState::ACCEPTED,
+            );
+            let adopted = store
+                .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                    local.account,
+                    peer.account,
+                    &peer.governance,
+                    &peer.manifest,
+                    &peer.card,
+                    &peer.target_route,
+                    2,
+                    &local.authority,
+                    &local.token,
+                    local.endpoint,
+                )
+                .unwrap();
+            assert!(adopted.authority_adopted());
+            assert_eq!(
+                adopted.exact_route_outcome(),
+                &AcceptedContactExactRouteOutcome::Applied(DeviceRouteInstallOutcome::Inserted)
+            );
+            restore_checkpoint_after_adoption(&store, checkpoint, adopted.adoption());
+            let authority = store
+                .prepare_accepted_contact_route_authority(
+                    local.account,
+                    peer.account,
+                    peer.card.card(),
+                    selector,
+                    2,
+                )
+                .unwrap();
+            assert_eq!(authority.route(), &peer.target_route);
+            assert_eq!(
+                store
+                    .revalidate_accepted_contact_route_authority(&authority, 2)
+                    .unwrap(),
+                peer.target_route
+            );
+            assert_ne!(
+                peer.card.card().unsigned.signer_device_id,
+                peer.target_route.unsigned.device_id
+            );
+            assert_eq!(
+                store
+                    .device_routes()
+                    .state(selector)
+                    .unwrap()
+                    .unwrap()
+                    .selected_envelope(),
+                Some(&peer.target_route)
+            );
+        }
+        let reopened = Store::open(Some(temp.path())).unwrap();
+        let authority = reopened
+            .prepare_accepted_contact_route_authority(
+                local_route_fixture_account(),
+                peer.account,
+                peer.card.card(),
+                selector,
+                3,
+            )
+            .unwrap();
+        assert_eq!(
+            reopened
+                .revalidate_accepted_contact_route_authority(&authority, 3)
+                .unwrap(),
+            peer.target_route
+        );
+        assert_eq!(
+            reopened
+                .device_routes()
+                .state(selector)
+                .unwrap()
+                .unwrap()
+                .selected_envelope(),
+            Some(&peer.target_route)
+        );
+    }
+
+    #[test]
+    fn detached_exact_lower_response_retains_guarded_higher_route() {
+        let temp = tempfile::tempdir().unwrap();
+        let peer = PeerFixture::new();
+        let route_n_plus_one = device_route(peer.account, &peer.target_device, 2);
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = local_route_fixture(&store);
+        let checkpoint = install_checkpoint(
+            &store,
+            local.account,
+            &peer,
+            peer.account,
+            peer.old_manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let first = store
+            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &route_n_plus_one,
+                2,
+                &local.authority,
+                &local.token,
+                local.endpoint,
+            )
+            .unwrap();
+        let checkpoint = restore_checkpoint_after_adoption(&store, checkpoint, first.adoption());
+        let (_, refreshed_local_token) = store
+            .device_routes()
+            .selected_with_token(&local.authority, local.selector, local.endpoint, 3)
+            .unwrap();
+
+        let retained = store
+            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &peer.target_route,
+                3,
+                &local.authority,
+                &refreshed_local_token,
+                local.endpoint,
+            )
+            .unwrap();
+        assert_eq!(
+            retained.exact_route_outcome(),
+            &AcceptedContactExactRouteOutcome::RetainedHigher {
+                response_generation: 1,
+                retained_generation: 2,
+            }
+        );
+        restore_checkpoint_after_adoption(&store, checkpoint, retained.adoption());
+        let authority = store
+            .prepare_accepted_contact_route_authority(
+                local.account,
+                peer.account,
+                peer.card.card(),
+                DeviceRouteSelector {
+                    account_id: peer.account,
+                    device_id: peer.target_device.device_id(),
+                    device_generation: peer.target_device.generation(),
+                },
+                3,
+            )
+            .unwrap();
+        assert_eq!(authority.route(), &route_n_plus_one);
+        assert_eq!(
+            store
+                .revalidate_accepted_contact_route_authority(&authority, 3)
+                .unwrap(),
+            route_n_plus_one
+        );
+        assert_eq!(
+            store
+                .device_routes()
+                .state(DeviceRouteSelector {
+                    account_id: peer.account,
+                    device_id: peer.target_device.device_id(),
+                    device_generation: peer.target_device.generation(),
+                })
+                .unwrap()
+                .unwrap()
+                .selected_envelope(),
+            Some(&route_n_plus_one)
+        );
+    }
+
+    #[test]
+    fn detached_exact_equal_conflict_commits_zero_selectable_effect() {
+        let temp = tempfile::tempdir().unwrap();
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = local_route_fixture(&store);
+        let checkpoint = install_checkpoint(
+            &store,
+            local.account,
+            &peer,
+            peer.account,
+            peer.old_manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let first = store
+            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &peer.target_route,
+                2,
+                &local.authority,
+                &local.token,
+                local.endpoint,
+            )
+            .unwrap();
+        let checkpoint = restore_checkpoint_after_adoption(&store, checkpoint, first.adoption());
+        let (_, refreshed_local_token) = store
+            .device_routes()
+            .selected_with_token(&local.authority, local.selector, local.endpoint, 3)
+            .unwrap();
+        let mut conflict_unsigned = peer.target_route.unsigned.clone();
+        conflict_unsigned.expires_at_ms -= 1;
+        let conflict = peer
+            .target_device
+            .sign_device_route(conflict_unsigned)
+            .unwrap();
+
+        let conflicted = store
+            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &conflict,
+                3,
+                &local.authority,
+                &refreshed_local_token,
+                local.endpoint,
+            )
+            .unwrap();
+        assert_eq!(
+            conflicted.exact_route_outcome(),
+            &AcceptedContactExactRouteOutcome::Applied(DeviceRouteInstallOutcome::Conflicted)
+        );
+        restore_checkpoint_after_adoption(&store, checkpoint, conflicted.adoption());
+        assert!(matches!(
+            store.prepare_accepted_contact_route_authority(
+                local.account,
+                peer.account,
+                peer.card.card(),
+                DeviceRouteSelector {
+                    account_id: peer.account,
+                    device_id: peer.target_device.device_id(),
+                    device_generation: peer.target_device.generation(),
+                },
+                3,
+            ),
+            Err(crate::AcceptedContactRouteAuthorityError::DeviceRoute(
+                crate::DeviceRouteStoreError::RouteGenerationConflicted { generation: 1 }
+            ))
+        ));
+        let state = store
+            .device_routes()
+            .state(DeviceRouteSelector {
+                account_id: peer.account,
+                device_id: peer.target_device.device_id(),
+                device_generation: peer.target_device.generation(),
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(state.conflict_digests().len(), 2);
+        assert!(state.selected_envelope().is_none());
+    }
+
+    #[test]
+    fn detached_exact_route_requires_current_accepted_contact_before_effect() {
+        let temp = tempfile::tempdir().unwrap();
+        let peer = PeerFixture::new();
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = local_route_fixture(&store);
+        install_checkpoint(
+            &store,
+            local.account,
+            &peer,
+            peer.account,
+            peer.old_manifest.manifest_id(),
+            ContactState::PENDING,
+        );
+
+        assert!(matches!(
+            store.adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &peer.target_route,
+                2,
+                &local.authority,
+                &local.token,
+                local.endpoint,
+            ),
+            Err(AcceptedContactManifestAdoptionError::ContactNotAccepted)
+        ));
+        assert!(store.hub_cards().current(peer.account).unwrap().is_none());
+        assert!(
+            store
+                .peer_governance()
+                .snapshot(local.account, peer.account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .device_routes()
+                .state(DeviceRouteSelector {
+                    account_id: peer.account,
+                    device_id: peer.target_device.device_id(),
+                    device_generation: peer.target_device.generation(),
+                })
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn detached_exact_post_commit_proof_rejects_route_interleaving() {
+        let temp = tempfile::tempdir().unwrap();
+        let peer = PeerFixture::new();
+        let route_n_plus_one = device_route(peer.account, &peer.target_device, 2);
+        let selector = DeviceRouteSelector {
+            account_id: peer.account,
+            device_id: peer.target_device.device_id(),
+            device_generation: peer.target_device.generation(),
+        };
+        let store = Store::open(Some(temp.path())).unwrap();
+        let local = local_route_fixture(&store);
+        let checkpoint = install_checkpoint(
+            &store,
+            local.account,
+            &peer,
+            peer.account,
+            peer.old_manifest.manifest_id(),
+            ContactState::ACCEPTED,
+        );
+        let first = store
+            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &peer.target_route,
+                2,
+                &local.authority,
+                &local.token,
+                local.endpoint,
+            )
+            .unwrap();
+        let checkpoint = restore_checkpoint_after_adoption(&store, checkpoint, first.adoption());
+        let proof_n = store
+            .prepare_accepted_contact_route_authority(
+                local.account,
+                peer.account,
+                peer.card.card(),
+                selector,
+                2,
+            )
+            .unwrap();
+        let (_, refreshed_local_token) = store
+            .device_routes()
+            .selected_with_token(&local.authority, local.selector, local.endpoint, 3)
+            .unwrap();
+        let advanced = store
+            .adopt_accepted_contact_manifest_with_detached_route_for_publication(
+                local.account,
+                peer.account,
+                &peer.governance,
+                &peer.manifest,
+                &peer.card,
+                &route_n_plus_one,
+                3,
+                &local.authority,
+                &refreshed_local_token,
+                local.endpoint,
+            )
+            .unwrap();
+        restore_checkpoint_after_adoption(&store, checkpoint, advanced.adoption());
+
+        assert!(matches!(
+            store.revalidate_accepted_contact_route_authority(&proof_n, 3),
+            Err(crate::AcceptedContactRouteAuthorityError::PreparedStateChanged)
+        ));
+        let proof_n_plus_one = store
+            .prepare_accepted_contact_route_authority(
+                local.account,
+                peer.account,
+                peer.card.card(),
+                selector,
+                3,
+            )
+            .unwrap();
+        assert_eq!(proof_n_plus_one.route(), &route_n_plus_one);
     }
 
     #[test]
@@ -1659,7 +2447,7 @@ mod tests {
         peer: AccountId,
         peer_manifest: ManifestId,
         state: ContactState,
-    ) {
+    ) -> AccountViewCheckpoint {
         let local_frontier = store.governance().frontier(local).unwrap();
         let local_manifest = if local_frontier.is_empty() {
             empty_manifest(local)
@@ -1792,6 +2580,20 @@ mod tests {
         checkpoint.validate_integrity().unwrap();
         write.commit().unwrap();
         account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
+        checkpoint
+    }
+
+    fn restore_checkpoint_after_adoption(
+        store: &Store,
+        mut checkpoint: AccountViewCheckpoint,
+        adoption: &AcceptedContactManifestAdoption,
+    ) -> AccountViewCheckpoint {
+        checkpoint.frontier.peer_governance =
+            AccountPeerGovernanceFrontiers::new(vec![adoption.peer_governance_frontier().clone()])
+                .unwrap();
+        checkpoint.validate_integrity().unwrap();
+        account_view::put_trusted_checkpoint_for_test(store, &checkpoint);
+        checkpoint
     }
 
     fn relationship_fixture_event(peer: &PeerFixture, local: AccountId) -> SignedRelationshipEvent {
