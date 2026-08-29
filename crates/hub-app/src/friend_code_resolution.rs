@@ -3,7 +3,7 @@ use hub_core::{
     friend_invite::FriendInvite,
     ids::{AccountId, IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
-    wire::{FriendSubmissionSecret, MailboxOutcome, WireVersion},
+    wire::{FriendSubmissionSecret, MailboxOutcome},
 };
 use hub_crypto::{EntropyError, EntropySource, OsEntropy};
 use hub_net::{IrohEndpoint, IrohEndpointAddr, MailboxClient, MailboxClientError};
@@ -52,10 +52,7 @@ pub(crate) async fn resolve_friend_code_on_endpoint(
             endpoint,
             mailbox.destination(),
             MailboxRequestId::from_bytes(request_id),
-            &MailboxResolveRequest {
-                version: WireVersion::new(),
-                friend_submission_secret: code.secret(),
-            },
+            &MailboxResolveRequest::any_current(code.secret()),
         )
         .await?;
     match result.response.outcome {
@@ -107,10 +104,7 @@ pub(crate) async fn refresh_accepted_contact_from_resolver(
             endpoint,
             destination,
             MailboxRequestId::from_bytes(request_id),
-            &MailboxResolveRequest {
-                version: WireVersion::new(),
-                friend_submission_secret: secret,
-            },
+            &MailboxResolveRequest::any_current(secret),
         )
         .await?;
     match result.response.outcome {

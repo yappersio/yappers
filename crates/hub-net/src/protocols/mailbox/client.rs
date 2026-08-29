@@ -79,6 +79,9 @@ impl MailboxClient {
         request_id: MailboxRequestId,
         request: &MailboxResolveRequest,
     ) -> Result<UnverifiedMailboxResolveResult, MailboxClientError> {
+        if request.query_kind() != hub_core::mailbox::MailboxResolveQueryKind::ANY_CURRENT {
+            return Err(MailboxClientError::InvalidRequest);
+        }
         let response = self
             .execute(
                 endpoint,

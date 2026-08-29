@@ -5,7 +5,7 @@ use hub_core::{
     governance::GovernanceRefs,
     ids::{IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
-    wire::{MailboxOutcome, WireVersion},
+    wire::MailboxOutcome,
 };
 use hub_crypto::{AccountMnemonic, DeviceKeyBundle, OsEntropy, VaultPassword};
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
@@ -59,10 +59,7 @@ async fn local_account_publishes_and_reuses_resolvable_hub_card() {
             node.endpoint(),
             route.destination(),
             MailboxRequestId::from_bytes([61; 16]),
-            &MailboxResolveRequest {
-                version: WireVersion::new(),
-                friend_submission_secret: prepared.friend_code().secret(),
-            },
+            &MailboxResolveRequest::any_current(prepared.friend_code().secret()),
         )
         .await
         .unwrap();
@@ -110,10 +107,7 @@ async fn large_account_publishes_and_resolves_proofless_hub_card() {
             node.endpoint(),
             route.destination(),
             MailboxRequestId::from_bytes([62; 16]),
-            &MailboxResolveRequest {
-                version: WireVersion::new(),
-                friend_submission_secret: prepared.friend_code().secret(),
-            },
+            &MailboxResolveRequest::any_current(prepared.friend_code().secret()),
         )
         .await
         .unwrap();
