@@ -49,13 +49,26 @@ import {
   unavailableDiagnosticObservation,
   unavailableDObservation,
 } from "./runtime/settled-metadata-evidence.mjs";
+import {
+  buildUnavailableFirstMessageCorrelationEvidence,
+  buildFirstMessageCorrelationEvidence,
+  createFirstMessageBindings,
+} from "./runtime/first-message-correlation.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(here, "..");
 const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
-const artifacts = path.join(targetRoot, "desktop-spaces-runtime-smoke");
-const evidenceFile = path.join(artifacts, "evidence.json");
+const firstMessageOnly = process.env.HUB_SPACES_FIRST_MESSAGE_ONLY === "1";
+const firstMessageCorrelationEnabled =
+  firstMessageOnly || process.env.HUB_SPACES_FIRST_MESSAGE_CORRELATION === "1";
+const artifacts = path.join(
+  targetRoot,
+  firstMessageOnly ? "first-message-propagation-runtime" : "desktop-spaces-runtime-smoke",
+);
+const evidenceFile = firstMessageOnly
+  ? path.join(targetRoot, "probe-evidence", "first-message-propagation-correlation.json")
+  : path.join(artifacts, "evidence.json");
 const desktopExecutable =
   process.env.HUB_DESKTOP_EXE ??
   (process.platform === "win32"
@@ -65,6 +78,11 @@ const startupTimeoutMs = 60_000;
 const invokeTimeoutMs = 60_000;
 const workflowTimeoutMs = parseWorkflowTimeout(process.env.HUB_SPACES_WORKFLOW_TIMEOUT_MS);
 const metadataOnly = process.env.HUB_SPACES_METADATA_ONLY === "1";
+assert.equal(
+  metadataOnly && firstMessageOnly,
+  false,
+  "metadata-only and first-message-only modes are mutually exclusive",
+);
 const clientIds = ["owner-a1", "owner-a2", "member-b1", "member-c1", "invitee-d1"];
 const roomDetailClientLabels = new Map([
   ["owner-a1", "A1"],
@@ -297,6 +315,7 @@ assert.equal(path.dirname(artifacts), targetRoot, "evidence path escaped reposit
 await access(desktopExecutable);
 await rm(artifacts, { recursive: true, force: true });
 await mkdir(artifacts, { recursive: true });
+await mkdir(path.dirname(evidenceFile), { recursive: true });
 const execution = await executionEvidence();
 
 const linuxVaultBaseline = await captureLinuxVaultBaseline();
@@ -314,6 +333,11 @@ let activeSpaceId = null;
 let workflowPhase = "setup";
 let metadataEvidenceCapture = null;
 let metadataDObservation = null;
+const firstMessageBindings = firstMessageCorrelationEnabled
+  ? createFirstMessageBindings({ registerSecret: (value) => secrets.add(value, true) })
+  : null;
+let firstMessageCapture = null;
+let firstMessageCaptureFailure = null;
 
 try {
   for (const app of await launchDesktopClients({
@@ -494,35 +518,95 @@ try {
   step("online", "update_channel", "converged");
 
   workflowPhase = "first_message";
+  assert.equal(liveMetadata.messages.length, 0, "first-message barrier is not empty");
+  if (firstMessageCorrelationEnabled) {
+    const begun = await Promise.all(
+      memberApps().map((current) =>
+        invoke(current, "begin_space_first_message_correlation", { spaceId })
+      ),
+    );
+    assert.equal(begun.every(({ status, runOrdinal }) =>
+      status === "ready" && runOrdinal === "1"
+    ), true, "first-message collector did not start exactly once");
+  }
   const ownerMessage = await sendMessage(app("owner-a1"), spaceId, channelId, "live-owner");
-  await waitForConvergence(
-    memberApps(),
-    spaceId,
-    channelId,
-    "first active segment convergence",
-    [ownerMessage.messageId],
-  );
-  const memberMessage = await sendMessage(
-    app("member-b1"),
-    spaceId,
-    channelId,
-    "live-member-b",
-  );
+  firstMessageBindings?.bind({
+    alias: "M_OWNER",
+    authorClient: "A1",
+    authorAccountRole: "owner",
+    authorDeviceRole: "primary",
+    response: ownerMessage,
+  });
   const pairedOwnerMessage = await sendMessage(
     app("owner-a2"),
     spaceId,
     channelId,
     "live-owner-paired",
   );
-  await waitForConvergence(
-    memberApps(),
+  firstMessageBindings?.bind({
+    alias: "M_PAIRED",
+    authorClient: "A2",
+    authorAccountRole: "owner",
+    authorDeviceRole: "paired",
+    response: pairedOwnerMessage,
+  });
+  const memberMessage = await sendMessage(
+    app("member-b1"),
     spaceId,
     channelId,
-    "live message convergence",
-    [ownerMessage.messageId, memberMessage.messageId, pairedOwnerMessage.messageId],
+    "live-member-b",
   );
+  firstMessageBindings?.bind({
+    alias: "M_MEMBER_B",
+    authorClient: "B",
+    authorAccountRole: "member",
+    authorDeviceRole: "primary",
+    response: memberMessage,
+  });
+  if (firstMessageCorrelationEnabled) {
+    const operationIds = firstMessageBindings.rawOperationIds();
+    const bound = await Promise.all(
+      memberApps().map((current) =>
+        invoke(current, "bind_space_first_message_operations", { spaceId, operationIds })
+      ),
+    );
+    assert.equal(
+      bound.every(({ status, runOrdinal }) => status === "bound" && runOrdinal === "1"),
+      true,
+      "first-message operations were not bound on every participant",
+    );
+  }
+  let firstMessageConvergenceError = null;
+  try {
+    await waitForConvergence(
+      memberApps(),
+      spaceId,
+      channelId,
+      "live message convergence",
+      [ownerMessage.messageId, pairedOwnerMessage.messageId, memberMessage.messageId],
+    );
+  } catch (error) {
+    firstMessageConvergenceError = error;
+  }
+  if (firstMessageCorrelationEnabled) {
+    try {
+      firstMessageCapture = await captureFirstMessageCorrelation(
+        spaceId,
+        channelId,
+        firstMessageBindings,
+      );
+    } catch (error) {
+      firstMessageCaptureFailure = {
+        failureCode: error.firstMessageFailureCode ?? "capture_unavailable",
+        sealedCaptures: error.sealedCaptures ?? {},
+      };
+      throw error;
+    }
+  }
+  if (firstMessageConvergenceError !== null) throw firstMessageConvergenceError;
   step("online", "send_message", "converged");
 
+  if (!firstMessageOnly) {
   workflowPhase = "offline_restart";
   await stopClient("member-c1");
   const beforeOfflineMutation = await waitForReadableSpaceDetail(
@@ -820,11 +904,14 @@ try {
   );
   step("online", "ban_member", "denied");
   }
+  }
 
   workflowPhase = "final_convergence";
   await assertNoPageErrors();
   await assertEphemeralSecretsAbsentFromPages();
-  if (!metadataOnly) await canonicalState(app("owner-a1"), spaceId, channelId);
+  if (!metadataOnly && !firstMessageOnly) {
+    await canonicalState(app("owner-a1"), spaceId, channelId);
+  }
   step("teardown", "sync", "passed");
 } catch (error) {
   primaryFailure = error;
@@ -904,6 +991,50 @@ if (metadataEvidenceCapture !== null && metadataDObservation !== null) {
     dObservation: metadataDObservation,
   });
 }
+if (firstMessageCapture !== null && firstMessageBindings !== null) {
+  try {
+    evidence.firstMessageCorrelation = buildFirstMessageCorrelationEvidence({
+      bindings: firstMessageBindings,
+      ...firstMessageCapture,
+      metadataControlState:
+        metadataEvidenceCapture !== null
+        && metadataDObservation?.diagnosticOutcome === "success"
+        && metadataDObservation.authorityState === "missing_room"
+          ? "green"
+          : "unavailable",
+      dExpectedAbsence:
+        metadataDObservation?.diagnosticOutcome === "success"
+        && metadataDObservation.authorityState === "missing_room",
+      manualRetry: evidence.execution.manualRetryCount,
+      teardownComplete: evidence.execution.teardownStatus === "complete",
+      processLeak: evidence.execution.processLeak,
+    });
+  } catch (error) {
+    finalizationFailures.push(error);
+  }
+} else if (firstMessageCaptureFailure !== null && firstMessageBindings !== null) {
+  try {
+    evidence.firstMessageCorrelation = buildUnavailableFirstMessageCorrelationEvidence({
+      bindings: firstMessageBindings,
+      ...firstMessageCaptureFailure,
+      metadataControlState:
+        metadataEvidenceCapture !== null
+        && metadataDObservation?.diagnosticOutcome === "success"
+        && metadataDObservation.authorityState === "missing_room"
+          ? "green"
+          : "unavailable",
+      dExpectedAbsence:
+        metadataDObservation?.diagnosticOutcome === "success"
+        && metadataDObservation.authorityState === "missing_room",
+      manualRetry: evidence.execution.manualRetryCount,
+      teardownComplete: evidence.execution.teardownStatus === "complete",
+      processLeak: evidence.execution.processLeak,
+    });
+  } catch (error) {
+    finalizationFailures.push(error);
+  }
+}
+evidence.complete = primaryFailure === null && finalizationFailures.length === 0;
 evidence.roomDetailCorrelation = roomDetailCorrelation.snapshot();
 if (failureDiagnostics.size > 0) {
   evidence.failureDiagnostics = [...failureDiagnostics.values()];
@@ -916,6 +1047,7 @@ try {
   finalizationFailures.push(error);
 }
 secrets.clear();
+firstMessageBindings?.clear();
 
 if (primaryFailure !== null || finalizationFailures.length > 0) {
   throw new AggregateError(
@@ -935,6 +1067,90 @@ function account(clientId) {
   const current = accounts.get(clientId);
   assert.ok(current, `client ${clientId} has no recorded account`);
   return current;
+}
+
+async function captureFirstMessageCorrelation(spaceId, channelId, bindings) {
+  const operationIds = bindings.rawOperationIds();
+  const messageIds = bindings.rawMessageIds();
+  const byLabel = new Map([
+    ["A1", app("owner-a1")],
+    ["A2", app("owner-a2")],
+    ["B", app("member-b1")],
+    ["C", app("member-c1")],
+  ]);
+  const capture = async (seal) => {
+    const results = await Promise.allSettled([...byLabel].map(async ([label, current]) => [
+      label,
+      await invoke(current, "capture_space_first_message_correlation", {
+        spaceId,
+        channelId,
+        operationIds,
+        seal,
+      }),
+    ]));
+    const values = {};
+    const failures = [];
+    for (const result of results) {
+      if (result.status === "fulfilled") values[result.value[0]] = result.value[1];
+      else failures.push(result.reason);
+    }
+    return { values, failures };
+  };
+  let capturesBefore = {};
+  let queryPresenceByClient = {};
+  let captureFailure = null;
+  let failureCode = "capture_unavailable";
+  let sealedCaptures = {};
+  try {
+    const before = await capture(false);
+    capturesBefore = before.values;
+    if (before.failures.length > 0) throw new AggregateError(before.failures, "initial capture failed");
+    if (Object.values(capturesBefore).some(({ durable }) => durable.status !== "available")) {
+      throw new Error("initial durable capture unavailable");
+    }
+    const states = await Promise.all(
+      [...byLabel].map(async ([label, current]) => [
+        label,
+        await canonicalState(current, spaceId, channelId),
+      ]),
+    );
+    queryPresenceByClient = Object.fromEntries(
+      states.map(([label, state]) => [
+        label,
+        messageIds.map((messageId) =>
+          state.messages.some((message) => message.messageId === messageId)
+        ),
+      ]),
+    );
+  } catch (error) {
+    captureFailure = error;
+    failureCode = Object.keys(capturesBefore).length === 4
+      ? "query_unavailable"
+      : "capture_unavailable";
+  } finally {
+    const sealed = await capture(true);
+    sealedCaptures = sealed.values;
+    if (sealed.failures.length > 0) {
+      const sealFailure = new AggregateError(sealed.failures, "final correlation seal failed");
+      captureFailure = captureFailure === null
+        ? sealFailure
+        : new AggregateError([captureFailure, sealFailure], "capture and seal failed");
+      failureCode = "seal_unavailable";
+    } else if (Object.values(sealedCaptures).some(({ durable }) =>
+      durable.status !== "available"
+    )) {
+      captureFailure = captureFailure ?? new Error("final durable capture unavailable");
+      failureCode = "capture_unavailable";
+    }
+  }
+  if (captureFailure !== null) {
+    const error = new Error(`first-message correlation ${failureCode}`);
+    error.firstMessageFailureCode = failureCode;
+    error.sealedCaptures = sealedCaptures;
+    error.cause = captureFailure;
+    throw error;
+  }
+  return { capturesBefore, capturesAfter: sealedCaptures, queryPresenceByClient };
 }
 
 function memberApps() {
@@ -974,6 +1190,12 @@ async function executionEvidence() {
     ),
     settledMetadataEvidenceSha256: await sha256File(
       fileURLToPath(new URL("./runtime/settled-metadata-evidence.mjs", import.meta.url)),
+    ),
+    firstMessageCorrelationSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/first-message-correlation.mjs", import.meta.url)),
+    ),
+    firstMessageRustCorrelationSha256: await sha256File(
+      path.join(repoRoot, "crates", "hub-app", "src", "first_message_correlation.rs"),
     ),
     platform: process.platform,
     profile,

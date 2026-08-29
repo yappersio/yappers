@@ -654,6 +654,8 @@ try {
         terminalStopSha256: "6".repeat(64),
         canonicalBackendErrorSha256: "7".repeat(64),
         settledMetadataEvidenceSha256: "8".repeat(64),
+        firstMessageCorrelationSha256: "9".repeat(64),
+        firstMessageRustCorrelationSha256: "a".repeat(64),
         platform: process.platform,
         profile: "debug",
         worktreeState: "dirty",

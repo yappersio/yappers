@@ -578,6 +578,85 @@ pub struct SpaceNetworkDiagnostic {
     friend_packet_rejections: Vec<FriendPacketRejectionDiagnostic>,
 }
 
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstMessageCorrelationBeginDiagnostic {
+    status: &'static str,
+    run_ordinal: String,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FirstMessageCorrelationDiagnostic {
+    active: bool,
+    sealed: bool,
+    run_ordinal: String,
+    operation_capacity: u16,
+    participant_capacity: u16,
+    document_capacity: u16,
+    local_participant_pseudonym: Option<String>,
+    terminal: Option<&'static str>,
+    operations: Vec<FirstMessageOperationDiagnostic>,
+    documents: Vec<FirstMessageDocumentDiagnostic>,
+    durable: FirstMessageDurableDiagnostic,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstMessageOperationDiagnostic {
+    operation_pseudonym: String,
+    author_pseudonym: Option<String>,
+    document_pseudonym: Option<String>,
+    topology_document_pseudonyms: Vec<String>,
+    required_head_pseudonyms: Vec<String>,
+    events: Vec<FirstMessageEventDiagnostic>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstMessageDocumentDiagnostic {
+    document_pseudonym: String,
+    required_head_pseudonyms: Vec<String>,
+    events: Vec<FirstMessageEventDiagnostic>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstMessageEventDiagnostic {
+    participant_pseudonym: String,
+    stage: &'static str,
+    status: &'static str,
+    scope: &'static str,
+    first_failure: Option<&'static str>,
+    provider_role: &'static str,
+    work_pseudonym: Option<String>,
+    session_pseudonym: Option<String>,
+    required_heads_included: Option<bool>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstMessageDurableDiagnostic {
+    status: &'static str,
+    reason: Option<&'static str>,
+    room_revision: Option<String>,
+    operations: Vec<FirstMessageDurableOperationDiagnostic>,
+}
+
+#[cfg(debug_assertions)]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FirstMessageDurableOperationDiagnostic {
+    durable_present: bool,
+    outbox_state: &'static str,
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NetworkLifecycleTraceDiagnostic {
@@ -840,6 +919,108 @@ fn encode_metadata_pseudonym(
 
 fn encode_optional_u64(value: Option<u64>) -> Option<String> {
     value.map(|value| value.to_string())
+}
+
+#[cfg(debug_assertions)]
+fn first_message_correlation_diagnostic(
+    trace: hub_app::FirstMessageCorrelationSnapshot,
+    durable: Result<hub_app::FirstMessageDurableSnapshot, &'static str>,
+) -> FirstMessageCorrelationDiagnostic {
+    FirstMessageCorrelationDiagnostic {
+        active: trace.active,
+        sealed: trace.sealed,
+        run_ordinal: trace.run_ordinal.to_string(),
+        operation_capacity: trace.operation_capacity,
+        participant_capacity: trace.participant_capacity,
+        document_capacity: trace.document_capacity,
+        local_participant_pseudonym: encode_metadata_pseudonym(trace.local_participant_token),
+        terminal: trace
+            .terminal
+            .map(hub_app::FirstMessageCorrelationTerminal::code),
+        operations: trace
+            .operations
+            .into_iter()
+            .map(|operation| FirstMessageOperationDiagnostic {
+                operation_pseudonym: data_encoding::HEXLOWER
+                    .encode(&operation.operation_token.as_bytes()),
+                author_pseudonym: encode_metadata_pseudonym(operation.author_token),
+                document_pseudonym: encode_metadata_pseudonym(operation.document_token),
+                topology_document_pseudonyms: operation
+                    .topology_document_tokens
+                    .into_iter()
+                    .map(|token| data_encoding::HEXLOWER.encode(&token.as_bytes()))
+                    .collect(),
+                required_head_pseudonyms: operation
+                    .required_head_tokens
+                    .into_iter()
+                    .map(|token| data_encoding::HEXLOWER.encode(&token.as_bytes()))
+                    .collect(),
+                events: operation
+                    .events
+                    .into_iter()
+                    .map(first_message_event_diagnostic)
+                    .collect(),
+            })
+            .collect(),
+        documents: trace
+            .documents
+            .into_iter()
+            .map(|document| FirstMessageDocumentDiagnostic {
+                document_pseudonym: data_encoding::HEXLOWER
+                    .encode(&document.document_token.as_bytes()),
+                required_head_pseudonyms: document
+                    .required_head_tokens
+                    .into_iter()
+                    .map(|token| data_encoding::HEXLOWER.encode(&token.as_bytes()))
+                    .collect(),
+                events: document
+                    .events
+                    .into_iter()
+                    .map(first_message_event_diagnostic)
+                    .collect(),
+            })
+            .collect(),
+        durable: match durable {
+            Ok(durable) => FirstMessageDurableDiagnostic {
+                status: "available",
+                reason: None,
+                room_revision: Some(durable.room_revision.to_string()),
+                operations: durable
+                    .operations
+                    .into_iter()
+                    .map(|operation| FirstMessageDurableOperationDiagnostic {
+                        durable_present: operation.durable_present,
+                        outbox_state: operation.outbox_state.code(),
+                    })
+                    .collect(),
+            },
+            Err(reason) => FirstMessageDurableDiagnostic {
+                status: "unavailable",
+                reason: Some(reason),
+                room_revision: None,
+                operations: Vec::new(),
+            },
+        },
+    }
+}
+
+#[cfg(debug_assertions)]
+fn first_message_event_diagnostic(
+    event: hub_app::FirstMessageCorrelationEventSnapshot,
+) -> FirstMessageEventDiagnostic {
+    FirstMessageEventDiagnostic {
+        participant_pseudonym: data_encoding::HEXLOWER.encode(&event.participant_token.as_bytes()),
+        stage: event.stage.code(),
+        status: event.current_status.code(),
+        scope: event.scope.code(),
+        first_failure: event
+            .first_failure
+            .map(hub_app::FirstMessageCorrelationFailure::code),
+        provider_role: event.provider_role.code(),
+        work_pseudonym: encode_metadata_pseudonym(event.work_token),
+        session_pseudonym: encode_metadata_pseudonym(event.session_token),
+        required_heads_included: event.required_heads_included,
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -1442,6 +1623,75 @@ pub async fn get_space_network_diagnostic(
         room_sync,
         friend_packet_rejections,
     })
+}
+
+#[cfg(debug_assertions)]
+fn first_message_correlation_enabled() -> bool {
+    std::env::var("HUB_SPACES_FIRST_MESSAGE_ONLY").as_deref() == Ok("1")
+        || std::env::var("HUB_SPACES_FIRST_MESSAGE_CORRELATION").as_deref() == Ok("1")
+}
+
+#[cfg(debug_assertions)]
+fn first_message_command_error(diagnostic: &'static str) -> CommandError {
+    CommandError {
+        code: "first_message_correlation_unavailable",
+        diagnostic: Some(diagnostic),
+    }
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn begin_space_first_message_correlation(
+    space_id: String,
+    state: State<'_, DesktopState>,
+) -> Result<FirstMessageCorrelationBeginDiagnostic, CommandError> {
+    if !first_message_correlation_enabled() {
+        return Err(first_message_command_error("mode_disabled"));
+    }
+    let run_ordinal = state
+        .begin_first_message_correlation(space_id)
+        .map_err(first_message_command_error)?;
+    Ok(FirstMessageCorrelationBeginDiagnostic {
+        status: "ready",
+        run_ordinal: run_ordinal.to_string(),
+    })
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn bind_space_first_message_operations(
+    space_id: String,
+    operation_ids: Vec<String>,
+    state: State<'_, DesktopState>,
+) -> Result<FirstMessageCorrelationBeginDiagnostic, CommandError> {
+    if !first_message_correlation_enabled() {
+        return Err(first_message_command_error("mode_disabled"));
+    }
+    state
+        .bind_first_message_operations(space_id, operation_ids)
+        .map_err(first_message_command_error)?;
+    Ok(FirstMessageCorrelationBeginDiagnostic {
+        status: "bound",
+        run_ordinal: "1".to_owned(),
+    })
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+pub fn capture_space_first_message_correlation(
+    space_id: String,
+    channel_id: String,
+    operation_ids: Vec<String>,
+    seal: bool,
+    state: State<'_, DesktopState>,
+) -> Result<FirstMessageCorrelationDiagnostic, CommandError> {
+    if !first_message_correlation_enabled() {
+        return Err(first_message_command_error("mode_disabled"));
+    }
+    let (trace, durable) = state
+        .capture_first_message_correlation(space_id, channel_id, operation_ids, seal)
+        .map_err(first_message_command_error)?;
+    Ok(first_message_correlation_diagnostic(trace, durable))
 }
 
 const fn friend_packet_failure_family(
@@ -2761,7 +3011,8 @@ mod tests {
         FriendPacketRejectionDiagnostic, SpaceApprovalJoinRequest, SpaceApprovalJoinRequestAction,
         SpaceApprovalJoinRequestMutationResponse, SpaceApprovalJoinRequestWrite,
         SpaceApprovalJoinRequestsPageResponse, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
-        export_selected_space_attachment, network_route_diagnostic, terminal_governance_diagnostic,
+        export_selected_space_attachment, first_message_correlation_diagnostic,
+        network_route_diagnostic, terminal_governance_diagnostic,
         terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
     };
@@ -2775,6 +3026,96 @@ mod tests {
         RoomTerminalGovernanceRetryRuntimeReport, RoomTerminalGovernanceRetryRuntimeSnapshot,
         RoomTerminalGovernanceRetryTrigger,
     };
+
+    #[test]
+    fn first_message_correlation_serializes_closed_redacted_shape() {
+        use hub_app::{
+            FirstMessageCorrelationEventSnapshot, FirstMessageCorrelationScope,
+            FirstMessageCorrelationSnapshot, FirstMessageCorrelationStage,
+            FirstMessageCorrelationStatus, FirstMessageDocumentSnapshot,
+            FirstMessageDurableOperationSnapshot, FirstMessageDurableOutboxState,
+            FirstMessageDurableSnapshot, FirstMessageOperationSnapshot, FirstMessageOperationToken,
+            FirstMessageProviderRole, MetadataCorrelationPseudonym,
+        };
+        use hub_core::ids::RoomOperationId;
+
+        let participant = MetadataCorrelationPseudonym::from_local_value("participant", &[1; 32]);
+        let document = MetadataCorrelationPseudonym::from_local_value("document", &[2; 32]);
+        let head = MetadataCorrelationPseudonym::from_local_value("head", &[3; 32]);
+        let event = FirstMessageCorrelationEventSnapshot {
+            participant_token: participant,
+            stage: FirstMessageCorrelationStage::RemoteDocumentCommitted,
+            current_status: FirstMessageCorrelationStatus::Positive,
+            scope: FirstMessageCorrelationScope::Operation,
+            first_failure: None,
+            provider_role: FirstMessageProviderRole::RemoteSource,
+            work_token: None,
+            session_token: None,
+            required_heads_included: Some(true),
+        };
+        let trace = FirstMessageCorrelationSnapshot {
+            active: false,
+            sealed: true,
+            run_ordinal: 1,
+            operation_capacity: 3,
+            participant_capacity: 4,
+            document_capacity: 6,
+            local_participant_token: Some(participant),
+            terminal: None,
+            operations: vec![FirstMessageOperationSnapshot {
+                operation_token: FirstMessageOperationToken::from_operation_id(
+                    RoomOperationId::from_bytes([9; 32]),
+                ),
+                author_token: Some(participant),
+                document_token: Some(document),
+                topology_document_tokens: vec![document],
+                required_head_tokens: vec![head],
+                events: vec![event.clone()],
+            }],
+            documents: vec![FirstMessageDocumentSnapshot {
+                document_token: document,
+                required_head_tokens: vec![head],
+                events: vec![event],
+            }],
+        };
+        let durable = FirstMessageDurableSnapshot {
+            room_revision: 7,
+            operations: vec![FirstMessageDurableOperationSnapshot {
+                durable_present: true,
+                outbox_state: FirstMessageDurableOutboxState::Pending,
+            }],
+        };
+        let unavailable_trace = trace.clone();
+        let value =
+            serde_json::to_value(first_message_correlation_diagnostic(trace, Ok(durable))).unwrap();
+        assert_eq!(value["operationCapacity"], 3);
+        assert_eq!(value["participantCapacity"], 4);
+        assert_eq!(value["documentCapacity"], 6);
+        assert_eq!(
+            value["operations"][0]["events"][0]["stage"],
+            "remote_document_committed"
+        );
+        assert_eq!(value["durable"]["status"], "available");
+        assert_eq!(value["durable"]["operations"][0]["outboxState"], "pending");
+        let serialized = value.to_string();
+        assert!(!serialized.contains(&"09".repeat(32)));
+        assert!(!serialized.contains("messageId"));
+        assert!(!serialized.contains("operationId"));
+        let unavailable = serde_json::to_value(first_message_correlation_diagnostic(
+            unavailable_trace,
+            Err("store_unavailable"),
+        ))
+        .unwrap();
+        assert_eq!(unavailable["sealed"], true);
+        assert_eq!(unavailable["durable"]["status"], "unavailable");
+        assert_eq!(unavailable["durable"]["reason"], "store_unavailable");
+        assert!(
+            unavailable["durable"]["operations"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+    }
 
     #[test]
     fn main_capability_keeps_minimal_runtime_permissions() {

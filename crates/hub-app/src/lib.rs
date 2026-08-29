@@ -43,6 +43,8 @@ mod delivery_retry;
 mod delivery_retry_runtime;
 mod device_catalog;
 mod device_management;
+#[cfg(debug_assertions)]
+mod first_message_correlation;
 mod friend_code_resolution;
 mod friend_ingress;
 mod friend_packet_authoring;
@@ -284,6 +286,19 @@ pub use device_catalog::{
 pub use device_management::{
     AccountDevice, AccountDeviceList, DeviceAuthorityStatus, DeviceManagementError,
     DeviceManagementUseCases, DeviceRevokeReport, PreparedDeviceRevoke,
+};
+#[cfg(debug_assertions)]
+pub(crate) use first_message_correlation::FirstMessageCorrelationObservation;
+#[cfg(debug_assertions)]
+pub use first_message_correlation::{
+    FIRST_MESSAGE_OPERATION_CAPACITY, FIRST_MESSAGE_PARTICIPANT_CAPACITY,
+    FIRST_MESSAGE_REQUIRED_HEAD_CAPACITY, FIRST_MESSAGE_TOPOLOGY_DOCUMENT_CAPACITY,
+    FirstMessageCorrelationEventSnapshot, FirstMessageCorrelationFailure,
+    FirstMessageCorrelationScope, FirstMessageCorrelationSnapshot, FirstMessageCorrelationStage,
+    FirstMessageCorrelationStatus, FirstMessageCorrelationTerminal, FirstMessageDocumentSnapshot,
+    FirstMessageDurableCaptureError, FirstMessageDurableOperationSnapshot,
+    FirstMessageDurableOutboxState, FirstMessageDurableSnapshot, FirstMessageOperationSnapshot,
+    FirstMessageOperationToken, FirstMessageParticipant, FirstMessageProviderRole,
 };
 pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
@@ -671,6 +686,8 @@ pub struct HubApp {
     account_changes: tokio::sync::broadcast::Sender<AccountStateChange>,
     room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry,
     metadata_session_correlation: metadata_session_correlation::MetadataSessionCorrelationTrace,
+    #[cfg(debug_assertions)]
+    first_message_correlation: first_message_correlation::FirstMessageCorrelationTrace,
 }
 
 pub(crate) struct PhysicalBlobOperationPermit<'a> {
@@ -1014,6 +1031,9 @@ impl HubApp {
             room_avatar_assets: room_avatar_asset::RoomAvatarAssetRegistry::default(),
             metadata_session_correlation:
                 metadata_session_correlation::MetadataSessionCorrelationTrace::new(),
+            #[cfg(debug_assertions)]
+            first_message_correlation: first_message_correlation::FirstMessageCorrelationTrace::new(
+            ),
         }
     }
 
@@ -1026,6 +1046,59 @@ impl HubApp {
     #[must_use]
     pub fn metadata_session_correlation_snapshot(&self) -> MetadataSessionCorrelationSnapshot {
         self.metadata_session_correlation.snapshot()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn first_message_correlation(
+        &self,
+    ) -> &first_message_correlation::FirstMessageCorrelationTrace {
+        &self.first_message_correlation
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn begin_first_message_correlation(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        participant: FirstMessageParticipant,
+    ) -> Result<u64, FirstMessageCorrelationTerminal> {
+        self.first_message_correlation.begin(room_id, participant)
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn bind_first_message_operations(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        operation_ids: &[hub_core::ids::RoomOperationId],
+    ) -> Result<(), FirstMessageCorrelationTerminal> {
+        self.first_message_correlation
+            .bind_expected_operations(room_id, operation_ids)
+    }
+
+    #[cfg(debug_assertions)]
+    #[must_use]
+    pub fn first_message_correlation_snapshot(&self) -> FirstMessageCorrelationSnapshot {
+        self.first_message_correlation.snapshot()
+    }
+
+    #[cfg(debug_assertions)]
+    #[must_use]
+    pub fn seal_first_message_correlation(&self) -> FirstMessageCorrelationSnapshot {
+        self.first_message_correlation.seal()
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn capture_first_message_durable(
+        &self,
+        room_id: hub_core::ids::RoomId,
+        channel_id: hub_core::ids::RoomChannelId,
+        operation_ids: &[hub_core::ids::RoomOperationId],
+    ) -> Result<FirstMessageDurableSnapshot, FirstMessageDurableCaptureError> {
+        self.first_message_correlation.capture_durable(
+            self.store(),
+            room_id,
+            channel_id,
+            operation_ids,
+        )
     }
 
     pub(crate) async fn acquire_physical_blob_operation(&self) -> PhysicalBlobOperationPermit<'_> {

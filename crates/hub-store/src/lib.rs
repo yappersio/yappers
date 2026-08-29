@@ -438,7 +438,8 @@ pub use room_retention_store::{
 };
 pub use room_segment::{
     MAX_ROOM_SEGMENT_RECORDS, MAX_ROOM_SEGMENT_STORED_BYTES_TOTAL, PersistedRoomSegmentSnapshot,
-    RoomSegmentOutboxCommit, RoomSegmentPeerCommitInput, RoomSegmentPeerCommitWithFreezesInput,
+    RoomOperationPresence, RoomOperationPresenceSnapshot, RoomSegmentOutboxCommit,
+    RoomSegmentPeerCommitInput, RoomSegmentPeerCommitWithFreezesInput,
     RoomSegmentPreparedPeerCommitInput, RoomSegmentPreparedPeerCommitWithGenesisFreezesInput,
     RoomSegmentRepository, RoomSegmentStableState, RoomSegmentStoreError,
 };

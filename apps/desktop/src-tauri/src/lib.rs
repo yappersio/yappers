@@ -58,6 +58,12 @@ pub fn run() {
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
             commands::get_space_network_diagnostic,
+            #[cfg(debug_assertions)]
+            commands::begin_space_first_message_correlation,
+            #[cfg(debug_assertions)]
+            commands::bind_space_first_message_operations,
+            #[cfg(debug_assertions)]
+            commands::capture_space_first_message_correlation,
             commands::create_account,
             commands::resume_account_backup,
             commands::confirm_account_backup,

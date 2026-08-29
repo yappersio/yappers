@@ -23,8 +23,10 @@ import { fileURLToPath } from "node:url";
 
 import { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
 import { sanitizeSettledMetadataEvidence } from "./settled-metadata-evidence.mjs";
+import { sanitizeFirstMessageCorrelationEvidence } from "./first-message-correlation.mjs";
 
 export { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
+export { sanitizeFirstMessageCorrelationEvidence } from "./first-message-correlation.mjs";
 
 const MIN_CLIENTS = 3;
 const MAX_CLIENTS = 5;
@@ -1125,6 +1127,8 @@ function assertExecutionEvidence(value, location) {
       "terminalStopSha256",
       "canonicalBackendErrorSha256",
       "settledMetadataEvidenceSha256",
+      "firstMessageCorrelationSha256",
+      "firstMessageRustCorrelationSha256",
       "platform",
       "profile",
       "worktreeState",
@@ -1145,6 +1149,8 @@ function assertExecutionEvidence(value, location) {
     "terminalStopSha256",
     "canonicalBackendErrorSha256",
     "settledMetadataEvidenceSha256",
+    "firstMessageCorrelationSha256",
+    "firstMessageRustCorrelationSha256",
   ]) {
     assert.match(value[key], /^[0-9a-f]{40,64}$/u, `${location}.${key} invalid`);
   }
@@ -1644,6 +1650,14 @@ function validateEvidence(value, location, diagnosticScope = null) {
     }
     if (location === "evidence" && key === "metadataCorrelation") {
       assertMetadataCorrelationEvidence(item, `${location}.${key}`);
+      continue;
+    }
+    if (location === "evidence" && key === "firstMessageCorrelation") {
+      assert.deepEqual(
+        sanitizeFirstMessageCorrelationEvidence(item),
+        item,
+        `${location}.${key} is not sanitized`,
+      );
       continue;
     }
     if (location === "evidence" && key === "roomDetailCorrelation") {
