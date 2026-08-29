@@ -12,9 +12,10 @@ use hub_core::{
     },
     mailbox::{
         DecodedMailboxRecord, MAX_MAILBOX_FETCH_ITEMS, MailboxAuthorizedRequest,
-        MailboxFetchComplete, MailboxOutcomeResponse, MailboxRecord, MailboxResolveRequest,
-        MailboxResolveResponse, MailboxSubmitRequest,
+        MailboxFetchComplete, MailboxOutcomeResponse, MailboxRecord, MailboxResolveQueryKind,
+        MailboxResolveRequest, MailboxResolveResponse, MailboxSubmitRequest,
     },
+    manifest::DeviceRouteEnvelope,
     sender_authority::ArtifactAuthorityPagePlan,
     wire::{MailboxItemKind, MailboxOperation, MailboxRecordRole},
 };
@@ -79,9 +80,6 @@ impl MailboxClient {
         request_id: MailboxRequestId,
         request: &MailboxResolveRequest,
     ) -> Result<UnverifiedMailboxResolveResult, MailboxClientError> {
-        if request.query_kind() != hub_core::mailbox::MailboxResolveQueryKind::ANY_CURRENT {
-            return Err(MailboxClientError::InvalidRequest);
-        }
         let response = self
             .execute(
                 endpoint,
@@ -95,12 +93,17 @@ impl MailboxClient {
         let MailboxClientResponse::Protocol(MailboxProtocolResponse::Resolve {
             response,
             card,
+            route,
             ..
         }) = response
         else {
             return Err(MailboxClientError::InvalidResponse);
         };
-        Ok(UnverifiedMailboxResolveResult { response, card })
+        Ok(UnverifiedMailboxResolveResult {
+            response,
+            card,
+            route,
+        })
     }
 
     pub async fn resolver_update(
@@ -379,6 +382,7 @@ impl Default for MailboxClient {
 pub struct UnverifiedMailboxResolveResult {
     pub response: MailboxResolveResponse,
     pub card: Option<Box<HubCard>>,
+    pub route: Option<Box<DeviceRouteEnvelope>>,
 }
 
 pub struct UnverifiedMailboxFetchResult {
@@ -392,6 +396,7 @@ impl fmt::Debug for UnverifiedMailboxResolveResult {
             .debug_struct("UnverifiedMailboxResolveResult")
             .field("outcome", &self.response.outcome)
             .field("card_present", &self.card.is_some())
+            .field("route_present", &self.route.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -563,7 +568,7 @@ async fn read_response(
     request_wire_bytes: u64,
 ) -> Result<PendingMailboxProtocolResponse, MailboxClientError> {
     match expectation {
-        ResponseExpectation::Resolve(request_id, _) => {
+        ResponseExpectation::Resolve(request_id, request) => {
             let mut frame_budget =
                 AuthorityExchangeFrameBudget::new(ARTIFACT_AUTHORITY_SESSION_BYTES);
             let mut phase_deadline =
@@ -605,12 +610,37 @@ async fn read_response(
             } else {
                 None
             };
+            let route = if response.outcome == hub_core::wire::MailboxOutcome::FOUND
+                && request.query_kind() == MailboxResolveQueryKind::EXACT_DEVICE
+            {
+                phase_deadline = response_body_phase_deadline::<DeviceRouteEnvelope>(
+                    deadline,
+                    request_wire_bytes,
+                    &frame_budget,
+                )?;
+                Some(Box::new(
+                    tokio::time::timeout_at(
+                        phase_deadline,
+                        read_response_wire_body(
+                            stream,
+                            deadline,
+                            phase_deadline,
+                            &mut frame_budget,
+                        ),
+                    )
+                    .await
+                    .map_err(|_| MailboxClientError::Timeout)??,
+                ))
+            } else {
+                None
+            };
             phase_deadline = response_eof_deadline(deadline, request_wire_bytes, &frame_budget)?;
             Ok(PendingMailboxProtocolResponse::Ready {
                 response: MailboxProtocolResponse::Resolve {
                     request_id,
                     response,
                     card,
+                    route,
                 },
                 phase_deadline,
             })

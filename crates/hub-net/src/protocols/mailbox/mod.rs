@@ -13,21 +13,18 @@ use hub_core::{
     mailbox::{
         DecodedMailboxIntent, DecodedMailboxRecord, MAX_MAILBOX_FETCH_ITEMS,
         MailboxAuthorizedRequest, MailboxFetchComplete, MailboxFetchItem, MailboxOutcomeResponse,
-        MailboxRecord, MailboxResolveRequest, MailboxResolveResponse, MailboxResolverAuthority,
-        MailboxResolverGovernancePage, MailboxSubmitRequest, derive_mailbox_payload_hash,
-        derive_mailbox_receipt_item_id, mailbox_packet_item_id,
+        MailboxRecord, MailboxResolveQueryKind, MailboxResolveRequest, MailboxResolveResponse,
+        MailboxResolverAuthority, MailboxResolverGovernancePage, MailboxSubmitRequest,
+        derive_mailbox_payload_hash, derive_mailbox_receipt_item_id, mailbox_packet_item_id,
     },
-    manifest::ManifestGovernanceProof,
+    manifest::{DeviceRouteEnvelope, ManifestGovernanceProof},
     packet::PacketEnvelope,
     receipt::Receipt,
     sender_authority::{
         ArtifactAuthorityCarrier, ArtifactAuthorityEvidenceSlots, ArtifactAuthorityPagePlan,
         ArtifactKind, ArtifactSubject, FinalizedArtifactAuthorityEvidence,
     },
-    wire::{
-        FriendSubmissionSecret, MailboxItemKind, MailboxOperation, MailboxOutcome,
-        MailboxRecordRole,
-    },
+    wire::{MailboxItemKind, MailboxOperation, MailboxOutcome, MailboxRecordRole},
 };
 use iroh::protocol::AcceptError;
 
@@ -176,6 +173,7 @@ pub enum MailboxProtocolResponse {
         request_id: MailboxRequestId,
         response: MailboxResolveResponse,
         card: Option<Box<HubCard>>,
+        route: Option<Box<DeviceRouteEnvelope>>,
     },
     Outcome {
         operation: MailboxOperation,
@@ -720,6 +718,7 @@ fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameI
             request_id,
             response,
             card,
+            route,
         } => {
             let record = MailboxRecord::from_selected(
                 MailboxRecordRole::RESPONSE,
@@ -738,9 +737,15 @@ fn response_wire_bytes(response: &MailboxProtocolResponse) -> Result<u64, FrameI
                 )
             })?;
             let total = framed_mailbox_body_bytes(&command)?;
-            match card {
+            let total = match card {
                 Some(card) => {
                     checked_mailbox_bytes(total, framed_mailbox_body_bytes(card.as_ref())?)?
+                }
+                None => total,
+            };
+            match route {
+                Some(route) => {
+                    checked_mailbox_bytes(total, framed_mailbox_body_bytes(route.as_ref())?)?
                 }
                 None => total,
             }
@@ -1153,6 +1158,7 @@ async fn write_response(
             request_id,
             response,
             card,
+            route,
         } => {
             write_record(
                 stream,
@@ -1170,6 +1176,15 @@ async fn write_response(
                 write_wire_body(stream.send_mut(), card.as_ref(), limits.frame_write_timeout)
                     .await
                     .map_err(AcceptError::from_err)?;
+            }
+            if let Some(route) = route {
+                write_wire_body(
+                    stream.send_mut(),
+                    route.as_ref(),
+                    limits.frame_write_timeout,
+                )
+                .await
+                .map_err(AcceptError::from_err)?;
             }
         }
         MailboxProtocolResponse::Outcome {
@@ -1266,7 +1281,7 @@ async fn write_record(
 
 #[derive(Clone, Copy)]
 enum ResponseExpectation {
-    Resolve(MailboxRequestId, FriendSubmissionSecret),
+    Resolve(MailboxRequestId, MailboxResolveRequest),
     Fetch(MailboxRequestId, u16),
     Outcome(MailboxOperation, MailboxRequestId),
 }
@@ -1277,7 +1292,7 @@ impl ResponseExpectation {
             MailboxProtocolRequest::Resolve {
                 request_id,
                 request,
-            } => Self::Resolve(*request_id, request.friend_submission_secret),
+            } => Self::Resolve(*request_id, *request),
             MailboxProtocolRequest::Authorized {
                 request_id,
                 operation: MailboxOperation::FETCH,
@@ -1320,17 +1335,25 @@ fn validate_response(
     }
     match (expectation, response) {
         (
-            ResponseExpectation::Resolve(_, expected_secret),
-            MailboxProtocolResponse::Resolve { response, card, .. },
+            ResponseExpectation::Resolve(_, request),
+            MailboxProtocolResponse::Resolve {
+                response,
+                card,
+                route,
+                ..
+            },
         ) => {
             response
                 .validate_shape()
                 .map_err(|_| MailboxProtocolServiceError::InvalidResponse)?;
-            if (response.outcome == MailboxOutcome::FOUND) != card.is_some() {
+            let found = response.outcome == MailboxOutcome::FOUND;
+            let expected_route =
+                found && request.query_kind() == MailboxResolveQueryKind::EXACT_DEVICE;
+            if found != card.is_some() || expected_route != route.is_some() {
                 return Err(MailboxProtocolServiceError::InvalidResponse);
             }
             if let Some(card) = card {
-                if card.unsigned.friend_submission_secret != expected_secret {
+                if card.unsigned.friend_submission_secret != request.friend_submission_secret() {
                     return Err(MailboxProtocolServiceError::InvalidResponse);
                 }
                 match response.manifest_proof.as_ref() {
@@ -1350,6 +1373,20 @@ fn validate_response(
                     }
                     None if card.unsigned.inline_manifest_proof.is_none() => {}
                     None => return Err(MailboxProtocolServiceError::InvalidResponse),
+                }
+            }
+            if let Some(route) = route {
+                let Some((device_id, device_generation)) = request.exact_selector() else {
+                    return Err(MailboxProtocolServiceError::InvalidResponse);
+                };
+                if route.validate_shape().is_err()
+                    || route.unsigned.device_id != device_id
+                    || route.unsigned.device_generation != device_generation
+                    || card
+                        .as_ref()
+                        .is_none_or(|card| route.unsigned.account_id != card.unsigned.account_id)
+                {
+                    return Err(MailboxProtocolServiceError::InvalidResponse);
                 }
             }
         }
