@@ -87,6 +87,23 @@ try {
     /terminal IPC timeout/u,
   );
   assert.equal(timeoutAttempts, 1);
+  let terminalAttempts = 0;
+  await assert.rejects(
+    pollUntil(
+      () => {
+        terminalAttempts += 1;
+        throw new Error("terminal poll failure");
+      },
+      {
+        message: "poll failed",
+        timeoutMs: 1_000,
+        intervalMs: 1,
+        shouldRetryError: () => false,
+      },
+    ),
+    /terminal poll failure/u,
+  );
+  assert.equal(terminalAttempts, 1);
   assert.equal(await nullOnRetryableFailure(Promise.reject(new Error("retryable"))), null);
   await assert.rejects(
     nullOnRetryableFailure(Promise.reject(new RuntimeOperationTimeoutError("terminal"))),

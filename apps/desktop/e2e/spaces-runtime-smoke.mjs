@@ -53,6 +53,8 @@ import {
   buildUnavailableFirstMessageCorrelationEvidence,
   buildFirstMessageCorrelationEvidence,
   createFirstMessageBindings,
+  isRetryableFirstMessageQueryError,
+  settleFirstMessageQueryPresence,
 } from "./runtime/first-message-correlation.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -1120,20 +1122,18 @@ async function captureFirstMessageCorrelation(spaceId, channelId, bindings) {
     if (Object.values(capturesBefore).some(({ durable }) => durable.status !== "available")) {
       throw new Error("initial durable capture unavailable");
     }
-    const states = await Promise.all(
-      [...byLabel].map(async ([label, current]) => [
-        label,
-        await canonicalState(current, spaceId, channelId),
-      ]),
-    );
-    queryPresenceByClient = Object.fromEntries(
-      states.map(([label, state]) => [
-        label,
-        messageIds.map((messageId) =>
-          state.messages.some((message) => message.messageId === messageId)
-        ),
-      ]),
-    );
+    queryPresenceByClient = await settleFirstMessageQueryPresence({
+      clientLabels: [...byLabel.keys()],
+      messageIds,
+      queryState: async (label) => canonicalState(byLabel.get(label), spaceId, channelId),
+      settle: async (operation) =>
+        pollUntil(operation, {
+          message: "first-message canonical query did not settle",
+          timeoutMs: invokeTimeoutMs,
+          intervalMs: 500,
+          shouldRetryError: isRetryableFirstMessageQueryError,
+        }),
+    });
   } catch (error) {
     captureFailure = error;
     failureCode = Object.keys(capturesBefore).length === 4

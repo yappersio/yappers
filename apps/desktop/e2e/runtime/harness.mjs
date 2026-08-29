@@ -438,11 +438,15 @@ export function withTimeout(promise, timeoutMs, message) {
   ]).finally(() => clearTimeout(timer));
 }
 
-export async function pollUntil(operation, { message, timeoutMs, intervalMs = 100 }) {
+export async function pollUntil(
+  operation,
+  { message, timeoutMs, intervalMs = 100, shouldRetryError = () => true },
+) {
   assert.equal(typeof operation, "function", "poll operation must be a function");
   assert.equal(typeof message, "string", "poll message must be a string");
   assert.ok(Number.isSafeInteger(timeoutMs) && timeoutMs > 0, "poll timeout must be positive");
   assert.ok(Number.isSafeInteger(intervalMs) && intervalMs >= 0, "poll interval must be non-negative");
+  assert.equal(typeof shouldRetryError, "function", "poll error policy must be a function");
   const deadline = Date.now() + timeoutMs;
   let lastError = null;
   while (Date.now() < deadline) {
@@ -454,6 +458,7 @@ export async function pollUntil(operation, { message, timeoutMs, intervalMs = 10
       lastError = null;
     } catch (error) {
       rethrowIfOperationTimeout(error);
+      if (!shouldRetryError(error)) throw error;
       lastError = error;
     }
     const delayMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
