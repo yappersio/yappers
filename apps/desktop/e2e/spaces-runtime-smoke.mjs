@@ -445,7 +445,11 @@ try {
   step("online", "sync", "converged");
 
   workflowPhase = "second_channel_metadata";
-  const beforeLiveChannel = await spaceDetail(app("owner-a1"), spaceId);
+  const beforeLiveChannel = await waitForReadableSpaceDetail(
+    app("owner-a1"),
+    spaceId,
+    "Second channel",
+  );
   const liveChannel = await invoke(app("owner-a1"), "create_space_channel", {
     spaceId,
     name: "field-notes",
