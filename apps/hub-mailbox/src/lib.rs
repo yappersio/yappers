@@ -27,5 +27,5 @@ pub use service::{MailboxService, MailboxServiceError, MailboxTransportReadiness
 pub use store::{
     LeaseAckOutcome, MailboxControlOutcome, MailboxFetchLease, MailboxQueueItem, MailboxStore,
     MailboxStoreError, MailboxStoreHealthSnapshot, QueueItemSnapshot, QueueSubmitOutcome,
-    ResolverPutOutcome, ResolverSnapshot, ValidatedResolverRecord,
+    ResolverLookup, ResolverPutOutcome, ResolverSnapshot, ValidatedResolverRecord,
 };
