@@ -478,6 +478,9 @@ pub(crate) fn recheck_token_in_write(
         .open_table(schema::DEVICE_ROUTES)
         .map_err(StoreError::from)?;
     let (expected_table_state, _) = state::audit_table(&table)?;
+    if let Some(generation) = changed_token_conflict_generation(&table, token)? {
+        return Err(DeviceRouteStoreError::RouteGenerationConflicted { generation });
+    }
     enforce_token_in_table(&table, token)?;
     let route_state = decode_record(&token.expected_record, token.selector)?;
     if !route_state.conflict_digests.is_empty() {
@@ -502,6 +505,27 @@ pub(crate) fn recheck_token_in_write(
         .ok_or(DeviceRouteStoreError::RouteUnavailable)?;
     validate_stored_selection(authority, token.selector, &route)?;
     Ok(route)
+}
+
+fn changed_token_conflict_generation<T>(
+    table: &T,
+    token: &DeviceRouteCommitToken,
+) -> Result<Option<u64>, DeviceRouteStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    let Some(actual) = table
+        .get(selector_key(token.selector).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec())
+    else {
+        return Ok(None);
+    };
+    if actual == token.expected_record {
+        return Ok(None);
+    }
+    let current = decode_record(&actual, token.selector)?;
+    Ok((!current.conflict_digests.is_empty()).then_some(current.maximum_generation))
 }
 
 fn resolve_peer_route_in_write(

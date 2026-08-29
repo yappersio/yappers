@@ -349,6 +349,111 @@ fn route_token_detects_table_change_and_persists_expiry() {
 }
 
 #[test]
+fn route_token_reports_a_new_conflict_for_its_exact_principal() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(41);
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.install_authority(&store);
+    let repository = store.device_routes();
+    let selector = fixture.selector();
+    let selected = fixture.route(1, 100, 900, 4_001);
+    repository
+        .admit(&fixture.authority, &selected, 200)
+        .unwrap();
+    let (_, token) = repository
+        .selected_with_token(&fixture.authority, selector, fixture.endpoint_id, 250)
+        .unwrap();
+    let conflicting = fixture.route(1, 101, 900, 4_099);
+    assert_eq!(
+        repository
+            .admit(&fixture.authority, &conflicting, 300)
+            .unwrap(),
+        DeviceRouteInstallOutcome::Conflicted
+    );
+
+    assert!(matches!(
+        repository.recheck_token(&fixture.authority, &token, fixture.endpoint_id, 350),
+        Err(DeviceRouteStoreError::RouteGenerationConflicted { generation: 1 })
+    ));
+}
+
+#[test]
+fn route_token_keeps_an_unrelated_principal_conflict_as_table_change() {
+    let temp = tempfile::tempdir().unwrap();
+    let fixture = Fixture::new(42);
+    let other = DeviceKeyBundle::generate(1, &mut PatternEntropy(43)).unwrap();
+    let other_endpoint = IrohEndpointId::from_bytes([84; 32]);
+    let other_authorization = fixture
+        .root
+        .authorize_device(
+            &other,
+            other_endpoint,
+            fixture.authority.manifest().id_body.mailbox_inbox_id,
+            GovernanceRefs::new(vec![fixture.authorization.unsigned.governance_op_id]).unwrap(),
+            1,
+        )
+        .unwrap();
+    let operations = [fixture.authorization.clone(), other_authorization.clone()];
+    let authority = validate_complete_governance(fixture.account_id, &operations)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    fixture.install_authority(&store);
+    store
+        .governance()
+        .append(
+            &other_authorization,
+            &[fixture.authorization.unsigned.governance_op_id],
+        )
+        .unwrap();
+    let repository = store.device_routes();
+    let selected = fixture.route(1, 100, 900, 4_001);
+    repository.admit(&authority, &selected, 200).unwrap();
+    let (_, token) = repository
+        .selected_with_token(&authority, fixture.selector(), fixture.endpoint_id, 250)
+        .unwrap();
+    let other_route = other
+        .sign_device_route(DeviceRouteUnsigned {
+            version: WireVersion::new(),
+            account_id: fixture.account_id,
+            device_id: other.device_id(),
+            device_generation: other.generation(),
+            route_generation: 1,
+            issued_at_ms: 100,
+            expires_at_ms: 900,
+            hint_mode: DeviceRouteHintMode::DIRECT_ONLY,
+            direct_addresses: DeviceRouteDirectAddresses::new(vec![DirectRouteAddress::Ipv4 {
+                octets: [127, 0, 0, 1],
+                port: 4_002,
+            }])
+            .unwrap(),
+            relay_urls: RelayUrls::new(Vec::new()).unwrap(),
+        })
+        .unwrap();
+    repository.admit(&authority, &other_route, 300).unwrap();
+    let mut conflicting = other_route.clone();
+    conflicting.unsigned.direct_addresses =
+        DeviceRouteDirectAddresses::new(vec![DirectRouteAddress::Ipv4 {
+            octets: [127, 0, 0, 1],
+            port: 4_099,
+        }])
+        .unwrap();
+    conflicting = other
+        .sign_device_route(conflicting.unsigned)
+        .expect("sign unrelated conflicting route");
+    assert_eq!(
+        repository.admit(&authority, &conflicting, 350).unwrap(),
+        DeviceRouteInstallOutcome::Conflicted
+    );
+
+    assert!(matches!(
+        repository.recheck_token(&authority, &token, fixture.endpoint_id, 400),
+        Err(DeviceRouteStoreError::RouteChanged)
+    ));
+}
+
+#[test]
 fn rejected_candidates_and_stale_authority_have_zero_route_effect() {
     let temp = tempfile::tempdir().unwrap();
     let fixture = Fixture::new(50);
