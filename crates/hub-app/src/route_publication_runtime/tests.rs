@@ -16,8 +16,10 @@ use super::{
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationRuntime, RoutePublicationRuntimeConfig,
     RuntimeCommand, StableTargetSelector, TargetScope,
     scheduler::{
-        earliest_retry_deadline, has_due_work_now, record_prepare_failure, retry_delay_ms,
-        round_robin_indices, select_due_work, trusted_completion_is_current,
+        accepted_contact_carrier, earliest_retry_deadline, has_due_work_now,
+        prune_stale_resolver_terminal_entries, record_prepare_failure,
+        resolver_terminal_relation_is_current, retry_delay_ms, round_robin_indices,
+        select_due_work, trusted_completion_is_current,
     },
 };
 
@@ -45,6 +47,70 @@ fn work(marker: u8, room: bool) -> LogicalWorkKey {
             device_generation: 1,
         },
     }
+}
+
+#[test]
+fn accepted_contact_resolver_targets_active_selector_without_signer_card() {
+    let selector = work(3, false).stable_target_selector;
+    assert_eq!(
+        accepted_contact_carrier(&[], selector),
+        CarrierKind::AcceptedContactResolver
+    );
+}
+
+#[test]
+fn resolver_terminal_requires_fresh_exact_or_strict_retained_higher_relation() {
+    use hub_store::{AcceptedContactExactRouteOutcome as Outcome, DeviceRouteInstallOutcome};
+
+    assert!(resolver_terminal_relation_is_current(
+        &Outcome::Applied(DeviceRouteInstallOutcome::Inserted),
+        4,
+        4,
+        true,
+    ));
+    assert!(!resolver_terminal_relation_is_current(
+        &Outcome::Applied(DeviceRouteInstallOutcome::Conflicted),
+        4,
+        4,
+        true,
+    ));
+    assert!(!resolver_terminal_relation_is_current(
+        &Outcome::Applied(DeviceRouteInstallOutcome::Updated),
+        4,
+        5,
+        false,
+    ));
+    assert!(resolver_terminal_relation_is_current(
+        &Outcome::RetainedHigher {
+            response_generation: 3,
+            retained_generation: 4,
+        },
+        4,
+        4,
+        true,
+    ));
+    assert!(!resolver_terminal_relation_is_current(
+        &Outcome::RetainedHigher {
+            response_generation: 4,
+            retained_generation: 4,
+        },
+        4,
+        4,
+        true,
+    ));
+}
+
+#[test]
+fn stale_cached_resolver_proof_is_removed_before_terminal_selection() {
+    let current = work(4, false);
+    let stale = work(5, false);
+    let mut terminal = BTreeSet::from([current, stale]);
+    let mut resolver_terminals = BTreeMap::from([(current, true), (stale, false)]);
+
+    prune_stale_resolver_terminal_entries(&mut terminal, &mut resolver_terminals, |proof| *proof);
+
+    assert_eq!(terminal, BTreeSet::from([current]));
+    assert_eq!(resolver_terminals, BTreeMap::from([(current, true)]));
 }
 
 #[test]

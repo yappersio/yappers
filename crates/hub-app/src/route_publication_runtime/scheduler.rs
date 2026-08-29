@@ -5,7 +5,10 @@ use std::{
     time::SystemTime,
 };
 
-use hub_core::{manifest::derive_device_route_envelope_digest, wire::ContactState};
+use hub_core::{
+    manifest::{DeviceRouteEnvelope, derive_device_route_envelope_digest},
+    wire::ContactState,
+};
 use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::{
     IrohEndpoint, endpoint_addr_from_device_route, endpoint_addr_from_hints,
@@ -50,7 +53,17 @@ struct CarrierCompletion {
     digest: hub_core::ids::DeviceRouteEnvelopeDigest,
     trigger: RoutePublicationTrigger,
     keys: Vec<LogicalWorkKey>,
-    result: Result<RoutePublicationReport, RoutePublicationRuntimeError>,
+    result: Result<CarrierRunResult, RoutePublicationRuntimeError>,
+}
+
+struct CarrierRunResult {
+    report: RoutePublicationReport,
+    resolver_terminal: Option<AcceptedContactResolverTerminal>,
+}
+
+struct AcceptedContactResolverTerminal {
+    proof: hub_store::PreparedAcceptedContactRouteAuthority,
+    outcome: hub_store::AcceptedContactExactRouteOutcome,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -113,6 +126,7 @@ async fn run(
     let mut pending_trigger = Some(RoutePublicationTrigger::Startup);
     let mut prepared_pending = Some(startup);
     let mut terminal = BTreeSet::<LogicalWorkKey>::new();
+    let mut resolver_terminals = BTreeMap::<LogicalWorkKey, AcceptedContactResolverTerminal>::new();
     let mut in_flight = BTreeSet::<LogicalWorkKey>::new();
     let mut attempts = BTreeMap::<LogicalWorkKey, u8>::new();
     let mut retry_after = BTreeMap::<LogicalWorkKey, Instant>::new();
@@ -139,14 +153,26 @@ async fn run(
                         jobs.abort_all();
                         in_flight.clear();
                         terminal.retain(|key| key.inner_route_digest == digest);
+                        resolver_terminals.retain(|key, _| key.inner_route_digest == digest);
                         attempts.retain(|key, _| key.inner_route_digest == digest);
                         retry_after.retain(|key, _| key.inner_route_digest == digest);
                     }
                     let current_keys = cycle.work.iter().copied().collect::<BTreeSet<_>>();
                     terminal.retain(|key| current_keys.contains(key));
+                    resolver_terminals.retain(|key, _| current_keys.contains(key));
                     attempts.retain(|key, _| current_keys.contains(key));
                     retry_after.retain(|key, _| current_keys.contains(key));
                     latest_work = cycle.work;
+                    let resolver_now_ms = system_now_ms().ok();
+                    prune_stale_resolver_terminal_entries(
+                        &mut terminal,
+                        &mut resolver_terminals,
+                        |proof| {
+                            resolver_now_ms.is_some_and(|now_ms| {
+                                resolver_terminal_is_current(&inputs.app, proof, now_ms)
+                            })
+                        },
+                    );
                     let now = Instant::now();
                     let eligible_work = latest_work
                         .iter()
@@ -253,15 +279,49 @@ async fn run(
                     continue;
                 }
                 match completed.result {
-                    Ok(report) => {
+                    Ok(run) => {
+                        let terminal_current = match run.resolver_terminal.as_ref() {
+                            Some(proof) => system_now_ms().is_ok_and(|now_ms| {
+                                resolver_terminal_is_current(&inputs.app, proof, now_ms)
+                            }),
+                            None => true,
+                        };
+                        if !terminal_current {
+                            for key in completed.keys {
+                                let count = attempts.entry(key).or_default();
+                                *count = count.saturating_add(1);
+                                if *count < MAX_ROUTE_PUBLICATION_ATTEMPTS {
+                                    retry_after.insert(
+                                        key,
+                                        Instant::now()
+                                            + std::time::Duration::from_millis(retry_delay_ms(*count)),
+                                    );
+                                }
+                            }
+                            snapshots.send_replace(Some(RoutePublicationSnapshot {
+                                trigger: completed.trigger,
+                                report: RoutePublicationReport {
+                                    attempts: attempts.values().copied().max().unwrap_or_default(),
+                                    ..RoutePublicationReport::default()
+                                },
+                                degraded: true,
+                            }));
+                            continue;
+                        }
                         for key in completed.keys {
+                            if let Some(proof) = run.resolver_terminal.as_ref() {
+                                resolver_terminals.insert(key, AcceptedContactResolverTerminal {
+                                    proof: proof.proof.clone(),
+                                    outcome: proof.outcome.clone(),
+                                });
+                            }
                             terminal.insert(key);
                             attempts.remove(&key);
                             retry_after.remove(&key);
                         }
                         snapshots.send_replace(Some(RoutePublicationSnapshot {
                             trigger: completed.trigger,
-                            report,
+                            report: run.report,
                             degraded: false,
                         }));
                         if has_due_work_now(
@@ -403,36 +463,10 @@ fn derive_work(
                 device_id: device.device_id,
                 device_generation: device.device_generation,
             };
-            if !peer.device_routes().iter().any(|route| {
-                route.unsigned.account_id == selector.account_id
-                    && route.unsigned.device_id == selector.device_id
-                    && route.unsigned.device_generation == selector.device_generation
-            }) {
-                continue;
-            }
+            let carrier_kind = accepted_contact_carrier(peer.device_routes(), selector);
             work.insert(LogicalWorkKey {
                 inner_route_digest: digest,
-                carrier_kind: CarrierKind::AcceptedContactManifestRefresh,
-                target_scope: TargetScope::Contact(contact.peer_account),
-                stable_target_selector: selector,
-            });
-        }
-        for card in peer.cards() {
-            let selector = StableTargetSelector {
-                account_id: contact.peer_account,
-                device_id: card.unsigned.signer_device_id,
-                device_generation: card.unsigned.signer_device_generation,
-            };
-            if peer.device_routes().iter().any(|route| {
-                route.unsigned.account_id == selector.account_id
-                    && route.unsigned.device_id == selector.device_id
-                    && route.unsigned.device_generation == selector.device_generation
-            }) {
-                continue;
-            }
-            work.insert(LogicalWorkKey {
-                inner_route_digest: digest,
-                carrier_kind: CarrierKind::AcceptedContactResolver,
+                carrier_kind,
                 target_scope: TargetScope::Contact(contact.peer_account),
                 stable_target_selector: selector,
             });
@@ -447,6 +481,83 @@ fn derive_work(
         });
     }
     Ok(work.into_iter().collect())
+}
+
+pub(super) fn accepted_contact_carrier(
+    routes: &[DeviceRouteEnvelope],
+    selector: StableTargetSelector,
+) -> CarrierKind {
+    if routes.iter().any(|route| {
+        route.unsigned.account_id == selector.account_id
+            && route.unsigned.device_id == selector.device_id
+            && route.unsigned.device_generation == selector.device_generation
+    }) {
+        CarrierKind::AcceptedContactManifestRefresh
+    } else {
+        CarrierKind::AcceptedContactResolver
+    }
+}
+
+fn resolver_terminal_is_current(
+    app: &HubApp,
+    terminal: &AcceptedContactResolverTerminal,
+    observed_now_ms: u64,
+) -> bool {
+    let Ok(selected) = app
+        .store()
+        .revalidate_accepted_contact_route_authority(&terminal.proof, observed_now_ms)
+    else {
+        return false;
+    };
+    resolver_terminal_relation_is_current(
+        &terminal.outcome,
+        terminal.proof.route().unsigned.route_generation,
+        selected.unsigned.route_generation,
+        selected == *terminal.proof.route(),
+    )
+}
+
+pub(super) fn resolver_terminal_relation_is_current(
+    outcome: &hub_store::AcceptedContactExactRouteOutcome,
+    proof_route_generation: u64,
+    selected_route_generation: u64,
+    selected_matches_proof: bool,
+) -> bool {
+    match outcome {
+        hub_store::AcceptedContactExactRouteOutcome::Applied(
+            hub_store::DeviceRouteInstallOutcome::Inserted
+            | hub_store::DeviceRouteInstallOutcome::Updated
+            | hub_store::DeviceRouteInstallOutcome::AlreadyCurrent,
+        ) => selected_matches_proof && selected_route_generation == proof_route_generation,
+        hub_store::AcceptedContactExactRouteOutcome::RetainedHigher {
+            response_generation,
+            retained_generation,
+        } => {
+            *retained_generation > *response_generation
+                && selected_route_generation == *retained_generation
+                && proof_route_generation == *retained_generation
+                && selected_matches_proof
+        }
+        hub_store::AcceptedContactExactRouteOutcome::Applied(
+            hub_store::DeviceRouteInstallOutcome::Expired
+            | hub_store::DeviceRouteInstallOutcome::Conflicted,
+        ) => false,
+    }
+}
+
+pub(super) fn prune_stale_resolver_terminal_entries<T>(
+    terminal: &mut BTreeSet<LogicalWorkKey>,
+    resolver_terminals: &mut BTreeMap<LogicalWorkKey, T>,
+    mut is_current: impl FnMut(&T) -> bool,
+) {
+    let stale = resolver_terminals
+        .iter()
+        .filter_map(|(key, proof)| (!is_current(proof)).then_some(*key))
+        .collect::<Vec<_>>();
+    for key in stale {
+        resolver_terminals.remove(&key);
+        terminal.remove(&key);
+    }
 }
 
 pub(super) fn select_due_work(
@@ -535,12 +646,13 @@ async fn run_carrier(
     prepared: &PreparedPublication,
     key: LogicalWorkKey,
     attempt: u8,
-) -> Result<RoutePublicationReport, RoutePublicationRuntimeError> {
+) -> Result<CarrierRunResult, RoutePublicationRuntimeError> {
     let mut report = RoutePublicationReport {
         route_generation: prepared.route.unsigned.route_generation,
         attempts: attempt,
         ..RoutePublicationReport::default()
     };
+    let mut resolver_terminal = None;
     match key.carrier_kind {
         CarrierKind::MailboxResolver => {
             app.publish_local_hub_card_for_active_device(
@@ -558,7 +670,8 @@ async fn run_carrier(
             refresh_accepted_contact_target(app, endpoint, identity, device, key).await?;
         }
         CarrierKind::AcceptedContactResolver => {
-            refresh_accepted_contact_resolver(app, endpoint, identity, key).await?;
+            resolver_terminal =
+                Some(refresh_accepted_contact_resolver(app, endpoint, identity, key).await?);
             report.resolver_accepted = true;
         }
         CarrierKind::RoomProviderHint => {
@@ -573,7 +686,10 @@ async fn run_carrier(
         }
     }
     require_current_digest(app, identity, prepared.digest)?;
-    Ok(report)
+    Ok(CarrierRunResult {
+        report,
+        resolver_terminal,
+    })
 }
 
 async fn refresh_accepted_contact_target(
@@ -630,7 +746,7 @@ async fn refresh_accepted_contact_resolver(
     endpoint: &IrohEndpoint,
     identity: LocalIdentity,
     key: LogicalWorkKey,
-) -> Result<(), RoutePublicationRuntimeError> {
+) -> Result<AcceptedContactResolverTerminal, RoutePublicationRuntimeError> {
     let peer_account = contact_account(key)?;
     require_accepted_contact(app, identity.account_id(), peer_account)?;
     let peer = app
@@ -672,13 +788,15 @@ async fn refresh_accepted_contact_resolver(
     if derive_device_route_envelope_digest(&local_route)? != key.inner_route_digest {
         return Err(RoutePublicationRuntimeError::Superseded);
     }
-    crate::friend_code_resolution::refresh_accepted_contact_from_resolver(
+    let resolved = crate::friend_code_resolution::refresh_accepted_contact_from_resolver(
         app,
         endpoint,
         destination,
         identity.account_id(),
         peer_account,
         card.unsigned.friend_submission_secret,
+        key.stable_target_selector.device_id,
+        key.stable_target_selector.device_generation,
         observed_now_ms,
         &local_authority,
         &local_route_token,
@@ -686,7 +804,14 @@ async fn refresh_accepted_contact_resolver(
     )
     .await
     .map_err(|_| RoutePublicationRuntimeError::AcceptedContactResolver)?;
-    Ok(())
+    let (adopted, proof, exact_selector_current) = resolved.into_parts();
+    if !exact_selector_current || adopted.adoption().peer_account() != peer_account {
+        return Err(RoutePublicationRuntimeError::AcceptedContactResolver);
+    }
+    Ok(AcceptedContactResolverTerminal {
+        proof: proof.ok_or(RoutePublicationRuntimeError::AcceptedContactResolver)?,
+        outcome: adopted.exact_route_outcome().clone(),
+    })
 }
 
 fn contact_account(

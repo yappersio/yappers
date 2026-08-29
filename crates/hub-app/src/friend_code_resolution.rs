@@ -1,7 +1,7 @@
 use hub_core::{
     friend_code::FriendCode,
     friend_invite::FriendInvite,
-    ids::{AccountId, IrohEndpointId, MailboxRequestId},
+    ids::{AccountId, DeviceId, IrohEndpointId, MailboxRequestId},
     mailbox::MailboxResolveRequest,
     wire::{FriendSubmissionSecret, MailboxOutcome},
 };
@@ -89,11 +89,16 @@ pub(crate) async fn refresh_accepted_contact_from_resolver(
     local_account: AccountId,
     peer_account: AccountId,
     secret: FriendSubmissionSecret,
+    target_device_id: DeviceId,
+    target_device_generation: u32,
     observed_now_ms: u64,
     local_authority: &hub_viewbase::GovernanceAuthoritySnapshot,
     local_route_token: &hub_store::DeviceRouteCommitToken,
     local_endpoint_id: IrohEndpointId,
-) -> Result<hub_store::AcceptedContactManifestAdoption, AcceptedContactResolverError> {
+) -> Result<
+    crate::hub_card_bootstrap_import::AcceptedContactExactRouteResolution,
+    AcceptedContactResolverError,
+> {
     if local_account == peer_account {
         return Err(AcceptedContactResolverError::InvalidResolverResponse);
     }
@@ -104,7 +109,12 @@ pub(crate) async fn refresh_accepted_contact_from_resolver(
             endpoint,
             destination,
             MailboxRequestId::from_bytes(request_id),
-            &MailboxResolveRequest::any_current(secret),
+            &MailboxResolveRequest::exact_device(
+                secret,
+                target_device_id,
+                target_device_generation,
+            )
+            .map_err(|_| AcceptedContactResolverError::InvalidResolverResponse)?,
         )
         .await?;
     match result.response.outcome {
@@ -122,10 +132,21 @@ pub(crate) async fn refresh_accepted_contact_from_resolver(
     {
         return Err(AcceptedContactResolverError::InvalidResolverResponse);
     }
-    app.adopt_accepted_contact_hub_card(
+    let route = result
+        .route
+        .as_deref()
+        .ok_or(AcceptedContactResolverError::InvalidResolverResponse)?;
+    if route.unsigned.account_id != peer_account
+        || route.unsigned.device_id != target_device_id
+        || route.unsigned.device_generation != target_device_generation
+    {
+        return Err(AcceptedContactResolverError::InvalidResolverResponse);
+    }
+    app.adopt_accepted_contact_hub_card_with_detached_route(
         endpoint,
         local_account,
         card,
+        route,
         observed_now_ms,
         local_authority,
         local_route_token,
