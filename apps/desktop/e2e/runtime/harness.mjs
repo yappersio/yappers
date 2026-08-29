@@ -1151,6 +1151,7 @@ function assertExecutionEvidence(value, location) {
       "runtimeHarnessSha256",
       "roomDetailCorrelationSha256",
       "terminalStopSha256",
+      "canonicalBackendErrorSha256",
       "platform",
       "profile",
       "worktreeState",
@@ -1169,6 +1170,7 @@ function assertExecutionEvidence(value, location) {
     "runtimeHarnessSha256",
     "roomDetailCorrelationSha256",
     "terminalStopSha256",
+    "canonicalBackendErrorSha256",
   ]) {
     assert.match(value[key], /^[0-9a-f]{40,64}$/u, `${location}.${key} invalid`);
   }

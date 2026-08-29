@@ -25,6 +25,10 @@ import {
   captureLinuxVaultBaseline,
   restoreLinuxVaultBaseline,
 } from "./runtime/linux-vault.mjs";
+import {
+  CanonicalQueryError,
+  classifyCanonicalBackendError,
+} from "./runtime/canonical-backend-error.mjs";
 import { createRoomDetailCorrelationTrace } from "./runtime/room-detail-correlation.mjs";
 import {
   captureSummaryOnly,
@@ -933,6 +937,9 @@ async function executionEvidence() {
     terminalStopSha256: await sha256File(
       fileURLToPath(new URL("./runtime/metadata-terminal-stop.mjs", import.meta.url)),
     ),
+    canonicalBackendErrorSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/canonical-backend-error.mjs", import.meta.url)),
+    ),
     platform: process.platform,
     profile,
     worktreeState: worktree.stdout.trim() === "" ? "clean" : "dirty",
@@ -1518,11 +1525,17 @@ async function waitForConvergence(
       }
       if (isTerminalRoundOutcome(round)) {
         const clientLabel = roomDetailClientLabel(round.terminal.participant);
+        const canonicalDescriptor = classifyCanonicalBackendError(
+          round.terminal.reason,
+          "detail",
+        );
+        assert.notEqual(canonicalDescriptor, null, "metadata terminal descriptor is missing");
         sealedTerminal = roomDetailCorrelation.sealMetadataTerminal({
           clientLabel,
           pollRound,
           participantCount: participants.length,
           settledCount: round.observations.length,
+          canonicalDescriptor,
         });
         return round;
       }
@@ -1706,7 +1719,9 @@ async function canonicalState(current, spaceId, channelId) {
 async function canonicalInvoke(current, component, command, args) {
   const result = await captureInvoke(current, command, args);
   if (result.ok) return result.value;
-  throw new CanonicalQueryError(component, canonicalBackendCode(result.error), result.error);
+  const backendDescriptor = classifyCanonicalBackendError(result.error, component);
+  const code = canonicalBackendCode(result.error);
+  throw new CanonicalQueryError(component, code, backendDescriptor);
 }
 
 function canonicalQueryFailure(error) {
@@ -1718,15 +1733,6 @@ function canonicalQueryFailure(error) {
 function canonicalBackendCode(error) {
   const code = errorCode(error);
   return canonicalBackendCodes.has(code) ? code : "other";
-}
-
-class CanonicalQueryError extends Error {
-  constructor(component, code, backendError = null) {
-    super(`canonical ${component} query failed with ${code}`);
-    this.component = component;
-    this.code = code;
-    this.backendError = backendError;
-  }
 }
 
 const canonicalBackendCodes = new Set([
