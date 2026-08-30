@@ -1681,6 +1681,28 @@ impl HubApp {
         )
     }
 
+    pub(crate) fn open_managed_document_sync_session(
+        &self,
+        context: sync::AuthorizedPeerContext,
+        open: &hub_core::device_sync::SyncOpen,
+        descriptor: sync::AccountDocumentDescriptor,
+        actor: sync::DocumentActor,
+        limits: sync::DocumentLimits,
+        local_budget: hub_core::device_sync::SyncBudget,
+        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
+    ) -> Result<sync::DocumentSyncSession<'_>, sync::DocumentSyncSessionError> {
+        sync::DocumentSyncSession::open_with_activity_admission(
+            self,
+            context,
+            open,
+            descriptor,
+            actor,
+            limits,
+            local_budget,
+            activity_admission,
+        )
+    }
+
     pub fn open_relationship_sync_session(
         &self,
         context: sync::AuthorizedPeerContext,
@@ -2335,7 +2357,18 @@ impl HubApp {
         descriptor: &sync::AccountDocumentDescriptor,
         local_budget: hub_core::device_sync::SyncBudget,
     ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
-        self.ensure_activity_document_retained(descriptor)?;
+        self.validate_managed_sync_open(context, open, descriptor, local_budget, None)
+    }
+
+    pub(crate) fn validate_managed_sync_open(
+        &self,
+        context: &sync::AuthorizedPeerContext,
+        open: &hub_core::device_sync::SyncOpen,
+        descriptor: &sync::AccountDocumentDescriptor,
+        local_budget: hub_core::device_sync::SyncBudget,
+        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
+    ) -> Result<sync::NegotiatedSyncBudget, SyncAuthorityStateError> {
+        self.ensure_managed_activity_document_retained(descriptor, admission)?;
         let account_id = context.account_id();
         let before = self
             .store
@@ -2362,15 +2395,39 @@ impl HubApp {
         &self,
         descriptor: &sync::AccountDocumentDescriptor,
     ) -> Result<(), SyncAuthorityStateError> {
+        self.ensure_managed_activity_document_retained(descriptor, None)
+    }
+
+    pub(crate) fn ensure_managed_activity_document_retained(
+        &self,
+        descriptor: &sync::AccountDocumentDescriptor,
+        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
+    ) -> Result<(), SyncAuthorityStateError> {
         if descriptor.body.document_kind != hub_core::wire::DocumentKind::ACTIVITY {
             return Ok(());
         }
         let ready = self
             .store
             .activity_retention()
-            .ready(descriptor.account_id)?
-            .ok_or(SyncAuthorityStateError::ActivityRetentionUnavailable)?;
-        if ready.selected.as_ref().is_some_and(|floor| {
+            .ready(descriptor.account_id)?;
+        let floor = match ready.as_ref() {
+            Some(ready) => ready.selected.as_ref(),
+            None => {
+                let admission =
+                    admission.ok_or(SyncAuthorityStateError::ActivityRetentionUnavailable)?;
+                if admission.account_id() != descriptor.account_id
+                    || self
+                        .store
+                        .account_views()
+                        .check_activity_retention_admission(admission)
+                        .is_err()
+                {
+                    return Err(SyncAuthorityStateError::ActivityRetentionUnavailable);
+                }
+                admission.selected()
+            }
+        };
+        if floor.is_some_and(|floor| {
             (descriptor.body.partition, descriptor.body.generation)
                 < (floor.minimum_partition, floor.minimum_generation)
         }) {

@@ -409,6 +409,7 @@ impl<'store> DocumentRepository<'store> {
             heads,
             bytes,
             PeerStateWrite::Replace(peer_updates),
+            None,
         )
     }
 
@@ -430,6 +431,30 @@ impl<'store> DocumentRepository<'store> {
                 update: peer_update,
                 expected_authority,
             },
+            None,
+        )
+    }
+
+    pub fn compare_and_replace_with_peer_state_admitted(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: Option<u64>,
+        expected_authority: &PeerCommitAuthority,
+        heads: &[DocumentHead],
+        bytes: &[u8],
+        peer_update: &PeerSyncStateUpdate,
+        admission: &crate::PreparedActivityRetentionAdmission,
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        self.compare_and_replace_peer_states(
+            descriptor,
+            expected_revision,
+            heads,
+            bytes,
+            PeerStateWrite::MergeOne {
+                update: peer_update,
+                expected_authority,
+            },
+            Some(admission),
         )
     }
 
@@ -439,6 +464,40 @@ impl<'store> DocumentRepository<'store> {
         expected_revision: u64,
         expected_authority: &PeerCommitAuthority,
         peer_update: &PeerSyncStateUpdate,
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        self.commit_peer_state_only_inner(
+            descriptor,
+            expected_revision,
+            expected_authority,
+            peer_update,
+            None,
+        )
+    }
+
+    pub fn commit_peer_state_only_admitted(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: u64,
+        expected_authority: &PeerCommitAuthority,
+        peer_update: &PeerSyncStateUpdate,
+        admission: &crate::PreparedActivityRetentionAdmission,
+    ) -> Result<DocumentPeerCommit, DocumentStoreError> {
+        self.commit_peer_state_only_inner(
+            descriptor,
+            expected_revision,
+            expected_authority,
+            peer_update,
+            Some(admission),
+        )
+    }
+
+    fn commit_peer_state_only_inner(
+        &self,
+        descriptor: &DocumentDescriptor,
+        expected_revision: u64,
+        expected_authority: &PeerCommitAuthority,
+        peer_update: &PeerSyncStateUpdate,
+        admission: Option<&crate::PreparedActivityRetentionAdmission>,
     ) -> Result<DocumentPeerCommit, DocumentStoreError> {
         validate_descriptor(descriptor)?;
         validate_peer_updates(
@@ -453,7 +512,7 @@ impl<'store> DocumentRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        enforce_activity_retention_in_write(&write, descriptor)?;
+        enforce_activity_retention_in_write(&write, descriptor, admission)?;
         enforce_governance_frontier(
             &write,
             descriptor.account_id,
@@ -588,6 +647,7 @@ impl<'store> DocumentRepository<'store> {
         heads: &[DocumentHead],
         bytes: &[u8],
         peer_write: PeerStateWrite<'_>,
+        admission: Option<&crate::PreparedActivityRetentionAdmission>,
     ) -> Result<DocumentPeerCommit, DocumentStoreError> {
         validate_descriptor(descriptor)?;
         validate_heads(heads)?;
@@ -608,7 +668,7 @@ impl<'store> DocumentRepository<'store> {
             .begin_write()
             .map_err(StoreError::from)?;
         durable_write(&mut write)?;
-        enforce_activity_retention_in_write(&write, descriptor)?;
+        enforce_activity_retention_in_write(&write, descriptor, admission)?;
         if let Some(authority) = peer_write.expected_authority() {
             enforce_governance_frontier(
                 &write,
@@ -1104,6 +1164,15 @@ impl<'store> DocumentRepository<'store> {
             expected_ready.account_id,
             expected_ready.selected.as_ref(),
         )?;
+        let preserve_account_view = if detached_document_ids.is_empty() {
+            false
+        } else {
+            crate::account_view::current_checkpoint_excludes_documents_in_write(
+                &write,
+                expected_ready,
+                &detached_document_ids,
+            )?
+        };
         for document_id in &detached_document_ids {
             let key = document_key(expected_ready.account_id, *document_id);
             if !account_state::remove_in_write(&write, expected_ready.account_id, key.as_slice())? {
@@ -1116,7 +1185,7 @@ impl<'store> DocumentRepository<'store> {
                 .map_err(StoreError::from)?;
             remove_peer_states(&write, expected_ready.account_id, *document_id)?;
         }
-        if !detached_document_ids.is_empty() {
+        if !detached_document_ids.is_empty() && !preserve_account_view {
             crate::account_view::invalidate_in_write(&write, expected_ready.account_id)?;
         }
         write.commit().map_err(StoreError::from)?;
@@ -1139,7 +1208,7 @@ pub(crate) fn create_document_in_transaction(
         MAX_DOCUMENT_BYTES,
         DocumentStoreError::DocumentTooLarge,
     )?;
-    enforce_activity_retention_in_write(write, descriptor)?;
+    enforce_activity_retention_in_write(write, descriptor, None)?;
     let key = document_key(descriptor.account_id, descriptor.document_id);
     let documents = write
         .open_table(schema::DOCUMENTS)
@@ -1396,7 +1465,31 @@ pub(crate) fn account_view_documents_in_read(
     let documents = read
         .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
-    account_view_documents_from_table(&documents, account_id)
+    let retention = crate::activity_retention::ready_in_read(read, account_id)?;
+    account_view_documents_from_table(&documents, account_id, retention.as_ref())
+}
+
+pub(crate) fn account_view_documents_in_read_with_activity_admission(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    admission: &crate::PreparedActivityRetentionAdmission,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError> {
+    if admission.account_id() != account_id {
+        return Err(DocumentStoreError::ActivityRetentionAdmissionConflict);
+    }
+    let documents = read
+        .open_table(schema::DOCUMENTS)
+        .map_err(StoreError::from)?;
+    let retention = crate::activity_retention::ready_in_read(read, account_id)?;
+    account_view_documents_from_table_with_floor(
+        &documents,
+        account_id,
+        retention
+            .as_ref()
+            .map(|ready| ready.selected.as_ref())
+            .unwrap_or_else(|| admission.selected()),
+        retention.is_some() || admission.account_id() == account_id,
+    )
 }
 
 pub(crate) fn account_view_documents_in_write(
@@ -1406,12 +1499,31 @@ pub(crate) fn account_view_documents_in_write(
     let documents = write
         .open_table(schema::DOCUMENTS)
         .map_err(StoreError::from)?;
-    account_view_documents_from_table(&documents, account_id)
+    let retention = crate::activity_retention::ready_in_write(write, account_id)?;
+    account_view_documents_from_table(&documents, account_id, retention.as_ref())
 }
 
 fn account_view_documents_from_table<T>(
     documents: &T,
     account_id: AccountId,
+    retention: Option<&ActivityRetentionReady>,
+) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError>
+where
+    T: ReadableTable<&'static [u8], &'static [u8]>,
+{
+    account_view_documents_from_table_with_floor(
+        documents,
+        account_id,
+        retention.and_then(|ready| ready.selected.as_ref()),
+        retention.is_some(),
+    )
+}
+
+fn account_view_documents_from_table_with_floor<T>(
+    documents: &T,
+    account_id: AccountId,
+    floor: Option<&hub_core::view::ActivityRetentionView>,
+    retention_available: bool,
 ) -> Result<Vec<AccountViewDocumentReadSnapshot>, DocumentStoreError>
 where
     T: ReadableTable<&'static [u8], &'static [u8]>,
@@ -1426,6 +1538,9 @@ where
         let (key, value) = entry.map_err(StoreError::from)?;
         let (_, document_id) = decode_document_key(key.value())?;
         let stored = decode_stored_document(account_id, document_id, value.value())?;
+        if !descriptor_is_retained_by_floor(&stored.descriptor, floor, retention_available) {
+            continue;
+        }
         let descriptor = if let Some(body) = stored.descriptor.account {
             SyncDocumentDescriptor::account(body)
         } else {
@@ -1805,16 +1920,29 @@ fn validate_id_body(id_body: &DocumentIdBody) -> Result<(), DocumentStoreError> 
 fn enforce_activity_retention_in_write(
     write: &redb::WriteTransaction,
     descriptor: &DocumentDescriptor,
+    admission: Option<&crate::PreparedActivityRetentionAdmission>,
 ) -> Result<(), DocumentStoreError> {
     if descriptor.id_body.document_kind != DocumentKind::ACTIVITY {
         return Ok(());
     }
-    let ready = crate::activity_retention::ready_in_write(write, descriptor.account_id)?
-        .ok_or(DocumentStoreError::ActivityRetentionUnavailable)?;
-    if !descriptor_is_retained(
-        &PersistedDocumentDescriptor::account(descriptor.id_body.clone()),
-        Some(&ready),
-    ) {
+    let ready = crate::activity_retention::ready_in_write(write, descriptor.account_id)?;
+    let retained = match ready.as_ref() {
+        Some(ready) => descriptor_is_retained(
+            &PersistedDocumentDescriptor::account(descriptor.id_body.clone()),
+            Some(ready),
+        ),
+        None => {
+            let admission = admission.ok_or(DocumentStoreError::ActivityRetentionUnavailable)?;
+            crate::account_view::check_activity_retention_admission_in_write(write, admission)
+                .map_err(|_| DocumentStoreError::ActivityRetentionAdmissionConflict)?;
+            admission.account_id() == descriptor.account_id
+                && crate::account_view::activity_retention_admission_allows(
+                    admission,
+                    &descriptor.id_body,
+                )
+        }
+    };
+    if !retained {
         return Err(DocumentStoreError::ActivityDocumentRetired);
     }
     Ok(())
@@ -1834,16 +1962,28 @@ fn descriptor_is_retained(
     descriptor: &PersistedDocumentDescriptor,
     ready: Option<&ActivityRetentionReady>,
 ) -> bool {
+    descriptor_is_retained_by_floor(
+        descriptor,
+        ready.and_then(|ready| ready.selected.as_ref()),
+        ready.is_some(),
+    )
+}
+
+fn descriptor_is_retained_by_floor(
+    descriptor: &PersistedDocumentDescriptor,
+    floor: Option<&hub_core::view::ActivityRetentionView>,
+    retention_available: bool,
+) -> bool {
     let Some(id_body) = descriptor.account.as_ref() else {
         return true;
     };
     if id_body.document_kind != DocumentKind::ACTIVITY {
         return true;
     }
-    let Some(ready) = ready else {
+    if !retention_available {
         return false;
-    };
-    ready.selected.as_ref().is_none_or(|floor| {
+    }
+    floor.is_none_or(|floor| {
         (id_body.partition, id_body.generation)
             >= (floor.minimum_partition, floor.minimum_generation)
     })
@@ -2337,6 +2477,8 @@ pub enum DocumentStoreError {
     ActivityRetentionUnavailable,
     #[error("validated activity-retention state changed")]
     ActivityRetentionConflict,
+    #[error("prepared activity-retention admission changed")]
+    ActivityRetentionAdmissionConflict,
     #[error("activity document is below the validated retention floor")]
     ActivityDocumentRetired,
     #[error("document revision exhausted")]

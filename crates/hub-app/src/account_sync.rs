@@ -8,7 +8,6 @@ use hub_core::{
 use hub_crypto::EntropySource;
 use hub_net::{IrohEndpointAddr, endpoint_addr_from_device_route};
 use hub_store::{PeerSyncKey, RelationshipDocumentDescriptor};
-use hub_viewbase::ExternalContactEvidenceCatalog;
 
 use crate::{
     DeviceCatalogError, HubAccountRebuildError, HubApp, LocalAccountActivationError,
@@ -63,14 +62,12 @@ pub struct AccountSyncReport {
 pub enum AccountSyncDisposition {
     Converged,
     DeferredToPeer,
-    GovernanceAdvanced,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum BackgroundSyncPlan {
     Full,
     DeferToPeer,
-    GovernanceOnly,
 }
 
 pub struct AccountSyncUseCases {
@@ -229,6 +226,11 @@ impl AccountSyncUseCases {
         if self.app.store().local_identity()? != Some(identity) {
             return Err(AccountSyncError::LocalIdentityMismatch);
         }
+        let initial_checkpoint = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(identity.account_id())?;
         let mut authority = self.app.current_manifest_authority(identity.account_id())?;
         let initial = self
             .fetch_catalog(
@@ -289,107 +291,88 @@ impl AccountSyncUseCases {
             }
             Err(error) => return Err(error),
         };
-        let background_plan = coordinate_background.then(|| {
-            background_sync_plan(
+        let background_plan = if coordinate_background {
+            self.classify_background_sync(
                 identity.device_id(),
                 identity.device_generation(),
                 peer_device_id,
                 peer_device_generation,
-                fetched
-                    .refresh_requirements()
-                    .iter()
-                    .any(|item| item.remote.is_none()),
-                fetched
-                    .refresh_requirements()
-                    .iter()
-                    .any(|item| item.remote.is_some()),
-            )
-        });
-        let refreshed_peer_governance = if background_plan == Some(BackgroundSyncPlan::DeferToPeer)
-        {
-            0
-        } else {
-            self.refresh_peer_governance(
-                node,
-                destination.clone(),
-                &authority,
                 &fetched,
-                entropy,
-                background_plan == Some(BackgroundSyncPlan::GovernanceOnly),
-            )
-            .await?
+            )?
+        } else {
+            BackgroundSyncPlan::Full
         };
+        if background_plan == BackgroundSyncPlan::DeferToPeer {
+            return Ok(AccountSyncReport {
+                account_id: identity.account_id(),
+                manifest_id: authority.manifest().manifest_id,
+                peer_device_id,
+                peer_device_generation,
+                catalog_id: fetched.catalog_id(),
+                manifest_refreshed,
+                refreshed_peer_governance: 0,
+                documents: Vec::new(),
+                disposition: AccountSyncDisposition::DeferredToPeer,
+            });
+        }
+        let refreshed_peer_governance = self
+            .refresh_peer_governance(node, destination.clone(), &authority, &fetched, entropy)
+            .await?;
         let mut entries = self.union_entries(identity.account_id(), &fetched)?;
         let target = DeviceSyncTarget::new(peer_device_id, peer_device_generation, destination)?;
         let mut reports = Vec::with_capacity(entries.len());
         let core = account_core_entry(entries.values())?.clone();
         let sync = self
-            .sync_entry(node, target.clone(), identity.account_id(), &core)
+            .sync_entry(node, target.clone(), identity.account_id(), &core, None)
             .await?;
         reports.push(AccountDocumentSyncReport {
             document_id: core.document_id,
             sync,
         });
-        self.app.rebuild_account_view(identity.account_id())?;
-        let ready = self
+        let activity_admission = self
             .app
-            .store()
-            .activity_retention()
-            .ready(identity.account_id())?
-            .ok_or(AccountSyncError::ActivityRetentionUnavailable)?;
-        self.app.store().documents().gc_retired_activity(&ready)?;
+            .prepare_activity_retention_admission(identity.account_id())?;
         entries = self.union_entries(identity.account_id(), &fetched)?;
-        entries.retain(|_, entry| entry_is_retained(entry, &ready));
+        entries.retain(|_, entry| entry_is_retained_by_floor(entry, activity_admission.selected()));
 
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.account.is_some() && !is_account_core(entry))
         {
             let sync = self
-                .sync_entry(node, target.clone(), identity.account_id(), entry)
+                .sync_entry(
+                    node,
+                    target.clone(),
+                    identity.account_id(),
+                    entry,
+                    Some(&activity_admission),
+                )
                 .await?;
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
                 sync,
             });
         }
-        let account_documents = entries
-            .values()
-            .filter_map(|entry| entry.descriptor.account.clone())
-            .collect::<Vec<_>>();
-        self.app.rebuild_account(
-            identity.account_id(),
-            &account_documents,
-            &ExternalContactEvidenceCatalog::empty(),
-        )?;
-        self.app.rebuild_account_view(identity.account_id())?;
-
-        let deferred_disposition = match background_plan {
-            Some(BackgroundSyncPlan::DeferToPeer) => Some(AccountSyncDisposition::DeferredToPeer),
-            Some(BackgroundSyncPlan::GovernanceOnly) => {
-                Some(AccountSyncDisposition::GovernanceAdvanced)
-            }
-            _ => None,
-        };
-        if let Some(disposition) = deferred_disposition {
-            return self.finish_report(
-                identity.account_id(),
-                peer_device_id,
-                peer_device_generation,
-                &fetched,
-                manifest_refreshed,
-                refreshed_peer_governance,
-                reports,
-                disposition,
-            );
-        }
-
         for entry in entries
             .values()
             .filter(|entry| entry.descriptor.relationship.is_some())
         {
+            let descriptor = RelationshipDocumentDescriptor::new(
+                entry
+                    .descriptor
+                    .relationship
+                    .clone()
+                    .ok_or(AccountSyncError::InvalidCatalogEntry)?,
+            )?;
             let sync = self
-                .sync_entry(node, target.clone(), identity.account_id(), entry)
+                .client
+                .sync_managed_relationship_document(
+                    &self.app,
+                    node.endpoint(),
+                    target.clone(),
+                    node.signing_device(),
+                    descriptor,
+                )
                 .await?;
             reports.push(AccountDocumentSyncReport {
                 document_id: entry.document_id,
@@ -401,7 +384,21 @@ impl AccountSyncUseCases {
         }) {
             return Err(AccountSyncError::InvalidCatalogEntry);
         }
-        self.app.rebuild_account_view(identity.account_id())?;
+        let _ = self
+            .app
+            .rebuild_account_reduction_with_activity_admission(&activity_admission)?;
+        let final_checkpoint = self
+            .app
+            .rebuild_account_view_with_activity_admission(&activity_admission)?;
+        if self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(identity.account_id())?
+            != Some(final_checkpoint.clone())
+        {
+            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "before_gc" });
+        }
         let final_ready = self
             .app
             .store()
@@ -412,7 +409,29 @@ impl AccountSyncUseCases {
             .store()
             .documents()
             .gc_retired_activity(&final_ready)?;
-        let manifest_id = self.status()?.manifest_id;
+        if self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(identity.account_id())?
+            != Some(final_checkpoint.clone())
+        {
+            return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "after_gc" });
+        }
+        let scopes = aggregate_sync_invalidation_scopes(
+            initial_checkpoint.as_ref(),
+            &final_checkpoint,
+            manifest_refreshed,
+            refreshed_peer_governance,
+        );
+        if !scopes.is_empty() {
+            let _ = self
+                .app
+                .publish_state_invalidation(identity.account_id(), scopes);
+            self.app
+                .notify_legacy_account_state_changed(identity.account_id());
+        }
+        let manifest_id = authority.manifest().manifest_id;
         Ok(AccountSyncReport {
             account_id: identity.account_id(),
             manifest_id,
@@ -426,28 +445,67 @@ impl AccountSyncUseCases {
         })
     }
 
-    fn finish_report(
+    fn classify_background_sync(
         &self,
-        account_id: AccountId,
+        local_device_id: DeviceId,
+        local_device_generation: u32,
         peer_device_id: DeviceId,
         peer_device_generation: u32,
         fetched: &FetchedDeviceCatalog,
-        manifest_refreshed: bool,
-        refreshed_peer_governance: u32,
-        documents: Vec<AccountDocumentSyncReport>,
-        disposition: AccountSyncDisposition,
-    ) -> Result<AccountSyncReport, AccountSyncError> {
-        Ok(AccountSyncReport {
-            account_id,
-            manifest_id: self.status()?.manifest_id,
+    ) -> Result<BackgroundSyncPlan, AccountSyncError> {
+        let Some(checkpoint) = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(fetched.account_id())?
+        else {
+            return Ok(BackgroundSyncPlan::Full);
+        };
+        let (_, local_governance) =
+            crate::device_catalog::manifest_and_summaries_from_checkpoint(&self.app, &checkpoint)?;
+        let governance_delta = local_governance.as_slice() != fetched.peer_governance_summaries();
+        let document_delta =
+            catalog_document_delta(checkpoint.frontier.documents.as_slice(), fetched.entries())?;
+        let plan = background_sync_plan(
+            local_device_id,
+            local_device_generation,
             peer_device_id,
             peer_device_generation,
-            catalog_id: fetched.catalog_id(),
-            refreshed_peer_governance,
-            manifest_refreshed,
-            documents,
-            disposition,
-        })
+            governance_delta,
+            document_delta,
+            true,
+        );
+        if plan == BackgroundSyncPlan::DeferToPeer
+            && self
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(fetched.account_id())?
+                != Some(checkpoint.clone())
+        {
+            return Ok(BackgroundSyncPlan::Full);
+        }
+        if plan == BackgroundSyncPlan::DeferToPeer {
+            let Some(ready) = self
+                .app
+                .store()
+                .activity_retention()
+                .ready(fetched.account_id())?
+            else {
+                return Ok(BackgroundSyncPlan::Full);
+            };
+            self.app.store().documents().gc_retired_activity(&ready)?;
+            if self
+                .app
+                .store()
+                .account_views()
+                .load_current_checkpoint(fetched.account_id())?
+                != Some(checkpoint)
+            {
+                return Ok(BackgroundSyncPlan::Full);
+            }
+        }
+        Ok(plan)
     }
 
     async fn fetch_catalog<E: EntropySource>(
@@ -512,19 +570,15 @@ impl AccountSyncUseCases {
         authority: &crate::CurrentManifestAuthority,
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
-        allow_missing_remote: bool,
     ) -> Result<u32, AccountSyncError> {
         let mut refreshed = 0_u32;
         for requirement in fetched.refresh_requirements() {
             let Some(remote) = requirement.remote.as_ref() else {
-                if allow_missing_remote {
-                    continue;
-                }
-                return Err(AccountSyncError::PeerGovernanceTargetUnavailable);
+                continue;
             };
-            let target_manifest_id = remote
-                .target_manifest_id
-                .ok_or(AccountSyncError::PeerGovernanceTargetUnavailable)?;
+            let Some(target_manifest_id) = remote.target_manifest_id else {
+                continue;
+            };
             let result = self
                 .app
                 .peer_governance()
@@ -544,9 +598,6 @@ impl AccountSyncUseCases {
             if result.manifest_id != target_manifest_id
                 || result.frontier.local_account != fetched.account_id()
                 || result.frontier.peer_account != remote.peer_account
-                || result.frontier.evidence_set_hash != remote.evidence_set_hash
-                || result.frontier.record_count != remote.record_count
-                || result.frontier.canonical_bytes != remote.canonical_bytes
                 || result.frontier.refresh_required
             {
                 return Err(AccountSyncError::PeerGovernanceTargetMismatch);
@@ -564,6 +615,7 @@ impl AccountSyncUseCases {
         target: DeviceSyncTarget,
         account_id: AccountId,
         entry: &CatalogEntry,
+        activity_admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
     ) -> Result<DeviceSyncReport, AccountSyncError> {
         if let Some(body) = entry.descriptor.account.clone() {
             let descriptor = AccountDocumentDescriptor::new(account_id, body)
@@ -573,12 +625,13 @@ impl AccountSyncUseCases {
             }
             return Ok(self
                 .client
-                .sync_document(
+                .sync_managed_document(
                     &self.app,
                     node.endpoint(),
                     target,
                     node.signing_device(),
                     descriptor,
+                    activity_admission.cloned(),
                 )
                 .await?);
         }
@@ -591,7 +644,7 @@ impl AccountSyncUseCases {
             }
             return Ok(self
                 .client
-                .sync_relationship_document(
+                .sync_managed_relationship_document(
                     &self.app,
                     node.endpoint(),
                     target,
@@ -605,55 +658,194 @@ impl AccountSyncUseCases {
 }
 
 fn background_sync_plan(
-    local_device_id: DeviceId,
-    local_device_generation: u32,
-    peer_device_id: DeviceId,
-    peer_device_generation: u32,
-    remote_missing_local_governance: bool,
-    remote_governance_available: bool,
+    _local_device_id: DeviceId,
+    _local_device_generation: u32,
+    _peer_device_id: DeviceId,
+    _peer_device_generation: u32,
+    governance_delta: bool,
+    document_delta: bool,
+    checkpoint_current: bool,
 ) -> BackgroundSyncPlan {
-    let local_is_canonical =
-        (local_device_id, local_device_generation) < (peer_device_id, peer_device_generation);
-    match (remote_missing_local_governance, remote_governance_available) {
-        (true, false) => BackgroundSyncPlan::DeferToPeer,
-        (true, true) if local_is_canonical => BackgroundSyncPlan::GovernanceOnly,
-        (true, true) => BackgroundSyncPlan::DeferToPeer,
-        (false, true) => BackgroundSyncPlan::Full,
-        (false, false) if local_is_canonical => BackgroundSyncPlan::Full,
-        (false, false) => BackgroundSyncPlan::DeferToPeer,
+    if governance_delta || document_delta || !checkpoint_current {
+        BackgroundSyncPlan::Full
+    } else {
+        BackgroundSyncPlan::DeferToPeer
     }
+}
+
+fn catalog_document_delta(
+    local: &[hub_core::account_view::AccountDocumentFrontier],
+    remote: &[CatalogEntry],
+) -> Result<bool, AccountSyncError> {
+    let local = local
+        .iter()
+        .map(|entry| (entry.document_id, (&entry.descriptor, &entry.heads)))
+        .collect::<BTreeMap<_, _>>();
+    let remote = remote
+        .iter()
+        .map(|entry| (entry.document_id, (&entry.descriptor, &entry.heads)))
+        .collect::<BTreeMap<_, _>>();
+    for document_id in local
+        .keys()
+        .filter(|document_id| remote.contains_key(document_id))
+    {
+        if local[document_id].0 != remote[document_id].0 {
+            return Err(AccountSyncError::CatalogDescriptorConflict);
+        }
+    }
+    Ok(local != remote)
+}
+
+fn aggregate_sync_invalidation_scopes(
+    initial: Option<&hub_core::account_view::AccountViewCheckpoint>,
+    final_checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    manifest_refreshed: bool,
+    refreshed_peer_governance: u32,
+) -> Vec<crate::StateInvalidationScope> {
+    let projection_changed =
+        initial != Some(final_checkpoint) || manifest_refreshed || refreshed_peer_governance != 0;
+    if !projection_changed {
+        return Vec::new();
+    }
+    let mut scopes = vec![crate::StateInvalidationScope::AccountProjection];
+    let contacts_changed = initial.is_none_or(|initial| {
+        initial.snapshot.id_body.contacts != final_checkpoint.snapshot.id_body.contacts
+    });
+    if route_authority_changed(
+        contacts_changed,
+        manifest_refreshed,
+        refreshed_peer_governance,
+    ) {
+        scopes.push(crate::StateInvalidationScope::NetworkRoutes);
+    }
+    let activity_changed = initial.is_none_or(|initial| {
+        initial.snapshot.id_body.activity_retention
+            != final_checkpoint.snapshot.id_body.activity_retention
+            || initial.snapshot.id_body.activity != final_checkpoint.snapshot.id_body.activity
+    });
+    if activity_changed {
+        scopes.push(crate::StateInvalidationScope::Activity);
+    }
+    scopes
+}
+
+const fn route_authority_changed(
+    contacts_changed: bool,
+    manifest_refreshed: bool,
+    refreshed_peer_governance: u32,
+) -> bool {
+    contacts_changed || manifest_refreshed || refreshed_peer_governance != 0
 }
 
 #[cfg(test)]
 mod background_tests {
-    use hub_core::ids::DeviceId;
+    use hub_core::{
+        account_view::AccountDocumentFrontier,
+        device_catalog::CatalogEntry,
+        device_sync::SyncHeads,
+        document::SyncDocumentDescriptor,
+        governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+        ids::{AccountId, DeviceId},
+        wire::{DocumentKind, WireVersion},
+    };
 
-    use super::{BackgroundSyncPlan, background_sync_plan};
+    use super::{
+        BackgroundSyncPlan, background_sync_plan, catalog_document_delta, route_authority_changed,
+    };
 
     fn plan(
         local: u8,
         peer: u8,
-        missing_governance: bool,
-        governance_available: bool,
+        governance_delta: bool,
+        document_delta: bool,
+        checkpoint_current: bool,
     ) -> BackgroundSyncPlan {
         background_sync_plan(
             DeviceId::from_bytes([local; 32]),
             1,
             DeviceId::from_bytes([peer; 32]),
             1,
-            missing_governance,
-            governance_available,
+            governance_delta,
+            document_delta,
+            checkpoint_current,
         )
     }
 
     #[test]
-    fn background_plan_selects_stale_pull_and_serializes_equal_or_divergent_peers() {
-        assert_eq!(plan(1, 2, false, true), BackgroundSyncPlan::Full);
-        assert_eq!(plan(2, 1, true, false), BackgroundSyncPlan::DeferToPeer);
-        assert_eq!(plan(1, 2, false, false), BackgroundSyncPlan::Full);
-        assert_eq!(plan(2, 1, false, false), BackgroundSyncPlan::DeferToPeer);
-        assert_eq!(plan(1, 2, true, true), BackgroundSyncPlan::GovernanceOnly);
-        assert_eq!(plan(2, 1, true, true), BackgroundSyncPlan::DeferToPeer);
+    fn background_plan_is_full_for_any_delta_or_noncurrent_checkpoint_in_both_orders() {
+        for local_first in [true, false] {
+            let (local, peer) = if local_first { (1, 2) } else { (2, 1) };
+            for governance_delta in [false, true] {
+                for document_delta in [false, true] {
+                    for checkpoint_current in [false, true] {
+                        let expected = if governance_delta || document_delta || !checkpoint_current
+                        {
+                            BackgroundSyncPlan::Full
+                        } else {
+                            BackgroundSyncPlan::DeferToPeer
+                        };
+                        assert_eq!(
+                            plan(
+                                local,
+                                peer,
+                                governance_delta,
+                                document_delta,
+                                checkpoint_current,
+                            ),
+                            expected,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn authority_only_refresh_invalidates_network_routes() {
+        assert!(!route_authority_changed(false, false, 0));
+        assert!(route_authority_changed(true, false, 0));
+        assert!(route_authority_changed(false, true, 0));
+        assert!(route_authority_changed(false, false, 1));
+    }
+
+    #[test]
+    fn catalog_document_delta_is_two_way_exact_and_rejects_descriptor_conflict() {
+        let account = AccountId::from_bytes([7; 32]);
+        let body = DocumentIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+            document_kind: DocumentKind::ACCOUNT_CORE,
+            partition: 0,
+            generation: 1,
+        };
+        let descriptor = SyncDocumentDescriptor::account(body.clone());
+        let document_id = descriptor.derive_document_id().unwrap();
+        let heads = SyncHeads::new(vec![[8; 32]]).unwrap();
+        let local = vec![AccountDocumentFrontier {
+            document_id,
+            descriptor: descriptor.clone(),
+            revision: 9,
+            heads: heads.clone(),
+        }];
+        let remote = vec![CatalogEntry {
+            version: WireVersion::new(),
+            document_id,
+            descriptor: descriptor.clone(),
+            heads: heads.clone(),
+        }];
+        assert!(!catalog_document_delta(&local, &remote).unwrap());
+        assert!(catalog_document_delta(&local, &[]).unwrap());
+        assert!(catalog_document_delta(&[], &remote).unwrap());
+        let mut different_heads = remote.clone();
+        different_heads[0].heads = SyncHeads::new(vec![[9; 32]]).unwrap();
+        assert!(catalog_document_delta(&local, &different_heads).unwrap());
+        let mut conflict = remote;
+        conflict[0].descriptor = SyncDocumentDescriptor::account(DocumentIdBody {
+            document_kind: DocumentKind::NOTE,
+            partition: 1,
+            ..body
+        });
+        assert!(catalog_document_delta(&local, &conflict).is_err());
     }
 }
 
@@ -676,14 +868,17 @@ fn account_core_entry<'entry>(
     Ok(selected)
 }
 
-fn entry_is_retained(entry: &CatalogEntry, ready: &hub_store::ActivityRetentionReady) -> bool {
+fn entry_is_retained_by_floor(
+    entry: &CatalogEntry,
+    floor: Option<&hub_core::view::ActivityRetentionView>,
+) -> bool {
     let Some(body) = entry.descriptor.account.as_ref() else {
         return true;
     };
     if body.document_kind != DocumentKind::ACTIVITY {
         return true;
     }
-    ready.selected.as_ref().is_none_or(|floor| {
+    floor.is_none_or(|floor| {
         (body.partition, body.generation) >= (floor.minimum_partition, floor.minimum_generation)
     })
 }
@@ -710,6 +905,8 @@ pub enum AccountSyncError {
     AccountCoreMissing,
     #[error("validated activity-retention state is unavailable")]
     ActivityRetentionUnavailable,
+    #[error("final account-view checkpoint is not current {phase}")]
+    FinalCheckpointNonCurrent { phase: &'static str },
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]
@@ -722,6 +919,8 @@ pub enum AccountSyncError {
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
     Document(#[from] hub_store::DocumentStoreError),
+    #[error(transparent)]
+    AccountViewCheckpoint(#[from] hub_store::AccountViewCheckpointStoreError),
     #[error(transparent)]
     Limit(#[from] hub_core::bounded::LimitError),
     #[error(transparent)]

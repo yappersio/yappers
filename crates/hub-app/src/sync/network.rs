@@ -286,6 +286,57 @@ impl DeviceSyncClient {
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = ()> + Send,
     {
+        self.sync_document_inner(
+            app,
+            endpoint,
+            target,
+            local_device,
+            descriptor,
+            None,
+            false,
+            on_connected,
+        )
+        .await
+    }
+
+    pub(crate) async fn sync_managed_document(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        descriptor: AccountDocumentDescriptor,
+        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        self.sync_document_inner(
+            app,
+            endpoint,
+            target,
+            local_device,
+            descriptor,
+            activity_admission,
+            true,
+            || async {},
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn sync_document_inner<F, Fut>(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        descriptor: AccountDocumentDescriptor,
+        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
+        managed: bool,
+        on_connected: F,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError>
+    where
+        F: FnOnce() -> Fut + Send,
+        Fut: Future<Output = ()> + Send,
+    {
         let expected_endpoint =
             hub_core::ids::IrohEndpointId::from_bytes(*target.destination.id.as_bytes());
         let account_id = descriptor.account_id;
@@ -335,6 +386,7 @@ impl DeviceSyncClient {
                 selected,
                 context,
                 self.config,
+                activity_admission,
                 &mut report,
             )
             .await
@@ -352,8 +404,10 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
-        let finalization = invalidation.finalize(app, account_id, &mut report);
-        if result.is_ok() {
+        let finalization = (!managed).then(|| invalidation.finalize(app, account_id, &mut report));
+        if result.is_ok()
+            && let Some(finalization) = finalization
+        {
             finalization?;
         }
         result.map(|()| report)
@@ -366,6 +420,38 @@ impl DeviceSyncClient {
         target: DeviceSyncTarget,
         local_device: &DeviceKeyBundle,
         descriptor: RelationshipDocumentDescriptor,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        self.sync_relationship_document_inner(
+            app,
+            endpoint,
+            target,
+            local_device,
+            descriptor,
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn sync_managed_relationship_document(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        descriptor: RelationshipDocumentDescriptor,
+    ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
+        self.sync_relationship_document_inner(app, endpoint, target, local_device, descriptor, true)
+            .await
+    }
+
+    async fn sync_relationship_document_inner(
+        &self,
+        app: &HubApp,
+        endpoint: &IrohEndpoint,
+        target: DeviceSyncTarget,
+        local_device: &DeviceKeyBundle,
+        descriptor: RelationshipDocumentDescriptor,
+        managed: bool,
     ) -> Result<DeviceSyncReport, DeviceSyncNetworkError> {
         let account_id = descriptor.account_id();
         let selected = SelectedDocument::Relationship(descriptor);
@@ -416,6 +502,7 @@ impl DeviceSyncClient {
                 selected,
                 context,
                 self.config,
+                None,
                 &mut report,
             ),
         )
@@ -432,8 +519,10 @@ impl DeviceSyncClient {
             &result,
             report.total_bytes(),
         );
-        let finalization = invalidation.finalize(app, account_id, &mut report);
-        if result.is_ok() {
+        let finalization = (!managed).then(|| invalidation.finalize(app, account_id, &mut report));
+        if result.is_ok()
+            && let Some(finalization) = finalization
+        {
             finalization?;
         }
         result.map(|()| report)
@@ -473,6 +562,7 @@ async fn run_initiator(
     descriptor: SelectedDocument,
     context: super::AuthorizedPeerContext,
     config: DeviceSyncRuntimeConfig,
+    activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
     report: &mut DeviceSyncReport,
 ) -> Result<(), DeviceSyncNetworkError> {
     let limits = ProtocolLimits::for_protocol(HubProtocol::DeviceSync);
@@ -483,9 +573,12 @@ async fn run_initiator(
     let mut stream = connection.open_bi().await?;
     app.revalidate_sync_peer(&context)?;
     let local_open = match &descriptor {
-        SelectedDocument::Account(descriptor) => {
-            app.build_document_sync_open(descriptor, local_device, config.budget)?
-        }
+        SelectedDocument::Account(descriptor) => app.build_managed_document_sync_open(
+            descriptor,
+            local_device,
+            config.budget,
+            activity_admission.as_ref(),
+        )?,
         SelectedDocument::Relationship(descriptor) => {
             app.build_relationship_sync_open(descriptor, local_device, config.budget)?
         }
@@ -511,14 +604,21 @@ async fn run_initiator(
     }
     let mut session = match descriptor {
         SelectedDocument::Account(descriptor) => {
-            app.validate_sync_open(&context, &remote_open, &descriptor, config.budget)?;
-            ActiveSyncSession::Account(app.open_document_sync_session(
+            app.validate_managed_sync_open(
+                &context,
+                &remote_open,
+                &descriptor,
+                config.budget,
+                activity_admission.as_ref(),
+            )?;
+            ActiveSyncSession::Account(app.open_managed_document_sync_session(
                 context,
                 &remote_open,
                 descriptor,
                 local_actor(local_device)?,
                 config.document_limits,
                 config.budget,
+                activity_admission,
             )?)
         }
         SelectedDocument::Relationship(descriptor) => {

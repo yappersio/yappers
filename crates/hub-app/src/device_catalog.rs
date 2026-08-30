@@ -897,7 +897,7 @@ fn current_checkpoint_or_rebuild(
     Ok(app.rebuild_account_view(account_id)?)
 }
 
-fn manifest_and_summaries_from_checkpoint(
+pub(crate) fn manifest_and_summaries_from_checkpoint(
     app: &HubApp,
     checkpoint: &hub_core::account_view::AccountViewCheckpoint,
 ) -> Result<(hub_core::manifest::DeviceManifest, PeerGovernanceSummaries), DeviceCatalogError> {

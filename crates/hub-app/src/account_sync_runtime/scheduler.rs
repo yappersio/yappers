@@ -398,6 +398,10 @@ async fn sync_routes(
                 }
             }
             Some(Err(error)) => {
+                let class = classify_sync_failure(&error);
+                if class == AccountSyncFailureClass::LocalState {
+                    report.last_local_state_failure = Some(classify_local_state_failure(&error));
+                }
                 if let crate::AccountSyncError::Catalog(catalog) = &error {
                     report.last_catalog_failure = Some(classify_catalog_failure(catalog));
                 }
@@ -405,12 +409,48 @@ async fn sync_routes(
                     report.last_device_sync_failure =
                         Some(classify_device_sync_failure(device_sync));
                 }
-                report.record_failure(classify_sync_failure(&error));
+                report.record_failure(class);
             }
             None => report.record_failure(AccountSyncFailureClass::AttemptTimeout),
         }
     }
     report
+}
+
+fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str {
+    use crate::AccountSyncError;
+
+    match error {
+        AccountSyncError::AccountNotInitialized => "account_not_initialized",
+        AccountSyncError::LocalIdentityMismatch => "local_identity_mismatch",
+        AccountSyncError::ReportOverflow => "report_overflow",
+        AccountSyncError::ActivityRetentionUnavailable => "activity_retention_unavailable",
+        AccountSyncError::FinalCheckpointNonCurrent { phase } => phase,
+        AccountSyncError::Activation(_) => "activation",
+        AccountSyncError::GovernanceSnapshot(_) => "governance_snapshot",
+        AccountSyncError::Governance(_) => "governance",
+        AccountSyncError::Manifest(_) => "manifest",
+        AccountSyncError::Store(_) => "store",
+        AccountSyncError::Document(_) => "document",
+        AccountSyncError::AccountViewCheckpoint(_) => "account_view_checkpoint",
+        AccountSyncError::Limit(_) => "limit",
+        AccountSyncError::PairingRuntime(_) => "pairing_runtime",
+        AccountSyncError::ManifestAuthority(_) => "manifest_authority",
+        AccountSyncError::Rebuild(_) => "account_rebuild",
+        AccountSyncError::RebuildView(_) => "account_view_rebuild",
+        AccountSyncError::ActivityRetention(_) => "activity_retention",
+        AccountSyncError::CatalogDescriptorConflict
+        | AccountSyncError::InvalidCatalogEntry
+        | AccountSyncError::PeerGovernanceTargetUnavailable
+        | AccountSyncError::PeerGovernanceTargetMismatch
+        | AccountSyncError::AccountCoreMissing
+        | AccountSyncError::PeerNotActive
+        | AccountSyncError::EndpointHint(_)
+        | AccountSyncError::Catalog(_)
+        | AccountSyncError::PeerGovernance(_)
+        | AccountSyncError::DeviceSync(_)
+        | AccountSyncError::ManifestRefresh(_) => "misclassified",
+    }
 }
 
 fn classify_catalog_failure(error: &crate::DeviceCatalogError) -> &'static str {
@@ -553,12 +593,14 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::LocalIdentityMismatch
         | AccountSyncError::ReportOverflow
         | AccountSyncError::ActivityRetentionUnavailable
+        | AccountSyncError::FinalCheckpointNonCurrent { .. }
         | AccountSyncError::Activation(_)
         | AccountSyncError::GovernanceSnapshot(_)
         | AccountSyncError::Governance(_)
         | AccountSyncError::Manifest(_)
         | AccountSyncError::Store(_)
         | AccountSyncError::Document(_)
+        | AccountSyncError::AccountViewCheckpoint(_)
         | AccountSyncError::Limit(_)
         | AccountSyncError::PairingRuntime(_)
         | AccountSyncError::ManifestAuthority(_)

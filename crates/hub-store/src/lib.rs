@@ -537,8 +537,9 @@ pub use account_view::{
     AccountViewPeerGovernanceEvidence, AccountViewRelationshipReservation, AccountViewRepository,
     AccountViewSourceChainEvidence, CurrentAccountProjectionSource, CurrentSiblingRoomIntentInput,
     PreparedAcceptedArtifactIngress, PreparedAcceptedArtifactIngressError,
-    PreparedCurrentSiblingRoomIntent, PreparedCurrentSiblingRoomIntentError,
-    PreparedRevokeAccountEvidence, UntrustedAccountViewEvidence,
+    PreparedActivityRetentionAdmission, PreparedCurrentSiblingRoomIntent,
+    PreparedCurrentSiblingRoomIntentError, PreparedRevokeAccountEvidence,
+    UntrustedAccountViewEvidence,
 };
 pub use activity_publication::{
     ActivityPublicationCursor, ActivityPublicationDirection, ActivityPublicationPage,

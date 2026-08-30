@@ -112,20 +112,34 @@ impl<'store> DocumentRegistry<'store> {
         bytes: Vec<u8>,
         expected_authority: &hub_store::PeerCommitAuthority,
         peer_update: PeerSyncStateUpdate,
+        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
     ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
         if candidate.descriptor() != persisted.document.descriptor() {
             return Err(DocumentRegistryError::DescriptorMismatch);
         }
         let descriptor = to_store_descriptor(candidate.descriptor())?;
         let heads = canonical_heads(candidate.heads());
-        let commit = self.repository.compare_and_replace_with_peer_state(
-            &descriptor,
-            persisted.revision,
-            expected_authority,
-            &heads,
-            &bytes,
-            &peer_update,
-        )?;
+        let commit = match admission {
+            Some(admission) => self
+                .repository
+                .compare_and_replace_with_peer_state_admitted(
+                    &descriptor,
+                    persisted.revision,
+                    expected_authority,
+                    &heads,
+                    &bytes,
+                    &peer_update,
+                    admission,
+                )?,
+            None => self.repository.compare_and_replace_with_peer_state(
+                &descriptor,
+                persisted.revision,
+                expected_authority,
+                &heads,
+                &bytes,
+                &peer_update,
+            )?,
+        };
         let peer_state = commit
             .peer_states
             .into_iter()
@@ -141,17 +155,27 @@ impl<'store> DocumentRegistry<'store> {
         persisted: &mut PersistedSignedOpDocument,
         expected_authority: &hub_store::PeerCommitAuthority,
         peer_update: PeerSyncStateUpdate,
+        admission: Option<&hub_store::PreparedActivityRetentionAdmission>,
     ) -> Result<PeerSyncStateSnapshot, DocumentRegistryError> {
         let descriptor = to_store_descriptor(persisted.document.descriptor())?;
         let expected_revision = persisted
             .revision()
             .ok_or(DocumentRegistryError::PeerStateOnlyNeedsDocument)?;
-        let commit = self.repository.commit_peer_state_only(
-            &descriptor,
-            expected_revision,
-            expected_authority,
-            &peer_update,
-        )?;
+        let commit = match admission {
+            Some(admission) => self.repository.commit_peer_state_only_admitted(
+                &descriptor,
+                expected_revision,
+                expected_authority,
+                &peer_update,
+                admission,
+            )?,
+            None => self.repository.commit_peer_state_only(
+                &descriptor,
+                expected_revision,
+                expected_authority,
+                &peer_update,
+            )?,
+        };
         let peer_state = commit
             .peer_states
             .into_iter()

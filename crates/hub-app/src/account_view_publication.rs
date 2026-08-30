@@ -127,6 +127,46 @@ impl HubApp {
         Ok(base)
     }
 
+    pub(crate) fn prepare_activity_retention_admission(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_store::PreparedActivityRetentionAdmission, RebuildAccountViewError> {
+        let prepared = self.prepare_rebuilt_account_view(account_id)?;
+        Ok(self
+            .store()
+            .account_views()
+            .prepare_activity_retention_admission(&prepared.evidence, &prepared.checkpoint)?)
+    }
+
+    pub(crate) fn rebuild_account_view_with_activity_admission(
+        &self,
+        admission: &hub_store::PreparedActivityRetentionAdmission,
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        let evidence = self
+            .store()
+            .account_views()
+            .load_checkpoint_candidate_with_activity_admission(admission)
+            .map_err(AccountViewPublicationError::from)?;
+        let prepared = prepare_account_view_from_evidence(evidence, false, None)?;
+        let checkpoint = prepared.checkpoint.checkpoint().clone();
+        self.store()
+            .account_views()
+            .publish_rebuilt_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+        Ok(checkpoint)
+    }
+
+    pub(crate) fn rebuild_account_reduction_with_activity_admission(
+        &self,
+        admission: &hub_store::PreparedActivityRetentionAdmission,
+    ) -> Result<hub_viewbase::AccountReduction, RebuildAccountViewError> {
+        let evidence = self
+            .store()
+            .account_views()
+            .load_checkpoint_candidate_with_activity_admission(admission)
+            .map_err(AccountViewPublicationError::from)?;
+        Ok(prepare_account_view_from_evidence(evidence, false, None)?.base)
+    }
+
     pub fn complete_pairing_catch_up(
         &self,
         account_id: AccountId,
@@ -937,5 +977,96 @@ pub enum RebuildAccountViewError {
 impl From<AccountViewPublicationError> for RebuildAccountViewError {
     fn from(error: AccountViewPublicationError) -> Self {
         Self::Prepare(Box::new(error))
+    }
+}
+
+#[cfg(test)]
+mod activity_admission_tests {
+    use super::*;
+    use crate::{InitialVaultProtector, ProfileTextUpdate};
+    use hub_core::domain::ProfileDisplayName;
+    use hub_core::wire::DocumentKind;
+
+    #[test]
+    fn activity_admission_preparation_has_no_durable_effect() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        app.create_account(InitialVaultProtector::WindowsUser)
+            .unwrap();
+        let account = app.store().local_identity().unwrap().unwrap().account_id();
+        let device = app.unlock_local_device_windows().unwrap();
+        app.profile_authoring()
+            .set_text(
+                device.signing_device(),
+                ProfileTextUpdate {
+                    display_name: ProfileDisplayName::new("activity admission".to_owned()).unwrap(),
+                    about: None,
+                    status: None,
+                },
+                1,
+            )
+            .unwrap();
+        device.lock();
+        let entry = app
+            .store()
+            .documents()
+            .catalog_entries(account)
+            .unwrap()
+            .into_iter()
+            .find(|entry| {
+                entry
+                    .descriptor
+                    .account
+                    .as_ref()
+                    .is_some_and(|body| body.document_kind == DocumentKind::ACCOUNT_CORE)
+            })
+            .unwrap();
+        let descriptor =
+            hub_store::DocumentDescriptor::new(account, entry.descriptor.account.unwrap()).unwrap();
+        let snapshot = app
+            .store()
+            .documents()
+            .get(account, descriptor.document_id)
+            .unwrap()
+            .unwrap();
+        app.store()
+            .documents()
+            .compare_and_replace(
+                &descriptor,
+                Some(snapshot.revision),
+                &snapshot.heads,
+                &snapshot.bytes,
+            )
+            .unwrap();
+        assert!(
+            app.store()
+                .account_views()
+                .load_current_checkpoint(account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            app.store()
+                .activity_retention()
+                .ready(account)
+                .unwrap()
+                .is_none()
+        );
+        let admission = app.prepare_activity_retention_admission(account).unwrap();
+        assert_eq!(admission.account_id(), account);
+        assert!(
+            app.store()
+                .account_views()
+                .load_current_checkpoint(account)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            app.store()
+                .activity_retention()
+                .ready(account)
+                .unwrap()
+                .is_none()
+        );
     }
 }

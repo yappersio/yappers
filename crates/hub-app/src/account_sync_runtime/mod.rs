@@ -100,6 +100,7 @@ pub struct AccountSyncRuntimeReport {
     pub manifest_refresh_failures: u32,
     pub runtime_task_failures: u32,
     pub attempt_timeout_failures: u32,
+    pub last_local_state_failure: Option<&'static str>,
     pub last_catalog_failure: Option<&'static str>,
     pub last_device_sync_failure: Option<AccountDeviceSyncFailure>,
 }

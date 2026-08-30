@@ -19,7 +19,6 @@ use hub_core::{
     room_join::RoomMembershipWitness,
     room_sibling_session::{RoomSiblingAuthorityReference, RoomSiblingAuthorityReferenceKind},
     sender_authority::ArtifactSubject,
-    view::TrustedSourceHeads,
     wire::{ContactState, SyncDocumentDescriptorKind},
 };
 use hub_viewbase::{
@@ -38,6 +37,30 @@ use crate::{
 
 mod prepared_cas;
 pub(crate) use prepared_cas::PreparedAccountEvidenceCas;
+
+#[derive(Clone, Debug)]
+pub struct PreparedActivityRetentionAdmission {
+    account_id: AccountId,
+    selected: Option<hub_core::view::ActivityRetentionView>,
+    account_view_id: hub_core::ids::AccountViewCheckpointId,
+    governance_frontier: Option<Vec<u8>>,
+    source_usage: Option<Vec<u8>>,
+    manifest_state: Option<Vec<u8>>,
+    account_core_documents: Vec<(DocumentId, Vec<u8>)>,
+    digest: [u8; 32],
+}
+
+impl PreparedActivityRetentionAdmission {
+    #[must_use]
+    pub const fn account_id(&self) -> AccountId {
+        self.account_id
+    }
+
+    #[must_use]
+    pub fn selected(&self) -> Option<&hub_core::view::ActivityRetentionView> {
+        self.selected.as_ref()
+    }
+}
 
 /// Opaque proof that one exact account-view evidence snapshot and target
 /// source head were current when a root revoke ceremony was prepared.
@@ -725,6 +748,104 @@ impl<'store> AccountViewRepository<'store> {
         load_evidence_in_read(&read, account_id, None)
     }
 
+    pub fn prepare_activity_retention_admission(
+        &self,
+        candidate: &UntrustedAccountViewEvidence,
+        validated: &ValidatedAccountViewCheckpoint,
+    ) -> Result<PreparedActivityRetentionAdmission, AccountViewCheckpointStoreError> {
+        if candidate.publication.is_some() {
+            return Err(AccountViewCheckpointStoreError::InvalidPublication);
+        }
+        let checkpoint = validated.checkpoint();
+        if checkpoint.account_id != candidate.account_id
+            || checkpoint.frontier.account_id != candidate.account_id
+            || checkpoint.snapshot.id_body.account_id != candidate.account_id
+            || checkpoint.frontier.quarantine != candidate.quarantine_frontier
+            || validated.evidence_token() != candidate.evidence_token
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        }
+        checkpoint
+            .validate_integrity()
+            .map_err(|_| AccountViewCheckpointStoreError::InvalidCheckpoint)?;
+        validate_checkpoint_candidate_shape(checkpoint, candidate)?;
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        check_prepared_account_evidence_in_read(
+            &read,
+            candidate
+                .prepared_account_cas()
+                .ok_or(AccountViewCheckpointStoreError::CandidateMismatch)?,
+        )?;
+        let account_id = candidate.account_id;
+        let governance_frontier =
+            raw_table_value_in_read(&read, schema::GOVERNANCE_FRONTIER, account_id.as_bytes())?;
+        let source_usage =
+            raw_table_value_in_read(&read, schema::LOCAL_SOURCE_USAGE, account_id.as_bytes())?;
+        let manifest_state =
+            raw_table_value_in_read(&read, schema::MANIFEST_STATE, account_id.as_bytes())?;
+        let mut account_core_documents = candidate
+            .documents()
+            .iter()
+            .filter(|document| {
+                document.descriptor.account.as_ref().is_some_and(|body| {
+                    body.document_kind == hub_core::wire::DocumentKind::ACCOUNT_CORE
+                })
+            })
+            .map(|document| {
+                let key = account_document_key(account_id, document.document_id);
+                let value = raw_table_value_in_read(&read, schema::DOCUMENTS, &key)?
+                    .ok_or(AccountViewCheckpointStoreError::CandidateChanged)?;
+                Ok((document.document_id, value))
+            })
+            .collect::<Result<Vec<_>, AccountViewCheckpointStoreError>>()?;
+        account_core_documents.sort_by_key(|(document_id, _)| *document_id);
+        if account_core_documents.len() != 1 {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        }
+        let mut prepared = PreparedActivityRetentionAdmission {
+            account_id,
+            selected: checkpoint.snapshot.id_body.activity_retention.clone(),
+            account_view_id: checkpoint.snapshot.view_id,
+            governance_frontier,
+            source_usage,
+            manifest_state,
+            account_core_documents,
+            digest: [0; 32],
+        };
+        prepared.digest = activity_admission_digest(&prepared);
+        Ok(prepared)
+    }
+
+    pub fn load_checkpoint_candidate_with_activity_admission(
+        &self,
+        prepared: &PreparedActivityRetentionAdmission,
+    ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        check_activity_retention_admission_in_read(&read, prepared)
+            .map_err(|_| AccountViewEvidenceStoreError::InvalidCrossEvidence)?;
+        load_evidence_in_read_with_activity_admission(&read, prepared.account_id, prepared)
+    }
+
+    pub fn check_activity_retention_admission(
+        &self,
+        prepared: &PreparedActivityRetentionAdmission,
+    ) -> Result<(), AccountViewCheckpointStoreError> {
+        let read = self
+            .store
+            .database()
+            .begin_read()
+            .map_err(StoreError::from)?;
+        check_activity_retention_admission_in_read(&read, prepared)
+    }
+
     pub fn prepare_current_accepted_artifact_ingress(
         &self,
         authority: crate::PreparedArtifactAuthorityIngress,
@@ -839,48 +960,16 @@ impl<'store> AccountViewRepository<'store> {
         if checkpoint.account_id != account_id {
             return Err(AccountViewCheckpointStoreError::InvalidCheckpoint);
         }
-        let sources = source_log::account_snapshot_in_read(&read, account_id)?;
-        let documents = documents::account_view_documents_in_read(&read, account_id)?;
-        let quarantine = quarantine::account_snapshot_in_read(&read, account_id)?;
-        let reservations = reservation::account_snapshot_in_read(&read, account_id)?;
-        let persisted_peers = peer_governance::account_snapshot_in_read(&read, account_id)
-            .map_err(|_| AccountViewCheckpointStoreError::PeerGovernance)?;
-        let mut persisted_by_peer = persisted_peers
-            .into_iter()
-            .map(|peer| (peer.frontier.peer_account, peer.frontier))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let mut peer_frontiers = reservations
-            .iter()
-            .map(|reservation| {
-                persisted_by_peer
-                    .remove(&reservation.descriptor.peer_account)
-                    .map_or_else(
-                        || empty_peer_frontier(account_id, reservation.descriptor.peer_account),
-                        Ok,
-                    )
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        peer_frontiers.sort_by_key(|frontier| frontier.peer_account);
-        let current = &checkpoint.frontier;
-        let stale = governance.frontier != current.governance_heads.as_slice()
-            || !checkpoint_sources_match(
-                &current.source_heads,
+        let evidence = load_evidence_in_read(&read, account_id, None)
+            .map_err(map_current_checkpoint_evidence_error)?;
+        let stale = checkpoint.frontier.quarantine != evidence.quarantine_frontier
+            || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+            || !validated_checkpoint_matches_current_evidence_in_read(
+                &read,
                 account_id,
-                sources.iter().map(|source| (source.selector, source.head)),
-            )
-            || documents.len() != current.documents.len()
-            || documents
-                .iter()
-                .zip(current.documents.as_slice())
-                .any(|(document, frontier)| {
-                    document.document_id != frontier.document_id
-                        || document.descriptor != frontier.descriptor
-                        || document.revision != frontier.revision
-                        || document.heads != frontier.heads.as_slice()
-                })
-            || quarantine.frontier != current.quarantine
-            || !persisted_by_peer.is_empty()
-            || peer_frontiers != current.peer_governance.as_slice();
+                &checkpoint,
+                &evidence,
+            )?;
         Ok(CurrentAccountProjectionSource {
             checkpoint: (!stale).then_some(checkpoint),
             governance_frontier: governance.frontier,
@@ -1152,6 +1241,27 @@ impl<'store> AccountViewRepository<'store> {
     }
 }
 
+fn map_current_checkpoint_evidence_error(
+    error: AccountViewEvidenceStoreError,
+) -> AccountViewCheckpointStoreError {
+    match error {
+        AccountViewEvidenceStoreError::Store(error) => error.into(),
+        AccountViewEvidenceStoreError::Governance(error) => error.into(),
+        AccountViewEvidenceStoreError::Source(error) => error.into(),
+        AccountViewEvidenceStoreError::Manifest(error) => error.into(),
+        AccountViewEvidenceStoreError::Document(error) => error.into(),
+        AccountViewEvidenceStoreError::Relationship(error) => error.into(),
+        AccountViewEvidenceStoreError::InvalidPeerGovernance => {
+            AccountViewCheckpointStoreError::PeerGovernance
+        }
+        AccountViewEvidenceStoreError::MissingPublication
+        | AccountViewEvidenceStoreError::InvalidPublication
+        | AccountViewEvidenceStoreError::InvalidCrossEvidence => {
+            AccountViewCheckpointStoreError::InvalidCheckpoint
+        }
+    }
+}
+
 fn persist_validated_evidence_token_in_write(
     write: &redb::WriteTransaction,
     account_id: AccountId,
@@ -1223,6 +1333,23 @@ fn load_evidence_in_read(
     account_id: AccountId,
     publication: Option<RelationshipPublication>,
 ) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+    load_evidence_in_read_inner(read, account_id, publication, None)
+}
+
+fn load_evidence_in_read_with_activity_admission(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    admission: &PreparedActivityRetentionAdmission,
+) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
+    load_evidence_in_read_inner(read, account_id, None, Some(admission))
+}
+
+fn load_evidence_in_read_inner(
+    read: &redb::ReadTransaction,
+    account_id: AccountId,
+    publication: Option<RelationshipPublication>,
+    admission: Option<&PreparedActivityRetentionAdmission>,
+) -> Result<UntrustedAccountViewEvidence, AccountViewEvidenceStoreError> {
     let governance = governance::snapshot_in_read(read, account_id)?;
     let sources = source_log::account_snapshot_in_read(read, account_id)?
         .into_iter()
@@ -1233,7 +1360,13 @@ fn load_evidence_in_read(
         })
         .collect();
     let manifests = manifest::trusted_snapshot_in_read(read, account_id)?;
-    let documents = documents::account_view_documents_in_read(read, account_id)?
+    let document_snapshots = match admission {
+        Some(admission) => documents::account_view_documents_in_read_with_activity_admission(
+            read, account_id, admission,
+        )?,
+        None => documents::account_view_documents_in_read(read, account_id)?,
+    };
+    let documents = document_snapshots
         .into_iter()
         .map(|document| AccountViewDocumentEvidence {
             document_id: document.document_id,
@@ -1425,6 +1558,210 @@ pub(crate) fn check_prepared_account_evidence_in_read(
     prepared: &PreparedAccountEvidenceCas,
 ) -> Result<(), AccountViewCheckpointStoreError> {
     prepared_cas::check_in_read(read, prepared)
+}
+
+fn account_document_key(account_id: AccountId, document_id: DocumentId) -> [u8; 64] {
+    let mut key = [0_u8; 64];
+    key[..32].copy_from_slice(account_id.as_bytes());
+    key[32..].copy_from_slice(document_id.as_bytes());
+    key
+}
+
+fn raw_table_value_in_read(
+    read: &redb::ReadTransaction,
+    definition: redb::TableDefinition<&[u8], &[u8]>,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, AccountViewCheckpointStoreError> {
+    Ok(read
+        .open_table(definition)
+        .map_err(StoreError::from)?
+        .get(key)
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec()))
+}
+
+fn raw_table_value_in_write(
+    write: &redb::WriteTransaction,
+    definition: redb::TableDefinition<&[u8], &[u8]>,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, AccountViewCheckpointStoreError> {
+    Ok(write
+        .open_table(definition)
+        .map_err(StoreError::from)?
+        .get(key)
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec()))
+}
+
+fn activity_admission_digest(prepared: &PreparedActivityRetentionAdmission) -> [u8; 32] {
+    let mut hasher = blake3::Hasher::new_derive_key("hub.activity-retention-admission.v1");
+    hasher.update(prepared.account_id.as_bytes());
+    hasher.update(prepared.account_view_id.as_bytes());
+    hasher.update(&[u8::from(prepared.selected.is_some())]);
+    for value in [
+        prepared.governance_frontier.as_deref(),
+        prepared.source_usage.as_deref(),
+        prepared.manifest_state.as_deref(),
+    ] {
+        let length = value.map_or(0, |value| value.len());
+        hasher.update(&u64::try_from(length).unwrap_or(u64::MAX).to_be_bytes());
+        if let Some(value) = value {
+            hasher.update(value);
+        }
+    }
+    for (document_id, value) in &prepared.account_core_documents {
+        hasher.update(document_id.as_bytes());
+        hasher.update(&u64::try_from(value.len()).unwrap_or(u64::MAX).to_be_bytes());
+        hasher.update(value);
+    }
+    if let Some(selected) = &prepared.selected {
+        hasher.update(selected.checkpoint_operation_id.as_bytes());
+        hasher.update(&selected.minimum_partition.to_be_bytes());
+        hasher.update(&selected.minimum_generation.to_be_bytes());
+    }
+    *hasher.finalize().as_bytes()
+}
+
+fn check_activity_retention_admission_shape(
+    prepared: &PreparedActivityRetentionAdmission,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    if prepared.digest != activity_admission_digest(prepared)
+        || prepared.account_core_documents.len() != 1
+        || prepared
+            .account_core_documents
+            .windows(2)
+            .any(|pair| pair[0].0 >= pair[1].0)
+        || prepared
+            .selected
+            .as_ref()
+            .is_some_and(|selected| selected.validate_shape().is_err())
+    {
+        return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+    }
+    Ok(())
+}
+
+fn check_activity_retention_admission_in_read(
+    read: &redb::ReadTransaction,
+    prepared: &PreparedActivityRetentionAdmission,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    check_activity_retention_admission_shape(prepared)?;
+    if raw_table_value_in_read(
+        read,
+        schema::GOVERNANCE_FRONTIER,
+        prepared.account_id.as_bytes(),
+    )? != prepared.governance_frontier
+        || raw_table_value_in_read(
+            read,
+            schema::LOCAL_SOURCE_USAGE,
+            prepared.account_id.as_bytes(),
+        )? != prepared.source_usage
+        || raw_table_value_in_read(read, schema::MANIFEST_STATE, prepared.account_id.as_bytes())?
+            != prepared.manifest_state
+    {
+        return Err(AccountViewCheckpointStoreError::CandidateChanged);
+    }
+    for (document_id, expected) in &prepared.account_core_documents {
+        if raw_table_value_in_read(
+            read,
+            schema::DOCUMENTS,
+            &account_document_key(prepared.account_id, *document_id),
+        )? != Some(expected.clone())
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateChanged);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_activity_retention_admission_in_write(
+    write: &redb::WriteTransaction,
+    prepared: &PreparedActivityRetentionAdmission,
+) -> Result<(), AccountViewCheckpointStoreError> {
+    check_activity_retention_admission_shape(prepared)?;
+    if raw_table_value_in_write(
+        write,
+        schema::GOVERNANCE_FRONTIER,
+        prepared.account_id.as_bytes(),
+    )? != prepared.governance_frontier
+        || raw_table_value_in_write(
+            write,
+            schema::LOCAL_SOURCE_USAGE,
+            prepared.account_id.as_bytes(),
+        )? != prepared.source_usage
+        || raw_table_value_in_write(
+            write,
+            schema::MANIFEST_STATE,
+            prepared.account_id.as_bytes(),
+        )? != prepared.manifest_state
+    {
+        return Err(AccountViewCheckpointStoreError::CandidateChanged);
+    }
+    for (document_id, expected) in &prepared.account_core_documents {
+        if raw_table_value_in_write(
+            write,
+            schema::DOCUMENTS,
+            &account_document_key(prepared.account_id, *document_id),
+        )? != Some(expected.clone())
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateChanged);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn activity_retention_admission_allows(
+    prepared: &PreparedActivityRetentionAdmission,
+    descriptor: &hub_core::governance::DocumentIdBody,
+) -> bool {
+    descriptor.document_kind != hub_core::wire::DocumentKind::ACTIVITY
+        || prepared.selected.as_ref().is_none_or(|floor| {
+            (descriptor.partition, descriptor.generation)
+                >= (floor.minimum_partition, floor.minimum_generation)
+        })
+}
+
+pub(crate) fn current_checkpoint_excludes_documents_in_write(
+    write: &redb::WriteTransaction,
+    ready: &crate::ActivityRetentionReady,
+    removed: &[DocumentId],
+) -> Result<bool, StoreError> {
+    let Some(checkpoint) = write
+        .open_table(schema::ACCOUNT_VIEW_CHECKPOINTS)?
+        .get(ready.account_id.as_bytes().as_slice())?
+        .map(|value| value.value().to_vec())
+    else {
+        return Ok(false);
+    };
+    let Ok(checkpoint) = decode_canonical_body::<AccountViewCheckpoint>(&checkpoint) else {
+        return Ok(false);
+    };
+    if checkpoint.validate_integrity().is_err()
+        || checkpoint.account_id != ready.account_id
+        || checkpoint.snapshot.view_id != ready.account_view_id
+        || checkpoint.snapshot.id_body.activity_retention != ready.selected
+        || checkpoint
+            .frontier
+            .documents
+            .as_slice()
+            .iter()
+            .any(|document| removed.contains(&document.document_id))
+    {
+        return Ok(false);
+    }
+    let evidence = load_evidence_in_write(write, ready.account_id)
+        .map_err(|_| StoreError::Corrupt("account-view evidence is invalid"))?;
+    if checkpoint.frontier.quarantine != evidence.quarantine_frontier
+        || validate_checkpoint_candidate_shape(&checkpoint, &evidence).is_err()
+    {
+        return Ok(false);
+    }
+    validated_checkpoint_matches_current_evidence_in_write(
+        write,
+        ready.account_id,
+        &checkpoint,
+        &evidence,
+    )
 }
 
 pub(crate) fn check_prepared_revoke_account_evidence_in_write(
@@ -2676,22 +3013,6 @@ pub(crate) fn validate_checkpoint_candidate_shape(
     Ok(())
 }
 
-fn checkpoint_sources_match(
-    frontier: &TrustedSourceHeads,
-    account_id: AccountId,
-    mut sources: impl Iterator<Item = (SourceSelector, SourceHead)>,
-) -> bool {
-    frontier.as_slice().iter().all(|head| {
-        sources.next().is_some_and(|(selector, current)| {
-            selector.account_id == account_id
-                && head.device_id == selector.device_id
-                && head.device_generation == selector.device_generation
-                && head.source_seq == current.source_seq
-                && head.operation_id == current.operation_id
-        })
-    }) && sources.next().is_none()
-}
-
 fn empty_peer_frontier(
     local_account: AccountId,
     peer_account: AccountId,
@@ -2855,6 +3176,194 @@ pub enum AccountViewCheckpointStoreError {
     UsageMismatch,
     #[error("peer-governance evidence is invalid")]
     PeerGovernance,
+}
+
+#[cfg(test)]
+mod activity_admission_tests {
+    use super::*;
+    use crate::{DocumentDescriptor, PeerCommitAuthority, PeerSyncKey, PeerSyncStateUpdate, Store};
+    use hub_core::{
+        governance::{DocumentIdBody, ScopeIdBody, derive_scope_id},
+        ids::{AccountViewCheckpointId, DeviceId, OperationId},
+        view::ActivityRetentionView,
+        wire::{DocumentKind, WireVersion},
+    };
+
+    fn descriptor(account: AccountId, kind: DocumentKind, partition: u32) -> DocumentDescriptor {
+        DocumentDescriptor::new(
+            account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                document_kind: kind,
+                partition,
+                generation: 1,
+            },
+        )
+        .unwrap()
+    }
+
+    fn fixture() -> (tempfile::TempDir, Store, PreparedActivityRetentionAdmission) {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(Some(directory.path())).unwrap();
+        let account = AccountId::from_bytes([41; 32]);
+        let core = descriptor(account, DocumentKind::ACCOUNT_CORE, 0);
+        store
+            .documents()
+            .compare_and_replace(&core, None, &[], b"core")
+            .unwrap();
+        let read = store.database().begin_read().unwrap();
+        let mut prepared = PreparedActivityRetentionAdmission {
+            account_id: account,
+            selected: Some(ActivityRetentionView {
+                checkpoint_operation_id: OperationId::from_bytes([42; 32]),
+                minimum_partition: 202_607,
+                minimum_generation: 1,
+            }),
+            account_view_id: AccountViewCheckpointId::from_bytes([43; 32]),
+            governance_frontier: raw_table_value_in_read(
+                &read,
+                schema::GOVERNANCE_FRONTIER,
+                account.as_bytes(),
+            )
+            .unwrap(),
+            source_usage: raw_table_value_in_read(
+                &read,
+                schema::LOCAL_SOURCE_USAGE,
+                account.as_bytes(),
+            )
+            .unwrap(),
+            manifest_state: raw_table_value_in_read(
+                &read,
+                schema::MANIFEST_STATE,
+                account.as_bytes(),
+            )
+            .unwrap(),
+            account_core_documents: vec![(
+                core.document_id,
+                raw_table_value_in_read(
+                    &read,
+                    schema::DOCUMENTS,
+                    &account_document_key(account, core.document_id),
+                )
+                .unwrap()
+                .unwrap(),
+            )],
+            digest: [0; 32],
+        };
+        drop(read);
+        prepared.digest = activity_admission_digest(&prepared);
+        (directory, store, prepared)
+    }
+
+    fn admitted_commit(
+        store: &Store,
+        prepared: &PreparedActivityRetentionAdmission,
+        account: AccountId,
+        partition: u32,
+        marker: u8,
+    ) -> Result<(), crate::DocumentStoreError> {
+        let descriptor = descriptor(account, DocumentKind::ACTIVITY, partition);
+        let peer_key = PeerSyncKey::new(
+            account,
+            descriptor.document_id,
+            DeviceId::from_bytes([marker; 32]),
+            1,
+        )?;
+        store
+            .documents()
+            .compare_and_replace_with_peer_state_admitted(
+                &descriptor,
+                None,
+                &PeerCommitAuthority::new(Vec::new())?,
+                &[],
+                &[marker],
+                &PeerSyncStateUpdate {
+                    key: peer_key,
+                    expected_revision: None,
+                    bytes: vec![marker],
+                },
+                prepared,
+            )?;
+        Ok(())
+    }
+
+    #[test]
+    fn admission_is_multi_use_scope_bounded_and_ready_is_stricter() {
+        let (_directory, store, prepared) = fixture();
+        assert!(
+            store
+                .account_views()
+                .check_activity_retention_admission(&prepared)
+                .is_ok()
+        );
+        admitted_commit(&store, &prepared, prepared.account_id, 202_607, 51).unwrap();
+        admitted_commit(&store, &prepared, prepared.account_id, 202_608, 52).unwrap();
+        assert!(admitted_commit(&store, &prepared, prepared.account_id, 202_606, 53).is_err());
+        assert!(
+            admitted_commit(
+                &store,
+                &prepared,
+                AccountId::from_bytes([54; 32]),
+                202_607,
+                55,
+            )
+            .is_err()
+        );
+        crate::activity_retention::put_ready_for_test(
+            &store,
+            &crate::ActivityRetentionReady {
+                account_id: prepared.account_id,
+                selected: Some(ActivityRetentionView {
+                    checkpoint_operation_id: OperationId::from_bytes([56; 32]),
+                    minimum_partition: 202_609,
+                    minimum_generation: 1,
+                }),
+                account_view_id: AccountViewCheckpointId::from_bytes([57; 32]),
+            },
+        );
+        assert!(admitted_commit(&store, &prepared, prepared.account_id, 202_608, 58).is_err());
+    }
+
+    #[test]
+    fn admission_rejects_tamper_and_each_guard_mutation() {
+        for (table, is_document) in [
+            (schema::GOVERNANCE_FRONTIER, false),
+            (schema::LOCAL_SOURCE_USAGE, false),
+            (schema::MANIFEST_STATE, false),
+            (schema::DOCUMENTS, true),
+        ] {
+            let (_directory, store, prepared) = fixture();
+            let mut tampered = prepared.clone();
+            tampered.digest[0] ^= 1;
+            assert!(
+                store
+                    .account_views()
+                    .check_activity_retention_admission(&tampered)
+                    .is_err()
+            );
+            let key = if is_document {
+                account_document_key(prepared.account_id, prepared.account_core_documents[0].0)
+                    .to_vec()
+            } else {
+                prepared.account_id.as_bytes().to_vec()
+            };
+            let write = store.database().begin_write().unwrap();
+            write
+                .open_table(table)
+                .unwrap()
+                .insert(key.as_slice(), b"changed".as_slice())
+                .unwrap();
+            write.commit().unwrap();
+            assert!(
+                store
+                    .account_views()
+                    .check_activity_retention_admission(&prepared)
+                    .is_err()
+            );
+            assert!(admitted_commit(&store, &prepared, prepared.account_id, 202_607, 61).is_err());
+        }
+    }
 }
 
 impl From<crate::PairingCatchUpStoreError> for AccountViewCheckpointStoreError {

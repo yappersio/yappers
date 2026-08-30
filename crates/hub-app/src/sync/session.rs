@@ -42,6 +42,7 @@ pub struct DocumentSyncSession<'app> {
     // Held for the session. If caller rebuilds after session drop, atomic
     // checkpoint invalidation keeps generic delivery closed in that gap.
     account_close_intent: Option<RelationshipAccountCloseIntent>,
+    activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
 }
 
 impl<'app> DocumentSyncSession<'app> {
@@ -54,8 +55,37 @@ impl<'app> DocumentSyncSession<'app> {
         limits: DocumentLimits,
         local_budget: SyncBudget,
     ) -> Result<Self, DocumentSyncSessionError> {
+        Self::open_with_activity_admission(
+            app,
+            context,
+            open,
+            descriptor,
+            actor,
+            limits,
+            local_budget,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn open_with_activity_admission(
+        app: &'app HubApp,
+        context: AuthorizedPeerContext,
+        open: &SyncOpen,
+        descriptor: AccountDocumentDescriptor,
+        actor: DocumentActor,
+        limits: DocumentLimits,
+        local_budget: SyncBudget,
+        activity_admission: Option<hub_store::PreparedActivityRetentionAdmission>,
+    ) -> Result<Self, DocumentSyncSessionError> {
         let budget = app
-            .validate_sync_open(&context, open, &descriptor, local_budget)?
+            .validate_managed_sync_open(
+                &context,
+                open,
+                &descriptor,
+                local_budget,
+                activity_admission.as_ref(),
+            )?
             .get();
         let peer_key = PeerSyncKey::new(
             context.account_id(),
@@ -94,6 +124,7 @@ impl<'app> DocumentSyncSession<'app> {
             schema_rejected_messages: 0,
             terminal: false,
             account_close_intent: None,
+            activity_admission,
         })
     }
 
@@ -205,7 +236,12 @@ impl<'app> DocumentSyncSession<'app> {
             && self.account_close_intent.is_none())
         .then(|| begin_account_core_close(self.app, self.descriptor.account_id));
         let committed_state = if !document_changed && persisted.revision().is_some() {
-            registry.commit_peer_state_only(&mut persisted, &expected_authority, peer_update)?
+            registry.commit_peer_state_only(
+                &mut persisted,
+                &expected_authority,
+                peer_update,
+                self.activity_admission.as_ref(),
+            )?
         } else {
             registry.commit_peer_candidate(
                 &mut persisted,
@@ -213,6 +249,7 @@ impl<'app> DocumentSyncSession<'app> {
                 received.bytes,
                 &expected_authority,
                 peer_update,
+                self.activity_admission.as_ref(),
             )?
         };
         if let Some(close_intent) = close_intent {
