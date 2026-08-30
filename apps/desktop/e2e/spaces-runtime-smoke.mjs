@@ -194,6 +194,15 @@ const roomLiveDiagnosticKeys = new Set([
   "prewarmReady",
   "prewarmDirectoryFailure",
 ]);
+const headReannouncementOutcomes = new Set([
+  "prepare_unavailable",
+  "manager_unavailable",
+  "no_selected_session",
+  "send_failed",
+  "sent",
+]);
+const maxHeadReannouncementSourceEvents = 128;
+const maxRetainedHeadReannouncementOutcomes = 16;
 
 const accountSyncTriggers = new Set([
   "startup",
@@ -252,6 +261,101 @@ function sanitizeRoomLiveDiagnostic(value) {
   }
   return sanitized;
 }
+
+function sanitizeHeadReannouncementOutcomes(value) {
+  if (!isPlainRecord(value) || !Array.isArray(value.events)) return [];
+  if (value.events.length > maxHeadReannouncementSourceEvents) return [];
+  const outcomes = [];
+  for (const event of value.events) {
+    if (!isPlainRecord(event) || event.selectionTrigger !== "head_reannouncement") continue;
+    if (!headReannouncementOutcomes.has(event.candidateDisposition)) return [];
+    const attempted = safeCount(event.candidateCount, 4);
+    if (attempted === null) return [];
+    outcomes.push({ outcome: event.candidateDisposition, attempted });
+  }
+  return outcomes.slice(-maxRetainedHeadReannouncementOutcomes);
+}
+
+assert.deepEqual(
+  sanitizeHeadReannouncementOutcomes({
+    events: [
+      {
+        selectionTrigger: "head_reannouncement",
+        candidateDisposition: "prepare_unavailable",
+        candidateCount: 0,
+      },
+      {
+        selectionTrigger: "head_reannouncement",
+        candidateDisposition: "manager_unavailable",
+        candidateCount: 0,
+      },
+      {
+        selectionTrigger: "head_reannouncement",
+        candidateDisposition: "no_selected_session",
+        candidateCount: 0,
+      },
+      {
+        selectionTrigger: "head_reannouncement",
+        candidateDisposition: "send_failed",
+        candidateCount: 2,
+      },
+      {
+        selectionTrigger: "head_reannouncement",
+        candidateDisposition: "sent",
+        candidateCount: 2,
+      },
+    ],
+  }),
+  [
+    { outcome: "prepare_unavailable", attempted: 0 },
+    { outcome: "manager_unavailable", attempted: 0 },
+    { outcome: "no_selected_session", attempted: 0 },
+    { outcome: "send_failed", attempted: 2 },
+    { outcome: "sent", attempted: 2 },
+  ],
+  "head reannouncement sanitizer changed",
+);
+assert.deepEqual(
+  sanitizeHeadReannouncementOutcomes({
+    events: [{
+      selectionTrigger: "head_reannouncement",
+      candidateDisposition: "unknown",
+      candidateCount: 0,
+    }],
+  }),
+  [],
+  "unknown head reannouncement outcome was retained",
+);
+assert.deepEqual(
+  sanitizeHeadReannouncementOutcomes({
+    events: [{
+      selectionTrigger: "head_reannouncement",
+      candidateDisposition: "sent",
+      candidateCount: 5,
+    }],
+  }),
+  [],
+  "over-fanout head reannouncement outcome was retained",
+);
+const headOutcomeFixture = {
+  selectionTrigger: "head_reannouncement",
+  candidateDisposition: "sent",
+  candidateCount: 1,
+};
+assert.deepEqual(
+  sanitizeHeadReannouncementOutcomes({
+    events: Array.from({ length: maxHeadReannouncementSourceEvents + 1 }, () => headOutcomeFixture),
+  }),
+  [],
+  "oversized head reannouncement trace was retained",
+);
+assert.equal(
+  sanitizeHeadReannouncementOutcomes({
+    events: Array.from({ length: maxRetainedHeadReannouncementOutcomes + 1 }, () => headOutcomeFixture),
+  }).length,
+  maxRetainedHeadReannouncementOutcomes,
+  "head reannouncement retention bound changed",
+);
 
 function accountSyncDiagnosticValue(result) {
   if (!result.ok) return { state: "query_failed", code: errorCode(result.error) };
@@ -1579,6 +1683,8 @@ async function recordFailureDiagnostic(current, spaceId, failureStage, failureKi
     }
     const roomLive = sanitizeRoomLiveDiagnostic(diagnostic.roomLive);
     if (roomLive !== null) record.roomLive = roomLive;
+    const headReannouncements = sanitizeHeadReannouncementOutcomes(diagnostic.metadataSession);
+    if (headReannouncements.length > 0) record.headReannouncements = headReannouncements;
     if (Array.isArray(diagnostic.friendPacketRejections)) {
       record.friendPacketRejections = diagnostic.friendPacketRejections;
     }
