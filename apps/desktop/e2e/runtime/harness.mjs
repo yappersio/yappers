@@ -158,6 +158,8 @@ const ROOM_LIVE_DIAGNOSTIC_COUNT_KEYS = new Set([
   "selectedExternalRooms",
   "prewarmRuns",
   "prewarmRoomsConsidered",
+  "prewarmDirectoryCandidates",
+  "prewarmRetryIneligible",
   "prewarmDirectoryPeers",
   "prewarmDirectoryFailures",
   "prewarmDialReady",

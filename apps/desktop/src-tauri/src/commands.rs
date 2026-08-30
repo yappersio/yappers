@@ -1030,6 +1030,8 @@ pub struct RoomLiveDiagnostic {
     selected_external_peers: u32,
     selected_external_rooms: u32,
     prewarm_rooms_considered: u32,
+    prewarm_directory_candidates: u32,
+    prewarm_retry_ineligible: u32,
     prewarm_directory_peers: u32,
     prewarm_directory_failures: u32,
     prewarm_directory_failure: Option<RoomLivePrewarmDirectoryFailure>,
@@ -1159,6 +1161,8 @@ fn room_live_diagnostic(value: hub_app::RoomLiveDiagnosticSnapshot) -> RoomLiveD
         selected_external_peers: value.selected_external_peers,
         selected_external_rooms: value.selected_external_rooms,
         prewarm_rooms_considered: value.prewarm_rooms_considered,
+        prewarm_directory_candidates: value.prewarm_directory_candidates,
+        prewarm_retry_ineligible: value.prewarm_retry_ineligible,
         prewarm_directory_peers: value.prewarm_directory_peers,
         prewarm_directory_failures: value.prewarm_directory_failures,
         prewarm_directory_failure: value
@@ -3349,10 +3353,12 @@ mod tests {
         ))
         .unwrap();
         let fields = value.as_object().unwrap();
-        assert_eq!(fields.len(), 28);
+        assert_eq!(fields.len(), 30);
         assert!(fields.contains_key("connectedWorkers"));
         assert!(fields.contains_key("prewarmReady"));
         assert!(fields.contains_key("prewarmDirectoryFailure"));
+        assert!(fields.contains_key("prewarmDirectoryCandidates"));
+        assert!(fields.contains_key("prewarmRetryIneligible"));
         assert!(fields.contains_key("renewalSendNetworkFail"));
         assert!(
             fields

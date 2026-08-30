@@ -133,6 +133,8 @@ const roomLiveDiagnosticCountKeys = [
   "selectedExternalPeers",
   "selectedExternalRooms",
   "prewarmRoomsConsidered",
+  "prewarmDirectoryCandidates",
+  "prewarmRetryIneligible",
   "prewarmDirectoryPeers",
   "prewarmDirectoryFailures",
   "prewarmDialReady",
