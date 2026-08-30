@@ -416,6 +416,14 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionExistingRecoveryAuthorityStore = 330,
     SessionExistingRecoveryRetentionStore = 331,
     SessionExistingRecoveryAttachmentStore = 332,
+    SessionExistingRecoverySealedBundleDependencyMismatch = 333,
+    SessionExistingRecoverySelectedCheckpointMalformed = 334,
+    SessionExistingRecoverySelectedCheckpointMissing = 335,
+    SessionExistingRecoverySelectedCheckpointHashMismatch = 336,
+    SessionExistingRecoveryMissingChannelIndexDependency = 337,
+    SessionExistingRecoverySegmentPlacementMismatch = 338,
+    SessionExistingRecoverySegmentBaseLaneMismatch = 339,
+    SessionExistingRecoverySelectedSegmentDependencyMissing = 340,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1540,6 +1548,20 @@ fn decode_room_sync_failure(
         330 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
         331 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
         332 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
+        333 => {
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySealedBundleDependencyMismatch
+        }
+        334 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMalformed,
+        335 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMissing,
+        336 => {
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointHashMismatch
+        }
+        337 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingChannelIndexDependency,
+        338 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentPlacementMismatch,
+        339 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentBaseLaneMismatch,
+        340 => {
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing
+        }
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -2154,6 +2176,14 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySealedBundleDependencyMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMalformed,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMissing,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointHashMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingChannelIndexDependency,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentPlacementMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentBaseLaneMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing,
         ] {
             observation.room_sync_failure = Some(failure);
             observation.outcome = if matches!(
@@ -2384,6 +2414,14 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySealedBundleDependencyMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMalformed,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointMissing,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedCheckpointHashMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingChannelIndexDependency,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentPlacementMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySegmentBaseLaneMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing,
         ];
         assert_eq!(
             failures.map(LocalDiagnosticRoomSyncFailure::code),
@@ -2391,66 +2429,66 @@ mod tests {
                 33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
                 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
                 316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331,
-                332,
+                332, 333, 334, 335, 336, 337, 338, 339, 340,
             ]
         );
 
-        let temp = tempfile::tempdir().unwrap();
-        {
-            let store = Store::open(Some(temp.path())).unwrap();
-            for (offset, failure) in failures.into_iter().enumerate() {
-                let outcome = if matches!(
-                    failure,
-                    LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
-                        | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
-                        | LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable
-                        | LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation
-                        | LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding
-                        | LocalDiagnosticRoomSyncFailure::ProviderRouteExpired
-                        | LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted
-                        | LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation
-                ) {
-                    LocalDiagnosticOutcome::AuthorityConflict
-                } else {
-                    LocalDiagnosticOutcome::Rejected
-                };
-                store
-                    .local_diagnostics()
-                    .append(
-                        account_id,
-                        u64::try_from(offset + 1).unwrap(),
-                        LocalDiagnosticObservation {
-                            direction: LocalDiagnosticDirection::Outbound,
-                            protocol: LocalDiagnosticProtocol::RoomSync,
-                            outcome,
-                            room_sync_failure: Some(failure),
-                            byte_count: 0,
-                            provider_detail: None,
-                            stream_detail: None,
-                        },
-                    )
-                    .unwrap();
+        for chunk in failures.as_slice().chunks(MAX_RECENT_LOCAL_DIAGNOSTICS) {
+            let temp = tempfile::tempdir().unwrap();
+            {
+                let store = Store::open(Some(temp.path())).unwrap();
+                for (offset, failure) in chunk.iter().copied().enumerate() {
+                    let outcome = if matches!(
+                        failure,
+                        LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
+                            | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
+                            | LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable
+                            | LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation
+                            | LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding
+                            | LocalDiagnosticRoomSyncFailure::ProviderRouteExpired
+                            | LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted
+                            | LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation
+                    ) {
+                        LocalDiagnosticOutcome::AuthorityConflict
+                    } else {
+                        LocalDiagnosticOutcome::Rejected
+                    };
+                    store
+                        .local_diagnostics()
+                        .append(
+                            account_id,
+                            u64::try_from(offset + 1).unwrap(),
+                            LocalDiagnosticObservation {
+                                direction: LocalDiagnosticDirection::Outbound,
+                                protocol: LocalDiagnosticProtocol::RoomSync,
+                                outcome,
+                                room_sync_failure: Some(failure),
+                                byte_count: 0,
+                                provider_detail: None,
+                                stream_detail: None,
+                            },
+                        )
+                        .unwrap();
+                }
             }
+            let reopened = Store::open(Some(temp.path())).unwrap();
+            let mut persisted = reopened
+                .local_diagnostics()
+                .recent(account_id, chunk.len())
+                .unwrap()
+                .into_iter()
+                .map(|record| record.observation.room_sync_failure.unwrap().code())
+                .collect::<Vec<_>>();
+            persisted.sort_unstable();
+            assert_eq!(
+                persisted,
+                chunk
+                    .iter()
+                    .copied()
+                    .map(LocalDiagnosticRoomSyncFailure::code)
+                    .collect::<Vec<_>>()
+            );
         }
-
-        let reopened = Store::open(Some(temp.path())).unwrap();
-        let mut persisted = reopened
-            .local_diagnostics()
-            .recent(account_id, failures.len())
-            .unwrap()
-            .into_iter()
-            .map(|record| record.observation.room_sync_failure.unwrap().code())
-            .collect::<Vec<_>>();
-        persisted.sort_unstable();
-        assert_eq!(
-            persisted,
-            vec![
-                33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
-                300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
-                316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331,
-                332,
-            ]
-        );
     }
 
     #[test]
