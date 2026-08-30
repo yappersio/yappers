@@ -11,6 +11,15 @@ const file = path.join(root, "evidence.json");
 try {
   const success = fixture();
   assert.doesNotThrow(() => assertFlow0Evidence(success));
+  const finalization = fixture();
+  finalization.backupCorrelation.visibleStage = "finalization";
+  finalization.backupCorrelation.disposition = "finalization_visible";
+  assert.doesNotThrow(() => assertFlow0Evidence(finalization));
+  const friendQueryError = fixture();
+  friendQueryError.complete = false;
+  friendQueryError.friendCorrelation.a1 = "query_error";
+  friendQueryError.friendCorrelation.a2 = "not_observed";
+  assert.doesNotThrow(() => assertFlow0Evidence(friendQueryError));
   const failure = fixture();
   failure.complete = false;
   failure.execution.teardownStatus = "failed";
@@ -28,6 +37,52 @@ try {
   const invalidDisposition = fixture();
   invalidDisposition.backupCorrelation.disposition = "invented_success";
   assert.throws(() => assertFlow0Evidence(invalidDisposition));
+  const notInvoked = fixture();
+  notInvoked.complete = false;
+  notInvoked.backupLeafCorrelation = {
+    resetCount: 1,
+    started: false,
+    terminal: "pending",
+    sealed: false,
+    submitEventCount: 0,
+    invocationCount: 0,
+    duplicateObserved: false,
+    returnedRevision: null,
+    returnedAccountState: null,
+    returnedBackupPending: null,
+    errorCode: null,
+  };
+  notInvoked.backupCorrelation = {
+    action: "confirm_submitted",
+    visibleStage: "unknown",
+    visibleError: "none",
+    buttonState: "unknown",
+    accountState: "unknown",
+    backupPending: null,
+    disposition: "command_not_invoked",
+  };
+  assert.doesNotThrow(() => assertFlow0Evidence(notInvoked));
+  const saturatedFields = fixture();
+  saturatedFields.backupFormCorrelation.fieldCount = 9;
+  assert.throws(() => assertFlow0Evidence(saturatedFields));
+  const deviceSyncTemplate = fixture().friendSyncDiagnostics.a1.deviceSync[0];
+  const tooManyDeviceSync = fixture();
+  tooManyDeviceSync.friendSyncDiagnostics.a1.deviceSync = Array.from(
+    { length: 9 },
+    () => ({ ...deviceSyncTemplate }),
+  );
+  assert.throws(() => assertFlow0Evidence(tooManyDeviceSync));
+  for (const mutation of [
+    (item) => { item.occurredAtMs = 1; },
+    (item) => { item.direction = "sideways"; },
+    (item) => { item.outcome = "invented"; },
+    (item) => { item.failureCode = 65_536; },
+    (item) => { item.byteCount = -1; },
+  ]) {
+    const invalid = fixture();
+    mutation(invalid.friendSyncDiagnostics.a1.deviceSync[0]);
+    assert.throws(() => assertFlow0Evidence(invalid));
+  }
   const rawIdentity = fixture();
   rawIdentity.backupCorrelation.accountId = "raw-account";
   assert.throws(() => assertFlow0Evidence(rawIdentity));
@@ -65,6 +120,25 @@ function fixture() {
       redactionResult: "green",
     },
     phases: [{ name: "account_backup_resume", status: "passed" }],
+    backupFormCorrelation: {
+      fieldCount: 3,
+      labelsParsed: true,
+      valuesMatchExpected: true,
+      submitEnabled: true,
+    },
+    backupLeafCorrelation: {
+      resetCount: 1,
+      started: true,
+      terminal: "completed",
+      sealed: true,
+      submitEventCount: 1,
+      invocationCount: 1,
+      duplicateObserved: false,
+      returnedRevision: 8,
+      returnedAccountState: "ready",
+      returnedBackupPending: false,
+      errorCode: null,
+    },
     backupCorrelation: {
       action: "confirm_submitted",
       visibleStage: "home",
@@ -73,6 +147,45 @@ function fixture() {
       accountState: "ready",
       backupPending: false,
       disposition: "home_visible",
+    },
+    friendCorrelation: {
+      requestOutcome: "direct_verified",
+      requestDeliveryPath: "direct_receipt",
+      requestOutboxPending: false,
+      a1: "accepted",
+      a2: "accepted",
+      b: "accepted",
+    },
+    friendSyncDiagnostics: {
+      a1: {
+        state: "observed",
+        trigger: "account_mutation",
+        routesConsidered: 1,
+        succeeded: 1,
+        deferred: 0,
+        failed: 0,
+        documentsProcessed: 2,
+        localStateFailures: 0,
+        routeUnavailableFailures: 0,
+        peerAuthorityFailures: 0,
+        catalogFailures: 0,
+        peerGovernanceFailures: 0,
+        deviceSyncFailures: 0,
+        manifestRefreshFailures: 0,
+        runtimeTaskFailures: 0,
+        attemptTimeoutFailures: 0,
+        accountSyncRoutes: 1,
+        unresolvedAccountSyncDevices: 0,
+        deviceSync: [
+          {
+            direction: "inbound",
+            outcome: "completed",
+            failureCode: null,
+            byteCount: 512,
+          },
+        ],
+      },
+      a2: { state: "not_observed" },
     },
     accountDevice: { pairedRestartExact: true },
     friendship: { acceptedOnA1A2B: true },

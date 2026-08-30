@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 
 import { chromium } from "playwright-core";
 
+import {
+  installBackupConfirmationObserver,
+  readBackupConfirmationObserver,
+} from "./runtime/backup-confirmation-observer.mjs";
 import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
 
 import {
@@ -17,6 +21,7 @@ import {
   prepareRuntimeClients,
   removeRuntimeRoot,
   stopDesktopClient,
+  withTimeout,
 } from "./runtime/harness.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -104,7 +109,11 @@ const evidence = {
     redactionResult: "pending",
   },
   phases: [],
+  backupFormCorrelation: null,
+  backupLeafCorrelation: null,
   backupCorrelation: null,
+  friendCorrelation: null,
+  friendSyncDiagnostics: null,
   accountDevice: null,
   friendship: null,
   messages: null,
@@ -186,11 +195,14 @@ try {
   phase = "friend_accept";
   const bInvite = await prepareFriendInvite(app("b").page);
   secrets.add(bInvite);
-  await requestFriendVisible(app("a1").page, bInvite);
+  const requestOutcome = await requestFriendVisible(app("a1").page, bInvite);
   await acceptFriendVisible(app("b").page, names.a1);
-  await waitForContact(app("a1").page, bReady.accountId, "accepted");
-  await waitForContact(app("a2").page, bReady.accountId, "accepted");
   await waitForContact(app("b").page, a1Ready.accountId, "accepted");
+  await waitForAcceptedContactMatrix({
+    requestOutcome,
+    aAccountId: a1Ready.accountId,
+    bAccountId: bReady.accountId,
+  });
   evidence.friendship = { requestVisible: true, acceptedOnA1A2B: true };
   mark("friend_accept");
 
@@ -381,9 +393,10 @@ async function finishAccountCreation(page, displayName, expectedWords) {
   });
   const resumedWords = await page.locator(".seed-grid li strong").allTextContents();
   assert.deepEqual(resumedWords, expectedWords, "backup resume changed seed words");
-  await completeBackup(page, resumedWords);
+  await installBackupConfirmationObserver(page);
+  await completeBackup(page, resumedWords, true);
   await waitForResumeConfirmation(page);
-  await waitForHome(page);
+  await enterReadyShell(page);
   await updateProfileVisible(page, displayName);
   resumedWords.fill("");
 }
@@ -405,7 +418,7 @@ async function completeBackupAndProfile(page, words, displayName) {
   await waitForHome(page);
 }
 
-async function completeBackup(page, words) {
+async function completeBackup(page, words, correlateForm = false) {
   await page.getByRole("button", { name: "I backed them up", exact: true }).click();
   const fields = page.locator(".verify-grid label");
   for (let index = 0; index < (await fields.count()); index += 1) {
@@ -415,21 +428,82 @@ async function completeBackup(page, words) {
     assert.ok(Number.isInteger(position) && position > 0 && position <= words.length);
     await field.locator("input").fill(words[position - 1]);
   }
-  await page.getByRole("button", { name: "Verify and continue", exact: true }).click();
+  const submit = page.getByRole("button", { name: "Verify and continue", exact: true });
+  if (correlateForm) {
+    evidence.backupFormCorrelation = await inspectBackupForm(fields, submit, words);
+  }
+  await submit.click();
+}
+
+async function inspectBackupForm(fields, submit, words) {
+  const fieldCount = await fields.count();
+  assert.ok(fieldCount <= 8, "backup verification field count exceeded harness bound");
+  let labelsParsed = fieldCount === 3;
+  let valuesMatchExpected = fieldCount === 3;
+  for (let index = 0; index < fieldCount; index += 1) {
+    const field = fields.nth(index);
+    const label = await field.locator("span").innerText();
+    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
+    if (!Number.isInteger(position) || position <= 0 || position > words.length) {
+      labelsParsed = false;
+      valuesMatchExpected = false;
+      continue;
+    }
+    if ((await field.locator("input").inputValue()) !== words[position - 1]) {
+      valuesMatchExpected = false;
+    }
+  }
+  return {
+    fieldCount,
+    labelsParsed,
+    valuesMatchExpected,
+    submitEnabled: await submit.isEnabled(),
+  };
 }
 
 async function waitForResumeConfirmation(page) {
   let last = null;
+  let leaf = null;
   try {
     const terminal = await pollUntil(
       async () => {
-        last = await captureBackupCorrelation(page);
+        leaf = await readBackupConfirmationObserver(page);
+        evidence.backupLeafCorrelation = leaf;
+        if (leaf.terminal === "pending") {
+          const homeVisible = await page
+            .getByRole("heading", { name: "Home", exact: true })
+            .isVisible()
+            .catch(() => false);
+          const finalizationVisible = await page
+            .getByRole("heading", { name: "Your Hub is ready", exact: true })
+            .isVisible()
+            .catch(() => false);
+          last = {
+            action: "confirm_submitted",
+            visibleStage: homeVisible ? "home" : finalizationVisible ? "finalization" : "unknown",
+            visibleError: "none",
+            buttonState: "unknown",
+            accountState: "unknown",
+            backupPending: null,
+            disposition: homeVisible
+              ? "home_visible"
+              : finalizationVisible
+                ? "finalization_visible"
+                : "observing",
+          };
+          return last.disposition === "observing" ? null : last;
+        }
+        last = await captureBackupCorrelation(page, leaf.terminal !== "pending");
+        if (leaf.terminal === "typed_error") {
+          last.disposition = "command_typed_error";
+          return last;
+        }
         return last.disposition === "observing" ? null : last;
       },
       { timeoutMs: 15_000, message: "backup confirmation correlation deadline elapsed" },
     );
     evidence.backupCorrelation = terminal;
-    if (terminal.disposition !== "home_visible") {
+    if (!["home_visible", "finalization_visible"].includes(terminal.disposition)) {
       throw Object.assign(new Error("backup confirmation did not reach product"), {
         code: `backup_${terminal.disposition}`,
       });
@@ -437,13 +511,28 @@ async function waitForResumeConfirmation(page) {
   } catch (error) {
     if (last?.disposition === "observing") {
       last.disposition =
-        last.buttonState === "verifying"
+        leaf?.terminal === "pending" && leaf.started
           ? "command_in_flight"
-          : last.backupPending === false
-            ? "canonical_complete_route_missing"
-            : last.buttonState === "ready" && last.backupPending === true
-              ? "settled_pending_without_error"
-              : "transition_unresolved";
+          : leaf?.terminal === "pending"
+            ? "command_not_invoked"
+          : leaf?.terminal === "typed_error"
+            ? "command_typed_error"
+            : last.backupPending === false
+              ? "canonical_complete_route_missing"
+              : last.buttonState === "ready" && last.backupPending === true
+                ? "settled_pending_without_error"
+                : "transition_unresolved";
+    }
+    if (leaf?.terminal === "pending" && !leaf.started) {
+      const domOnly = await captureBackupCorrelation(page, false).catch(() => null);
+      if (domOnly !== null) {
+        if (["home_visible", "finalization_visible"].includes(domOnly.disposition)) {
+          evidence.backupCorrelation = domOnly;
+          return;
+        }
+        domOnly.disposition = "command_not_invoked";
+        last = domOnly;
+      }
     }
     evidence.backupCorrelation = last ?? {
       action: "confirm_submitted",
@@ -461,13 +550,17 @@ async function waitForResumeConfirmation(page) {
   }
 }
 
-async function captureBackupCorrelation(page) {
+async function captureBackupCorrelation(page, allowSnapshot) {
   const homeVisible = await page
     .getByRole("heading", { name: "Home", exact: true })
     .isVisible()
     .catch(() => false);
   const profileVisible = await page
     .getByRole("heading", { name: "Set up your profile", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const finalizationVisible = await page
+    .getByRole("heading", { name: "Your Hub is ready", exact: true })
     .isVisible()
     .catch(() => false);
   const recoveryVisible = await page
@@ -489,7 +582,7 @@ async function captureBackupCorrelation(page) {
   const visibleError = await classifyBackupError(page);
   let accountState = "unknown";
   let backupPending = null;
-  if (!verifyingVisible) {
+  if (allowSnapshot && !verifyingVisible) {
     const current = await snapshot(page).catch(() => null);
     if (current?.account?.state === "ready") {
       accountState = "ready";
@@ -502,16 +595,19 @@ async function captureBackupCorrelation(page) {
   }
   const visibleStage = homeVisible
     ? "home"
-    : profileVisible
-      ? "profile"
-      : recoveryVisible
-        ? "recovery"
-        : verifyVisible
-          ? "verify_backup"
-          : "unknown";
+    : finalizationVisible
+      ? "finalization"
+      : profileVisible
+        ? "profile"
+        : recoveryVisible
+          ? "recovery"
+          : verifyVisible
+            ? "verify_backup"
+            : "unknown";
   const buttonState = verifyingVisible ? "verifying" : readyVisible ? "ready" : "absent";
   let disposition = "observing";
   if (homeVisible) disposition = "home_visible";
+  else if (finalizationVisible) disposition = "finalization_visible";
   else if (visibleError !== "none") disposition = "visible_error";
   else if (recoveryVisible) disposition = "recovery_required";
   return {
@@ -526,7 +622,9 @@ async function captureBackupCorrelation(page) {
 }
 
 async function classifyBackupError(page) {
-  const text = await page.locator(".backup-flow .form-error").textContent().catch(() => null);
+  const error = page.locator(".backup-flow .form-error").first();
+  if ((await error.count()) === 0 || !(await error.isVisible())) return "none";
+  const text = await error.textContent();
   switch (text?.trim()) {
     case undefined:
     case null:
@@ -606,7 +704,10 @@ async function pairDeviceVisible(ownerPage, joinerPage) {
   await dialog.getByText("Device authorization started", { exact: true }).waitFor({
     timeout: workflowTimeoutMs,
   });
-  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await dialog
+    .getByRole("status")
+    .getByRole("button", { name: "Close", exact: true })
+    .click();
   await clearClipboard(joinerPage);
   await joinerPage.getByRole("button", { name: "Enter Hub", exact: true }).waitFor({
     timeout: receiptTimeoutMs,
@@ -656,7 +757,158 @@ async function requestFriendVisible(page, friendInvite) {
   await dialog.getByRole("textbox", { name: "Friend invite", exact: true }).fill(friendInvite);
   await clearClipboard(page);
   await dialog.getByRole("button", { name: "Send request", exact: true }).click();
-  await page.locator(".friend-request-outcome").waitFor({ timeout: workflowTimeoutMs });
+  const outcome = page.locator(".friend-request-outcome[data-outcome]");
+  await outcome.waitFor({ timeout: workflowTimeoutMs });
+  const value = await outcome.evaluate((element) => ({
+    outcome: element.getAttribute("data-outcome"),
+    deliveryPath: element.getAttribute("data-delivery-path"),
+    outboxPending: element.getAttribute("data-outbox-pending") === "true",
+  }));
+  assert.match(value.outcome ?? "", /^(direct_verified|mailbox_submitted|deferred|degraded)$/u);
+  assert.match(value.deliveryPath ?? "", /^(direct_receipt|mailbox_submitted|deferred)$/u);
+  return value;
+}
+
+async function waitForAcceptedContactMatrix({ requestOutcome, aAccountId, bAccountId }) {
+  let last = {
+    requestOutcome: requestOutcome.outcome,
+    requestDeliveryPath: requestOutcome.deliveryPath,
+    requestOutboxPending: requestOutcome.outboxPending,
+    a1: "not_observed",
+    a2: "not_observed",
+    b: "not_observed",
+  };
+  evidence.friendCorrelation = last;
+  try {
+    await pollUntil(
+      async () => {
+        const results = await Promise.allSettled([
+          contactProjection(app("a1").page, bAccountId),
+          contactProjection(app("a2").page, bAccountId),
+          contactProjection(app("b").page, aAccountId),
+        ]);
+        const [a1, a2, b] = results.map((result) =>
+          result.status === "fulfilled" ? result.value : "query_error",
+        );
+        last = {
+          requestOutcome: requestOutcome.outcome,
+          requestDeliveryPath: requestOutcome.deliveryPath,
+          requestOutboxPending: requestOutcome.outboxPending,
+          a1,
+          a2,
+          b,
+        };
+        evidence.friendCorrelation = last;
+        return a1 === "accepted" && a2 === "accepted" && b === "accepted" ? true : null;
+      },
+      { timeoutMs: receiptTimeoutMs, message: "accepted contact matrix did not converge" },
+    );
+  } catch (error) {
+    evidence.friendCorrelation = last;
+    evidence.friendSyncDiagnostics = {
+      a1: await captureAccountSyncDiagnostic(app("a1").page),
+      a2: await captureAccountSyncDiagnostic(app("a2").page),
+    };
+    throw Object.assign(new Error("accepted contact matrix did not converge"), {
+      code: "friend_accept_convergence",
+      cause: error,
+    });
+  }
+}
+
+async function captureAccountSyncDiagnostic(page) {
+  let value;
+  try {
+    value = await withTimeout(
+      oracle(page, "get_account_sync_diagnostic"),
+      5_000,
+      "account sync diagnostic query timed out",
+    );
+  } catch {
+    return { state: "query_failed" };
+  }
+  if (value === null || value === undefined) return { state: "not_observed" };
+  const report = value.report;
+  if (typeof report !== "object" || report === null) return { state: "invalid_shape" };
+  const counts = {};
+  for (const key of [
+    "routesConsidered",
+    "succeeded",
+    "deferred",
+    "failed",
+    "documentsProcessed",
+    "localStateFailures",
+    "routeUnavailableFailures",
+    "peerAuthorityFailures",
+    "catalogFailures",
+    "peerGovernanceFailures",
+    "deviceSyncFailures",
+    "manifestRefreshFailures",
+    "runtimeTaskFailures",
+    "attemptTimeoutFailures",
+  ]) {
+    if (!Number.isSafeInteger(report[key]) || report[key] < 0 || report[key] > 0xffff_ffff) {
+      return { state: "invalid_shape" };
+    }
+    counts[key] = report[key];
+  }
+  if (!/^(startup|account_mutation|interval|route_upsert|recovery_coalesced)$/u.test(value.trigger)) {
+    return { state: "invalid_shape" };
+  }
+  if (!Array.isArray(value.deviceSync)) return { state: "invalid_shape" };
+  const deviceSync = [];
+  for (const item of value.deviceSync.slice(-8)) {
+    if (
+      typeof item !== "object" ||
+      item === null ||
+      !/^(inbound|outbound|internal)$/u.test(item.direction) ||
+      !/^(connected|accepted|rejected|malformed|invalid_signature|timed_out|rate_limited|retry_scheduled|transport_error|progress|completed|cancelled|authority_recovery_required|authority_unavailable|authority_conflict)$/u.test(
+        item.outcome,
+      ) ||
+      !(item.failureCode === null ||
+        (Number.isSafeInteger(item.failureCode) && item.failureCode >= 0 && item.failureCode <= 0xffff)) ||
+      !Number.isSafeInteger(item.byteCount) ||
+      item.byteCount < 0
+    ) {
+      return { state: "invalid_shape" };
+    }
+    deviceSync.push({
+      direction: item.direction,
+      outcome: item.outcome,
+      failureCode: item.failureCode,
+      byteCount: item.byteCount,
+    });
+  }
+  let accountSyncRoutes = null;
+  let unresolvedAccountSyncDevices = null;
+  if (value.routes !== null && value.routes !== undefined) {
+    accountSyncRoutes = value.routes.accountSyncRoutes;
+    unresolvedAccountSyncDevices = value.routes.unresolvedAccountSyncDevices;
+    if (
+      !Number.isSafeInteger(accountSyncRoutes) ||
+      accountSyncRoutes < 0 ||
+      accountSyncRoutes > 0xffff ||
+      !Number.isSafeInteger(unresolvedAccountSyncDevices) ||
+      unresolvedAccountSyncDevices < 0 ||
+      unresolvedAccountSyncDevices > 0xffff
+    ) {
+      return { state: "invalid_shape" };
+    }
+  }
+  return {
+    state: "observed",
+    trigger: value.trigger,
+    ...counts,
+    accountSyncRoutes,
+    unresolvedAccountSyncDevices,
+    deviceSync,
+  };
+}
+
+async function contactProjection(page, accountId) {
+  const account = readyAccount(await snapshot(page));
+  const contact = account.contacts.find((item) => item.accountId === accountId);
+  return contact === undefined ? "missing" : contact.state;
 }
 
 async function acceptFriendVisible(page, displayName) {

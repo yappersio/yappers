@@ -3,6 +3,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import { assertObserverShape } from "./backup-confirmation-observer.mjs";
+
 const MAX_EVIDENCE_BYTES = 1_048_576;
 
 export async function writeFlow0Evidence(file, value, secretValues) {
@@ -36,7 +38,11 @@ export function assertFlow0Evidence(value) {
     "complete",
     "execution",
     "phases",
+    "backupFormCorrelation",
+    "backupLeafCorrelation",
     "backupCorrelation",
+    "friendCorrelation",
+    "friendSyncDiagnostics",
     "accountDevice",
     "friendship",
     "messages",
@@ -75,7 +81,13 @@ export function assertFlow0Evidence(value) {
     assert.match(item.name, /^[a-z0-9_]{1,64}$/u);
     assert.equal(item.status, "passed");
   }
+  validateBackupFormCorrelation(value.backupFormCorrelation);
+  if (value.backupLeafCorrelation !== null) {
+    assertObserverShape(value.backupLeafCorrelation);
+  }
   validateBackupCorrelation(value.backupCorrelation);
+  validateFriendCorrelation(value.friendCorrelation);
+  validateFriendSyncDiagnostics(value.friendSyncDiagnostics);
   if (value.failure !== null) {
     assertExactKeys(value.failure, ["phase", "code"]);
     assert.match(value.failure.phase, /^[a-z0-9_]{1,64}$/u);
@@ -85,6 +97,120 @@ export function assertFlow0Evidence(value) {
   validateBoundedJson(value.friendship, "friendship");
   validateBoundedJson(value.messages, "messages");
   validateBoundedJson(value.relationshipControls, "relationshipControls");
+}
+
+function validateBackupFormCorrelation(value) {
+  if (value === null) return;
+  assertExactKeys(value, [
+    "fieldCount",
+    "labelsParsed",
+    "valuesMatchExpected",
+    "submitEnabled",
+  ]);
+  assert.ok(Number.isSafeInteger(value.fieldCount));
+  assert.ok(value.fieldCount >= 0 && value.fieldCount <= 8);
+  assert.equal(typeof value.labelsParsed, "boolean");
+  assert.equal(typeof value.valuesMatchExpected, "boolean");
+  assert.equal(typeof value.submitEnabled, "boolean");
+}
+
+function validateFriendSyncDiagnostics(value) {
+  if (value === null) return;
+  assertExactKeys(value, ["a1", "a2"]);
+  for (const key of ["a1", "a2"]) validateAccountSyncDiagnostic(value[key]);
+}
+
+function validateAccountSyncDiagnostic(value) {
+  assert.ok(value !== null && typeof value === "object" && !Array.isArray(value));
+  if (value.state !== "observed") {
+    assertExactKeys(value, ["state"]);
+    assert.match(value.state, /^(not_observed|query_failed|invalid_shape)$/u);
+    return;
+  }
+  assertExactKeys(value, [
+    "state",
+    "trigger",
+    "routesConsidered",
+    "succeeded",
+    "deferred",
+    "failed",
+    "documentsProcessed",
+    "localStateFailures",
+    "routeUnavailableFailures",
+    "peerAuthorityFailures",
+    "catalogFailures",
+    "peerGovernanceFailures",
+    "deviceSyncFailures",
+    "manifestRefreshFailures",
+    "runtimeTaskFailures",
+    "attemptTimeoutFailures",
+    "accountSyncRoutes",
+    "unresolvedAccountSyncDevices",
+    "deviceSync",
+  ]);
+  assert.match(value.trigger, /^(startup|account_mutation|interval|route_upsert|recovery_coalesced)$/u);
+  for (const key of [
+    "routesConsidered",
+    "succeeded",
+    "deferred",
+    "failed",
+    "documentsProcessed",
+    "localStateFailures",
+    "routeUnavailableFailures",
+    "peerAuthorityFailures",
+    "catalogFailures",
+    "peerGovernanceFailures",
+    "deviceSyncFailures",
+    "manifestRefreshFailures",
+    "runtimeTaskFailures",
+    "attemptTimeoutFailures",
+  ]) {
+    assert.ok(Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 0xffff_ffff);
+  }
+  const routesNull = value.accountSyncRoutes === null && value.unresolvedAccountSyncDevices === null;
+  const routesBounded =
+    Number.isSafeInteger(value.accountSyncRoutes) &&
+    value.accountSyncRoutes >= 0 &&
+    value.accountSyncRoutes <= 0xffff &&
+    Number.isSafeInteger(value.unresolvedAccountSyncDevices) &&
+    value.unresolvedAccountSyncDevices >= 0 &&
+    value.unresolvedAccountSyncDevices <= 0xffff;
+  assert.equal(routesNull || routesBounded, true);
+  assert.ok(Array.isArray(value.deviceSync) && value.deviceSync.length <= 8);
+  for (const item of value.deviceSync) {
+    assertExactKeys(item, ["direction", "outcome", "failureCode", "byteCount"]);
+    assert.match(item.direction, /^(inbound|outbound|internal)$/u);
+    assert.match(
+      item.outcome,
+      /^(connected|accepted|rejected|malformed|invalid_signature|timed_out|rate_limited|retry_scheduled|transport_error|progress|completed|cancelled|authority_recovery_required|authority_unavailable|authority_conflict)$/u,
+    );
+    assert.ok(
+      item.failureCode === null ||
+        (Number.isSafeInteger(item.failureCode) && item.failureCode >= 0 && item.failureCode <= 0xffff),
+    );
+    assert.ok(Number.isSafeInteger(item.byteCount) && item.byteCount >= 0);
+  }
+}
+
+function validateFriendCorrelation(value) {
+  if (value === null) return;
+  assertExactKeys(value, [
+    "requestOutcome",
+    "requestDeliveryPath",
+    "requestOutboxPending",
+    "a1",
+    "a2",
+    "b",
+  ]);
+  assert.match(value.requestOutcome, /^(direct_verified|mailbox_submitted|deferred|degraded)$/u);
+  assert.match(value.requestDeliveryPath, /^(direct_receipt|mailbox_submitted|deferred)$/u);
+  assert.equal(typeof value.requestOutboxPending, "boolean");
+  for (const key of ["a1", "a2", "b"]) {
+    assert.match(
+      value[key],
+      /^(not_observed|query_error|missing|pending|ignored|accepted|blocked)$/u,
+    );
+  }
 }
 
 function validateBackupCorrelation(value) {
@@ -99,7 +225,7 @@ function validateBackupCorrelation(value) {
     "disposition",
   ]);
   assert.equal(value.action, "confirm_submitted");
-  assert.match(value.visibleStage, /^(home|profile|recovery|verify_backup|unknown)$/u);
+  assert.match(value.visibleStage, /^(home|finalization|profile|recovery|verify_backup|unknown)$/u);
   assert.match(
     value.visibleError,
     /^(none|words_mismatch|not_pending|resume_failed|response_invalid|other_visible_error)$/u,
@@ -109,7 +235,7 @@ function validateBackupCorrelation(value) {
   assert.ok(value.backupPending === null || typeof value.backupPending === "boolean");
   assert.match(
     value.disposition,
-    /^(home_visible|visible_error|recovery_required|command_in_flight|canonical_complete_route_missing|settled_pending_without_error|transition_unresolved|capture_unavailable)$/u,
+    /^(home_visible|finalization_visible|visible_error|recovery_required|command_not_invoked|command_in_flight|command_typed_error|canonical_complete_route_missing|settled_pending_without_error|transition_unresolved|capture_unavailable)$/u,
   );
 }
 
