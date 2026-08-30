@@ -371,6 +371,12 @@ pub enum LocalDiagnosticRoomSyncFailure {
     ProviderNoPath = 280,
     AuthorityCrossAccountNoPath = 281,
     AuthoritySameAccountNoPath = 282,
+    ProviderRouteUnavailable = 283,
+    ProviderRouteDeviceRevalidation = 284,
+    ProviderRouteInvalidAuthorityBinding = 285,
+    ProviderRouteExpired = 286,
+    ProviderRouteConflicted = 287,
+    ProviderRouteRevalidation = 288,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1450,6 +1456,12 @@ fn decode_room_sync_failure(
         280 => LocalDiagnosticRoomSyncFailure::ProviderNoPath,
         281 => LocalDiagnosticRoomSyncFailure::AuthorityCrossAccountNoPath,
         282 => LocalDiagnosticRoomSyncFailure::AuthoritySameAccountNoPath,
+        283 => LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable,
+        284 => LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation,
+        285 => LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding,
+        286 => LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
+        287 => LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
+        288 => LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -2019,12 +2031,24 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionNetwork,
             LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
             LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
         ] {
             observation.room_sync_failure = Some(failure);
             observation.outcome = if matches!(
                 failure,
                 LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
                     | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
+                    | LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable
+                    | LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation
+                    | LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding
+                    | LocalDiagnosticRoomSyncFailure::ProviderRouteExpired
+                    | LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted
+                    | LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation
             ) {
                 LocalDiagnosticOutcome::AuthorityConflict
             } else {
@@ -2198,10 +2222,16 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionNetwork,
             LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
             LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
+            LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
         ];
         assert_eq!(
             failures.map(LocalDiagnosticRoomSyncFailure::code),
-            [33, 34, 114, 115, 116]
+            [33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288]
         );
 
         let temp = tempfile::tempdir().unwrap();
@@ -2212,6 +2242,12 @@ mod tests {
                     failure,
                     LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
                         | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
+                        | LocalDiagnosticRoomSyncFailure::ProviderRouteUnavailable
+                        | LocalDiagnosticRoomSyncFailure::ProviderRouteDeviceRevalidation
+                        | LocalDiagnosticRoomSyncFailure::ProviderRouteInvalidAuthorityBinding
+                        | LocalDiagnosticRoomSyncFailure::ProviderRouteExpired
+                        | LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted
+                        | LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation
                 ) {
                     LocalDiagnosticOutcome::AuthorityConflict
                 } else {
@@ -2245,7 +2281,10 @@ mod tests {
             .map(|record| record.observation.room_sync_failure.unwrap().code())
             .collect::<Vec<_>>();
         persisted.sort_unstable();
-        assert_eq!(persisted, vec![33, 34, 114, 115, 116]);
+        assert_eq!(
+            persisted,
+            vec![33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288]
+        );
     }
 
     #[test]
