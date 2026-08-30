@@ -400,6 +400,22 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionRoomAuthorityEntropy = 314,
     SessionRoomAuthorityPhysicalBlobPermit = 315,
     SessionRoomAuthorityAlreadyInstalled = 316,
+    SessionExistingRecoveryInvalidInput = 317,
+    SessionExistingRecoveryMissingRoomCore = 318,
+    SessionExistingRecoveryRevisionExhausted = 319,
+    SessionExistingRecoveryRoomRevisionConflict = 320,
+    SessionExistingRecoveryDocumentCasChanged = 321,
+    SessionExistingRecoveryFinalCatalogMismatch = 322,
+    SessionExistingRecoveryAuthorityBindingMismatch = 323,
+    SessionExistingRecoveryAdmittedTargetMismatch = 324,
+    SessionExistingRecoveryStrictFreezeOpeningRequired = 325,
+    SessionExistingRecoveryDependencyMismatch = 326,
+    SessionExistingRecoveryStableReceiptMismatch = 327,
+    SessionExistingRecoveryCommitIndeterminate = 328,
+    SessionExistingRecoveryDocumentStore = 329,
+    SessionExistingRecoveryAuthorityStore = 330,
+    SessionExistingRecoveryRetentionStore = 331,
+    SessionExistingRecoveryAttachmentStore = 332,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1508,6 +1524,22 @@ fn decode_room_sync_failure(
         314 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
         315 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
         316 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
+        317 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryInvalidInput,
+        318 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingRoomCore,
+        319 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRevisionExhausted,
+        320 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRoomRevisionConflict,
+        321 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentCasChanged,
+        322 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryFinalCatalogMismatch,
+        323 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityBindingMismatch,
+        324 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAdmittedTargetMismatch,
+        325 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStrictFreezeOpeningRequired,
+        326 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDependencyMismatch,
+        327 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMismatch,
+        328 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryCommitIndeterminate,
+        329 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentStore,
+        330 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
+        331 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
+        332 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -2106,6 +2138,22 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryInvalidInput,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingRoomCore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRevisionExhausted,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRoomRevisionConflict,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentCasChanged,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryFinalCatalogMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityBindingMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAdmittedTargetMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStrictFreezeOpeningRequired,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDependencyMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryCommitIndeterminate,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
         ] {
             observation.room_sync_failure = Some(failure);
             observation.outcome = if matches!(
@@ -2320,13 +2368,30 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryInvalidInput,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryMissingRoomCore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRevisionExhausted,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRoomRevisionConflict,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentCasChanged,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryFinalCatalogMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityBindingMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAdmittedTargetMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStrictFreezeOpeningRequired,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDependencyMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryCommitIndeterminate,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryDocumentStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAuthorityStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryRetentionStore,
+            LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryAttachmentStore,
         ];
         assert_eq!(
             failures.map(LocalDiagnosticRoomSyncFailure::code),
             [
                 33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
                 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
-                316,
+                316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331,
+                332,
             ]
         );
 
@@ -2382,7 +2447,8 @@ mod tests {
             vec![
                 33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
                 300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
-                316,
+                316, 317, 318, 319, 320, 321, 322, 323, 324, 325, 326, 327, 328, 329, 330, 331,
+                332,
             ]
         );
     }
