@@ -206,6 +206,8 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionIoNetworkTerminalScopeViolation = 112,
     ConnectionSigning = 113,
     SessionNetwork = 114,
+    ConnectionPeerStaleAccountAuthority = 115,
+    ConnectionPeerStaleRoomAuthority = 116,
     SiblingPrepareAuthority = 120,
     SiblingEstablishAuthority = 121,
     SiblingEstablishConnect = 122,
@@ -1283,6 +1285,8 @@ fn decode_room_sync_failure(
         112 => LocalDiagnosticRoomSyncFailure::SessionIoNetworkTerminalScopeViolation,
         113 => LocalDiagnosticRoomSyncFailure::ConnectionSigning,
         114 => LocalDiagnosticRoomSyncFailure::SessionNetwork,
+        115 => LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
+        116 => LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
         120 => LocalDiagnosticRoomSyncFailure::SiblingPrepareAuthority,
         121 => LocalDiagnosticRoomSyncFailure::SiblingEstablishAuthority,
         122 => LocalDiagnosticRoomSyncFailure::SiblingEstablishConnect,
@@ -2013,9 +2017,19 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
             LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
             LocalDiagnosticRoomSyncFailure::SessionNetwork,
+            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
+            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
         ] {
             observation.room_sync_failure = Some(failure);
-            observation.outcome = LocalDiagnosticOutcome::Rejected;
+            observation.outcome = if matches!(
+                failure,
+                LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
+                    | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
+            ) {
+                LocalDiagnosticOutcome::AuthorityConflict
+            } else {
+                LocalDiagnosticOutcome::Rejected
+            };
             let encoded = encode_record(9, observation, None);
             assert_eq!(&encoded[14..16], &failure.code().to_be_bytes());
             assert_eq!(
@@ -2182,16 +2196,27 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionScheduledAuthorityChanged,
             LocalDiagnosticRoomSyncFailure::SessionScheduledLeaseChanged,
             LocalDiagnosticRoomSyncFailure::SessionNetwork,
+            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority,
+            LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority,
         ];
         assert_eq!(
             failures.map(LocalDiagnosticRoomSyncFailure::code),
-            [33, 34, 114]
+            [33, 34, 114, 115, 116]
         );
 
         let temp = tempfile::tempdir().unwrap();
         {
             let store = Store::open(Some(temp.path())).unwrap();
             for (offset, failure) in failures.into_iter().enumerate() {
+                let outcome = if matches!(
+                    failure,
+                    LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleAccountAuthority
+                        | LocalDiagnosticRoomSyncFailure::ConnectionPeerStaleRoomAuthority
+                ) {
+                    LocalDiagnosticOutcome::AuthorityConflict
+                } else {
+                    LocalDiagnosticOutcome::Rejected
+                };
                 store
                     .local_diagnostics()
                     .append(
@@ -2200,7 +2225,7 @@ mod tests {
                         LocalDiagnosticObservation {
                             direction: LocalDiagnosticDirection::Outbound,
                             protocol: LocalDiagnosticProtocol::RoomSync,
-                            outcome: LocalDiagnosticOutcome::Rejected,
+                            outcome,
                             room_sync_failure: Some(failure),
                             byte_count: 0,
                             provider_detail: None,
@@ -2220,7 +2245,7 @@ mod tests {
             .map(|record| record.observation.room_sync_failure.unwrap().code())
             .collect::<Vec<_>>();
         persisted.sort_unstable();
-        assert_eq!(persisted, vec![33, 34, 114]);
+        assert_eq!(persisted, vec![33, 34, 114, 115, 116]);
     }
 
     #[test]
