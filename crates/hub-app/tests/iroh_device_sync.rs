@@ -308,6 +308,30 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     )
     .unwrap();
     assert_eq!(preview.display_name.as_str(), "Peer");
+    let document_before_replay = fixture
+        .app_a
+        .store()
+        .documents()
+        .get_relationship(&relationship)
+        .unwrap()
+        .unwrap();
+    assert_eq!(document_before_replay.revision, 1);
+    let checkpoint_before_replay = fixture
+        .app_a
+        .store()
+        .account_views()
+        .load_current_checkpoint(account_id)
+        .unwrap()
+        .expect("first relationship sync publishes a current checkpoint");
+    let relationship_peer_key = PeerSyncKey::new(
+        account_id,
+        relationship.document_id,
+        fixture.device_b.device_id(),
+        fixture.device_b.generation(),
+    )
+    .unwrap();
+    let peer_state_before_replay = peer_state(&fixture.app_a, relationship_peer_key)
+        .expect("first relationship sync persists peer state");
 
     let replay = timeout(
         TEST_TIMEOUT,
@@ -329,6 +353,32 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     .unwrap();
     assert_eq!(replay.applied_changes, 0);
     assert_eq!(replay.applied_document, None);
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .unwrap(),
+        document_before_replay
+    );
+    assert_eq!(
+        fixture
+            .app_a
+            .store()
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap(),
+        Some(checkpoint_before_replay.clone())
+    );
+    let peer_state_after_replay = peer_state(&fixture.app_a, relationship_peer_key)
+        .expect("relationship replay advances peer state");
+    assert!(peer_state_after_replay.revision > peer_state_before_replay.revision);
+    assert!(matches!(
+        account_changes.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
     assert!(matches!(
         invalidations.try_recv(),
         Err(tokio::sync::broadcast::error::TryRecvError::Empty)
@@ -341,6 +391,28 @@ async fn relationship_document_sync_commits_lane_rows_and_survives_restart() {
     drop(fixture.app_a);
     drop(fixture.app_b);
     let reopened_a = Store::open(Some(&path_a)).unwrap();
+    assert_eq!(
+        reopened_a
+            .documents()
+            .get_relationship(&relationship)
+            .unwrap()
+            .unwrap(),
+        document_before_replay
+    );
+    assert_eq!(
+        reopened_a
+            .account_views()
+            .load_current_checkpoint(account_id)
+            .unwrap(),
+        Some(checkpoint_before_replay)
+    );
+    assert_eq!(
+        reopened_a
+            .documents()
+            .peer_sync_state(relationship_peer_key)
+            .unwrap(),
+        Some(peer_state_after_replay)
+    );
     assert_eq!(
         reopened_a
             .relationships()

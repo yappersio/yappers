@@ -182,7 +182,7 @@ impl<'app> RelationshipSyncSession<'app> {
             self.close_intent = Some(close_intent);
         }
         self.peer_state = candidate_state;
-        self.peer_state_revision = Some(committed.revision);
+        self.peer_state_revision = Some(committed.peer_state.revision);
         u32::try_from(received.processed_changes)
             .map_err(|_| RelationshipSyncSessionError::SessionChangesExceeded)
     }

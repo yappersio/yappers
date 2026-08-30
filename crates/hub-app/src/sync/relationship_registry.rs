@@ -3,6 +3,7 @@ use hub_crypto::DeviceKeyBundle;
 use hub_store::{
     DocumentRepository, DocumentStoreError, PeerCommitAuthority, PeerSyncKey,
     PeerSyncStateSnapshot, PeerSyncStateUpdate, RelationshipDocumentDescriptor, Store,
+    SyncedRelationshipCommit,
 };
 use hub_viewbase::{RelationshipDocument, RelationshipDocumentError};
 
@@ -155,11 +156,15 @@ impl<'store> RelationshipDocumentRegistry<'store> {
         mut candidate: RelationshipDocument,
         expected_authority: &PeerCommitAuthority,
         peer_update: PeerSyncStateUpdate,
-    ) -> Result<PeerSyncStateSnapshot, RelationshipDocumentRegistryError> {
+    ) -> Result<SyncedRelationshipCommit, RelationshipDocumentRegistryError> {
         if candidate.descriptor() != &persisted.descriptor.id_body {
             return Err(RelationshipDocumentRegistryError::DescriptorMismatch);
         }
         let records = candidate.records()?;
+        let usage_guard = self
+            .store
+            .relationships()
+            .prepare_sync_usage_guard(persisted.descriptor.account_id())?;
         let evidence = self
             .store
             .account_views()
@@ -175,19 +180,27 @@ impl<'store> RelationshipDocumentRegistry<'store> {
             .iter()
             .find(|peer| peer.peer_account == persisted.descriptor.id_body.peer_account)
             .and_then(|peer| peer.frontier.as_ref());
+        let reservation = evidence
+            .reservations()
+            .iter()
+            .find(|reservation| reservation.document_id == persisted.descriptor.document_id);
         let commit = self.store.relationships().commit_synced_document(
             &persisted.descriptor,
             persisted.revision,
             expected_authority,
             peer_frontier,
+            evidence.quarantine_frontier(),
+            reservation,
+            &usage_guard,
             &mut candidate,
             &reductions,
             &peer_update,
         )?;
-        let peer_state = commit.peer_state;
-        persisted.document = candidate;
+        if commit.document_changed {
+            persisted.document = candidate;
+        }
         persisted.revision = Some(commit.document.revision);
-        Ok(peer_state)
+        Ok(commit)
     }
 }
 
