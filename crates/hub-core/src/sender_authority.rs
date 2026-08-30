@@ -564,19 +564,14 @@ impl FinalizedArtifactAuthorityEvidence {
     pub fn historical_closure_for(
         &self,
         carrier: &ArtifactAuthorityCarrier,
-    ) -> Result<
-        &ManifestAuthorityClosureSource,
-        HistoricalArtifactAuthorityEvidenceError,
-    > {
+    ) -> Result<&ManifestAuthorityClosureSource, HistoricalArtifactAuthorityEvidenceError> {
         carrier
             .subject
             .validate_shape()
             .map_err(HistoricalArtifactAuthorityEvidenceError::InvalidSubject)?;
         let evidence_ref = carrier.historical_evidence_ref;
         if evidence_ref > 1 {
-            return Err(
-                HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalReference,
-            );
+            return Err(HistoricalArtifactAuthorityEvidenceError::InvalidHistoricalReference);
         }
         let evidence = carrier
             .evidence
@@ -593,9 +588,7 @@ impl FinalizedArtifactAuthorityEvidence {
                 })?
             || self.closures.len() != carrier.evidence.len()
         {
-            return Err(
-                HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch,
-            );
+            return Err(HistoricalArtifactAuthorityEvidenceError::FinalizedCarrierBindingMismatch);
         }
         self.closures
             .get(usize::from(evidence_ref))

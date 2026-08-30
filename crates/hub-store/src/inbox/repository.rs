@@ -1586,12 +1586,7 @@ impl<'store> InboxRepository<'store> {
             return Err(InboxStoreError::PacketConflict);
         }
         validate_receipt(envelope, receiver, None, &record.receipt)?;
-        repair_receipt_index(
-            &write,
-            envelope,
-            &record.receipt,
-            InboxCapacityClass::Typed,
-        )?;
+        repair_receipt_index(&write, envelope, &record.receipt, InboxCapacityClass::Typed)?;
         write.commit().map_err(StoreError::from)?;
         Ok(Some(InboxReceiveOutcome {
             receipt: record.receipt,
@@ -1747,12 +1742,7 @@ impl<'store> InboxRepository<'store> {
             }
             validate_receipt(envelope, receiver, None, &record.receipt)?;
             let _prepared_effect = prepare_effect(write, InboxReceiveKind::DuplicateDelivery)?;
-            repair_receipt_index(
-                &write,
-                envelope,
-                &record.receipt,
-                InboxCapacityClass::Typed,
-            )?;
+            repair_receipt_index(&write, envelope, &record.receipt, InboxCapacityClass::Typed)?;
             return Ok(InboxReceiveOutcome {
                 receipt: record.receipt,
                 kind: InboxReceiveKind::DuplicateDelivery,
@@ -1791,12 +1781,7 @@ impl<'store> InboxRepository<'store> {
             })?;
             let receipt = verified_receipt.into_receipt();
             validate_receipt(envelope, receiver, Some(receipt_seq), &receipt)?;
-            persist_missing_receipt(
-                &write,
-                envelope,
-                &receipt,
-                InboxCapacityClass::Typed,
-            )?;
+            persist_missing_receipt(&write, envelope, &receipt, InboxCapacityClass::Typed)?;
             persist_receipt_sequence(&write, receiver, receipt_seq)?;
             return Ok(InboxReceiveOutcome {
                 receipt,
@@ -2524,16 +2509,17 @@ impl<'store> InboxRepository<'store> {
         }
         let removed =
             u64::try_from(candidates.len()).map_err(|_| InboxStoreError::CountQuotaExceeded)?;
-        let removed_bytes = candidates
-            .iter()
-            .try_fold(0_u64, |total, (_, _, bytes, _, _, _)| {
-                total
-                    .checked_add(
-                        u64::try_from(bytes.len())
-                            .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
-                    )
-                    .ok_or(InboxStoreError::ByteQuotaExceeded)
-            })?;
+        let removed_bytes =
+            candidates
+                .iter()
+                .try_fold(0_u64, |total, (_, _, bytes, _, _, _)| {
+                    total
+                        .checked_add(
+                            u64::try_from(bytes.len())
+                                .map_err(|_| InboxStoreError::ByteQuotaExceeded)?,
+                        )
+                        .ok_or(InboxStoreError::ByteQuotaExceeded)
+                })?;
         let usage = apply_usage_delta(load_usage_in_write(&write)?, 0, removed, 0, removed_bytes)?;
         {
             let mut inbox = write.open_table(schema::INBOX).map_err(StoreError::from)?;

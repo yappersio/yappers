@@ -600,8 +600,8 @@ mod tests {
     use hub_core::{
         governance::GovernanceRefs,
         ids::{
-            AccountId, DeviceId, GovernanceOpId, MailboxItemId,
-            ManifestAuthorityEvidenceSetHash, ManifestId, PacketId,
+            AccountId, DeviceId, GovernanceOpId, MailboxItemId, ManifestAuthorityEvidenceSetHash,
+            ManifestId, PacketId,
         },
         manifest_authority::ManifestAuthorityCommitment,
         sender_authority::{
@@ -739,15 +739,13 @@ mod tests {
             account_id: AccountId::from_bytes([marker; 32]),
             target_manifest_id: ManifestId::from_bytes([marker.wrapping_add(10); 32]),
             target_manifest_generation: u32::from(marker),
-            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([
-                marker.wrapping_add(20);
-                32
-            ])])
+            target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes(
+                [marker.wrapping_add(20); 32],
+            )])
             .unwrap(),
-            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([
-                marker.wrapping_add(30);
-                32
-            ]),
+            evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes(
+                [marker.wrapping_add(30); 32],
+            ),
             operation_count: 1,
             aggregate_closure_byte_count: 1,
         }
@@ -840,5 +838,4 @@ mod tests {
             MailboxFailureDisposition::TransientRetry
         );
     }
-
 }

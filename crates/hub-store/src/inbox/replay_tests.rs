@@ -767,7 +767,10 @@ fn compacted_exact_envelope_receipt_recovery_survives_restart_and_rejects_substi
         );
     }
     assert_eq!(store.inbox().compact_processed_payloads(2).unwrap(), 2);
-    assert_eq!(store.inbox().lookup_packet(envelope.packet_id).unwrap(), None);
+    assert_eq!(
+        store.inbox().lookup_packet(envelope.packet_id).unwrap(),
+        None
+    );
     drop(store);
 
     let reopened = Store::open(Some(temp.path())).unwrap();

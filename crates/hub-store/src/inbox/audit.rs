@@ -286,10 +286,9 @@ pub(crate) fn audit_inbox(database: &redb::Database) -> Result<(), StoreError> {
                         .map_err(|_| StoreError::Corrupt("inbox receipt is invalid"))?;
                     if indexed.receipt != record.receipt
                         || indexed.envelope_commitment
-                            != super::codec::derive_envelope_commitment(&record.envelope)
-                                .map_err(|_| {
-                                    StoreError::Corrupt("inbox envelope commitment is invalid")
-                                })?
+                            != super::codec::derive_envelope_commitment(&record.envelope).map_err(
+                                |_| StoreError::Corrupt("inbox envelope commitment is invalid"),
+                            )?
                     {
                         return Err(StoreError::Corrupt("inbox receipt indexes disagree"));
                     }

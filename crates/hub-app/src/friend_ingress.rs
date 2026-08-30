@@ -877,9 +877,7 @@ pub enum FriendIngressError {
     #[error(transparent)]
     ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
     #[error(transparent)]
-    HistoricalArtifactGovernance(
-        #[from] hub_viewbase::ValidatedHistoricalArtifactGovernanceError,
-    ),
+    HistoricalArtifactGovernance(#[from] hub_viewbase::ValidatedHistoricalArtifactGovernanceError),
     #[error("historical packet authorship validation failed: {0}")]
     HistoricalArtifactAuthority(hub_viewbase::ArtifactAuthorityEvaluationError),
     #[error(transparent)]

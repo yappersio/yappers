@@ -192,7 +192,9 @@ impl FriendPacketIngress {
                     return Err(FriendPacketIngressError::PersistedPacketConflict);
                 }
                 Err(error) => {
-                    return Err(FriendPacketIngressError::PersistedReceiptLookup(Box::new(error)));
+                    return Err(FriendPacketIngressError::PersistedReceiptLookup(Box::new(
+                        error,
+                    )));
                 }
             };
             if let Some(receipt) = persisted {
@@ -318,19 +320,19 @@ impl FriendPacketIngress {
             let receipt = self
                 .recipient
                 .sign_receipt(ReceiptUnsigned {
-                version: WireVersion::new(),
-                delivery_id: envelope.delivery_id,
-                delivery_revision: envelope.delivery_revision,
-                packet_id: envelope.packet_id,
-                sender_account: envelope.from_account,
-                receiver_account: envelope.to_account,
-                receiving_device: self.recipient.device_id(),
-                receiving_device_generation: self.recipient.generation(),
-                recipient_manifest_id: envelope.recipient_manifest_id,
-                receipt_seq,
-                status: ReceiptStatus::RECEIVED,
-                received_at_ms: now_ms,
-            })
+                    version: WireVersion::new(),
+                    delivery_id: envelope.delivery_id,
+                    delivery_revision: envelope.delivery_revision,
+                    packet_id: envelope.packet_id,
+                    sender_account: envelope.from_account,
+                    receiver_account: envelope.to_account,
+                    receiving_device: self.recipient.device_id(),
+                    receiving_device_generation: self.recipient.generation(),
+                    recipient_manifest_id: envelope.recipient_manifest_id,
+                    receipt_seq,
+                    status: ReceiptStatus::RECEIVED,
+                    received_at_ms: now_ms,
+                })
                 .map_err(FriendPacketIngressError::LocalReceiptCrypto)?;
             let receipt = verify_receipt_for_manifest(&receipt, &self.recipient_manifest)
                 .map_err(FriendPacketIngressError::LocalReceiptCrypto)?;
@@ -673,9 +675,7 @@ pub enum FriendPacketIngressError {
     #[error(transparent)]
     ArtifactGovernance(#[from] hub_viewbase::ValidatedArtifactGovernanceError),
     #[error(transparent)]
-    HistoricalArtifactGovernance(
-        #[from] hub_viewbase::ValidatedHistoricalArtifactGovernanceError,
-    ),
+    HistoricalArtifactGovernance(#[from] hub_viewbase::ValidatedHistoricalArtifactGovernanceError),
     #[error("historical packet authorship validation failed: {0}")]
     HistoricalArtifactAuthority(hub_viewbase::ArtifactAuthorityEvaluationError),
     #[error(transparent)]
@@ -743,9 +743,7 @@ impl FriendPacketIngressError {
             Self::RemoteCrypto(_) => LocalDiagnosticFriendPacketFailure::PacketCrypto,
             Self::LocalReceiptCrypto(_)
             | Self::PersistedReceiptCrypto(_)
-            | Self::PersistedReceiptLookup(_) => {
-                LocalDiagnosticFriendPacketFailure::Receipt
-            }
+            | Self::PersistedReceiptLookup(_) => LocalDiagnosticFriendPacketFailure::Receipt,
             Self::PersistedPacketConflict => LocalDiagnosticFriendPacketFailure::Carrier,
             Self::FriendIngress(error) => friend_ingress_diagnostic_failure(error),
             Self::UnsupportedFriendPacketContent | Self::ContentOffer(_) | Self::Canonical(_) => {
@@ -1064,9 +1062,7 @@ mod diagnostic_tests {
                 Failure::Carrier,
             ),
             (
-                crate::FriendIngressError::RemoteCrypto(
-                    hub_crypto::CryptoError::InvalidSignature,
-                ),
+                crate::FriendIngressError::RemoteCrypto(hub_crypto::CryptoError::InvalidSignature),
                 Failure::PacketCrypto,
             ),
             (

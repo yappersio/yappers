@@ -11,7 +11,7 @@ use crate::{StoreError, schema};
 
 use super::{
     codec::{
-        PACKET_BINDING_BYTES, IndexedReceipt, decode_allocator, decode_indexed_receipt,
+        IndexedReceipt, PACKET_BINDING_BYTES, decode_allocator, decode_indexed_receipt,
         decode_replay, derive_envelope_commitment, encode_allocator, encode_receipt_bytes,
     },
     replay_usage::{ReplayUsage, load_usage_in_write as load_replay_usage_in_write},
