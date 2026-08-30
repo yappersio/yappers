@@ -586,6 +586,49 @@ try {
       ),
     );
   }
+  const headReannouncements = [
+    { outcome: "no_selected_session", attempted: 0 },
+    { outcome: "sent", attempted: 2 },
+  ];
+  await assert.doesNotReject(
+    writeSanitizedEvidence(
+      evidencePath,
+      { failureDiagnostics: [{ clientId: "a2", headReannouncements }] },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
+  for (const invalidHeadReannouncements of [
+    [{ outcome: "unknown", attempted: 0 }],
+    [{ outcome: "sent", attempted: 5 }],
+    [{ outcome: "sent" }],
+    Array.from({ length: 17 }, () => ({ outcome: "sent", attempted: 1 })),
+  ]) {
+    await assert.rejects(
+      writeSanitizedEvidence(
+        evidencePath,
+        {
+          failureDiagnostics: [
+            { clientId: "a2", headReannouncements: invalidHeadReannouncements },
+          ],
+        },
+        { secretValues: ["not-present-probe"] },
+      ),
+    );
+  }
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      { attempted: 1 },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
+  await assert.rejects(
+    writeSanitizedEvidence(
+      evidencePath,
+      { failureDiagnostics: [{ clientId: "a2", attempted: 1 }] },
+      { secretValues: ["not-present-probe"] },
+    ),
+  );
   await assert.rejects(
     writeSanitizedEvidence(
       evidencePath,

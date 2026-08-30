@@ -46,7 +46,14 @@ const ALLOWED_EVIDENCE_NUMBER_KEY =
   /^(?:failureCode|launches)$/u;
 const ALLOWED_EVIDENCE_BOOLEAN_KEY = /^(?:complete|contentStorageDegraded|success)$/u;
 const ALLOWED_EVIDENCE_CONTAINER_KEY =
-  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|roomLive|roomSync|routes|siblingBootstrap|steps|terminalGovernance)$/u;
+  /^(?:accountSync|clients|delivery|failureDiagnostics|friendPacketRejections|headReannouncements|roomLive|roomSync|routes|siblingBootstrap|steps|terminalGovernance)$/u;
+const HEAD_REANNOUNCEMENT_OUTCOMES = new Set([
+  "prepare_unavailable",
+  "manager_unavailable",
+  "no_selected_session",
+  "send_failed",
+  "sent",
+]);
 const METADATA_CORRELATION_EVENT_KEYS = new Set([
   "eventSequence",
   "relativeTimeBucket",
@@ -1483,6 +1490,11 @@ function validateEvidence(value, location, diagnosticScope = null) {
   }
   if (typeof value === "number") {
     assert.ok(Number.isSafeInteger(value) && value >= 0, `${location} number is not bounded`);
+    if (diagnosticScope === "headReannouncements") {
+      assert.equal(key, "attempted", `${location} HEADS number is not approved`);
+      assert.ok(value <= 4, `${location} HEADS fanout exceeds bound`);
+      return;
+    }
     if (diagnosticScope === "routes") {
       assert.equal(ROUTE_COUNTER_KEYS.has(key), true, `${location} route counter is not approved`);
       assert.ok(value <= 65_535, `${location} route counter exceeds u16 bound`);
@@ -1544,6 +1556,15 @@ function validateEvidence(value, location, diagnosticScope = null) {
         FRIEND_PACKET_FAILURE_FAMILIES.has(value),
         true,
         `${location} FriendPacket failure family is not approved`,
+      );
+      return;
+    }
+    if (diagnosticScope === "headReannouncements") {
+      assert.equal(key, "outcome", `${location} HEADS string is not approved`);
+      assert.equal(
+        HEAD_REANNOUNCEMENT_OUTCOMES.has(value),
+        true,
+        `${location} HEADS outcome is not approved`,
       );
       return;
     }
@@ -1635,6 +1656,8 @@ function validateEvidence(value, location, diagnosticScope = null) {
     assert.equal(Object.keys(value).length, value.length, `${location} sparse array is not approved`);
     if (diagnosticScope === "friendPacketRejections") {
       assert.ok(value.length <= 8, `${location} FriendPacket rejection list exceeds bound`);
+    } else if (diagnosticScope === "headReannouncements") {
+      assert.ok(value.length <= 16, `${location} HEADS outcome list exceeds bound`);
     } else if (diagnosticScope === "roomSync" || diagnosticScope === "siblingBootstrap") {
       assert.ok(value.length <= 8, `${location} sync diagnostic list exceeds bound`);
     }
@@ -1686,6 +1709,13 @@ function validateEvidence(value, location, diagnosticScope = null) {
         Array.isArray(item),
         `${location}.${key} must be a diagnostic array`,
       );
+    } else if (key === "headReannouncements") {
+      assert.match(
+        location,
+        /^evidence\.failureDiagnostics\[\d+\]$/u,
+        `${location}.${key} diagnostic container is not approved`,
+      );
+      assert.ok(Array.isArray(item), `${location}.${key} must be a diagnostic array`);
     } else if (key === "roomSync" || key === "siblingBootstrap") {
       assert.match(
         location,
@@ -1732,7 +1762,8 @@ function validateEvidence(value, location, diagnosticScope = null) {
       item,
       `${location}.${key}`,
       key === "routes" || key === "delivery" || key === "terminalGovernance"
-        || key === "friendPacketRejections" || key === "roomSync" || key === "siblingBootstrap"
+        || key === "friendPacketRejections" || key === "headReannouncements"
+        || key === "roomSync" || key === "siblingBootstrap"
         ? key
         : diagnosticScope,
     );
@@ -1742,6 +1773,12 @@ function validateEvidence(value, location, diagnosticScope = null) {
       Object.keys(value),
       ["failureFamily"],
       `${location} FriendPacket rejection shape is invalid`,
+    );
+  } else if (diagnosticScope === "headReannouncements") {
+    assert.deepEqual(
+      Object.keys(value),
+      ["outcome", "attempted"],
+      `${location} HEADS outcome shape is invalid`,
     );
   } else if (diagnosticScope === "roomSync" || diagnosticScope === "siblingBootstrap") {
     const fields = Object.keys(value);
