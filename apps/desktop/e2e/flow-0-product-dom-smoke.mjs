@@ -104,6 +104,7 @@ const evidence = {
     redactionResult: "pending",
   },
   phases: [],
+  backupCorrelation: null,
   accountDevice: null,
   friendship: null,
   messages: null,
@@ -381,6 +382,7 @@ async function finishAccountCreation(page, displayName, expectedWords) {
   const resumedWords = await page.locator(".seed-grid li strong").allTextContents();
   assert.deepEqual(resumedWords, expectedWords, "backup resume changed seed words");
   await completeBackup(page, resumedWords);
+  await waitForResumeConfirmation(page);
   await waitForHome(page);
   await updateProfileVisible(page, displayName);
   resumedWords.fill("");
@@ -414,6 +416,133 @@ async function completeBackup(page, words) {
     await field.locator("input").fill(words[position - 1]);
   }
   await page.getByRole("button", { name: "Verify and continue", exact: true }).click();
+}
+
+async function waitForResumeConfirmation(page) {
+  let last = null;
+  try {
+    const terminal = await pollUntil(
+      async () => {
+        last = await captureBackupCorrelation(page);
+        return last.disposition === "observing" ? null : last;
+      },
+      { timeoutMs: 15_000, message: "backup confirmation correlation deadline elapsed" },
+    );
+    evidence.backupCorrelation = terminal;
+    if (terminal.disposition !== "home_visible") {
+      throw Object.assign(new Error("backup confirmation did not reach product"), {
+        code: `backup_${terminal.disposition}`,
+      });
+    }
+  } catch (error) {
+    if (last?.disposition === "observing") {
+      last.disposition =
+        last.buttonState === "verifying"
+          ? "command_in_flight"
+          : last.backupPending === false
+            ? "canonical_complete_route_missing"
+            : last.buttonState === "ready" && last.backupPending === true
+              ? "settled_pending_without_error"
+              : "transition_unresolved";
+    }
+    evidence.backupCorrelation = last ?? {
+      action: "confirm_submitted",
+      visibleStage: "unknown",
+      visibleError: "none",
+      buttonState: "unknown",
+      accountState: "unknown",
+      backupPending: null,
+      disposition: "capture_unavailable",
+    };
+    if (errorCode(error) !== "flow0_failed") throw error;
+    throw Object.assign(new Error("backup confirmation correlation failed"), {
+      code: `backup_${evidence.backupCorrelation.disposition}`,
+    });
+  }
+}
+
+async function captureBackupCorrelation(page) {
+  const homeVisible = await page
+    .getByRole("heading", { name: "Home", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const profileVisible = await page
+    .getByRole("heading", { name: "Set up your profile", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const recoveryVisible = await page
+    .getByRole("heading", { name: "Account recovery required", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const verifyVisible = await page
+    .getByRole("heading", { name: "Verify your backup", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const verifyingVisible = await page
+    .getByRole("button", { name: "Verifying", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const readyVisible = await page
+    .getByRole("button", { name: "Verify and continue", exact: true })
+    .isVisible()
+    .catch(() => false);
+  const visibleError = await classifyBackupError(page);
+  let accountState = "unknown";
+  let backupPending = null;
+  if (!verifyingVisible) {
+    const current = await snapshot(page).catch(() => null);
+    if (current?.account?.state === "ready") {
+      accountState = "ready";
+      backupPending = current.account.backupPending;
+    } else if (current?.account?.state === "recovery_required") {
+      accountState = "recovery_required";
+    } else if (current?.account?.state === "uninitialized") {
+      accountState = "uninitialized";
+    }
+  }
+  const visibleStage = homeVisible
+    ? "home"
+    : profileVisible
+      ? "profile"
+      : recoveryVisible
+        ? "recovery"
+        : verifyVisible
+          ? "verify_backup"
+          : "unknown";
+  const buttonState = verifyingVisible ? "verifying" : readyVisible ? "ready" : "absent";
+  let disposition = "observing";
+  if (homeVisible) disposition = "home_visible";
+  else if (visibleError !== "none") disposition = "visible_error";
+  else if (recoveryVisible) disposition = "recovery_required";
+  return {
+    action: "confirm_submitted",
+    visibleStage,
+    visibleError,
+    buttonState,
+    accountState,
+    backupPending,
+    disposition,
+  };
+}
+
+async function classifyBackupError(page) {
+  const text = await page.locator(".backup-flow .form-error").textContent().catch(() => null);
+  switch (text?.trim()) {
+    case undefined:
+    case null:
+    case "":
+      return "none";
+    case "The requested words did not match.":
+      return "words_mismatch";
+    case "This backup step is no longer pending.":
+      return "not_pending";
+    case "Recovery words could not be reopened.":
+      return "resume_failed";
+    case "The backup challenge could not be opened safely.":
+      return "response_invalid";
+    default:
+      return "other_visible_error";
+  }
 }
 
 async function updateProfileVisible(page, displayName) {

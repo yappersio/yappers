@@ -25,6 +25,12 @@ try {
   const extra = fixture();
   extra.rawPath = "forbidden";
   assert.throws(() => assertFlow0Evidence(extra));
+  const invalidDisposition = fixture();
+  invalidDisposition.backupCorrelation.disposition = "invented_success";
+  assert.throws(() => assertFlow0Evidence(invalidDisposition));
+  const rawIdentity = fixture();
+  rawIdentity.backupCorrelation.accountId = "raw-account";
+  assert.throws(() => assertFlow0Evidence(rawIdentity));
 
   await assert.rejects(
     writeFlow0Evidence(file, fixture(), ["embedded_recipient_offline_deferred"]),
@@ -59,6 +65,15 @@ function fixture() {
       redactionResult: "green",
     },
     phases: [{ name: "account_backup_resume", status: "passed" }],
+    backupCorrelation: {
+      action: "confirm_submitted",
+      visibleStage: "home",
+      visibleError: "none",
+      buttonState: "absent",
+      accountState: "ready",
+      backupPending: false,
+      disposition: "home_visible",
+    },
     accountDevice: { pairedRestartExact: true },
     friendship: { acceptedOnA1A2B: true },
     messages: {

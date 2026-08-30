@@ -36,6 +36,7 @@ export function assertFlow0Evidence(value) {
     "complete",
     "execution",
     "phases",
+    "backupCorrelation",
     "accountDevice",
     "friendship",
     "messages",
@@ -74,6 +75,7 @@ export function assertFlow0Evidence(value) {
     assert.match(item.name, /^[a-z0-9_]{1,64}$/u);
     assert.equal(item.status, "passed");
   }
+  validateBackupCorrelation(value.backupCorrelation);
   if (value.failure !== null) {
     assertExactKeys(value.failure, ["phase", "code"]);
     assert.match(value.failure.phase, /^[a-z0-9_]{1,64}$/u);
@@ -83,6 +85,32 @@ export function assertFlow0Evidence(value) {
   validateBoundedJson(value.friendship, "friendship");
   validateBoundedJson(value.messages, "messages");
   validateBoundedJson(value.relationshipControls, "relationshipControls");
+}
+
+function validateBackupCorrelation(value) {
+  if (value === null) return;
+  assertExactKeys(value, [
+    "action",
+    "visibleStage",
+    "visibleError",
+    "buttonState",
+    "accountState",
+    "backupPending",
+    "disposition",
+  ]);
+  assert.equal(value.action, "confirm_submitted");
+  assert.match(value.visibleStage, /^(home|profile|recovery|verify_backup|unknown)$/u);
+  assert.match(
+    value.visibleError,
+    /^(none|words_mismatch|not_pending|resume_failed|response_invalid|other_visible_error)$/u,
+  );
+  assert.match(value.buttonState, /^(verifying|ready|absent|unknown)$/u);
+  assert.match(value.accountState, /^(ready|recovery_required|uninitialized|unknown)$/u);
+  assert.ok(value.backupPending === null || typeof value.backupPending === "boolean");
+  assert.match(
+    value.disposition,
+    /^(home_visible|visible_error|recovery_required|command_in_flight|canonical_complete_route_missing|settled_pending_without_error|transition_unresolved|capture_unavailable)$/u,
+  );
 }
 
 function validateBoundedJson(value, location) {
