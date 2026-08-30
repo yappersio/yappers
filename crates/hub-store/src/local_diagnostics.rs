@@ -377,6 +377,13 @@ pub enum LocalDiagnosticRoomSyncFailure {
     ProviderRouteExpired = 286,
     ProviderRouteConflicted = 287,
     ProviderRouteRevalidation = 288,
+    SessionRoomAuthorityUnavailable = 294,
+    SessionRoomAuthorityStateUnavailable = 295,
+    SessionRoomAuthorityDocumentUnavailable = 296,
+    SessionRoomAuthorityDurableMismatch = 297,
+    SessionRoomAuthorityStaleAccount = 298,
+    SessionRoomAuthorityRevisionChanged = 299,
+    SessionRoomAuthorityCommitGuard = 300,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1462,6 +1469,13 @@ fn decode_room_sync_failure(
         286 => LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
         287 => LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
         288 => LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
+        294 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
+        295 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
+        296 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
+        297 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDurableMismatch,
+        298 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
+        299 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
+        300 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -2037,6 +2051,13 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
             LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
             LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDurableMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
         ] {
             observation.room_sync_failure = Some(failure);
             observation.outcome = if matches!(
@@ -2228,10 +2249,20 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
             LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
             LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDurableMismatch,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
         ];
         assert_eq!(
             failures.map(LocalDiagnosticRoomSyncFailure::code),
-            [33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288]
+            [
+                33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
+                300,
+            ]
         );
 
         let temp = tempfile::tempdir().unwrap();
@@ -2283,7 +2314,10 @@ mod tests {
         persisted.sort_unstable();
         assert_eq!(
             persisted,
-            vec![33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288]
+            vec![
+                33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
+                300,
+            ]
         );
     }
 
