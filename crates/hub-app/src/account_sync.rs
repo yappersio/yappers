@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use hub_core::{
     device_catalog::CatalogEntry,
@@ -303,6 +307,16 @@ impl AccountSyncUseCases {
             BackgroundSyncPlan::Full
         };
         if background_plan == BackgroundSyncPlan::DeferToPeer {
+            let route_changed =
+                self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
+            if route_changed {
+                let _ = self.app.publish_state_invalidation(
+                    identity.account_id(),
+                    [crate::StateInvalidationScope::NetworkRoutes],
+                );
+                self.app
+                    .notify_legacy_account_state_changed(identity.account_id());
+            }
             return Ok(AccountSyncReport {
                 account_id: identity.account_id(),
                 manifest_id: authority.manifest().manifest_id,
@@ -418,11 +432,14 @@ impl AccountSyncUseCases {
         {
             return Err(AccountSyncError::FinalCheckpointNonCurrent { phase: "after_gc" });
         }
+        let catalog_route_changed =
+            self.adopt_catalog_accepted_artifacts(identity.account_id(), &fetched)?;
         let scopes = aggregate_sync_invalidation_scopes(
             initial_checkpoint.as_ref(),
             &final_checkpoint,
             manifest_refreshed,
             refreshed_peer_governance,
+            catalog_route_changed,
         );
         if !scopes.is_empty() {
             let _ = self
@@ -506,6 +523,80 @@ impl AccountSyncUseCases {
             }
         }
         Ok(plan)
+    }
+
+    fn adopt_catalog_accepted_artifacts(
+        &self,
+        local_account: AccountId,
+        fetched: &FetchedDeviceCatalog,
+    ) -> Result<bool, AccountSyncError> {
+        let checkpoint = self
+            .app
+            .store()
+            .account_views()
+            .load_current_checkpoint(local_account)?
+            .ok_or(AccountSyncError::FinalCheckpointNonCurrent {
+                phase: "catalog_artifacts",
+            })?;
+        let accepted = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect::<BTreeSet<_>>();
+        let summaries = fetched
+            .peer_governance_summaries()
+            .iter()
+            .map(|summary| (summary.peer_account, summary))
+            .collect::<BTreeMap<_, _>>();
+        let observed_now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| AccountSyncError::ClockUnavailable)?
+                .as_millis(),
+        )
+        .map_err(|_| AccountSyncError::ClockUnavailable)?;
+        let mut route_changed = false;
+        for card in fetched.hub_cards() {
+            let peer_account = card.unsigned.account_id;
+            if !accepted.contains(&peer_account) {
+                return Err(AccountSyncError::AcceptedCatalogArtifactUnavailable);
+            }
+            let summary = summaries
+                .get(&peer_account)
+                .copied()
+                .ok_or(AccountSyncError::AcceptedCatalogArtifactUnavailable)?;
+            let outcome = self.app.adopt_catalog_accepted_contact_hub_card(
+                local_account,
+                card,
+                summary,
+                observed_now_ms,
+            )?;
+            if outcome.governance_changed {
+                return Err(AccountSyncError::FinalCheckpointNonCurrent {
+                    phase: "catalog_governance",
+                });
+            }
+            let _artifact_changed = outcome.hub_card_changed || outcome.route_changed;
+            let _route_disposition = outcome.route_disposition;
+            if card.unsigned.route.is_some()
+                && (outcome.embedded_selector.is_none() || !outcome.exact_selector_current)
+            {
+                if outcome.route_changed {
+                    let _ = self.app.publish_state_invalidation(
+                        local_account,
+                        [crate::StateInvalidationScope::NetworkRoutes],
+                    );
+                    self.app.notify_legacy_account_state_changed(local_account);
+                }
+                return Err(AccountSyncError::AcceptedCatalogRouteUnavailable);
+            }
+            route_changed |= outcome.route_changed && outcome.exact_selector_current;
+        }
+        Ok(route_changed)
     }
 
     async fn fetch_catalog<E: EntropySource>(
@@ -701,21 +792,27 @@ fn aggregate_sync_invalidation_scopes(
     final_checkpoint: &hub_core::account_view::AccountViewCheckpoint,
     manifest_refreshed: bool,
     refreshed_peer_governance: u32,
+    catalog_route_changed: bool,
 ) -> Vec<crate::StateInvalidationScope> {
     let projection_changed =
         initial != Some(final_checkpoint) || manifest_refreshed || refreshed_peer_governance != 0;
-    if !projection_changed {
+    if !projection_changed && !catalog_route_changed {
         return Vec::new();
     }
-    let mut scopes = vec![crate::StateInvalidationScope::AccountProjection];
+    let mut scopes = Vec::with_capacity(3);
+    if projection_changed {
+        scopes.push(crate::StateInvalidationScope::AccountProjection);
+    }
     let contacts_changed = initial.is_none_or(|initial| {
         initial.snapshot.id_body.contacts != final_checkpoint.snapshot.id_body.contacts
     });
-    if route_authority_changed(
-        contacts_changed,
-        manifest_refreshed,
-        refreshed_peer_governance,
-    ) {
+    if catalog_route_changed
+        || route_authority_changed(
+            contacts_changed,
+            manifest_refreshed,
+            refreshed_peer_governance,
+        )
+    {
         scopes.push(crate::StateInvalidationScope::NetworkRoutes);
     }
     let activity_changed = initial.is_none_or(|initial| {
@@ -907,6 +1004,14 @@ pub enum AccountSyncError {
     ActivityRetentionUnavailable,
     #[error("final account-view checkpoint is not current {phase}")]
     FinalCheckpointNonCurrent { phase: &'static str },
+    #[error("accepted catalog artifact is unavailable")]
+    AcceptedCatalogArtifactUnavailable,
+    #[error("accepted catalog embedded route is unavailable")]
+    AcceptedCatalogRouteUnavailable,
+    #[error("system clock is unavailable")]
+    ClockUnavailable,
+    #[error(transparent)]
+    AcceptedCatalogAdoption(#[from] crate::AcceptedContactHubCardAdoptionError),
     #[error(transparent)]
     Activation(#[from] LocalAccountActivationError),
     #[error(transparent)]

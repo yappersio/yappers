@@ -425,6 +425,7 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         AccountSyncError::LocalIdentityMismatch => "local_identity_mismatch",
         AccountSyncError::ReportOverflow => "report_overflow",
         AccountSyncError::ActivityRetentionUnavailable => "activity_retention_unavailable",
+        AccountSyncError::ClockUnavailable => "clock_unavailable",
         AccountSyncError::FinalCheckpointNonCurrent { phase } => phase,
         AccountSyncError::Activation(_) => "activation",
         AccountSyncError::GovernanceSnapshot(_) => "governance_snapshot",
@@ -444,6 +445,9 @@ fn classify_local_state_failure(error: &crate::AccountSyncError) -> &'static str
         | AccountSyncError::PeerGovernanceTargetUnavailable
         | AccountSyncError::PeerGovernanceTargetMismatch
         | AccountSyncError::AccountCoreMissing
+        | AccountSyncError::AcceptedCatalogArtifactUnavailable
+        | AccountSyncError::AcceptedCatalogRouteUnavailable
+        | AccountSyncError::AcceptedCatalogAdoption(_)
         | AccountSyncError::PeerNotActive
         | AccountSyncError::EndpointHint(_)
         | AccountSyncError::Catalog(_)
@@ -593,6 +597,7 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::LocalIdentityMismatch
         | AccountSyncError::ReportOverflow
         | AccountSyncError::ActivityRetentionUnavailable
+        | AccountSyncError::ClockUnavailable
         | AccountSyncError::FinalCheckpointNonCurrent { .. }
         | AccountSyncError::Activation(_)
         | AccountSyncError::GovernanceSnapshot(_)
@@ -607,15 +612,19 @@ fn classify_sync_failure(error: &crate::AccountSyncError) -> AccountSyncFailureC
         | AccountSyncError::Rebuild(_)
         | AccountSyncError::RebuildView(_)
         | AccountSyncError::ActivityRetention(_) => AccountSyncFailureClass::LocalState,
-        AccountSyncError::EndpointHint(_) => AccountSyncFailureClass::RouteUnavailable,
+        AccountSyncError::EndpointHint(_) | AccountSyncError::AcceptedCatalogRouteUnavailable => {
+            AccountSyncFailureClass::RouteUnavailable
+        }
         AccountSyncError::PeerNotActive => AccountSyncFailureClass::PeerAuthority,
         AccountSyncError::CatalogDescriptorConflict
         | AccountSyncError::InvalidCatalogEntry
         | AccountSyncError::AccountCoreMissing
+        | AccountSyncError::AcceptedCatalogArtifactUnavailable
         | AccountSyncError::Catalog(_) => AccountSyncFailureClass::Catalog,
         AccountSyncError::PeerGovernanceTargetUnavailable
         | AccountSyncError::PeerGovernanceTargetMismatch
-        | AccountSyncError::PeerGovernance(_) => AccountSyncFailureClass::PeerGovernance,
+        | AccountSyncError::PeerGovernance(_)
+        | AccountSyncError::AcceptedCatalogAdoption(_) => AccountSyncFailureClass::PeerGovernance,
         AccountSyncError::DeviceSync(_) => AccountSyncFailureClass::DeviceSync,
         AccountSyncError::ManifestRefresh(_) => AccountSyncFailureClass::ManifestRefresh,
     }

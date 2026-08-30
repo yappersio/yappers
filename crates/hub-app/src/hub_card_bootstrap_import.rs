@@ -1,4 +1,5 @@
 use hub_core::{
+    device_catalog::PeerGovernanceSummary,
     governance::RootGovernanceEnvelope,
     hub_card::HubCard,
     hub_card_governance_bootstrap::{
@@ -25,6 +26,198 @@ use hub_viewbase::{
 use crate::{HubApp, ImportedHubCard};
 
 impl HubApp {
+    pub(crate) fn adopt_catalog_accepted_contact_hub_card(
+        &self,
+        local_account: AccountId,
+        card: &HubCard,
+        summary: &PeerGovernanceSummary,
+        observed_now_ms: u64,
+    ) -> Result<CatalogAcceptedContactAdoption, AcceptedContactHubCardAdoptionError> {
+        let peer_account = card.unsigned.account_id;
+        let snapshot = self
+            .store()
+            .peer_governance()
+            .snapshot(local_account, peer_account)
+            .map_err(AcceptedContactHubCardAdoptionError::peer_governance)?
+            .ok_or(AcceptedContactHubCardAdoptionError::DurableAuthorityUnavailable)?;
+        let complete =
+            hub_viewbase::validate_complete_governance(peer_account, &snapshot.operations)
+                .map_err(AcceptedContactHubCardAdoptionError::complete_governance)?;
+        let authority = complete
+            .authority_snapshot()
+            .map_err(AcceptedContactHubCardAdoptionError::manifest)?;
+        let manifest = authority.manifest();
+        if summary.peer_account != peer_account
+            || snapshot.frontier.refresh_required
+            || summary.target_manifest_id != Some(manifest.manifest_id)
+            || summary.target_governance_op_ids.as_slice()
+                != manifest.id_body.governance_heads.as_slice()
+            || summary.evidence_set_hash != snapshot.frontier.evidence_set_hash
+            || summary.record_count != snapshot.frontier.record_count
+            || summary.canonical_bytes != snapshot.frontier.canonical_bytes
+            || card.unsigned.manifest_id != manifest.manifest_id
+            || card.unsigned.manifest_generation != manifest.id_body.generation
+        {
+            return Err(AcceptedContactHubCardAdoptionError::AuthorityMismatch);
+        }
+        let verified =
+            verify_hub_card(card, manifest).map_err(HubCardBootstrapImportError::crypto)?;
+        let mut manifests = ManifestCatalog::new();
+        manifests
+            .validate_and_insert(manifest, &snapshot.operations)
+            .map_err(HubCardBootstrapImportError::catalog)?;
+        let validated = manifests
+            .validated_manifest(manifest.manifest_id)
+            .ok_or(AcceptedContactHubCardAdoptionError::AuthorityMismatch)?;
+        let embedded_selector =
+            card.unsigned
+                .route
+                .as_ref()
+                .map(|route| hub_store::DeviceRouteSelector {
+                    account_id: route.unsigned.account_id,
+                    device_id: route.unsigned.device_id,
+                    device_generation: route.unsigned.device_generation,
+                });
+        let (adopted, route_disposition) = match card.unsigned.route.as_ref() {
+            Some(route) => match self
+                .store()
+                .adopt_accepted_contact_manifest_with_exact_route(
+                    local_account,
+                    peer_account,
+                    &snapshot.operations,
+                    &validated,
+                    &verified,
+                    route,
+                    observed_now_ms,
+                ) {
+                Ok(exact) => {
+                    let disposition = match exact.exact_route_outcome() {
+                        hub_store::AcceptedContactExactRouteOutcome::Applied(outcome) => {
+                            CatalogExactRouteDisposition::Applied(*outcome)
+                        }
+                        hub_store::AcceptedContactExactRouteOutcome::RetainedHigher {
+                            response_generation,
+                            retained_generation,
+                        } => CatalogExactRouteDisposition::RetainedHigher {
+                            response_generation: *response_generation,
+                            retained_generation: *retained_generation,
+                        },
+                    };
+                    (exact.adoption().clone(), disposition)
+                }
+                Err(hub_store::AcceptedContactManifestAdoptionError::DeviceRoute(
+                    hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. }
+                    | hub_store::DeviceRouteStoreError::RouteExpired { .. },
+                )) => {
+                    let selector = embedded_selector
+                        .ok_or(AcceptedContactHubCardAdoptionError::AuthorityMismatch)?;
+                    let before = self
+                        .store()
+                        .device_routes()
+                        .state(selector)
+                        .map_err(AcceptedContactHubCardAdoptionError::device_route)?;
+                    let _ = self.store().device_routes().selected_for_dial(
+                        &authority,
+                        selector,
+                        observed_now_ms,
+                    );
+                    let after = self
+                        .store()
+                        .device_routes()
+                        .state(selector)
+                        .map_err(AcceptedContactHubCardAdoptionError::device_route)?;
+                    return Ok(CatalogAcceptedContactAdoption {
+                        governance_changed: false,
+                        hub_card_changed: false,
+                        route_changed: before != after,
+                        embedded_selector,
+                        route_disposition: CatalogExactRouteDisposition::Unresolved,
+                        exact_selector_current: false,
+                    });
+                }
+                Err(error) => return Err(AcceptedContactHubCardAdoptionError::adoption(error)),
+            },
+            None => (
+                self.store()
+                    .adopt_accepted_contact_manifest(
+                        local_account,
+                        peer_account,
+                        &snapshot.operations,
+                        &validated,
+                        &verified,
+                        observed_now_ms,
+                    )
+                    .map_err(AcceptedContactHubCardAdoptionError::adoption)?,
+                CatalogExactRouteDisposition::NoEmbeddedRoute,
+            ),
+        };
+        let exact_selector_current = match (
+            embedded_selector,
+            card.unsigned.route.as_ref(),
+            route_disposition,
+        ) {
+            (
+                Some(selector),
+                Some(expected),
+                CatalogExactRouteDisposition::Applied(
+                    hub_store::DeviceRouteInstallOutcome::Inserted
+                    | hub_store::DeviceRouteInstallOutcome::Updated
+                    | hub_store::DeviceRouteInstallOutcome::AlreadyCurrent,
+                ),
+            ) => {
+                let proof = self
+                    .store()
+                    .prepare_accepted_contact_route_authority(
+                        local_account,
+                        peer_account,
+                        card,
+                        selector,
+                        observed_now_ms,
+                    )
+                    .map_err(AcceptedContactHubCardAdoptionError::route_authority)?;
+                self.store()
+                    .revalidate_accepted_contact_route_authority(&proof, observed_now_ms)
+                    .map_err(AcceptedContactHubCardAdoptionError::route_authority)?
+                    == *expected
+            }
+            (
+                Some(selector),
+                Some(_),
+                CatalogExactRouteDisposition::RetainedHigher {
+                    response_generation,
+                    retained_generation,
+                },
+            ) => {
+                let proof = self
+                    .store()
+                    .prepare_accepted_contact_route_authority(
+                        local_account,
+                        peer_account,
+                        card,
+                        selector,
+                        observed_now_ms,
+                    )
+                    .map_err(AcceptedContactHubCardAdoptionError::route_authority)?;
+                let selected = self
+                    .store()
+                    .revalidate_accepted_contact_route_authority(&proof, observed_now_ms)
+                    .map_err(AcceptedContactHubCardAdoptionError::route_authority)?;
+                retained_generation > response_generation
+                    && selected.unsigned.route_generation == retained_generation
+            }
+            _ => false,
+        };
+        Ok(CatalogAcceptedContactAdoption {
+            governance_changed: adopted.governance_changed(),
+            hub_card_changed: adopted.hub_card_outcome()
+                != hub_store::HubCardPutOutcome::AlreadyPresent,
+            route_changed: adopted.route_changed(),
+            embedded_selector,
+            route_disposition,
+            exact_selector_current,
+        })
+    }
+
     /// Resolve a proofless HubCard by fetching its bounded root-signed
     /// governance closure over the authenticated manifest-refresh transport.
     /// No card, manifest, or governance record is persisted before both
@@ -403,7 +596,7 @@ impl HubCardBootstrapImportError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum AcceptedContactHubCardAdoptionError {
+pub enum AcceptedContactHubCardAdoptionError {
     #[error(transparent)]
     Bootstrap(#[from] HubCardBootstrapImportError),
     #[error("inline HubCard import validation failed: {0}")]
@@ -414,6 +607,39 @@ pub(crate) enum AcceptedContactHubCardAdoptionError {
     AccountViewRebuild(Box<crate::RebuildAccountViewError>),
     #[error("accepted-contact exact-route authority failed: {0}")]
     RouteAuthority(Box<hub_store::AcceptedContactRouteAuthorityError>),
+    #[error("catalog HubCard does not match durable peer authority")]
+    AuthorityMismatch,
+    #[error("catalog HubCard durable peer authority is unavailable")]
+    DurableAuthorityUnavailable,
+    #[error("catalog HubCard peer-governance read failed: {0}")]
+    PeerGovernance(Box<hub_store::PeerGovernanceStoreError>),
+    #[error("catalog HubCard governance is invalid: {0}")]
+    CompleteGovernance(Box<hub_viewbase::CompleteGovernanceError>),
+    #[error("catalog HubCard manifest is invalid: {0}")]
+    Manifest(Box<hub_viewbase::ManifestError>),
+    #[error("catalog HubCard device-route state failed: {0}")]
+    DeviceRoute(Box<hub_store::DeviceRouteStoreError>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CatalogAcceptedContactAdoption {
+    pub(crate) governance_changed: bool,
+    pub(crate) hub_card_changed: bool,
+    pub(crate) route_changed: bool,
+    pub(crate) embedded_selector: Option<hub_store::DeviceRouteSelector>,
+    pub(crate) route_disposition: CatalogExactRouteDisposition,
+    pub(crate) exact_selector_current: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatalogExactRouteDisposition {
+    NoEmbeddedRoute,
+    Applied(hub_store::DeviceRouteInstallOutcome),
+    RetainedHigher {
+        response_generation: u64,
+        retained_generation: u64,
+    },
+    Unresolved,
 }
 
 pub(crate) struct AcceptedContactExactRouteResolution {
@@ -449,5 +675,21 @@ impl AcceptedContactHubCardAdoptionError {
 
     fn route_authority(error: hub_store::AcceptedContactRouteAuthorityError) -> Self {
         Self::RouteAuthority(Box::new(error))
+    }
+
+    fn peer_governance(error: hub_store::PeerGovernanceStoreError) -> Self {
+        Self::PeerGovernance(Box::new(error))
+    }
+
+    fn complete_governance(error: hub_viewbase::CompleteGovernanceError) -> Self {
+        Self::CompleteGovernance(Box::new(error))
+    }
+
+    fn manifest(error: hub_viewbase::ManifestError) -> Self {
+        Self::Manifest(Box::new(error))
+    }
+
+    fn device_route(error: hub_store::DeviceRouteStoreError) -> Self {
+        Self::DeviceRoute(Box::new(error))
     }
 }

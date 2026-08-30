@@ -320,7 +320,9 @@ pub use friend_request_outbound::{
     send_friend_request,
 };
 pub use friends::{ImportHubCardError, ImportedHubCard, LocalMailboxRouteError};
-pub use hub_card_bootstrap_import::HubCardBootstrapImportError;
+pub use hub_card_bootstrap_import::{
+    AcceptedContactHubCardAdoptionError, HubCardBootstrapImportError,
+};
 pub use hub_net::{RoomAvatarValidationError, ValidatedRoomAvatar, validate_room_avatar};
 use hub_store::{GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreResult};
 pub use inbox_processing_runtime::{
