@@ -1,0 +1,834 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac, randomBytes } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import { access, mkdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { chromium } from "playwright-core";
+
+import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
+
+import {
+  assertBytesAbsentFromDirectory,
+  createRuntimeRoot,
+  launchDesktopClient,
+  pollUntil,
+  prepareRuntimeClients,
+  removeRuntimeRoot,
+  stopDesktopClient,
+} from "./runtime/harness.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const desktopDir = path.resolve(here, "..");
+const repoRoot = path.resolve(desktopDir, "..", "..");
+const targetRoot = path.join(repoRoot, "target");
+const executable =
+  process.env.HUB_DESKTOP_EXE ?? path.join(targetRoot, "debug", "hub-desktop.exe");
+const positiveControlFile = path.join(
+  targetRoot,
+  "probe-evidence",
+  "first-message-propagation-correlation-7b8db7e2-pass.json",
+);
+const evidenceFile = path.join(
+  targetRoot,
+  "probe-evidence",
+  "stage-4-flow-0-product-dom.json",
+);
+const startupTimeoutMs = 60_000;
+const workflowTimeoutMs = 180_000;
+const receiptTimeoutMs = 240_000;
+const runId = `${process.pid}-${Date.now()}`;
+const names = {
+  a1: `Flow Owner ${runId}`,
+  b: `Flow Peer ${runId}`,
+  c: `Flow Pending ${runId}`,
+};
+const bodies = {
+  paired: `flow0-paired-online-${runId}`,
+  offline: `flow0-owner-offline-${runId}`,
+  cancelled: `flow0-cancelled-${runId}`,
+  active: `flow0-active-after-revoke-${runId}`,
+  revoked: `flow0-revoked-author-${runId}`,
+};
+
+class SecretRegistry {
+  #values = [];
+
+  add(value) {
+    if (typeof value !== "string" || value.length === 0) return;
+    this.#values.push(value);
+  }
+
+  values() {
+    return [...new Set(this.#values)];
+  }
+
+  clear() {
+    this.#values.fill("");
+    this.#values.length = 0;
+  }
+}
+
+await access(executable);
+await mkdir(path.dirname(evidenceFile), { recursive: true });
+const positiveControl = JSON.parse(await readFile(positiveControlFile, "utf8"));
+const binarySha256 = await sha256File(executable);
+assert.equal(
+  binarySha256,
+  positiveControl.execution.binarySha256,
+  "desktop executable does not match the retained first-message runtime source",
+);
+
+const runtimeOwner = await createRuntimeRoot("hub-stage4-flow0-");
+const clientById = new Map();
+const apps = new Map();
+const launchedApps = [];
+const secrets = new SecretRegistry();
+const tokenKey = randomBytes(32);
+const evidence = {
+  complete: false,
+  execution: {
+    executionHead: gitHead(),
+    runtimeSourceSha: positiveControl.execution.sourceSha,
+    binarySha256,
+    harnessSha256: await sha256File(fileURLToPath(import.meta.url)),
+    sharedHarnessSha256: await sha256File(
+      fileURLToPath(new URL("./runtime/harness.mjs", import.meta.url)),
+    ),
+    isolatedClients: true,
+    manualRetryCount: 0,
+    productRetryActions: 0,
+    teardownStatus: "failed",
+    processLeak: true,
+    redactionResult: "pending",
+  },
+  phases: [],
+  accountDevice: null,
+  friendship: null,
+  messages: null,
+  relationshipControls: null,
+  failure: null,
+};
+let rootSeed = "";
+let primaryFailure = null;
+let phase = "setup";
+
+for (const body of Object.values(bodies)) secrets.add(body);
+assertFlow0Evidence(evidence);
+const invalidEvidenceProbe = structuredClone(evidence);
+invalidEvidenceProbe.execution.manualRetryCount = 1;
+assert.throws(() => assertFlow0Evidence(invalidEvidenceProbe));
+
+try {
+  const clients = await prepareRuntimeClients(runtimeOwner, ["a1", "a2", "b", "c"]);
+  for (const client of clients) clientById.set(client.clientId, client);
+
+  phase = "account_backup_resume";
+  await launch("a1");
+  const pending = await beginAccountCreation(app("a1").page);
+  rootSeed = pending.words.join(" ");
+  secrets.add(rootSeed);
+  rememberAccountSecrets(pending.snapshot);
+  await stop("a1");
+  await launch("a1");
+  await finishAccountCreation(app("a1").page, names.a1, pending.words);
+  pending.words.fill("");
+  const a1Ready = readyAccount(await snapshot(app("a1").page));
+  assert.equal(a1Ready.backupPending, false);
+  assert.equal(a1Ready.isAdmin, true, "created owner was not root-capable");
+  rememberAccountSecrets({ account: a1Ready });
+  mark("account_backup_resume");
+
+  phase = "independent_accounts";
+  await Promise.all([launch("b"), launch("c")]);
+  await Promise.all([
+    createReadyAccount(app("b").page, names.b),
+    createReadyAccount(app("c").page, names.c),
+  ]);
+  const bReady = readyAccount(await snapshot(app("b").page));
+  const cReady = readyAccount(await snapshot(app("c").page));
+  assert.notEqual(a1Ready.accountId, bReady.accountId);
+  assert.notEqual(a1Ready.accountId, cReady.accountId);
+  assert.notEqual(bReady.accountId, cReady.accountId);
+  rememberAccountSecrets({ account: bReady });
+  rememberAccountSecrets({ account: cReady });
+  mark("independent_accounts");
+
+  phase = "pair_and_restart_a2";
+  await launch("a2");
+  await pairDeviceVisible(app("a1").page, app("a2").page);
+  const a2BeforeRestart = readyAccount(await snapshot(app("a2").page));
+  assert.equal(a2BeforeRestart.accountId, a1Ready.accountId);
+  assert.notEqual(a2BeforeRestart.deviceId, a1Ready.deviceId);
+  assert.equal(a2BeforeRestart.isAdmin, false);
+  rememberAccountSecrets({ account: a2BeforeRestart });
+  await stop("a2");
+  await launch("a2");
+  await enterReadyShell(app("a2").page);
+  const a2Ready = readyAccount(await snapshot(app("a2").page));
+  assert.equal(a2Ready.accountId, a1Ready.accountId);
+  assert.equal(a2Ready.deviceId, a2BeforeRestart.deviceId);
+  assert.equal(a2Ready.deviceGeneration, a2BeforeRestart.deviceGeneration);
+  assert.equal(a2Ready.isAdmin, false);
+  evidence.accountDevice = {
+    backupResumed: true,
+    pairedAccountExact: true,
+    pairedDeviceDistinct: true,
+    pairedRestartExact: true,
+    pairedRootSeedAbsent: null,
+    revokedFutureAuthoringRejected: null,
+    activeOwnerContinued: null,
+  };
+  mark("pair_and_restart_a2");
+
+  phase = "friend_accept";
+  const bInvite = await prepareFriendInvite(app("b").page);
+  secrets.add(bInvite);
+  await requestFriendVisible(app("a1").page, bInvite);
+  await acceptFriendVisible(app("b").page, names.a1);
+  await waitForContact(app("a1").page, bReady.accountId, "accepted");
+  await waitForContact(app("a2").page, bReady.accountId, "accepted");
+  await waitForContact(app("b").page, a1Ready.accountId, "accepted");
+  evidence.friendship = { requestVisible: true, acceptedOnA1A2B: true };
+  mark("friend_accept");
+
+  phase = "online_paired_dm";
+  await openConversation(app("a2").page, names.b);
+  await openConversation(app("b").page, names.a1);
+  const paired = await sendAndArchive(app("a2").page, bReady.accountId, bodies.paired);
+  await waitForIncoming(app("b").page, a1Ready.accountId, bodies.paired, paired.packetId);
+  await waitForVerified(app("a2").page, paired.deliveryId, bodies.paired);
+  mark("online_paired_dm");
+
+  phase = "offline_retry_cancel_restart";
+  await stop("b");
+  await openConversation(app("a1").page, names.b);
+  const offline = await sendAndArchive(app("a1").page, bReady.accountId, bodies.offline);
+  await assertPendingNotMailbox(app("a1").page, offline.deliveryId, bodies.offline);
+  await retryVisible(app("a1").page, offline.deliveryId, bodies.offline);
+  evidence.execution.productRetryActions += 1;
+  const cancelled = await sendAndArchive(
+    app("a1").page,
+    bReady.accountId,
+    bodies.cancelled,
+  );
+  await assertPendingNotMailbox(app("a1").page, cancelled.deliveryId, bodies.cancelled);
+  await cancelVisible(app("a1").page, cancelled.deliveryId);
+  await assertCancelled(app("a1").page, cancelled.deliveryId, cancelled.packetId);
+  await stop("a1");
+  await launch("a1");
+  await enterReadyShell(app("a1").page);
+  await assertCancelled(app("a1").page, cancelled.deliveryId, cancelled.packetId);
+  await launch("b");
+  await enterReadyShell(app("b").page);
+  await openConversation(app("b").page, names.a1);
+  await waitForIncoming(app("b").page, a1Ready.accountId, bodies.offline, offline.packetId);
+  await openConversation(app("a1").page, names.b);
+  await waitForVerified(app("a1").page, offline.deliveryId, bodies.offline);
+  const bArchive = await conversation(app("b").page, a1Ready.accountId);
+  assert.equal(countPacket(bArchive, offline.packetId), 1);
+  assert.equal(countBody(bArchive, bodies.cancelled), 0);
+  evidence.messages = {
+    onlinePaired: summarizeMessage(paired),
+    offlineOwner: summarizeMessage(offline),
+    cancelledBeforeRecipientRestart: summarizeMessage(cancelled),
+    archiveDeduplicated: true,
+    mailboxTruth: "embedded_recipient_offline_deferred",
+    signedReceiptSettlement: true,
+  };
+  mark("offline_retry_cancel_restart");
+
+  phase = "ignore_and_block";
+  await requestFriendVisible(app("c").page, bInvite);
+  await choosePeopleAction(app("b").page, names.c, "Ignore");
+  await waitForContact(app("b").page, cReady.accountId, "ignored");
+  await choosePeopleAction(app("b").page, names.c, "Block");
+  const blockDialog = app("b").page.getByRole("dialog", { name: "Block person" });
+  await blockDialog.getByRole("button", { name: "Block", exact: true }).click();
+  await waitForContact(app("b").page, cReady.accountId, "blocked");
+  evidence.relationshipControls = { ignoredPending: true, blockedIgnored: true };
+  mark("ignore_and_block");
+
+  phase = "revoke_a2_and_continue";
+  await revokeDeviceVisible(
+    app("a1").page,
+    a2Ready.deviceGeneration,
+  );
+  await waitForLocalRevoke(app("a2").page, a2Ready.deviceId, a2Ready.deviceGeneration);
+  await assertRevokedAuthorRejected(
+    app("a2").page,
+    bReady.accountId,
+    bodies.revoked,
+  );
+  await openConversation(app("a1").page, names.b);
+  const active = await sendAndArchive(app("a1").page, bReady.accountId, bodies.active);
+  await openConversation(app("b").page, names.a1);
+  await waitForIncoming(app("b").page, a1Ready.accountId, bodies.active, active.packetId);
+  await openConversation(app("a1").page, names.b);
+  await waitForVerified(app("a1").page, active.deliveryId, bodies.active);
+  const retained = await conversation(app("b").page, a1Ready.accountId);
+  assert.equal(countPacket(retained, paired.packetId), 1, "revoke erased accepted prefix");
+  assert.equal(countBody(retained, bodies.cancelled), 0, "cancelled packet arrived after later barriers");
+  evidence.accountDevice.revokedFutureAuthoringRejected = true;
+  evidence.accountDevice.activeOwnerContinued = true;
+  mark("revoke_a2_and_continue");
+
+  assertNoPageErrors();
+} catch (error) {
+  primaryFailure = error;
+  evidence.failure = { phase, code: errorCode(error) };
+} finally {
+  const cleanupFailures = [];
+  const stops = await Promise.allSettled([...apps.keys()].map((clientId) => stop(clientId)));
+  for (const result of stops) {
+    if (result.status === "rejected") cleanupFailures.push(result.reason);
+  }
+  evidence.execution.processLeak = apps.size !== 0;
+  let redactionGreen = false;
+  try {
+    if (rootSeed !== "" && clientById.has("a2")) {
+      await assertBytesAbsentFromDirectory(client("a2").runtimeDir, rootSeed);
+      if (evidence.accountDevice !== null) evidence.accountDevice.pairedRootSeedAbsent = true;
+    }
+    for (const body of Object.values(bodies)) {
+      for (const current of clientById.values()) {
+        await assertBytesAbsentFromDirectory(current.dataDir, body);
+      }
+    }
+    redactionGreen = true;
+  } catch (error) {
+    cleanupFailures.push(error);
+  }
+  try {
+    await removeRuntimeRoot(runtimeOwner);
+  } catch (error) {
+    cleanupFailures.push(error);
+  }
+  evidence.execution.processLeak = evidence.execution.processLeak || apps.size !== 0;
+  evidence.execution.teardownStatus = cleanupFailures.length === 0 ? "complete" : "failed";
+  evidence.execution.redactionResult = redactionGreen ? "green" : "failed";
+  evidence.complete = primaryFailure === null && cleanupFailures.length === 0;
+  try {
+    await writeFlow0Evidence(evidenceFile, evidence, secrets.values());
+  } catch (error) {
+    cleanupFailures.push(error);
+  }
+  tokenKey.fill(0);
+  rootSeed = "";
+  secrets.clear();
+  if (cleanupFailures.length > 0) {
+    primaryFailure =
+      primaryFailure === null
+        ? new AggregateError(cleanupFailures, "Flow 0 cleanup failed")
+        : new AggregateError(
+            [primaryFailure, ...cleanupFailures],
+            "Flow 0 failed and cleanup also failed",
+          );
+  }
+}
+
+if (primaryFailure !== null) throw primaryFailure;
+process.stdout.write(`Stage 4 Flow 0 Product-DOM passed; evidence: ${evidenceFile}\n`);
+
+async function launch(clientId) {
+  assert.equal(apps.has(clientId), false, `${clientId} is already running`);
+  const current = await launchDesktopClient({
+    client: client(clientId),
+    executable,
+    chromium,
+    startupTimeoutMs,
+  });
+  apps.set(clientId, current);
+  launchedApps.push(current);
+  return current;
+}
+
+async function stop(clientId) {
+  const current = apps.get(clientId);
+  if (current === undefined) return;
+  await stopDesktopClient(current);
+  apps.delete(clientId);
+}
+
+function app(clientId) {
+  const current = apps.get(clientId);
+  assert.ok(current, `${clientId} is not running`);
+  return current;
+}
+
+function client(clientId) {
+  const current = clientById.get(clientId);
+  assert.ok(current, `missing client ${clientId}`);
+  return current;
+}
+
+async function beginAccountCreation(page) {
+  await page.getByRole("heading", { name: "Your Hub account", exact: true }).waitFor();
+  await page.getByRole("button", { name: "Create new account", exact: true }).click();
+  await page.getByRole("heading", { name: "Back up your seed words", exact: true }).waitFor();
+  const words = await page.locator(".seed-grid li strong").allTextContents();
+  assert.ok(words.length >= 12, "seed words were not visibly rendered");
+  const current = await snapshot(page);
+  assert.equal(current.account.backupPending, true);
+  return { snapshot: current, words };
+}
+
+async function finishAccountCreation(page, displayName, expectedWords) {
+  await page.getByRole("heading", { name: "Back up your seed words", exact: true }).waitFor({
+    timeout: workflowTimeoutMs,
+  });
+  const resumedWords = await page.locator(".seed-grid li strong").allTextContents();
+  assert.deepEqual(resumedWords, expectedWords, "backup resume changed seed words");
+  await completeBackup(page, resumedWords);
+  await waitForHome(page);
+  await updateProfileVisible(page, displayName);
+  resumedWords.fill("");
+}
+
+async function createReadyAccount(page, displayName) {
+  const started = await beginAccountCreation(page);
+  secrets.add(started.words.join(" "));
+  rememberAccountSecrets(started.snapshot);
+  await completeBackupAndProfile(page, started.words, displayName);
+  started.words.fill("");
+}
+
+async function completeBackupAndProfile(page, words, displayName) {
+  await completeBackup(page, words);
+  await page.getByRole("heading", { name: "Set up your profile", exact: true }).waitFor();
+  await page.getByLabel("Display name", { exact: true }).fill(displayName);
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
+  await page.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await waitForHome(page);
+}
+
+async function completeBackup(page, words) {
+  await page.getByRole("button", { name: "I backed them up", exact: true }).click();
+  const fields = page.locator(".verify-grid label");
+  for (let index = 0; index < (await fields.count()); index += 1) {
+    const field = fields.nth(index);
+    const label = await field.locator("span").innerText();
+    const position = Number.parseInt(label.match(/\d+/u)?.[0] ?? "", 10);
+    assert.ok(Number.isInteger(position) && position > 0 && position <= words.length);
+    await field.locator("input").fill(words[position - 1]);
+  }
+  await page.getByRole("button", { name: "Verify and continue", exact: true }).click();
+}
+
+async function updateProfileVisible(page, displayName) {
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Profile", exact: true }).click();
+  await page.getByRole("heading", { name: "Profile", exact: true }).waitFor();
+  const form = page.locator(".settings-profile-form");
+  await form.getByLabel("Display name", { exact: true }).fill(displayName);
+  await form.getByRole("button", { name: "Save", exact: true }).click();
+  await form.locator(".settings-result").waitFor({ timeout: workflowTimeoutMs });
+  await pollUntil(
+    async () => {
+      const current = await snapshot(page);
+      return current.account.state === "ready" &&
+        current.account.profile?.displayName === displayName
+        ? true
+        : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "resumed account profile did not become canonical" },
+  );
+}
+
+async function enterReadyShell(page) {
+  const home = page.getByRole("heading", { name: "Home", exact: true });
+  if (!(await home.isVisible().catch(() => false))) {
+    const enter = page.getByRole("button", { name: "Enter Hub", exact: true });
+    if (await enter.isVisible().catch(() => false)) await enter.click();
+  }
+  await waitForHome(page);
+}
+
+async function waitForHome(page) {
+  await page.getByRole("heading", { name: "Home", exact: true }).waitFor({
+    timeout: workflowTimeoutMs,
+  });
+  await page
+    .locator(".home-runtime")
+    .getByRole("heading", { name: "Network runtime is running", exact: true })
+    .waitFor({ timeout: workflowTimeoutMs });
+}
+
+async function pairDeviceVisible(ownerPage, joinerPage) {
+  await joinerPage.getByRole("button", { name: "Pair this device", exact: true }).click();
+  await joinerPage.getByRole("img", { name: "Device pairing QR code", exact: true }).waitFor();
+  const pairingCode = await copyProductText(
+    joinerPage,
+    "Copy pairing code",
+    (value) => value.length > 32,
+  );
+  secrets.add(pairingCode);
+  await ownerPage.getByRole("link", { name: "Devices", exact: true }).click();
+  const pairButton = ownerPage.getByRole("button", { name: "Pair device", exact: true });
+  await pollUntil(async () => (!(await pairButton.isDisabled()) ? true : null), {
+    timeoutMs: workflowTimeoutMs,
+    message: "owner never became pairing-ready",
+  });
+  await pairButton.click();
+  const dialog = ownerPage.getByRole("dialog", { name: "Pair new device", exact: true });
+  await dialog.getByLabel("Pairing code", { exact: true }).fill(pairingCode);
+  await dialog.getByRole("button", { name: "Pair", exact: true }).click();
+  await dialog.getByText("Device authorization started", { exact: true }).waitFor({
+    timeout: workflowTimeoutMs,
+  });
+  await dialog.getByRole("button", { name: "Close", exact: true }).click();
+  await clearClipboard(joinerPage);
+  await joinerPage.getByRole("button", { name: "Enter Hub", exact: true }).waitFor({
+    timeout: receiptTimeoutMs,
+  });
+  await joinerPage.getByRole("button", { name: "Enter Hub", exact: true }).click();
+  await waitForHome(joinerPage);
+}
+
+async function copyProductText(page, buttonName, predicate) {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+  await clearClipboard(page);
+  await page.getByRole("button", { name: buttonName, exact: true }).click();
+  return pollUntil(
+    async () => {
+      const value = await page.evaluate(() => navigator.clipboard.readText());
+      return predicate(value) ? value : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: `${buttonName} did not publish clipboard text` },
+  );
+}
+
+async function clearClipboard(page) {
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]).catch(() => {});
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  const value = await page.evaluate(() => navigator.clipboard.readText());
+  assert.equal(value, "", "clipboard bearer cleanup failed");
+}
+
+async function prepareFriendInvite(page) {
+  await openPeople(page);
+  const prepare = page.getByRole("button", { name: "Retry friend invite", exact: true });
+  if (await prepare.isVisible().catch(() => false)) await prepare.click();
+  await pollUntil(
+    async () => {
+      const value = await page.locator(".friend-code-actions strong").textContent().catch(() => null);
+      return value?.startsWith("hubfriend2:") ? true : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "friend invite did not become visible" },
+  );
+  return copyProductText(page, "Copy friend invite", (value) => value.startsWith("hubfriend2:"));
+}
+
+async function requestFriendVisible(page, friendInvite) {
+  await openPeople(page);
+  await page.getByRole("button", { name: "Add person", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Add person", exact: true });
+  await dialog.getByRole("textbox", { name: "Friend invite", exact: true }).fill(friendInvite);
+  await clearClipboard(page);
+  await dialog.getByRole("button", { name: "Send request", exact: true }).click();
+  await page.locator(".friend-request-outcome").waitFor({ timeout: workflowTimeoutMs });
+}
+
+async function acceptFriendVisible(page, displayName) {
+  await openPeople(page);
+  await page.getByRole("tab", { name: /^Pending\b/u }).click();
+  await page.getByRole("button", { name: `Accept ${displayName}`, exact: true }).click();
+}
+
+async function choosePeopleAction(page, displayName, action) {
+  await openPeople(page);
+  await page
+    .getByRole("tab", { name: action === "Ignore" ? /^Pending\b/u : /^Ignored\b/u })
+    .click();
+  await page.getByRole("button", { name: `More actions for ${displayName}`, exact: true }).click();
+  await page.getByRole("menuitem", { name: action, exact: true }).click();
+}
+
+async function openPeople(page) {
+  await page.getByRole("link", { name: "People", exact: true }).click();
+  await page.getByRole("heading", { name: "People", exact: true }).waitFor({
+    timeout: workflowTimeoutMs,
+  });
+}
+
+async function openConversation(page, peerName) {
+  await openPeople(page);
+  await page.getByRole("tab", { name: /^Accepted\b/u }).click();
+  await page.getByRole("button", { name: `Message ${peerName}`, exact: true }).click();
+  await page.getByRole("textbox", { name: "Message draft", exact: true }).waitFor({
+    timeout: workflowTimeoutMs,
+  });
+}
+
+async function sendAndArchive(page, peerAccountId, body) {
+  const before = await conversation(page, peerAccountId);
+  await page.getByRole("textbox", { name: "Message draft", exact: true }).fill(body);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.getByText(body, { exact: true }).waitFor({ timeout: workflowTimeoutMs });
+  const message = await pollUntil(
+    async () => {
+      const current = await conversation(page, peerAccountId);
+      const matches = current.messages.filter(
+        (item) => item.direction === "outgoing" && item.text === body,
+      );
+      return matches.length === 1 ? matches[0] : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "outgoing archive did not contain one effect" },
+  );
+  assert.equal(countBody(before, body), 0);
+  secrets.add(message.deliveryId);
+  secrets.add(message.packetId);
+  await assertInitialAttempt(page, message.deliveryId, message.packetId);
+  return message;
+}
+
+async function waitForIncoming(page, peerAccountId, body, packetId) {
+  await page.getByText(body, { exact: true }).waitFor({ timeout: receiptTimeoutMs });
+  const current = await pollUntil(
+    async () => {
+      const pageValue = await conversation(page, peerAccountId);
+      return countPacket(pageValue, packetId) === 1 ? pageValue : null;
+    },
+    { timeoutMs: receiptTimeoutMs, message: "recipient archive did not converge exactly once" },
+  );
+  assert.equal(countBody(current, body), 1);
+}
+
+async function waitForVerified(page, deliveryId, body) {
+  await pollUntil(
+    async () => {
+      const item = await activityItem(page, deliveryId);
+      return item !== null && ["sent", "received"].includes(item.state) &&
+        item.localDelivery?.terminalAtMs !== null
+        ? item
+        : null;
+    },
+    { timeoutMs: receiptTimeoutMs, message: "signed receipt did not settle delivery" },
+  );
+  const bubble = page.locator(".message-bubble").filter({ hasText: body });
+  await bubble.locator('.message-delivery[data-delivery-state="verified"]').waitFor({
+    timeout: receiptTimeoutMs,
+  });
+  await bubble.getByText("Receipt verified", { exact: true }).waitFor();
+}
+
+async function assertPendingNotMailbox(page, deliveryId, body) {
+  await pollUntil(
+    async () => {
+      const item = await activityItem(page, deliveryId);
+      return item !== null && ["pending", "retrying"].includes(item.state) &&
+        item.localDelivery?.terminalAtMs === null
+        ? item
+        : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "offline delivery did not remain pending" },
+  );
+  const bubble = page.locator(".message-bubble").filter({ hasText: body });
+  await bubble.getByText("Waiting for a verified receipt", { exact: true }).waitFor();
+  assert.equal(await bubble.getByText("Submitted to mailbox · Queued", { exact: true }).count(), 0);
+}
+
+async function retryVisible(page, deliveryId, body) {
+  const before = await activityItem(page, deliveryId);
+  const bubble = page.locator(".message-bubble").filter({ hasText: body });
+  await bubble.getByRole("button", { name: "Retry delivery", exact: true }).click();
+  await pollUntil(
+    async () => {
+      const current = await activityItem(page, deliveryId);
+      return current?.packetId === before?.packetId &&
+        (current.localDelivery?.attemptCount ?? 0) > (before?.localDelivery?.attemptCount ?? 0)
+        ? current
+        : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "product retry changed identity or made no attempt" },
+  );
+}
+
+async function cancelVisible(page, deliveryId) {
+  await page.getByRole("button", { name: "Open Network activity from Dock", exact: true }).click();
+  const row = page.locator(".activity-item").filter({ hasText: deliveryId });
+  await row.locator("summary").click();
+  await row.getByRole("button", { name: "Cancel delivery", exact: true }).click();
+  const group = row.getByRole("group", { name: "Cancel this delivery?", exact: true });
+  await group.getByRole("button", { name: "Cancel delivery", exact: true }).click();
+  const result = row.locator(".activity-action-result");
+  await result.waitFor({ timeout: workflowTimeoutMs });
+  await result
+    .getByText("Local retries cancelled. No mailbox copy was queued.", { exact: true })
+    .waitFor();
+  assert.equal(await result.evaluate((element) => element.classList.contains("activity-action-error")), false);
+}
+
+async function assertCancelled(page, deliveryId, packetId) {
+  await pollUntil(
+    async () => {
+      const item = await activityItem(page, deliveryId);
+      return item?.packetId === packetId && item.state === "failed" &&
+        item.localDelivery?.terminalAtMs !== null
+        ? item
+        : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "cancelled delivery did not retain terminal state" },
+  );
+}
+
+async function revokeDeviceVisible(page, generation) {
+  await page.getByRole("link", { name: "Devices", exact: true }).click();
+  const row = page
+    .getByRole("button", { name: new RegExp(`^Open Device .+, generation ${generation} details$`, "u") })
+    .filter({ hasNotText: "This device" });
+  await row.click();
+  await page.getByRole("button", { name: "Revoke access", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Revoke device generation", exact: true });
+  await dialog.getByText(`generation ${generation}`, { exact: false }).waitFor();
+  await dialog.getByRole("button", { name: "Revoke this generation", exact: true }).click();
+  await page
+    .locator(".device-revoke-result[role='status']")
+    .getByRole("heading", { name: /^(Device authority revoked|Authority revoked; refresh needs attention)$/u })
+    .waitFor({ timeout: workflowTimeoutMs });
+}
+
+async function assertRevokedAuthorRejected(page, peerAccountId, body) {
+  const recovery = page.getByRole("heading", { name: "Account recovery required", exact: true });
+  if (await recovery.isVisible().catch(() => false)) {
+    assert.equal(await page.getByRole("textbox", { name: "Message draft", exact: true }).count(), 0);
+    return;
+  }
+  await openConversation(page, names.b);
+  const before = await conversation(page, peerAccountId);
+  await page.getByRole("textbox", { name: "Message draft", exact: true }).fill(body);
+  await page.getByRole("button", { name: "Send", exact: true }).click();
+  await page.locator(".message-composer-error").waitFor({ timeout: workflowTimeoutMs });
+  const after = await conversation(page, peerAccountId);
+  assert.equal(countBody(before, body), 0);
+  assert.equal(countBody(after, body), 0);
+}
+
+async function waitForLocalRevoke(page, deviceId, generation) {
+  await pollUntil(
+    async () => {
+      const current = await snapshot(page);
+      if (current.account.state === "recovery_required") return true;
+      if (current.account.state !== "ready") return null;
+      const local = current.account.devices.items.find(
+        (item) => item.deviceId === deviceId && item.deviceGeneration === generation,
+      );
+      return local?.status === "revoked" ? true : null;
+    },
+    { timeoutMs: receiptTimeoutMs, message: "A2 did not observe its exact revoked generation" },
+  );
+}
+
+async function waitForContact(page, accountId, state) {
+  return pollUntil(
+    async () => {
+      const current = readyAccount(await snapshot(page));
+      const contact = current.contacts.find((item) => item.accountId === accountId);
+      return contact?.state === state ? contact : null;
+    },
+    { timeoutMs: receiptTimeoutMs, message: `contact did not reach ${state}` },
+  );
+}
+
+async function snapshot(page) {
+  return oracle(page, "get_app_snapshot");
+}
+
+async function conversation(page, peerAccountId) {
+  return oracle(page, "get_conversation_page", { peerAccountId, beforeSeq: null });
+}
+
+async function activityItem(page, deliveryId) {
+  const activity = await oracle(page, "get_recent_activity");
+  return activity.items.find((item) => item.deliveryId === deliveryId) ?? null;
+}
+
+async function assertInitialAttempt(page, deliveryId, packetId) {
+  await pollUntil(
+    async () => {
+      const item = await activityItem(page, deliveryId);
+      return item?.packetId === packetId && (item.localDelivery?.attemptCount ?? 0) > 0
+        ? item
+        : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "initial direct send attempt was not observed" },
+  );
+}
+
+async function oracle(page, command, args = {}) {
+  return page.evaluate(
+    ({ name, payload }) => window.__TAURI_INTERNALS__.invoke(name, payload),
+    { name: command, payload: args },
+  );
+}
+
+function readyAccount(current) {
+  assert.equal(current.account.state, "ready");
+  return current.account;
+}
+
+function countBody(pageValue, body) {
+  return pageValue.messages.filter((item) => item.text === body).length;
+}
+
+function countPacket(pageValue, packetId) {
+  return pageValue.messages.filter((item) => item.packetId === packetId).length;
+}
+
+function summarizeMessage(message) {
+  return {
+    deliveryToken: token("delivery", message.deliveryId),
+    packetToken: token("packet", message.packetId),
+    exactlyOneArchiveEffect: true,
+    initialSendAttemptObserved: true,
+  };
+}
+
+function token(domain, value) {
+  return createHmac("sha256", tokenKey)
+    .update(domain)
+    .update("\0")
+    .update(value)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+function rememberAccountSecrets(value) {
+  const account = value.account;
+  if (account === undefined || account === null) return;
+  secrets.add(account.accountId);
+  secrets.add(account.deviceId);
+  for (const device of account.devices?.items ?? []) {
+    secrets.add(device.deviceId);
+    if (typeof device.irohEndpointId === "string") secrets.add(device.irohEndpointId);
+  }
+}
+
+function mark(name) {
+  evidence.phases.push({ name, status: "passed" });
+}
+
+function assertNoPageErrors() {
+  const count = launchedApps.reduce((total, current) => total + current.pageErrors.length, 0);
+  assert.equal(count, 0, "one or more WebView page errors were observed");
+}
+
+function errorCode(error) {
+  if (typeof error === "object" && error !== null && typeof error.code === "string") {
+    return error.code;
+  }
+  return "flow0_failed";
+}
+
+function gitHead() {
+  return execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+    windowsHide: true,
+  }).trim();
+}
+
+async function sha256File(file) {
+  return createHash("sha256").update(await readFile(file)).digest("hex");
+}
