@@ -384,6 +384,22 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionRoomAuthorityStaleAccount = 298,
     SessionRoomAuthorityRevisionChanged = 299,
     SessionRoomAuthorityCommitGuard = 300,
+    SessionRoomAuthorityBindingLimit = 301,
+    SessionRoomAuthorityInvalidLocalCommit = 302,
+    SessionRoomAuthorityForwardTarget = 303,
+    SessionRoomAuthorityRecoveryOverlay = 304,
+    SessionRoomAuthorityBranding = 305,
+    SessionRoomAuthorityPostDurable = 306,
+    SessionRoomAuthorityCoreStore = 307,
+    SessionRoomAuthorityDocumentStore = 308,
+    SessionRoomAuthorityJoinedClosureStore = 309,
+    SessionRoomAuthorityGovernanceStore = 310,
+    SessionRoomAuthorityExistingRecoveryStore = 311,
+    SessionRoomAuthorityPeerSyncStore = 312,
+    SessionRoomAuthorityStore = 313,
+    SessionRoomAuthorityEntropy = 314,
+    SessionRoomAuthorityPhysicalBlobPermit = 315,
+    SessionRoomAuthorityAlreadyInstalled = 316,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1476,6 +1492,22 @@ fn decode_room_sync_failure(
         298 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
         299 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
         300 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
+        301 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBindingLimit,
+        302 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityInvalidLocalCommit,
+        303 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityForwardTarget,
+        304 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRecoveryOverlay,
+        305 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBranding,
+        306 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPostDurable,
+        307 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCoreStore,
+        308 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentStore,
+        309 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityJoinedClosureStore,
+        310 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityGovernanceStore,
+        311 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityExistingRecoveryStore,
+        312 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPeerSyncStore,
+        313 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStore,
+        314 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
+        315 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
+        316 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
@@ -2058,6 +2090,22 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBindingLimit,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityInvalidLocalCommit,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityForwardTarget,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRecoveryOverlay,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBranding,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPostDurable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCoreStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityJoinedClosureStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityGovernanceStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityExistingRecoveryStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPeerSyncStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
         ] {
             observation.room_sync_failure = Some(failure);
             observation.outcome = if matches!(
@@ -2256,12 +2304,29 @@ mod tests {
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStaleAccount,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRevisionChanged,
             LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCommitGuard,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBindingLimit,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityInvalidLocalCommit,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityForwardTarget,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityRecoveryOverlay,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityBranding,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPostDurable,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityCoreStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityJoinedClosureStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityGovernanceStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityExistingRecoveryStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPeerSyncStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStore,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityEntropy,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityPhysicalBlobPermit,
+            LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityAlreadyInstalled,
         ];
         assert_eq!(
             failures.map(LocalDiagnosticRoomSyncFailure::code),
             [
                 33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
-                300,
+                300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
+                316,
             ]
         );
 
@@ -2316,7 +2381,8 @@ mod tests {
             persisted,
             vec![
                 33, 34, 114, 115, 116, 283, 284, 285, 286, 287, 288, 294, 295, 296, 297, 298, 299,
-                300,
+                300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 310, 311, 312, 313, 314, 315,
+                316,
             ]
         );
     }
