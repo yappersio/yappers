@@ -1,3 +1,5 @@
+#[cfg(windows)]
+use std::time::SystemTime;
 use std::{
     sync::{
         Arc,
@@ -8,11 +10,23 @@ use std::{
 
 use hub_core::friend::FriendDisplayName;
 use hub_core::{bounded::BoundedString, domain::ProfileDisplayName};
+#[cfg(windows)]
+use hub_core::{codec::encode_canonical_body, pairing_code::decode_pairing_qr, wire::ContactState};
 use hub_crypto::{EntropyError, EntropySource};
 use hub_net::{EndpointConfig, EndpointMode, FriendControlBody, FriendRequestClient};
+#[cfg(windows)]
+use hub_store::{DeviceRouteSelector, RelationshipDocumentDescriptor};
 use iroh::SecretKey;
 
 use super::*;
+#[cfg(windows)]
+use crate::{
+    AccountSyncRoute, AccountSyncRuntime, AccountSyncRuntimeConfig, AccountSyncRuntimeSnapshot,
+    AccountSyncTrigger, PairingApproverServer, PendingDevicePairing,
+    friend_request_outbound::{
+        FriendDeliveryPath, send_friend_accept_on_endpoint, send_friend_request_on_endpoint,
+    },
+};
 use crate::{
     InitialVaultProtector, ProfileTextUpdate, StateInvalidationScope,
     account_protocol_server::{clear_protocol_bind_hook, set_protocol_bind_hook},
@@ -47,6 +61,34 @@ impl TestAccount {
             _directory: directory,
         }
     }
+}
+
+#[cfg(windows)]
+fn paired_test_account() -> Result<TestAccount, &'static str> {
+    let directory = tempfile::tempdir().map_err(|_| "account_tempdir")?;
+    let app = Arc::new(HubApp::open(Some(directory.path())).map_err(|_| "account_open")?);
+    app.create_account(InitialVaultProtector::WindowsUser)
+        .map_err(|_| "account_create")?;
+    Ok(TestAccount {
+        app,
+        _directory: directory,
+    })
+}
+
+#[cfg(windows)]
+async fn paired_mailbox(
+    marker: u8,
+) -> Result<(hub_net::IrohEndpoint, DefaultMailboxRoute), &'static str> {
+    let endpoint = EndpointConfig::new(
+        SecretKey::from_bytes(&[marker; 32]),
+        EndpointMode::LocalOnly,
+    )
+    .bind()
+    .await
+    .map_err(|_| "mailbox_bind")?;
+    let route =
+        DefaultMailboxRoute::from_endpoint_addr(endpoint.addr()).map_err(|_| "mailbox_route")?;
+    Ok((endpoint, route))
 }
 
 async fn mailbox(marker: u8) -> (hub_net::IrohEndpoint, DefaultMailboxRoute) {
@@ -124,6 +166,1221 @@ async fn wait_snapshot(
             snapshots.borrow().clone()
         ),
     }
+}
+
+#[cfg(windows)]
+fn checkpoint_has_accepted_contact(
+    checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    peer_account: hub_core::ids::AccountId,
+) -> bool {
+    checkpoint
+        .snapshot
+        .id_body
+        .contacts
+        .as_slice()
+        .iter()
+        .any(|contact| {
+            contact.peer_account == peer_account && contact.state == ContactState::ACCEPTED
+        })
+}
+
+#[cfg(windows)]
+async fn wait_account_sync_snapshot(
+    snapshots: &mut tokio::sync::watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
+    trigger: AccountSyncTrigger,
+) -> Result<AccountSyncRuntimeSnapshot, &'static str> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            if let Some(snapshot) = *snapshots.borrow()
+                && snapshot.trigger == trigger
+            {
+                break Ok(snapshot);
+            }
+            snapshots.changed().await.map_err(|_| "startup_closed")?;
+        }
+    })
+    .await
+    .map_err(|_| "startup_timeout")?
+}
+
+#[cfg(windows)]
+async fn wait_next_interval(
+    snapshots: &mut tokio::sync::watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
+) -> Result<AccountSyncRuntimeSnapshot, &'static str> {
+    tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            snapshots.changed().await.map_err(|_| "interval_closed")?;
+            if let Some(snapshot) = *snapshots.borrow()
+                && snapshot.trigger == AccountSyncTrigger::Interval
+            {
+                break Ok(snapshot);
+            }
+        }
+    })
+    .await
+    .map_err(|_| "interval_timeout")?
+}
+
+#[cfg(windows)]
+struct PairedContactSetup {
+    a1: TestAccount,
+    b: TestAccount,
+    a2_directory: tempfile::TempDir,
+    a2: Arc<HubApp>,
+    a1_account: hub_core::ids::AccountId,
+    b_account: hub_core::ids::AccountId,
+    pairing_markers: Vec<Vec<u8>>,
+}
+
+#[cfg(windows)]
+struct PairedContactRuntime {
+    setup: Box<PairedContactSetup>,
+    runtime: AccountSyncRuntime,
+    a2_endpoint: hub_net::IrohEndpoint,
+    a2_account: hub_core::ids::AccountId,
+    a1_server: AccountProtocolServer,
+    b_server: AccountProtocolServer,
+    mailbox_endpoint: hub_net::IrohEndpoint,
+    snapshots: tokio::sync::watch::Receiver<Option<AccountSyncRuntimeSnapshot>>,
+}
+
+#[cfg(windows)]
+struct CleanedPairedContactSetup {
+    _a1_directory: tempfile::TempDir,
+    _a2_directory: tempfile::TempDir,
+    _b_directory: tempfile::TempDir,
+    _b_account: hub_core::ids::AccountId,
+}
+
+#[cfg(windows)]
+fn drop_and_scan_paired_contact_setup(
+    setup: Box<PairedContactSetup>,
+) -> Result<CleanedPairedContactSetup, &'static str> {
+    let PairedContactSetup {
+        a1,
+        b,
+        a2_directory,
+        a2,
+        b_account,
+        pairing_markers,
+        ..
+    } = *setup;
+    let TestAccount {
+        app: a1_app,
+        _directory: a1_directory,
+    } = a1;
+    let TestAccount {
+        app: b_app,
+        _directory: b_directory,
+    } = b;
+    let roots = [
+        a1_directory.path().to_path_buf(),
+        a2_directory.path().to_path_buf(),
+        b_directory.path().to_path_buf(),
+    ];
+    drop(a2);
+    drop(a1_app);
+    drop(b_app);
+    scan_owned_roots_for_markers(&roots, &pairing_markers)?;
+    Ok(CleanedPairedContactSetup {
+        _a1_directory: a1_directory,
+        _a2_directory: a2_directory,
+        _b_directory: b_directory,
+        _b_account: b_account,
+    })
+}
+
+#[cfg(windows)]
+fn finish_failed_setup(
+    setup: Box<PairedContactSetup>,
+    failure: &'static str,
+    cleanup_failed: bool,
+) -> &'static str {
+    if drop_and_scan_paired_contact_setup(setup).is_err() {
+        "cleanup_scan"
+    } else if cleanup_failed {
+        "cleanup_failed"
+    } else {
+        failure
+    }
+}
+
+#[cfg(windows)]
+async fn cleanup_partial_runtime(
+    a2_endpoint: Option<hub_net::IrohEndpoint>,
+    a1_server: Option<AccountProtocolServer>,
+    b_server: Option<AccountProtocolServer>,
+    mailbox_endpoint: Option<hub_net::IrohEndpoint>,
+) -> bool {
+    let timeout = Duration::from_secs(10);
+    let mut failed = false;
+    if let Some(endpoint) = a2_endpoint {
+        failed |= tokio::time::timeout(timeout, endpoint.close())
+            .await
+            .is_err();
+    }
+    if let Some(server) = a1_server {
+        failed |= !matches!(
+            tokio::time::timeout(timeout, server.shutdown()).await,
+            Ok(Ok(()))
+        );
+    }
+    if let Some(server) = b_server {
+        failed |= !matches!(
+            tokio::time::timeout(timeout, server.shutdown()).await,
+            Ok(Ok(()))
+        );
+    }
+    if let Some(endpoint) = mailbox_endpoint {
+        failed |= tokio::time::timeout(timeout, endpoint.close())
+            .await
+            .is_err();
+    }
+    failed
+}
+
+#[cfg(windows)]
+fn prepare_paired_contact_shutdown(
+    runtime: Box<PairedContactRuntime>,
+) -> (
+    Box<PairedContactShutdownResources>,
+    hub_core::ids::AccountId,
+) {
+    let PairedContactRuntime {
+        setup,
+        runtime,
+        a2_endpoint,
+        a2_account,
+        a1_server,
+        b_server,
+        mailbox_endpoint,
+        ..
+    } = *runtime;
+    (
+        Box::new(PairedContactShutdownResources {
+            setup: Some(setup),
+            runtime: Some(runtime),
+            a2_endpoint: Some(a2_endpoint),
+            a1_server: Some(a1_server),
+            b_server: Some(b_server),
+            mailbox_endpoint: Some(mailbox_endpoint),
+            cleanup_failed: false,
+        }),
+        a2_account,
+    )
+}
+
+#[cfg(windows)]
+async fn cleanup_failed_runtime(
+    runtime: Box<PairedContactRuntime>,
+    failure: &'static str,
+) -> &'static str {
+    let (shutdown, _) = prepare_paired_contact_shutdown(runtime);
+    let mut shutdown = Box::pin(drive_paired_contact_shutdown(shutdown)).await;
+    let Some(setup) = shutdown.setup.take() else {
+        return "cleanup_setup_missing";
+    };
+    if drop_and_scan_paired_contact_setup(setup).is_err() {
+        return "cleanup_scan";
+    }
+    if shutdown.cleanup_failed {
+        "cleanup_failed"
+    } else {
+        failure
+    }
+}
+
+#[cfg(windows)]
+struct PairedContactAccepted {
+    runtime: Box<PairedContactRuntime>,
+    relationship: RelationshipDocumentDescriptor,
+    frozen_relationship: hub_store::RelationshipDocumentSnapshot,
+    b_card: hub_core::hub_card::HubCard,
+    observed_now_ms: u64,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PairedContactDurableState {
+    relationship: hub_store::RelationshipDocumentSnapshot,
+    checkpoint: hub_core::account_view::AccountViewCheckpoint,
+    hub_cards: Vec<Vec<u8>>,
+    selected_route: hub_core::manifest::DeviceRouteEnvelope,
+}
+
+#[cfg(windows)]
+fn paired_contact_durable_state(
+    app: &HubApp,
+    local_account: hub_core::ids::AccountId,
+    peer_account: hub_core::ids::AccountId,
+    relationship: &RelationshipDocumentDescriptor,
+    expected_card: &hub_core::hub_card::HubCard,
+    observed_now_ms: u64,
+) -> Option<PairedContactDurableState> {
+    let relationship = app
+        .store()
+        .documents()
+        .get_relationship(relationship)
+        .ok()??;
+    let checkpoint = app
+        .store()
+        .account_views()
+        .load_current_checkpoint(local_account)
+        .ok()??;
+    if !checkpoint_has_accepted_contact(&checkpoint, peer_account) {
+        return None;
+    }
+    let hub_card = app.store().hub_cards().current(peer_account).ok()??;
+    if !hub_card.cards().iter().any(|card| card == expected_card) {
+        return None;
+    }
+    let mut hub_cards = hub_card
+        .cards()
+        .iter()
+        .map(encode_canonical_body)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    hub_cards.sort_unstable();
+    let selector = DeviceRouteSelector {
+        account_id: peer_account,
+        device_id: expected_card.unsigned.signer_device_id,
+        device_generation: expected_card.unsigned.signer_device_generation,
+    };
+    let proof = app
+        .store()
+        .prepare_accepted_contact_route_authority(
+            local_account,
+            peer_account,
+            expected_card,
+            selector,
+            observed_now_ms,
+        )
+        .ok()?;
+    let selected_route = app
+        .store()
+        .revalidate_accepted_contact_route_authority(&proof, observed_now_ms)
+        .ok()?;
+    if expected_card.unsigned.route.as_ref() != Some(&selected_route) {
+        return None;
+    }
+    Some(PairedContactDurableState {
+        relationship,
+        checkpoint,
+        hub_cards,
+        selected_route,
+    })
+}
+
+#[cfg(windows)]
+struct PairedContactPairPrepared {
+    setup: Box<PairedContactSetup>,
+    pending: Box<PendingDevicePairing>,
+    qr: Box<hub_core::pairing::PairingQrPayload>,
+    a1_device: hub_core::ids::DeviceId,
+}
+
+#[cfg(windows)]
+struct PairedContactPairApproved {
+    setup: Box<PairedContactSetup>,
+    joiner_task:
+        tokio::task::JoinHandle<Result<crate::DevicePairingReport, crate::DevicePairingError>>,
+    pairing_server: Box<PairingApproverServer>,
+    a1_device: hub_core::ids::DeviceId,
+}
+
+#[cfg(windows)]
+enum PairingJoinTaskResult<T> {
+    Completed(Result<T, tokio::task::JoinError>),
+    TimedOut { cleanup_failed: bool },
+}
+
+#[cfg(windows)]
+async fn wait_pairing_join_task<T>(
+    joiner_task: &mut tokio::task::JoinHandle<T>,
+    completion_timeout: Duration,
+    cleanup_timeout: Duration,
+) -> PairingJoinTaskResult<T> {
+    match tokio::time::timeout(completion_timeout, &mut *joiner_task).await {
+        Ok(result) => PairingJoinTaskResult::Completed(result),
+        Err(_) => {
+            joiner_task.abort();
+            let cleanup_failed = tokio::time::timeout(cleanup_timeout, &mut *joiner_task)
+                .await
+                .is_err();
+            PairingJoinTaskResult::TimedOut { cleanup_failed }
+        }
+    }
+}
+
+#[cfg(windows)]
+struct PairedContactPairShutdown {
+    setup: Box<PairedContactSetup>,
+    pairing_server: Box<PairingApproverServer>,
+    join_result: Result<(), &'static str>,
+    cleanup_failed: bool,
+}
+
+#[cfg(windows)]
+async fn paired_contact_pair_pending_phase(
+    app: Arc<HubApp>,
+) -> Result<Box<PendingDevicePairing>, &'static str> {
+    match tokio::time::timeout(
+        Duration::from_secs(30),
+        Box::pin(PendingDevicePairing::start(app, EndpointMode::LocalOnly)),
+    )
+    .await
+    {
+        Ok(Ok(pending)) => Ok(Box::new(pending)),
+        _ => Err("pairing_start"),
+    }
+}
+
+#[cfg(windows)]
+async fn paired_contact_pair_prepare_phase() -> Result<Box<PairedContactPairPrepared>, &'static str>
+{
+    let a1 = paired_test_account()?;
+    let b = paired_test_account()?;
+    let a2_directory = tempfile::tempdir().map_err(|_| "a2_tempdir")?;
+    let a2 = Arc::new(HubApp::open(Some(a2_directory.path())).map_err(|_| "a2_open")?);
+    let a1_identity = a1
+        .app
+        .store()
+        .local_identity()
+        .map_err(|_| "a1_identity")?
+        .ok_or("a1_identity_missing")?;
+    let b_account = b
+        .app
+        .store()
+        .local_identity()
+        .map_err(|_| "b_identity")?
+        .ok_or("b_identity_missing")?
+        .account_id();
+    let a1_account = a1_identity.account_id();
+    let a1_device = a1_identity.device_id();
+    let mut setup = Box::new(PairedContactSetup {
+        a1,
+        b,
+        a2_directory,
+        a2,
+        a1_account,
+        b_account,
+        pairing_markers: Vec::new(),
+    });
+    let pending = match Box::pin(paired_contact_pair_pending_phase(Arc::clone(&setup.a2))).await {
+        Ok(pending) => pending,
+        Err(code) => return Err(finish_failed_setup(setup, code, false)),
+    };
+    let qr = match decode_pairing_qr(pending.pairing_code()) {
+        Ok(qr) => qr,
+        _ => {
+            drop(pending);
+            return Err(finish_failed_setup(setup, "pairing_decode", false));
+        }
+    };
+    setup
+        .pairing_markers
+        .push(qr.session_secret.as_bytes().to_vec());
+    Ok(Box::new(PairedContactPairPrepared {
+        setup,
+        pending,
+        qr: Box::new(qr),
+        a1_device,
+    }))
+}
+
+#[cfg(windows)]
+async fn paired_contact_pair_approve_phase(
+    prepared: Box<PairedContactPairPrepared>,
+) -> Result<Box<PairedContactPairApproved>, &'static str> {
+    let PairedContactPairPrepared {
+        setup,
+        pending,
+        qr,
+        a1_device,
+    } = *prepared;
+    let joiner_task = tokio::spawn(Box::pin((*pending).complete()));
+    let pairing_server = match tokio::time::timeout(
+        Duration::from_secs(30),
+        PairingApproverServer::approve(
+            Arc::clone(&setup.a1.app),
+            qr.as_ref(),
+            EndpointMode::LocalOnly,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(server)) => server,
+        _ => {
+            joiner_task.abort();
+            let cleanup_failed = tokio::time::timeout(Duration::from_secs(10), joiner_task)
+                .await
+                .is_err();
+            return Err(finish_failed_setup(
+                setup,
+                "pairing_approve",
+                cleanup_failed,
+            ));
+        }
+    };
+    Ok(Box::new(PairedContactPairApproved {
+        setup,
+        joiner_task,
+        pairing_server: Box::new(pairing_server),
+        a1_device,
+    }))
+}
+
+#[cfg(windows)]
+async fn paired_contact_pair_join_phase(
+    approved: Box<PairedContactPairApproved>,
+) -> Box<PairedContactPairShutdown> {
+    let PairedContactPairApproved {
+        setup,
+        mut joiner_task,
+        pairing_server,
+        a1_device,
+    } = *approved;
+    let (join_result, cleanup_failed) = match Box::pin(wait_pairing_join_task(
+        &mut joiner_task,
+        Duration::from_secs(30),
+        Duration::from_secs(10),
+    ))
+    .await
+    {
+        PairingJoinTaskResult::Completed(Ok(Ok(joined)))
+            if joined.identity.account_id() == setup.a1_account
+                && joined.identity.device_id() != a1_device =>
+        {
+            (Ok(()), false)
+        }
+        PairingJoinTaskResult::Completed(Ok(Ok(_))) => (Err("pairing_identity"), false),
+        PairingJoinTaskResult::Completed(_) => (Err("pairing_join"), false),
+        PairingJoinTaskResult::TimedOut { cleanup_failed } => (Err("pairing_join"), cleanup_failed),
+    };
+    Box::new(PairedContactPairShutdown {
+        setup,
+        pairing_server,
+        join_result,
+        cleanup_failed,
+    })
+}
+
+#[cfg(windows)]
+async fn paired_contact_pair_shutdown_phase(
+    shutdown: Box<PairedContactPairShutdown>,
+) -> Result<Box<PairedContactSetup>, &'static str> {
+    let PairedContactPairShutdown {
+        setup,
+        pairing_server,
+        join_result,
+        cleanup_failed,
+    } = *shutdown;
+    let shutdown =
+        tokio::time::timeout(Duration::from_secs(10), (*pairing_server).shutdown()).await;
+    if !matches!(shutdown, Ok(Ok(()))) {
+        return Err(finish_failed_setup(setup, "pairing_shutdown", true));
+    }
+    match join_result {
+        Ok(()) => Ok(setup),
+        Err(code) => Err(finish_failed_setup(setup, code, cleanup_failed)),
+    }
+}
+
+#[cfg(windows)]
+async fn paired_contact_pair_phase() -> Result<Box<PairedContactSetup>, &'static str> {
+    let prepared = Box::pin(paired_contact_pair_prepare_phase()).await?;
+    let approved = Box::pin(paired_contact_pair_approve_phase(prepared)).await?;
+    let shutdown = Box::pin(paired_contact_pair_join_phase(approved)).await;
+    Box::pin(paired_contact_pair_shutdown_phase(shutdown)).await
+}
+
+#[cfg(windows)]
+async fn paired_contact_runtime_phase(
+    setup: Box<PairedContactSetup>,
+) -> Result<Box<PairedContactRuntime>, &'static str> {
+    let (mailbox_endpoint, mailbox_route) =
+        match tokio::time::timeout(Duration::from_secs(30), paired_mailbox(190)).await {
+            Ok(Ok(mailbox)) => mailbox,
+            Ok(Err(code)) => return Err(finish_failed_setup(setup, code, false)),
+            Err(_) => return Err(finish_failed_setup(setup, "mailbox_timeout", false)),
+        };
+    let a1_server = match tokio::time::timeout(
+        Duration::from_secs(30),
+        AccountProtocolServer::start_with_mailbox_route(
+            Arc::clone(&setup.a1.app),
+            EndpointMode::LocalOnly,
+            &mailbox_route,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(server)) => server,
+        _ => {
+            let cleanup_failed =
+                cleanup_partial_runtime(None, None, None, Some(mailbox_endpoint)).await;
+            return Err(finish_failed_setup(
+                setup,
+                "a1_server_start",
+                cleanup_failed,
+            ));
+        }
+    };
+    let b_server = match tokio::time::timeout(
+        Duration::from_secs(30),
+        AccountProtocolServer::start_with_mailbox_route(
+            Arc::clone(&setup.b.app),
+            EndpointMode::LocalOnly,
+            &mailbox_route,
+        ),
+    )
+    .await
+    {
+        Ok(Ok(server)) => server,
+        _ => {
+            let cleanup_failed =
+                cleanup_partial_runtime(None, Some(a1_server), None, Some(mailbox_endpoint)).await;
+            return Err(finish_failed_setup(setup, "b_server_start", cleanup_failed));
+        }
+    };
+    let unlocked = match tokio::time::timeout(
+        Duration::from_secs(30),
+        setup.a2.unlock_local_device_platform_user(),
+    )
+    .await
+    {
+        Ok(Ok(unlocked)) => unlocked,
+        _ => {
+            let cleanup_failed = cleanup_partial_runtime(
+                None,
+                Some(a1_server),
+                Some(b_server),
+                Some(mailbox_endpoint),
+            )
+            .await;
+            return Err(finish_failed_setup(setup, "a2_unlock", cleanup_failed));
+        }
+    };
+    let a2_node = match tokio::time::timeout(
+        Duration::from_secs(30),
+        unlocked.bind(EndpointMode::LocalOnly),
+    )
+    .await
+    {
+        Ok(Ok(node)) => node,
+        _ => {
+            let cleanup_failed = cleanup_partial_runtime(
+                None,
+                Some(a1_server),
+                Some(b_server),
+                Some(mailbox_endpoint),
+            )
+            .await;
+            return Err(finish_failed_setup(setup, "a2_bind", cleanup_failed));
+        }
+    };
+    let (a2_identity, a2_device, a2_endpoint) = a2_node.into_runtime_parts();
+    let a2_close = a2_endpoint.clone();
+    let config =
+        match AccountSyncRuntimeConfig::new(Duration::from_secs(5), Duration::from_secs(10)) {
+            Ok(config) => config,
+            Err(_) => {
+                let cleanup_failed = cleanup_partial_runtime(
+                    Some(a2_close),
+                    Some(a1_server),
+                    Some(b_server),
+                    Some(mailbox_endpoint),
+                )
+                .await;
+                return Err(finish_failed_setup(setup, "runtime_config", cleanup_failed));
+            }
+        };
+    let runtime = match AccountSyncRuntime::spawn(
+        Arc::clone(&setup.a2),
+        a2_endpoint,
+        a2_identity,
+        a2_device,
+        vec![AccountSyncRoute::new(
+            a2_identity.account_id(),
+            a1_server.identity().device_id(),
+            a1_server.identity().device_generation(),
+            a1_server.endpoint_addr(),
+        )],
+        config,
+    ) {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            let cleanup_failed = cleanup_partial_runtime(
+                Some(a2_close),
+                Some(a1_server),
+                Some(b_server),
+                Some(mailbox_endpoint),
+            )
+            .await;
+            return Err(finish_failed_setup(setup, "runtime_spawn", cleanup_failed));
+        }
+    };
+    let mut snapshots = runtime.subscribe();
+    let startup = match wait_account_sync_snapshot(&mut snapshots, AccountSyncTrigger::Startup)
+        .await
+    {
+        Ok(snapshot) => snapshot,
+        Err(code) => {
+            let shutdown_failed = tokio::time::timeout(Duration::from_secs(10), runtime.shutdown())
+                .await
+                .is_err();
+            let partial_failed = cleanup_partial_runtime(
+                Some(a2_close),
+                Some(a1_server),
+                Some(b_server),
+                Some(mailbox_endpoint),
+            )
+            .await;
+            return Err(finish_failed_setup(
+                setup,
+                code,
+                shutdown_failed || partial_failed,
+            ));
+        }
+    };
+    if startup.report.routes_considered != 1
+        || startup.report.failed != 0
+        || startup.report.succeeded + startup.report.deferred != 1
+    {
+        let runtime_failed = !matches!(
+            tokio::time::timeout(Duration::from_secs(10), runtime.shutdown()).await,
+            Ok(Ok(()))
+        );
+        let partial_failed = cleanup_partial_runtime(
+            Some(a2_close),
+            Some(a1_server),
+            Some(b_server),
+            Some(mailbox_endpoint),
+        )
+        .await;
+        return Err(finish_failed_setup(
+            setup,
+            "startup_invariant",
+            runtime_failed || partial_failed,
+        ));
+    }
+    Ok(Box::new(PairedContactRuntime {
+        setup,
+        runtime,
+        a2_endpoint: a2_close,
+        a2_account: a2_identity.account_id(),
+        a1_server,
+        b_server,
+        mailbox_endpoint,
+        snapshots,
+    }))
+}
+
+#[cfg(windows)]
+async fn paired_contact_accept_phase(
+    runtime: Box<PairedContactRuntime>,
+) -> Result<Box<PairedContactAccepted>, (Box<PairedContactRuntime>, &'static str)> {
+    let result = async {
+        let observed_now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map_err(|_| "accept_clock")?
+                .as_millis(),
+        )
+        .map_err(|_| "accept_clock_range")?;
+        let b_card = runtime
+            .setup
+            .b
+            .app
+            .prepared_local_hub_card(observed_now_ms)
+            .map_err(|_| "accept_card")?
+            .ok_or("accept_card_missing")?
+            .card()
+            .clone();
+        if b_card.unsigned.route.is_none() {
+            return Err("accept_route_missing");
+        }
+        let display_name =
+            FriendDisplayName::new("A1".to_owned()).map_err(|_| "accept_display_name")?;
+        let a1_device = runtime.a1_server.signing_device();
+        let request = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_friend_request_on_endpoint(
+                &runtime.setup.a1.app,
+                runtime.a1_server.endpoint(),
+                a1_device.as_ref(),
+                &b_card,
+                display_name,
+                observed_now_ms,
+            ),
+        )
+        .await
+        .map_err(|_| "accept_request_timeout")?
+        .map_err(|_| "accept_request")?;
+        if request.path != FriendDeliveryPath::DirectReceipt || request.delivery_state_degraded {
+            return Err("accept_request_receipt");
+        }
+        let b_device = runtime.b_server.signing_device();
+        let accepted = tokio::time::timeout(
+            Duration::from_secs(30),
+            send_friend_accept_on_endpoint(
+                &runtime.setup.b.app,
+                runtime.b_server.identity(),
+                runtime.b_server.endpoint(),
+                b_device.as_ref(),
+                request.request_id,
+                observed_now_ms + 1,
+            ),
+        )
+        .await
+        .map_err(|_| "accept_response_timeout")?
+        .map_err(|_| "accept_response")?;
+        if accepted.path != FriendDeliveryPath::DirectReceipt || accepted.delivery_state_degraded {
+            return Err("accept_response_receipt");
+        }
+        for (app, local, peer) in [
+            (
+                &runtime.setup.a1.app,
+                runtime.setup.a1_account,
+                runtime.setup.b_account,
+            ),
+            (
+                &runtime.setup.b.app,
+                runtime.setup.b_account,
+                runtime.setup.a1_account,
+            ),
+        ] {
+            let checkpoint = app
+                .store()
+                .account_views()
+                .load_current_checkpoint(local)
+                .map_err(|_| "accept_checkpoint")?
+                .ok_or("accept_checkpoint_missing")?;
+            if !checkpoint_has_accepted_contact(&checkpoint, peer) {
+                return Err("accept_checkpoint_state");
+            }
+        }
+        let relationship = runtime
+            .setup
+            .a1
+            .app
+            .store()
+            .documents()
+            .catalog_entries(runtime.setup.a1_account)
+            .map_err(|_| "accept_catalog")?
+            .into_iter()
+            .find_map(|entry| {
+                entry
+                    .descriptor
+                    .relationship
+                    .filter(|body| body.peer_account == runtime.setup.b_account)
+            })
+            .ok_or("accept_relationship_missing")?;
+        let relationship = RelationshipDocumentDescriptor::new(relationship)
+            .map_err(|_| "accept_relationship_descriptor")?;
+        let mut frozen_relationship = runtime
+            .setup
+            .a1
+            .app
+            .store()
+            .documents()
+            .get_relationship(&relationship)
+            .map_err(|_| "accept_relationship")?
+            .ok_or("accept_relationship_missing")?;
+        frozen_relationship.heads.sort_unstable();
+        if frozen_relationship.heads.is_empty() {
+            return Err("accept_relationship_heads");
+        }
+        Ok((relationship, frozen_relationship, b_card, observed_now_ms))
+    }
+    .await;
+    match result {
+        Ok((relationship, frozen_relationship, b_card, observed_now_ms)) => {
+            Ok(Box::new(PairedContactAccepted {
+                runtime,
+                relationship,
+                frozen_relationship,
+                b_card,
+                observed_now_ms,
+            }))
+        }
+        Err(code) => Err((runtime, code)),
+    }
+}
+
+#[cfg(windows)]
+async fn paired_contact_convergence_phase(
+    phase: Box<PairedContactAccepted>,
+) -> (
+    Box<PairedContactAccepted>,
+    Result<PairedContactDurableState, &'static str>,
+) {
+    let mut phase = phase;
+    let stable = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            if let Some(mut state) = paired_contact_durable_state(
+                &phase.runtime.setup.a2,
+                phase.runtime.a2_account,
+                phase.runtime.setup.b_account,
+                &phase.relationship,
+                &phase.b_card,
+                phase.observed_now_ms,
+            ) {
+                state.relationship.heads.sort_unstable();
+                if state.relationship.heads == phase.frozen_relationship.heads {
+                    break Some(state);
+                }
+            }
+            if phase.runtime.snapshots.changed().await.is_err() {
+                break None;
+            }
+        }
+    })
+    .await;
+    let Ok(Some(stable)) = stable else {
+        return (phase, Err("convergence_timeout"));
+    };
+    let frozen_a1 = phase
+        .runtime
+        .setup
+        .a1
+        .app
+        .store()
+        .documents()
+        .get_relationship(&phase.relationship)
+        .map_err(|_| "a1_relationship")
+        .and_then(|value| value.ok_or("a1_relationship_missing"));
+    let Ok(mut frozen_a1) = frozen_a1 else {
+        return (phase, Err("a1_relationship"));
+    };
+    frozen_a1.heads.sort_unstable();
+    if frozen_a1 != phase.frozen_relationship {
+        return (phase, Err("a1_changed"));
+    }
+    drop(phase.runtime.snapshots.borrow_and_update());
+    for _ in 0..2 {
+        let Ok(interval) = wait_next_interval(&mut phase.runtime.snapshots).await else {
+            return (phase, Err("interval_timeout"));
+        };
+        if interval.report.failed != 0
+            || interval.report.routes_considered != 1
+            || interval.report.succeeded + interval.report.deferred != 1
+        {
+            return (phase, Err("interval_failed"));
+        }
+        let Some(mut current) = paired_contact_durable_state(
+            &phase.runtime.setup.a2,
+            phase.runtime.a2_account,
+            phase.runtime.setup.b_account,
+            &phase.relationship,
+            &phase.b_card,
+            phase.observed_now_ms,
+        ) else {
+            return (phase, Err("interval_state_missing"));
+        };
+        current.relationship.heads.sort_unstable();
+        if current != stable {
+            return (phase, Err("interval_state_changed"));
+        }
+        let current_a1 = phase
+            .runtime
+            .setup
+            .a1
+            .app
+            .store()
+            .documents()
+            .get_relationship(&phase.relationship)
+            .map_err(|_| "interval_a1_relationship")
+            .and_then(|value| value.ok_or("interval_a1_relationship_missing"));
+        let Ok(mut current_a1) = current_a1 else {
+            return (phase, Err("interval_a1_relationship"));
+        };
+        current_a1.heads.sort_unstable();
+        if current_a1 != phase.frozen_relationship {
+            return (phase, Err("interval_a1_changed"));
+        }
+    }
+    (phase, Ok(stable))
+}
+
+#[cfg(windows)]
+struct PairedContactShutdownResources {
+    setup: Option<Box<PairedContactSetup>>,
+    runtime: Option<AccountSyncRuntime>,
+    a2_endpoint: Option<hub_net::IrohEndpoint>,
+    a1_server: Option<AccountProtocolServer>,
+    b_server: Option<AccountProtocolServer>,
+    mailbox_endpoint: Option<hub_net::IrohEndpoint>,
+    cleanup_failed: bool,
+}
+
+#[cfg(windows)]
+struct PairedContactCleanupState {
+    shutdown: Option<Box<PairedContactShutdownResources>>,
+    stable: Result<PairedContactDurableState, &'static str>,
+    relationship: RelationshipDocumentDescriptor,
+    b_card: hub_core::hub_card::HubCard,
+    observed_now_ms: u64,
+    a2_account: hub_core::ids::AccountId,
+}
+
+#[cfg(windows)]
+fn prepare_paired_contact_cleanup(
+    phase: Box<PairedContactAccepted>,
+    stable: Result<PairedContactDurableState, &'static str>,
+) -> Box<PairedContactCleanupState> {
+    let PairedContactAccepted {
+        runtime,
+        relationship,
+        b_card,
+        observed_now_ms,
+        ..
+    } = *phase;
+    let (shutdown, a2_account) = prepare_paired_contact_shutdown(runtime);
+    Box::new(PairedContactCleanupState {
+        shutdown: Some(shutdown),
+        stable,
+        relationship,
+        b_card,
+        observed_now_ms,
+        a2_account,
+    })
+}
+
+#[cfg(windows)]
+async fn shutdown_paired_contact_runtime(
+    mut state: Box<PairedContactShutdownResources>,
+) -> Box<PairedContactShutdownResources> {
+    let Some(runtime) = state.runtime.take() else {
+        state.cleanup_failed = true;
+        return state;
+    };
+    state.cleanup_failed |= !matches!(
+        tokio::time::timeout(Duration::from_secs(10), runtime.shutdown()).await,
+        Ok(Ok(()))
+    );
+    state
+}
+
+#[cfg(windows)]
+async fn shutdown_paired_contact_a2_endpoint(
+    mut state: Box<PairedContactShutdownResources>,
+) -> Box<PairedContactShutdownResources> {
+    let Some(endpoint) = state.a2_endpoint.take() else {
+        state.cleanup_failed = true;
+        return state;
+    };
+    state.cleanup_failed |= tokio::time::timeout(Duration::from_secs(10), endpoint.close())
+        .await
+        .is_err();
+    state
+}
+
+#[cfg(windows)]
+async fn shutdown_paired_contact_a1_server(
+    mut state: Box<PairedContactShutdownResources>,
+) -> Box<PairedContactShutdownResources> {
+    let Some(server) = state.a1_server.take() else {
+        state.cleanup_failed = true;
+        return state;
+    };
+    state.cleanup_failed |= !matches!(
+        tokio::time::timeout(Duration::from_secs(10), server.shutdown()).await,
+        Ok(Ok(()))
+    );
+    state
+}
+
+#[cfg(windows)]
+async fn shutdown_paired_contact_b_server(
+    mut state: Box<PairedContactShutdownResources>,
+) -> Box<PairedContactShutdownResources> {
+    let Some(server) = state.b_server.take() else {
+        state.cleanup_failed = true;
+        return state;
+    };
+    state.cleanup_failed |= !matches!(
+        tokio::time::timeout(Duration::from_secs(10), server.shutdown()).await,
+        Ok(Ok(()))
+    );
+    state
+}
+
+#[cfg(windows)]
+async fn shutdown_paired_contact_mailbox(
+    mut state: Box<PairedContactShutdownResources>,
+) -> Box<PairedContactShutdownResources> {
+    let Some(endpoint) = state.mailbox_endpoint.take() else {
+        state.cleanup_failed = true;
+        return state;
+    };
+    state.cleanup_failed |= tokio::time::timeout(Duration::from_secs(10), endpoint.close())
+        .await
+        .is_err();
+    state
+}
+
+#[cfg(windows)]
+async fn drive_paired_contact_shutdown(
+    state: Box<PairedContactShutdownResources>,
+) -> Box<PairedContactShutdownResources> {
+    let state = Box::pin(shutdown_paired_contact_runtime(state)).await;
+    let state = Box::pin(shutdown_paired_contact_a2_endpoint(state)).await;
+    let state = Box::pin(shutdown_paired_contact_a1_server(state)).await;
+    let state = Box::pin(shutdown_paired_contact_b_server(state)).await;
+    Box::pin(shutdown_paired_contact_mailbox(state)).await
+}
+
+#[cfg(windows)]
+fn finish_paired_contact_cleanup_reopen(
+    mut state: Box<PairedContactCleanupState>,
+) -> Result<(), &'static str> {
+    let mut shutdown = state.shutdown.take().ok_or("cleanup_state_missing")?;
+    let setup = shutdown.setup.take().ok_or("cleanup_setup_missing")?;
+    let cleaned = drop_and_scan_paired_contact_setup(setup);
+    if shutdown.cleanup_failed {
+        return Err("cleanup_failed");
+    }
+    let cleaned = cleaned?;
+    let a2_path = cleaned._a2_directory.path().to_path_buf();
+    let b_account = cleaned._b_account;
+    let stable = state.stable?;
+    let reopened = HubApp::open(Some(&a2_path)).map_err(|_| "reopen_failed")?;
+    let mut reopened_state = paired_contact_durable_state(
+        &reopened,
+        state.a2_account,
+        b_account,
+        &state.relationship,
+        &state.b_card,
+        state.observed_now_ms,
+    )
+    .ok_or("reopen_state_missing")?;
+    reopened_state.relationship.heads.sort_unstable();
+    if reopened_state != stable {
+        return Err("reopen_state_changed");
+    }
+    drop(reopened);
+    drop(cleaned);
+    Ok(())
+}
+
+#[cfg(windows)]
+async fn paired_contact_cleanup_reopen_phase(
+    phase: Box<PairedContactAccepted>,
+    stable: Result<PairedContactDurableState, &'static str>,
+) -> Result<(), &'static str> {
+    let mut state = prepare_paired_contact_cleanup(phase, stable);
+    let Some(shutdown) = state.shutdown.take() else {
+        return Err("cleanup_state_missing");
+    };
+    let shutdown = Box::pin(drive_paired_contact_shutdown(shutdown)).await;
+    state.shutdown = Some(shutdown);
+    finish_paired_contact_cleanup_reopen(state)
+}
+
+#[cfg(windows)]
+fn scan_owned_roots_for_markers(
+    roots: &[std::path::PathBuf],
+    markers: &[Vec<u8>],
+) -> Result<(), &'static str> {
+    use std::io::Read as _;
+
+    const MAX_FILES: usize = 4_096;
+    const MAX_BYTES: u64 = 64 * 1024 * 1024;
+    let mut pending = roots.to_vec();
+    let mut files = 0_usize;
+    let mut bytes = 0_u64;
+    while let Some(directory) = pending.pop() {
+        for entry in std::fs::read_dir(&directory).map_err(|_| "scan_read_dir")? {
+            let entry = entry.map_err(|_| "scan_entry")?;
+            let file_type = entry.file_type().map_err(|_| "scan_file_type")?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            files = files.checked_add(1).ok_or("scan_file_count")?;
+            if files > MAX_FILES {
+                return Err("scan_file_limit");
+            }
+            let metadata = entry.metadata().map_err(|_| "scan_metadata")?;
+            let remaining = MAX_BYTES.checked_sub(bytes).ok_or("scan_byte_count")?;
+            if metadata.len() > remaining {
+                return Err("scan_byte_limit");
+            }
+            let mut contents = Vec::new();
+            std::fs::File::open(entry.path())
+                .map_err(|_| "scan_open")?
+                .take(remaining + 1)
+                .read_to_end(&mut contents)
+                .map_err(|_| "scan_read")?;
+            bytes = bytes
+                .checked_add(u64::try_from(contents.len()).map_err(|_| "scan_byte_count")?)
+                .ok_or("scan_byte_count")?;
+            if bytes > MAX_BYTES {
+                return Err("scan_byte_limit");
+            }
+            if markers.iter().any(|marker| {
+                !marker.is_empty()
+                    && contents
+                        .windows(marker.len())
+                        .any(|window| window == marker.as_slice())
+            }) {
+                return Err("scan_marker_retained");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn pairing_join_timeout_aborts_and_reaps_task() {
+    let mut joiner_task = tokio::spawn(std::future::pending::<()>());
+    let result = Box::pin(wait_pairing_join_task(
+        &mut joiner_task,
+        Duration::ZERO,
+        Duration::from_secs(1),
+    ))
+    .await;
+    assert!(matches!(
+        result,
+        PairingJoinTaskResult::TimedOut {
+            cleanup_failed: false
+        }
+    ));
+    assert!(joiner_task.is_finished());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn paired_device_background_syncs_new_accepted_contact() {
+    let setup = match Box::pin(paired_contact_pair_phase()).await {
+        Ok(setup) => setup,
+        Err(code) => {
+            assert_eq!(Err(code), Ok(()));
+            return;
+        }
+    };
+    let runtime = match Box::pin(paired_contact_runtime_phase(setup)).await {
+        Ok(runtime) => runtime,
+        Err(code) => {
+            assert_eq!(Err(code), Ok(()));
+            return;
+        }
+    };
+    let accepted = match Box::pin(paired_contact_accept_phase(runtime)).await {
+        Ok(accepted) => accepted,
+        Err((runtime, code)) => {
+            let code = Box::pin(cleanup_failed_runtime(runtime, code)).await;
+            assert_eq!(Err(code), Ok(()));
+            return;
+        }
+    };
+    let (accepted, stable) = Box::pin(paired_contact_convergence_phase(accepted)).await;
+    let result = Box::pin(paired_contact_cleanup_reopen_phase(accepted, stable)).await;
+    assert_eq!(result, Ok(()));
 }
 
 #[tokio::test]
