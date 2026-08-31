@@ -42,6 +42,7 @@ provesDisabledAndEnabledProductEquality();
 provesCapacitySaturationIsProductNeutral();
 provesEvaluationIdentityAndRedaction();
 await provesCommandLensReadinessRequiresExactPair();
+await provesDeviceRevokeUsesExactLedgerIdentity();
 await provesDiscardedDesignsDidNotReturn();
 
 process.stdout.write("Flow 0 evaluation-owned terminal seal tests passed.\n");
@@ -328,6 +329,26 @@ async function provesCommandLensReadinessRequiresExactPair() {
     readiness,
     /expectedOptionIds\.some|command-empty/u,
     "transient partial/empty results cannot satisfy readiness",
+  );
+}
+
+async function provesDeviceRevokeUsesExactLedgerIdentity() {
+  const smoke = await readFile(
+    new URL("../flow-0-product-dom-smoke.mjs", import.meta.url),
+    "utf8",
+  );
+  const start = smoke.indexOf("async function revokeDeviceVisible(");
+  const end = smoke.indexOf("\n}\n", start);
+  assert.ok(start >= 0 && end > start, "revokeDeviceVisible source is missing");
+  const source = smoke.slice(start, end);
+  assert.match(source, /device-ledger/u, "revoke must use one product surface");
+  assert.match(source, /data-focus-target/u, "revoke must bind exact device identity");
+  assert.match(source, /assert\.equal\(await row\.count\(\), 1/u);
+  assert.match(source, /Device \$\{shortDeviceId\}, generation \$\{generation\}/u);
+  assert.doesNotMatch(
+    source,
+    /Open Device|hasNotText/u,
+    "revoke cannot select duplicated controls by display text",
   );
 }
 

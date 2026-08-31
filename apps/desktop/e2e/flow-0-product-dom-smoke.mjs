@@ -293,6 +293,7 @@ try {
   phase = "revoke_a2_and_continue";
   await revokeDeviceVisible(
     app("a1").page,
+    a2Ready.deviceId,
     a2Ready.deviceGeneration,
   );
   await waitForLocalRevoke(app("a2").page, a2Ready.deviceId, a2Ready.deviceGeneration);
@@ -1433,15 +1434,21 @@ async function assertCancelled(page, deliveryId, packetId) {
   );
 }
 
-async function revokeDeviceVisible(page, generation) {
+async function revokeDeviceVisible(page, deviceId, generation) {
   await page.getByRole("link", { name: "Devices", exact: true }).click();
-  const row = page
-    .getByRole("button", { name: new RegExp(`^Open Device .+, generation ${generation} details$`, "u") })
-    .filter({ hasNotText: "This device" });
+  const target = `device:${deviceId}:${generation}`;
+  const row = page.locator(
+    `.devices-route .device-ledger button[data-focus-target=${JSON.stringify(target)}]`,
+  );
+  assert.equal(await row.count(), 1, "exact remote device ledger row is unavailable");
   await row.click();
   await page.getByRole("button", { name: "Revoke access", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Revoke device generation", exact: true });
-  await dialog.getByText(`generation ${generation}`, { exact: false }).waitFor();
+  const shortDeviceId =
+    deviceId.length <= 14 ? deviceId : `${deviceId.slice(0, 7)}…${deviceId.slice(-5)}`;
+  await dialog
+    .getByText(`Device ${shortDeviceId}, generation ${generation}`, { exact: true })
+    .waitFor();
   await dialog.getByRole("button", { name: "Revoke this generation", exact: true }).click();
   await page
     .locator(".device-revoke-result[role='status']")
