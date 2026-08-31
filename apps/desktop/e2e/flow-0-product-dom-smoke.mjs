@@ -1105,6 +1105,7 @@ async function openConversationWithCorrelation({
     registerSecret: (value) => secrets.add(value),
   });
   runSecret.fill(0);
+  let productCorrelation = null;
   try {
   correlation.reset();
   correlation.begin({
@@ -1128,7 +1129,6 @@ async function openConversationWithCorrelation({
     }
   };
 
-  let productCorrelation = null;
   const lens = await observeProductCanonicalCommandLens(page, peerAccountId);
   if (lens.failure !== null) {
     rememberFailure(lens.failure, lens.cause);
@@ -1245,7 +1245,7 @@ async function openConversationWithCorrelation({
     typeof observedActionName === "string"
       ? page
           .locator(
-            `[data-contact-account-id=${JSON.stringify(peerAccountId)}]`,
+            `.friends-main .contact-row[data-contact-account-id=${JSON.stringify(peerAccountId)}]`,
           )
           .getByRole("button", { name: observedActionName, exact: true })
       : null;
@@ -1324,7 +1324,7 @@ async function openConversationWithCorrelation({
 }
 
 async function observeContactRow(page, peerAccountId) {
-  return page.locator("[data-contact-account-id]").evaluateAll(
+  return page.locator(".friends-main .contact-row[data-contact-account-id]").evaluateAll(
     (rows, expectedPeer) => {
       const matching = rows.filter(
         (row) => row.getAttribute("data-contact-account-id") === expectedPeer,
