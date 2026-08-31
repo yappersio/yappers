@@ -1485,10 +1485,31 @@ async function revokeDeviceVisible(page, deviceId, generation) {
     .getByText(`Device ${shortDeviceId}, generation ${generation}`, { exact: true })
     .waitFor();
   await dialog.getByRole("button", { name: "Revoke this generation", exact: true }).click();
-  await page
-    .locator(".device-revoke-result[role='status']")
+  const committedDialog = page.getByRole("dialog", {
+    name: /^(Device authority revoked|Authority revoked; refresh needs attention)$/u,
+  });
+  const committedResult = committedDialog.getByRole("status");
+  await committedResult
     .getByRole("heading", { name: /^(Device authority revoked|Authority revoked; refresh needs attention)$/u })
     .waitFor({ timeout: workflowTimeoutMs });
+  await committedResult.getByRole("button", { name: "Close", exact: true }).click();
+  await committedDialog.waitFor({ state: "detached", timeout: workflowTimeoutMs });
+  await page.waitForFunction(
+    (expectedFocusTarget) => {
+      const activeElement = document.activeElement;
+      const productRoots = document.querySelectorAll(".product-topbar, .hub-dock, .product-view");
+      return (
+        document.querySelector(".dialog-backdrop") === null &&
+        document.querySelector('[aria-modal="true"]') === null &&
+        document.body.inert === false &&
+        [...productRoots].every((element) => element.inert === false) &&
+        activeElement instanceof HTMLElement &&
+        activeElement.dataset.focusTarget === expectedFocusTarget
+      );
+    },
+    target,
+    { timeout: workflowTimeoutMs },
+  );
 }
 
 async function attemptRevokedAuthoring({
