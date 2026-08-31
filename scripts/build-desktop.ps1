@@ -68,7 +68,6 @@ if ($WebOnly -and $ProvenanceManifest) {
 
 $provenanceSourceSha = $null
 $provenanceManifestComplete = $false
-$provenanceBuildStartedUtc = $null
 if ($ProvenanceManifest) {
     if (-not [string]::IsNullOrEmpty($env:CARGO_TARGET_DIR)) {
         throw "provenance build rejects CARGO_TARGET_DIR"
@@ -91,7 +90,6 @@ if ($ProvenanceManifest) {
     # looking like output from the current build.
     Remove-ExactProvenanceArtifact $provenanceFile
     Remove-ExactProvenanceArtifact $binary
-    $provenanceBuildStartedUtc = [DateTime]::UtcNow
 }
 
 # Repo rule: cap compile/link work at two jobs unless the caller already set a value.
@@ -144,15 +142,16 @@ try {
             throw "desktop binary is missing after the provenance build"
         }
         $binaryItem = Get-Item -LiteralPath $binary -Force
+        # Cargo publishes the canonical executable as a regular hard link to
+        # its hashed deps artifact on Windows. Hard links are expected here;
+        # only directories and path-redirection reparse points are rejected.
         if ($binaryItem.PSIsContainer -or
-            (($binaryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) -or
-            -not [string]::IsNullOrEmpty([string]$binaryItem.LinkType)) {
+            (($binaryItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)) {
             throw "desktop binary is not a regular non-reparse file"
         }
-        # Absence before build is the creation proof. Timestamp check closes coarse or stale copies.
-        if ($binaryItem.LastWriteTimeUtc -lt $provenanceBuildStartedUtc.AddSeconds(-2)) {
-            throw "desktop binary was not newly produced by this provenance build"
-        }
+        # The canonical path was absent before the successful canonical-target
+        # build. Its presence is the recreation proof; hard-link timestamps
+        # belong to the shared deps artifact and cannot prove link freshness.
         $binarySha256 = (Get-FileHash -LiteralPath $binary -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($binarySha256 -notmatch '^[0-9a-f]{64}$') {
             throw "desktop binary SHA-256 is invalid"
