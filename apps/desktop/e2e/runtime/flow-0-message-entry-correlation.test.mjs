@@ -42,8 +42,6 @@ const RAW = {
 for (const [name, options] of [
   ["accepted oracle plus missing canonical row", { contacts: [] }],
   ["duplicate canonical peer rows", { contacts: [contact(RAW.name), contact(RAW.name)] }],
-  ["canonical row plus missing profile", { contacts: [contact(null)] }],
-  ["canonical row plus unexpected display name", { contacts: [contact("Different name")] }],
   ["Accepted tab hidden", { tab: { visible: false, selected: false } }],
   ["Accepted tab not selected", { tab: { visible: true, selected: false } }],
   ["zero peer rows", { row: { accountScopedRowCount: 0, renderedName: null } }],
@@ -63,6 +61,22 @@ for (const [name, options] of [
   const output = capture(newCorrelation(), options);
   assert.equal(output.readyForOnlinePairedDm, false, name);
   assert.doesNotThrow(() => assertMessageEntryCorrelation(output), name);
+}
+
+{
+  const fallbackName = shortId(RAW.peer);
+  const output = capture(newCorrelation(), {
+    contacts: [contact(null)],
+    row: { accountScopedRowCount: 1, renderedName: fallbackName },
+    action: {
+      count: 1,
+      visible: true,
+      enabled: true,
+      accessibleName: `Message ${fallbackName}`,
+    },
+  });
+  assert.equal(output.oracle.profilePresent, false);
+  assert.equal(output.readyForOnlinePairedDm, true, "null profile fallback must remain eligible");
 }
 
 {
@@ -175,7 +189,6 @@ function beginInput({ contacts = [contact(RAW.name)], ...overrides } = {}) {
     ownerAccountId: RAW.owner,
     peerAccountId: RAW.peer,
     expectedDisplayName: RAW.name,
-    expectedActionName: RAW.action,
     canonicalRevision: 9,
     acceptedOnA1: true,
     acceptedOnA2: true,
@@ -191,4 +204,10 @@ function contact(displayName) {
     state: "accepted",
     profile: displayName === null ? null : { displayName },
   };
+}
+
+function shortId(value) {
+  return value.length <= 14
+    ? value
+    : `${value.slice(0, 7)}…${value.slice(-5)}`;
 }

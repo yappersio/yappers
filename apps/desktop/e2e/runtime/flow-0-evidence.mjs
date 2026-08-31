@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { assertObserverShape } from "./backup-confirmation-observer.mjs";
 import { assertMessageEntryCorrelation } from "./flow-0-message-entry-correlation.mjs";
+import { assertProductCanonicalCorrelation } from "./flow-0-product-canonical-correlation.mjs";
 
 const MAX_EVIDENCE_BYTES = 1_048_576;
 
@@ -45,6 +46,7 @@ export function assertFlow0Evidence(value) {
     "friendCorrelation",
     "friendSyncDiagnostics",
     "messageEntryCorrelation",
+    "productCanonicalCorrelation",
     "accountDevice",
     "friendship",
     "messages",
@@ -92,6 +94,9 @@ export function assertFlow0Evidence(value) {
   validateFriendSyncDiagnostics(value.friendSyncDiagnostics);
   if (value.messageEntryCorrelation !== null) {
     assertMessageEntryCorrelation(value.messageEntryCorrelation);
+  }
+  if (value.productCanonicalCorrelation !== null) {
+    assertProductCanonicalCorrelation(value.productCanonicalCorrelation);
   }
   if (value.failure !== null) {
     assertExactKeys(value.failure, ["phase", "code"]);

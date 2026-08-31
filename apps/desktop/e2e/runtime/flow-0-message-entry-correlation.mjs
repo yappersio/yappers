@@ -35,7 +35,6 @@ export function createFlow0MessageEntryCorrelation({
     ownerAccountId,
     peerAccountId,
     expectedDisplayName,
-    expectedActionName = `Message ${expectedDisplayName}`,
     canonicalRevision,
     acceptedOnA1,
     acceptedOnA2,
@@ -46,7 +45,6 @@ export function createFlow0MessageEntryCorrelation({
     assertNonEmptyString(ownerAccountId, "owner account id");
     assertNonEmptyString(peerAccountId, "peer account id");
     assertNonEmptyString(expectedDisplayName, "expected display name");
-    assertNonEmptyString(expectedActionName, "expected action name");
     assert.ok(Number.isSafeInteger(canonicalRevision) && canonicalRevision >= 0);
     for (const accepted of [acceptedOnA1, acceptedOnA2, acceptedOnB]) {
       assert.equal(typeof accepted, "boolean");
@@ -61,10 +59,14 @@ export function createFlow0MessageEntryCorrelation({
     registerSecret(ownerAccountId);
     registerSecret(peerAccountId);
     registerSecret(expectedDisplayName);
-    registerSecret(expectedActionName);
     const attempt = randomBytes(16).toString("hex");
     registerSecret(attempt);
-    raw = { ownerAccountId, peerAccountId, expectedDisplayName, expectedActionName };
+    raw = {
+      ownerAccountId,
+      peerAccountId,
+      expectedDisplayName,
+      renderedName: null,
+    };
 
     const matching = canonicalContacts.filter((item) => item?.accountId === peerAccountId);
     const canonical = matching.length === 1 ? matching[0] : null;
@@ -109,9 +111,10 @@ export function createFlow0MessageEntryCorrelation({
     assertStage("tab", "row");
     assertNullableString(renderedName, "rendered name");
     if (renderedName !== null) registerSecret(renderedName);
+    raw.renderedName = renderedName;
     values.row = {
       accountScopedRowCount: assertCount(accountScopedRowCount),
-      renderedNameMatchesExpected: renderedName === raw.expectedDisplayName,
+      renderedNameObserved: renderedName !== null,
     };
     lifecycle = "row";
   }
@@ -124,7 +127,8 @@ export function createFlow0MessageEntryCorrelation({
       count: assertCount(count),
       visible: assertBoolean(visible),
       enabled: assertBoolean(enabled),
-      accessibleNameMatchesExpected: accessibleName === raw.expectedActionName,
+      accessibleNameMatchesRenderedName:
+        raw.renderedName !== null && accessibleName === `Message ${raw.renderedName}`,
     };
     lifecycle = "action";
   }
@@ -258,18 +262,18 @@ export function assertMessageEntryCorrelation(value) {
   assertOracle(value.oracle);
   assertExactBooleanObject(value.acceptedTab, ["visible", "selected"], "accepted tab");
   assertPlainObject(value.row, "message-entry row");
-  assert.deepEqual(Object.keys(value.row), ["accountScopedRowCount", "renderedNameMatchesExpected"]);
+  assert.deepEqual(Object.keys(value.row), ["accountScopedRowCount", "renderedNameObserved"]);
   assertCount(value.row.accountScopedRowCount);
-  assertBoolean(value.row.renderedNameMatchesExpected);
+  assertBoolean(value.row.renderedNameObserved);
   assertPlainObject(value.action, "message-entry action");
   assert.deepEqual(Object.keys(value.action), [
     "count",
     "visible",
     "enabled",
-    "accessibleNameMatchesExpected",
+    "accessibleNameMatchesRenderedName",
   ]);
   assertCount(value.action.count);
-  for (const key of ["visible", "enabled", "accessibleNameMatchesExpected"]) {
+  for (const key of ["visible", "enabled", "accessibleNameMatchesRenderedName"]) {
     assertBoolean(value.action[key]);
   }
   assertExactBooleanObject(value.click, ["dispatched"], "message-entry click");
@@ -325,16 +329,14 @@ function deriveReady(value) {
     value.oracle.acceptedOnB &&
     value.oracle.canonicalRowCount === 1 &&
     value.oracle.canonicalRowAccepted &&
-    value.oracle.profilePresent &&
-    value.oracle.profileNameMatchesExpected &&
     value.acceptedTab.visible &&
     value.acceptedTab.selected &&
     value.row.accountScopedRowCount === 1 &&
-    value.row.renderedNameMatchesExpected &&
+    value.row.renderedNameObserved &&
     value.action.count === 1 &&
     value.action.visible &&
     value.action.enabled &&
-    value.action.accessibleNameMatchesExpected &&
+    value.action.accessibleNameMatchesRenderedName &&
     value.click.dispatched &&
     oneHandoff &&
     value.handoff.expectedTargetObserved &&

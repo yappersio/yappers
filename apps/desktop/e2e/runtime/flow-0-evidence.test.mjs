@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { assertFlow0Evidence, writeFlow0Evidence } from "./flow-0-evidence.mjs";
+import { createFlow0ProductCanonicalCorrelation } from "./flow-0-product-canonical-correlation.mjs";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "hub-flow0-evidence-test-"));
 const file = path.join(root, "evidence.json");
@@ -95,6 +96,12 @@ try {
   const messageEntryInventedReady = fixture();
   messageEntryInventedReady.messageEntryCorrelation.readyForOnlinePairedDm = false;
   assert.throws(() => assertFlow0Evidence(messageEntryInventedReady));
+  const productCanonicalExtra = fixture();
+  productCanonicalExtra.productCanonicalCorrelation.event.rawRevision = 9;
+  assert.throws(() => assertFlow0Evidence(productCanonicalExtra));
+  const productCanonicalInvented = fixture();
+  productCanonicalInvented.productCanonicalCorrelation.frontendCanonicalSawAcceptedPeer = false;
+  assert.throws(() => assertFlow0Evidence(productCanonicalInvented));
 
   await assert.rejects(
     writeFlow0Evidence(file, fixture(), ["embedded_recipient_offline_deferred"]),
@@ -105,7 +112,67 @@ try {
   await writeFlow0Evidence(file, fixture(), ["absent-secret"]);
   const written = JSON.parse(await readFile(file, "utf8"));
   assert.deepEqual(written, fixture());
-  assert.deepEqual(await readdir(root), ["evidence.json"]);
+
+  const correlationSecrets = [];
+  const correlation = createFlow0ProductCanonicalCorrelation({
+    runSecret: Buffer.alloc(32, 6),
+    registerSecret: (value) => correlationSecrets.push(value),
+  });
+  correlation.reset();
+  correlation.begin({
+    ownerAccountId: "owner-raw",
+    peerAccountId: "peer-raw",
+    sessionId: 4,
+  });
+  correlation.recordEvent({
+    accountId: "owner-raw",
+    sessionId: 4,
+    full: false,
+    accountScope: true,
+    revision: 9,
+  });
+  correlation.recordProductSnapshot({
+    source: "product",
+    accountId: "owner-raw",
+    revision: 9,
+    oracleRevision: 9,
+    contacts: [
+      {
+        accountId: "peer-raw",
+        state: "accepted",
+        profile: { displayName: "Peer raw" },
+      },
+    ],
+  });
+  correlation.recordCommandLens({
+    commandOpened: true,
+    query: "peer-raw",
+    options: [
+      { id: "person:peer-raw", title: "Peer raw" },
+      { id: "message:peer-raw", title: "Peer raw" },
+    ],
+    queryCleared: true,
+    commandClosed: true,
+  });
+  correlation.recordPeopleState({
+    searchObserved: true,
+    search: "",
+    acceptedTabVisible: true,
+    acceptedTabSelected: true,
+  });
+  const withCorrelation = fixture();
+  withCorrelation.productCanonicalCorrelation = correlation.seal();
+  correlation.clear();
+  assert.equal(correlationSecrets.includes("accepted"), false);
+  const correlationFile = path.join(root, "correlation-evidence.json");
+  await writeFlow0Evidence(correlationFile, withCorrelation, [
+    ...correlationSecrets,
+    "absent-correlation-secret",
+  ]);
+  assert.deepEqual(
+    (await readdir(root)).sort(),
+    ["correlation-evidence.json", "evidence.json"],
+  );
 } finally {
   await rm(root, { recursive: true, force: true });
 }
@@ -197,6 +264,7 @@ function fixture() {
       a2: { state: "not_observed" },
     },
     messageEntryCorrelation: messageEntryCorrelation(),
+    productCanonicalCorrelation: productCanonicalCorrelation(),
     accountDevice: { pairedRestartExact: true },
     friendship: { acceptedOnA1A2B: true },
     messages: {
@@ -232,12 +300,12 @@ function messageEntryCorrelation() {
       profileNameMatchesExpected: true,
     },
     acceptedTab: { visible: true, selected: true },
-    row: { accountScopedRowCount: 1, renderedNameMatchesExpected: true },
+    row: { accountScopedRowCount: 1, renderedNameObserved: true },
     action: {
       count: 1,
       visible: true,
       enabled: true,
-      accessibleNameMatchesExpected: true,
+      accessibleNameMatchesRenderedName: true,
     },
     click: { dispatched: true },
     handoff: {
@@ -249,5 +317,50 @@ function messageEntryCorrelation() {
     },
     draft: { count: 1, visible: true, enabled: true },
     readyForOnlinePairedDm: true,
+  };
+}
+
+function productCanonicalCorrelation() {
+  return {
+    resetCount: 1,
+    sealed: true,
+    duplicateObserved: false,
+    attemptToken: "a".repeat(16),
+    ownerToken: "b".repeat(16),
+    peerToken: "c".repeat(16),
+    event: {
+      relevantCount: 1,
+      accountMatched: true,
+      sessionStable: true,
+      fullObserved: false,
+      accountScopeObserved: true,
+      revisionToken: "d".repeat(16),
+    },
+    productSnapshot: {
+      completedCount: 1,
+      afterRelevantEvent: true,
+      accountMatched: true,
+      revisionAtLeastEvent: true,
+      revisionMatchesOracle: true,
+      peerRowCount: 1,
+      peerAccepted: true,
+      profilePresent: false,
+    },
+    canonicalWitness: {
+      commandOpened: true,
+      fullPeerQueryEntered: true,
+      exactPeopleOptionCount: 1,
+      exactMessageOptionCount: 1,
+      fallbackTitleMatches: true,
+      queryCleared: true,
+      commandClosed: true,
+    },
+    peopleState: {
+      searchObserved: true,
+      searchEmpty: true,
+      acceptedTabVisible: true,
+      acceptedTabSelected: true,
+    },
+    frontendCanonicalSawAcceptedPeer: true,
   };
 }

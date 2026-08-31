@@ -13,6 +13,12 @@ import {
 import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
 import { createFlow0MessageEntryCorrelation } from "./runtime/flow-0-message-entry-correlation.mjs";
 import {
+  createFlow0ProductCanonicalCorrelation,
+  installFlow0ProductCanonicalObserver,
+  invokeFlow0ProductCanonicalOracle,
+  takeFlow0ProductCanonicalObserver,
+} from "./runtime/flow-0-product-canonical-correlation.mjs";
+import {
   assertGitSourceStateUnchanged,
   loadBinaryProvenance,
   readCleanGitSourceState,
@@ -49,6 +55,7 @@ const evidenceFile = path.join(
 const startupTimeoutMs = 60_000;
 const workflowTimeoutMs = 180_000;
 const receiptTimeoutMs = 240_000;
+const correlationTimeoutMs = 15_000;
 const runId = `${process.pid}-${Date.now()}`;
 const names = {
   a1: `Flow Owner ${runId}`,
@@ -97,6 +104,7 @@ const runtimeOwner = await createRuntimeRoot("hub-stage4-flow0-");
 const clientById = new Map();
 const apps = new Map();
 const launchedApps = [];
+const productCanonicalObservedPages = new WeakSet();
 const secrets = new SecretRegistry();
 const tokenKey = randomBytes(32);
 let runtimeExecutable = null;
@@ -124,6 +132,7 @@ const evidence = {
   friendCorrelation: null,
   friendSyncDiagnostics: null,
   messageEntryCorrelation: null,
+  productCanonicalCorrelation: null,
   accountDevice: null,
   friendship: null,
   messages: null,
@@ -207,6 +216,12 @@ try {
     activeOwnerContinued: null,
   };
   mark("pair_and_restart_a2");
+
+  await installFlow0ProductCanonicalObserver(app("a2").page, {
+    ownerAccountId: a1Ready.accountId,
+    peerAccountId: bReady.accountId,
+  });
+  productCanonicalObservedPages.add(app("a2").page);
 
   phase = "friend_accept";
   const bInvite = await prepareFriendInvite(app("b").page);
@@ -314,6 +329,15 @@ try {
   evidence.failure = { phase, code: errorCode(error) };
 } finally {
   const cleanupFailures = [];
+  if (apps.has("a2") && productCanonicalObservedPages.has(app("a2").page)) {
+    try {
+      const observed = await takeFlow0ProductCanonicalObserver(app("a2").page);
+      productCanonicalObservedPages.delete(app("a2").page);
+      assertProductCanonicalObserverCleanup(observed);
+    } catch (error) {
+      cleanupFailures.push(error);
+    }
+  }
   const stops = await Promise.allSettled([...apps.keys()].map((clientId) => stop(clientId)));
   for (const result of stops) {
     if (result.status === "rejected") cleanupFailures.push(result.reason);
@@ -960,6 +984,111 @@ async function openPeople(page) {
   });
 }
 
+function assertProductCanonicalObserverCleanup(observed) {
+  assert.deepEqual(observed.cleanup, {
+    invokeRestored: true,
+    unlistenAttempted: true,
+    unlistenSucceeded: true,
+    callbackUnregistered: true,
+    globalDeleted: true,
+  });
+}
+
+async function observeProductCanonicalCommandLens(page, peerAccountId) {
+  const dialog = page.getByRole("dialog", { name: "Command Lens", exact: true });
+  const query = page.getByRole("combobox", { name: "Command Lens", exact: true });
+  let commandOpened = false;
+  let enteredQuery = "";
+  let options = [];
+  let queryCleared = false;
+  let commandClosed = false;
+  let failure = null;
+  let cause = null;
+  const remember = (code, error) => {
+    if (failure === null) {
+      failure = code;
+      cause = error;
+    }
+  };
+  try {
+    await page.keyboard.press("Control+K");
+    await dialog.waitFor({ timeout: correlationTimeoutMs });
+    commandOpened = true;
+    await query.fill(peerAccountId);
+    enteredQuery = await query.inputValue();
+    const optionIds = [
+      `person:${peerAccountId}`,
+      `message:${peerAccountId}`,
+    ];
+    const optionDomIds = optionIds.map(commandOptionDomId);
+    await page.waitForFunction(
+      ({ expectedQuery, expectedOptionIds }) => {
+        const input = document.querySelector("#command-lens input[role='combobox']");
+        return (
+          input instanceof HTMLInputElement &&
+          input.value === expectedQuery &&
+          (expectedOptionIds.some((id) => document.getElementById(id) !== null) ||
+            document.querySelector("#command-lens .command-empty") !== null)
+        );
+      },
+      { expectedQuery: peerAccountId, expectedOptionIds: optionDomIds },
+      { timeout: correlationTimeoutMs },
+    );
+    const captured = [];
+    for (const optionId of optionIds) {
+      const option = page.locator(`#${commandOptionDomId(optionId)}`);
+      const count = saturatingDomCount(await option.count());
+      for (let index = 0; index < count; index += 1) {
+        const title = await option.nth(index).locator("strong").textContent();
+        if (title === null || title.length === 0) {
+          remember("product_canonical_command_capture_unavailable");
+          continue;
+        }
+        captured.push({ id: optionId, title });
+      }
+    }
+    options = captured;
+  } catch (error) {
+    remember("product_canonical_command_capture_unavailable", error);
+  } finally {
+    try {
+      if ((await query.count()) === 1) {
+        await query.fill("");
+        queryCleared = (await query.inputValue()) === "";
+      }
+    } catch (error) {
+      remember("product_canonical_command_cleanup_failed", error);
+    }
+    try {
+      await page.keyboard.press("Escape");
+      if ((await dialog.count()) === 1) {
+        await dialog.waitFor({ state: "detached", timeout: correlationTimeoutMs });
+      }
+      commandClosed = (await dialog.count()) === 0;
+    } catch (error) {
+      remember("product_canonical_command_cleanup_failed", error);
+    }
+    if (!queryCleared || !commandClosed) {
+      remember("product_canonical_command_cleanup_failed");
+    }
+  }
+  return {
+    record: {
+      commandOpened,
+      query: enteredQuery,
+      options,
+      queryCleared,
+      commandClosed,
+    },
+    failure,
+    cause,
+  };
+}
+
+function commandOptionDomId(id) {
+  return `command-option-${id.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
+}
+
 async function openConversationWithCorrelation({
   page,
   ownerAccountId,
@@ -999,6 +1128,12 @@ async function openConversationWithCorrelation({
     }
   };
 
+  let productCorrelation = null;
+  const lens = await observeProductCanonicalCommandLens(page, peerAccountId);
+  if (lens.failure !== null) {
+    rememberFailure(lens.failure, lens.cause);
+  }
+
   const acceptedTab = page.getByRole("tab", { name: /^Accepted\b/u });
   try {
     await openPeople(page);
@@ -1018,6 +1153,78 @@ async function openConversationWithCorrelation({
     rememberFailure("message_entry_capture_unavailable", error);
   }
   correlation.recordAcceptedTab(tabObservation);
+  let peopleSearch = "";
+  let peopleSearchObserved = false;
+  try {
+    const search = page.getByRole("searchbox", { name: "Search people", exact: true });
+    if ((await search.count()) !== 1) {
+      rememberFailure("product_canonical_people_capture_unavailable");
+    } else {
+      peopleSearch = await search.inputValue();
+      peopleSearchObserved = true;
+    }
+  } catch (error) {
+    rememberFailure("product_canonical_people_capture_unavailable", error);
+  }
+  try {
+    const observed = await takeFlow0ProductCanonicalObserver(page);
+    productCanonicalObservedPages.delete(page);
+    assertProductCanonicalObserverCleanup(observed);
+    if (observed.overflow.events || observed.overflow.productSnapshots) {
+      rememberFailure("product_canonical_observer_overflow");
+    }
+    const sessionId =
+      observed.records.find(
+        (record) =>
+          record.kind === "event" &&
+          record.accountId === ownerAccountId &&
+          (typeof record.sessionId === "string" || Number.isSafeInteger(record.sessionId)),
+      )?.sessionId ?? `unobserved-session-${runId}`;
+    const productRunSecret = randomBytes(32);
+    productCorrelation = createFlow0ProductCanonicalCorrelation({
+      runSecret: productRunSecret,
+      registerSecret: (value) => secrets.add(value),
+    });
+    productRunSecret.fill(0);
+    productCorrelation.reset();
+    productCorrelation.begin({ ownerAccountId, peerAccountId, sessionId });
+    for (const record of observed.records) {
+      try {
+        if (
+          record.kind === "event" &&
+          typeof record.accountId === "string" &&
+          (typeof record.sessionId === "string" || Number.isSafeInteger(record.sessionId)) &&
+          Number.isSafeInteger(record.revision)
+        ) {
+          productCorrelation.recordEvent(record);
+        } else if (
+          record.kind === "productSnapshot" &&
+          typeof record.accountId === "string" &&
+          Number.isSafeInteger(record.revision) &&
+          Array.isArray(record.contacts)
+        ) {
+          productCorrelation.recordProductSnapshot({
+            ...record,
+            oracleRevision: current.revision,
+          });
+        } else {
+          rememberFailure("product_canonical_capture_unavailable");
+        }
+      } catch (error) {
+        rememberFailure("product_canonical_capture_unavailable", error);
+      }
+    }
+    productCorrelation.recordCommandLens(lens.record);
+    productCorrelation.recordPeopleState({
+      searchObserved: peopleSearchObserved,
+      search: peopleSearch,
+      acceptedTabVisible: tabObservation.visible,
+      acceptedTabSelected: tabObservation.selected,
+    });
+    evidence.productCanonicalCorrelation = productCorrelation.seal();
+  } catch (error) {
+    rememberFailure("product_canonical_capture_unavailable", error);
+  }
 
   let rowObservation = {
     accountScopedRowCount: 0,
@@ -1031,20 +1238,30 @@ async function openConversationWithCorrelation({
   }
   correlation.recordDomRow(rowObservation);
 
-  const expectedActionName = `Message ${peerName}`;
-  const messageAction = page.getByRole("button", {
-    name: expectedActionName,
-    exact: true,
-  });
+  const observedActionName = rowObservation.action.accessibleName;
+  const messageAction =
+    rowObservation.accountScopedRowCount === 1 &&
+    rowObservation.action.count === 1 &&
+    typeof observedActionName === "string"
+      ? page
+          .locator(
+            `[data-contact-account-id=${JSON.stringify(peerAccountId)}]`,
+          )
+          .getByRole("button", { name: observedActionName, exact: true })
+      : null;
   correlation.recordAction(rowObservation.action);
 
   let clickDispatched = false;
   if (failure === null) {
-    try {
-      await messageAction.click();
-      clickDispatched = true;
-    } catch (error) {
-      rememberFailure("message_entry_action_unavailable", error);
+    if (messageAction === null) {
+      rememberFailure("message_entry_action_unavailable");
+    } else {
+      try {
+        await messageAction.click();
+        clickDispatched = true;
+      } catch (error) {
+        rememberFailure("message_entry_action_unavailable", error);
+      }
     }
   }
   correlation.recordClick({ dispatched: clickDispatched });
@@ -1101,6 +1318,7 @@ async function openConversationWithCorrelation({
     });
   }
   } finally {
+    productCorrelation?.clear();
     correlation.clear();
   }
 }
@@ -1367,6 +1585,9 @@ async function assertInitialAttempt(page, deliveryId, packetId) {
 }
 
 async function oracle(page, command, args = {}) {
+  if (productCanonicalObservedPages.has(page)) {
+    return invokeFlow0ProductCanonicalOracle(page, command, args);
+  }
   return page.evaluate(
     ({ name, payload }) => window.__TAURI_INTERNALS__.invoke(name, payload),
     { name: command, payload: args },
