@@ -13,10 +13,8 @@ import {
 import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
 import { createFlow0MessageEntryCorrelation } from "./runtime/flow-0-message-entry-correlation.mjs";
 import {
+  captureFlow0ProductCanonicalEvaluation,
   createFlow0ProductCanonicalCorrelation,
-  installFlow0ProductCanonicalObserver,
-  invokeFlow0ProductCanonicalOracle,
-  takeFlow0ProductCanonicalObserver,
 } from "./runtime/flow-0-product-canonical-correlation.mjs";
 import {
   assertGitSourceStateUnchanged,
@@ -104,7 +102,6 @@ const runtimeOwner = await createRuntimeRoot("hub-stage4-flow0-");
 const clientById = new Map();
 const apps = new Map();
 const launchedApps = [];
-const productCanonicalObservedPages = new WeakSet();
 const secrets = new SecretRegistry();
 const tokenKey = randomBytes(32);
 let runtimeExecutable = null;
@@ -217,12 +214,6 @@ try {
   };
   mark("pair_and_restart_a2");
 
-  await installFlow0ProductCanonicalObserver(app("a2").page, {
-    ownerAccountId: a1Ready.accountId,
-    peerAccountId: bReady.accountId,
-  });
-  productCanonicalObservedPages.add(app("a2").page);
-
   phase = "friend_accept";
   const bInvite = await prepareFriendInvite(app("b").page);
   secrets.add(bInvite);
@@ -329,15 +320,6 @@ try {
   evidence.failure = { phase, code: errorCode(error) };
 } finally {
   const cleanupFailures = [];
-  if (apps.has("a2") && productCanonicalObservedPages.has(app("a2").page)) {
-    try {
-      const observed = await takeFlow0ProductCanonicalObserver(app("a2").page);
-      productCanonicalObservedPages.delete(app("a2").page);
-      assertProductCanonicalObserverCleanup(observed);
-    } catch (error) {
-      cleanupFailures.push(error);
-    }
-  }
   const stops = await Promise.allSettled([...apps.keys()].map((clientId) => stop(clientId)));
   for (const result of stops) {
     if (result.status === "rejected") cleanupFailures.push(result.reason);
@@ -984,22 +966,10 @@ async function openPeople(page) {
   });
 }
 
-function assertProductCanonicalObserverCleanup(observed) {
-  assert.deepEqual(observed.cleanup, {
-    invokeRestored: true,
-    unlistenAttempted: true,
-    unlistenSucceeded: true,
-    callbackUnregistered: true,
-    globalDeleted: true,
-  });
-}
-
 async function observeProductCanonicalCommandLens(page, peerAccountId) {
   const dialog = page.getByRole("dialog", { name: "Command Lens", exact: true });
   const query = dialog.getByRole("combobox", { name: "Command Lens" });
-  let commandOpened = false;
-  let enteredQuery = "";
-  let options = [];
+  let record = null;
   let queryCleared = false;
   let commandClosed = false;
   let failure = null;
@@ -1013,9 +983,7 @@ async function observeProductCanonicalCommandLens(page, peerAccountId) {
   try {
     await page.keyboard.press("Control+K");
     await dialog.waitFor({ timeout: correlationTimeoutMs });
-    commandOpened = true;
     await query.fill(peerAccountId);
-    enteredQuery = await query.inputValue();
     const optionIds = [
       `person:${peerAccountId}`,
       `message:${peerAccountId}`,
@@ -1034,20 +1002,19 @@ async function observeProductCanonicalCommandLens(page, peerAccountId) {
       { expectedQuery: peerAccountId, expectedOptionIds: optionDomIds },
       { timeout: correlationTimeoutMs },
     );
-    const captured = [];
-    for (const optionId of optionIds) {
-      const option = page.locator(`#${commandOptionDomId(optionId)}`);
-      const count = saturatingDomCount(await option.count());
-      for (let index = 0; index < count; index += 1) {
-        const title = await option.nth(index).locator("strong").textContent();
-        if (title === null || title.length === 0) {
-          remember("product_canonical_command_capture_unavailable");
-          continue;
-        }
-        captured.push({ id: optionId, title });
-      }
+    record = await captureFlow0ProductCanonicalEvaluation(page, {
+      enabled: true,
+      evaluationId: 1,
+      capacity: 8,
+      expectedQuery: peerAccountId,
+      exactOptions: [
+        { kind: "people", domId: optionDomIds[0] },
+        { kind: "messages", domId: optionDomIds[1] },
+      ],
+    });
+    if (record.product.status !== "completed" || record.observer === null) {
+      remember("product_canonical_command_capture_unavailable");
     }
-    options = captured;
   } catch (error) {
     remember("product_canonical_command_capture_unavailable", error);
   } finally {
@@ -1073,13 +1040,8 @@ async function observeProductCanonicalCommandLens(page, peerAccountId) {
     }
   }
   return {
-    record: {
-      commandOpened,
-      query: enteredQuery,
-      options,
-      queryCleared,
-      commandClosed,
-    },
+    record,
+    cleanup: { queryCleared, commandClosed },
     failure,
     cause,
   };
@@ -1167,19 +1129,9 @@ async function openConversationWithCorrelation({
     rememberFailure("product_canonical_people_capture_unavailable", error);
   }
   try {
-    const observed = await takeFlow0ProductCanonicalObserver(page);
-    productCanonicalObservedPages.delete(page);
-    assertProductCanonicalObserverCleanup(observed);
-    if (observed.overflow.events || observed.overflow.productSnapshots) {
-      rememberFailure("product_canonical_observer_overflow");
+    if (lens.record === null) {
+      throw new Error("evaluation-owned terminal evidence is missing");
     }
-    const sessionId =
-      observed.records.find(
-        (record) =>
-          record.kind === "event" &&
-          record.accountId === ownerAccountId &&
-          (typeof record.sessionId === "string" || Number.isSafeInteger(record.sessionId)),
-      )?.sessionId ?? `unobserved-session-${runId}`;
     const productRunSecret = randomBytes(32);
     productCorrelation = createFlow0ProductCanonicalCorrelation({
       runSecret: productRunSecret,
@@ -1187,34 +1139,8 @@ async function openConversationWithCorrelation({
     });
     productRunSecret.fill(0);
     productCorrelation.reset();
-    productCorrelation.begin({ ownerAccountId, peerAccountId, sessionId });
-    for (const record of observed.records) {
-      try {
-        if (
-          record.kind === "event" &&
-          typeof record.accountId === "string" &&
-          (typeof record.sessionId === "string" || Number.isSafeInteger(record.sessionId)) &&
-          Number.isSafeInteger(record.revision)
-        ) {
-          productCorrelation.recordEvent(record);
-        } else if (
-          record.kind === "productSnapshot" &&
-          typeof record.accountId === "string" &&
-          Number.isSafeInteger(record.revision) &&
-          Array.isArray(record.contacts)
-        ) {
-          productCorrelation.recordProductSnapshot({
-            ...record,
-            oracleRevision: current.revision,
-          });
-        } else {
-          rememberFailure("product_canonical_capture_unavailable");
-        }
-      } catch (error) {
-        rememberFailure("product_canonical_capture_unavailable", error);
-      }
-    }
-    productCorrelation.recordCommandLens(lens.record);
+    productCorrelation.begin({ ownerAccountId, peerAccountId });
+    productCorrelation.recordEvaluation(lens.record);
     productCorrelation.recordPeopleState({
       searchObserved: peopleSearchObserved,
       search: peopleSearch,
@@ -1222,6 +1148,9 @@ async function openConversationWithCorrelation({
       acceptedTabSelected: tabObservation.selected,
     });
     evidence.productCanonicalCorrelation = productCorrelation.seal();
+    if (!evidence.productCanonicalCorrelation.frontendCanonicalSawAcceptedPeer) {
+      rememberFailure("product_canonical_not_ready");
+    }
   } catch (error) {
     rememberFailure("product_canonical_capture_unavailable", error);
   }
@@ -1585,9 +1514,6 @@ async function assertInitialAttempt(page, deliveryId, packetId) {
 }
 
 async function oracle(page, command, args = {}) {
-  if (productCanonicalObservedPages.has(page)) {
-    return invokeFlow0ProductCanonicalOracle(page, command, args);
-  }
   return page.evaluate(
     ({ name, payload }) => window.__TAURI_INTERNALS__.invoke(name, payload),
     { name: command, payload: args },

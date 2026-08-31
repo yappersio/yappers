@@ -1,760 +1,404 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
-import {
+const observerModule = await import("./flow-0-product-canonical-correlation.mjs");
+const {
   assertProductCanonicalCorrelation,
+  captureFlow0ProductCanonicalEvaluation,
   createFlow0ProductCanonicalCorrelation,
-  installFlow0ProductCanonicalObserver,
-  invokeFlow0ProductCanonicalOracle,
-  takeFlow0ProductCanonicalObserver,
-} from "./flow-0-product-canonical-correlation.mjs";
+  evaluateFlow0ProductCanonicalPage,
+} = observerModule;
+
+assert.equal(
+  typeof evaluateFlow0ProductCanonicalPage,
+  "function",
+  "evaluation-owned terminal evaluator is required",
+);
+assert.equal(
+  typeof captureFlow0ProductCanonicalEvaluation,
+  "function",
+  "page-evaluation wrapper is required",
+);
 
 const RAW = {
   owner: "owner-account-raw",
   peer: "peer-account-raw",
-  session: "a2-session-raw",
-  profile: "Peer Visible Name",
-  query: "people search raw",
-  route: "/messages/classic/peer-account-raw",
-  capability: "capability-raw",
-  message: "message body raw",
+  title: "Peer Visible Name",
+  address: "127.0.0.1:43123",
+  path: "C:\\secret\\file.txt",
+  message: "message plaintext raw",
+  secret: "observer-secret-raw",
 };
 
-{
+provesFreshZeroObservationSealsOnce();
+provesObservedEvaluationSealsOnce();
+provesCutoffBeforeAndAfterObservation();
+provesOptionSnapshotIsEvaluationLocal();
+await provesWrapperCapturesOnlyInsideEvaluation();
+provesFinalizerGuardAndPublicationOrder();
+provesCompletionFailureAndCancellation();
+await provesPageDestructionRejectsIncompleteEvidence();
+provesDisabledAndEnabledProductEquality();
+provesCapacitySaturationIsProductNeutral();
+provesEvaluationIdentityAndRedaction();
+await provesDiscardedDesignsDidNotReturn();
+
+process.stdout.write("Flow 0 evaluation-owned terminal seal tests passed.\n");
+
+function provesFreshZeroObservationSealsOnce() {
+  installDom({ query: RAW.peer, options: [] });
+  const result = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 1 }));
+  assert.equal(result.observer.observationCount, 0);
+  assert.equal(result.observer.finalizationCount, 1);
+  assert.equal(result.observer.terminal, true);
+  assert.equal(Object.isFrozen(result.observer), true);
+}
+
+function provesObservedEvaluationSealsOnce() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  const result = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 2 }), {
+    afterObservations(controller) {
+      assert.equal(controller.observe("people"), true);
+      assert.equal(controller.observe("messages"), true);
+    },
+  });
+  assert.equal(result.observer.observationCount, 2);
+  assert.equal(result.observer.finalizationCount, 1);
+  assert.equal(result.observer.disposition, "completed");
+}
+
+async function provesWrapperCapturesOnlyInsideEvaluation() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  let queryReads = 0;
+  const counted = evaluationOption({ evaluationId: 15, expectedQuery: RAW.peer });
+  Object.defineProperty(counted, "expectedQuery", {
+    enumerable: true,
+    configurable: true,
+    get() {
+      queryReads += 1;
+      return RAW.peer;
+    },
+  });
+  const directPage = {
+    evaluate: async (operation, value) => operation(value),
+  };
+  const countedResult = await captureFlow0ProductCanonicalEvaluation(directPage, counted);
+  assert.equal(queryReads, 1, "wrapper must not inspect option before evaluation capture");
+  assert.equal(countedResult.product.fullQueryEntered, true);
+
+  installDom({ query: "next-peer", options: exactDomOptions("next-peer", "Next Peer") });
+  const mutable = evaluationOption({ evaluationId: 16, expectedQuery: RAW.peer });
+  const mutatingPage = {
+    evaluate: async (operation, value) => {
+      Object.assign(
+        value.option,
+        evaluationOption({ evaluationId: 17, expectedQuery: "next-peer" }),
+      );
+      return operation(value);
+    },
+  };
+  const mutated = await captureFlow0ProductCanonicalEvaluation(mutatingPage, mutable);
+  assert.equal(mutated.evaluationId, 17);
+  assert.equal(mutated.product.fullQueryEntered, true);
+}
+
+function provesCutoffBeforeAndAfterObservation() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  const before = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 3 }), {
+    beforeObservations(controller) {
+      controller.cutoff();
+    },
+  });
+  assert.equal(before.observer.observationCount, 0);
+  assert.equal(before.observer.finalizationCount, 1);
+
+  const after = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 4 }), {
+    afterCutoff(controller) {
+      assert.equal(controller.observe("auxiliary"), false);
+      assert.equal(controller.observe("people"), false);
+    },
+  });
+  assert.equal(after.observer.observationCount, 2);
+  assert.equal(after.observer.finalizationCount, 1);
+}
+
+function provesOptionSnapshotIsEvaluationLocal() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  const option = evaluationOption({ evaluationId: 5, expectedQuery: RAW.peer });
+  let reads = 0;
+  const source = {
+    get option() {
+      reads += 1;
+      return option;
+    },
+  };
+  const first = evaluateFlow0ProductCanonicalPage(source, {
+    afterOptionCapture(captured) {
+      assert.equal(Object.isFrozen(captured), true);
+      assert.equal(Object.isFrozen(captured.exactOptions), true);
+      assert.equal(Object.isFrozen(captured.exactOptions[0]), true);
+      Object.assign(
+        option,
+        evaluationOption({ evaluationId: 6, expectedQuery: "next-peer" }),
+      );
+    },
+  });
+  assert.equal(reads, 1);
+  assert.equal(first.product.query, RAW.peer);
+  assert.equal(first.product.fullQueryEntered, true);
+
+  installDom({ query: "next-peer", options: exactDomOptions("next-peer", "Next Peer") });
+  const second = evaluateFlow0ProductCanonicalPage(source);
+  assert.equal(reads, 2);
+  assert.equal(second.evaluationId, 6);
+  assert.equal(second.product.query, "next-peer");
+  assert.equal(second.product.fullQueryEntered, true);
+  assert.equal(second.observer.finalizationCount, 1);
+}
+
+function provesFinalizerGuardAndPublicationOrder() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  let firstSnapshot = null;
+  const result = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 7 }), {
+    beforeFinalization(controller) {
+      assert.equal(controller.readTerminal(), null);
+    },
+    afterFinalization(controller, snapshot) {
+      firstSnapshot = snapshot;
+      assert.equal(controller.finalize("capture_failed"), snapshot);
+      assert.equal(controller.finalize("cancelled"), snapshot);
+      assert.equal(snapshot.finalizationCount, 1);
+      assert.equal(Object.isFrozen(snapshot), true);
+    },
+  });
+  assert.equal(result.observer, firstSnapshot);
+  assert.equal(result.observer.disposition, "completed");
+}
+
+function provesCompletionFailureAndCancellation() {
+  for (const [evaluationId, thrown, disposition] of [
+    [8, null, "completed"],
+    [9, Object.assign(new Error("raw typed failure"), { code: "typed_failure" }), "capture_failed"],
+    [10, Object.assign(new Error("raw cancellation"), { name: "AbortError" }), "cancelled"],
+  ]) {
+    installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+    const hooks =
+      thrown === null
+        ? undefined
+        : { afterObservations: () => { throw thrown; } };
+    const result = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId }), hooks);
+    assert.equal(result.observer.disposition, disposition);
+    assert.equal(result.observer.finalizationCount, 1);
+    assert.equal(result.observer.terminal, true);
+    if (thrown !== null) assert.equal(result.observer.observationCount, 2);
+    assert.doesNotMatch(JSON.stringify(result.observer), /raw typed|raw cancellation/u);
+  }
+}
+
+async function provesPageDestructionRejectsIncompleteEvidence() {
+  const page = {
+    evaluate: async () => {
+      throw Object.assign(new Error("page destroyed"), { code: "PAGE_CLOSED" });
+    },
+  };
+  await assert.rejects(
+    captureFlow0ProductCanonicalEvaluation(page, evaluationOption({ evaluationId: 11 })),
+    /page destroyed/u,
+  );
+  const incomplete = correlationInput();
+  incomplete.observer.finalizationCount = 0;
+  assert.throws(() => assertProductCanonicalCorrelation(incomplete));
+}
+
+function provesDisabledAndEnabledProductEquality() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  const disabled = evaluateFlow0ProductCanonicalPage(
+    envelope({ enabled: false, evaluationId: 12 }),
+  );
+  const enabled = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 12 }));
+  assert.deepEqual(enabled.product, disabled.product);
+  assert.equal(disabled.observer, null);
+  assert.equal(enabled.observer.finalizationCount, 1);
+  assert.equal(globalThis.__observerDomMutationCount, 0);
+}
+
+function provesCapacitySaturationIsProductNeutral() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  const disabled = evaluateFlow0ProductCanonicalPage(
+    envelope({ enabled: false, evaluationId: 13, capacity: 1 }),
+  );
+  const saturated = evaluateFlow0ProductCanonicalPage(
+    envelope({ evaluationId: 13, capacity: 1 }),
+    {
+      afterObservations(controller) {
+        controller.observe("auxiliary");
+      },
+    },
+  );
+  assert.equal(saturated.observer.observationCount, 1);
+  assert.equal(saturated.observer.overflow, true);
+  assert.equal(saturated.observer.finalizationCount, 1);
+  assert.deepEqual(saturated.product, disabled.product);
+}
+
+function provesEvaluationIdentityAndRedaction() {
+  installDom({ query: RAW.peer, options: exactDomOptions(RAW.peer, RAW.title) });
+  const evaluation = evaluateFlow0ProductCanonicalPage(envelope({ evaluationId: 14 }));
+  assert.equal(evaluation.evaluationId, 14);
+  assert.equal(evaluation.observer.evaluationId, 14);
+
   const secrets = [];
   const correlation = createFlow0ProductCanonicalCorrelation({
     runSecret: Buffer.alloc(32, 7),
     registerSecret: (value) => secrets.push(value),
   });
-  assert.throws(() => correlation.begin(beginInput()), /reset/u);
-  const output = capture(correlation);
-  assert.equal(output.frontendCanonicalSawAcceptedPeer, true);
-  assert.equal(output.duplicateObserved, false);
-  assert.equal(output.productSnapshot.profilePresent, true);
-  assert.equal(Object.isFrozen(output), true);
-  assert.doesNotMatch(
-    JSON.stringify(output),
-    /owner-account|peer-account|a2-session|Visible Name|people search|\/messages|capability|message body/u,
-  );
-  for (const value of [RAW.owner, RAW.peer, RAW.session, RAW.profile]) {
-    assert.equal(secrets.includes(value), true, `missing secret registration for ${value}`);
-  }
-  assert.doesNotThrow(() => assertProductCanonicalCorrelation(output));
-  assert.throws(() => correlation.recordEvent(event()), /out of order/u);
-  assert.throws(() => correlation.seal(), /out of order/u);
-  correlation.clear();
-  assert.throws(() => correlation.clear(), /already cleared/u);
-  assert.throws(() => correlation.recordPeopleState(people()), /out of order/u);
-}
-
-for (const [name, options] of [
-  ["incomplete query", { lens: { query: "peer" } }],
-  ["unrelated result group", { lens: { options: [{ id: "other:group", title: "Other" }] } }],
-  ["missing People option", { lens: { options: [{ id: `message:${RAW.peer}`, title: fallback() }] } }],
-  ["missing Messages option", { lens: { options: [{ id: `person:${RAW.peer}`, title: fallback() }] } }],
-  ["duplicate People option", { lens: { options: [person(), person(), message()] } }],
-  ["duplicate Messages option", { lens: { options: [person(), message(), message()] } }],
-  ["two People and no Messages", { lens: { options: [person(), person()] } }],
-  ["no People and two Messages", { lens: { options: [message(), message()] } }],
-  ["query cleanup failed", { lens: { queryCleared: false } }],
-  ["Command Lens close failed", { lens: { commandClosed: false } }],
-  ["Command Lens did not open", { lens: { commandOpened: false, query: "" } }],
-]) {
-  const output = capture(newCorrelation(), options);
-  assert.equal(output.frontendCanonicalSawAcceptedPeer, false, name);
-  assert.doesNotThrow(() => assertProductCanonicalCorrelation(output), name);
-}
-
-for (const [name, options, expected] of [
-  ["nonempty People search", { people: { search: RAW.query } }, { searchObserved: true, searchEmpty: false, acceptedTabVisible: true, acceptedTabSelected: true }],
-  ["Accepted tab hidden", { people: { acceptedTabVisible: false, acceptedTabSelected: false } }, { searchObserved: true, searchEmpty: true, acceptedTabVisible: false, acceptedTabSelected: false }],
-  ["Accepted tab unselected", { people: { acceptedTabVisible: true, acceptedTabSelected: false } }, { searchObserved: true, searchEmpty: true, acceptedTabVisible: true, acceptedTabSelected: false }],
-]) {
-  const output = capture(newCorrelation(), options);
-  assert.deepEqual(output.peopleState, expected, name);
-  assert.doesNotThrow(() => assertProductCanonicalCorrelation(output), name);
-}
-
-{
-  const output = capture(newCorrelation(), {
-    people: { searchObserved: false, search: "" },
-  });
-  assert.equal(output.peopleState.searchObserved, false);
-  assert.equal(output.peopleState.searchEmpty, false);
-}
-
-{
-  const output = capture(newCorrelation(), { event: { accountId: "other-account", sessionId: RAW.session } });
-  assert.equal(output.event.relevantCount, 0, "wrong account must not qualify");
-  assert.equal(output.event.accountMatched, false);
-  assert.equal(output.event.sessionStable, false);
-}
-
-{
-  const output = capture(newCorrelation(), { event: { sessionId: "other-session" } });
-  assert.equal(output.event.relevantCount, 0, "unstable session must not qualify");
-  assert.equal(output.event.accountMatched, true);
-  assert.equal(output.event.sessionStable, false);
-}
-
-{
-  const output = capture(newCorrelation(), { event: { full: false, accountScope: false } });
-  assert.equal(output.event.relevantCount, 0, "unscoped event must not qualify");
-  assert.equal(output.event.revisionToken, null);
-}
-
-{
-  const output = capture(newCorrelation(), { snapshotBeforeEvent: true });
-  assert.equal(output.productSnapshot.afterRelevantEvent, false);
-  assert.equal(output.productSnapshot.revisionAtLeastEvent, false);
-}
-
-{
-  const correlation = newCorrelation();
   correlation.reset();
-  correlation.begin(beginInput());
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordEvent(event());
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordCommandLens(lens());
-  correlation.recordPeopleState(people());
-  const output = correlation.seal();
-  assert.equal(output.productSnapshot.completedCount, 2);
-  assert.equal(output.productSnapshot.afterRelevantEvent, true);
-  assert.equal(output.productSnapshot.peerAccepted, true);
-  correlation.clear();
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  correlation.begin(beginInput());
-  correlation.recordEvent(event({ revision: 8 }));
-  correlation.recordProductSnapshot(
-    snapshotInput({
-      revision: 8,
-      oracleRevision: 9,
-      contacts: [contact({ state: "pending" })],
-    }),
-  );
-  correlation.recordEvent(event({ revision: 9 }));
-  correlation.recordProductSnapshot(
-    snapshotInput({ revision: 9, oracleRevision: 9, contacts: [contact()] }),
-  );
-  correlation.recordCommandLens(lens());
-  correlation.recordPeopleState(people());
-  const output = correlation.seal();
-  assert.equal(output.productSnapshot.revisionMatchesOracle, true);
-  assert.equal(output.productSnapshot.peerAccepted, true);
-  correlation.clear();
-}
-
-{
-  const output = capture(newCorrelation(), { noSnapshot: true, noEvent: true });
-  assert.equal(output.event.relevantCount, 0);
-  assert.equal(output.productSnapshot.completedCount, 0);
-  assert.equal(output.frontendCanonicalSawAcceptedPeer, true);
-}
-
-for (const [name, options] of [
-  ["missing peer in product snapshot", { contacts: [] }],
-  ["nonaccepted product peer", { contacts: [contact({ state: "pending" })] }],
-  ["duplicate product peer", { contacts: [contact(), contact()] }],
-]) {
-  const output = capture(newCorrelation(), options);
-  assert.equal(output.productSnapshot.peerAccepted, false, name);
-  assert.doesNotThrow(() => assertProductCanonicalCorrelation(output), name);
-}
-
-{
-  const output = capture(newCorrelation(), { contacts: [contact({ profile: null })] });
-  assert.equal(output.productSnapshot.profilePresent, false);
-  assert.equal(output.canonicalWitness.fallbackTitleMatches, true);
-  assert.equal(output.frontendCanonicalSawAcceptedPeer, true, "null profile is informational only");
-}
-
-{
-  const output = capture(newCorrelation(), {
-    contacts: [contact({ profile: null })],
-    lens: {
-      options: [
-        { id: `person:${RAW.peer}`, title: RAW.profile },
-        { id: `message:${RAW.peer}`, title: RAW.profile },
-      ],
-    },
-  });
-  assert.equal(output.canonicalWitness.fallbackTitleMatches, false);
-  assert.equal(output.frontendCanonicalSawAcceptedPeer, true);
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  correlation.begin(beginInput());
-  correlation.recordProductSnapshot({ ...snapshotInput(), source: "harness_oracle" });
-  correlation.recordEvent(event());
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordCommandLens(lens());
-  correlation.recordPeopleState(people());
-  const output = correlation.seal();
-  assert.equal(output.productSnapshot.completedCount, 1, "harness oracle must be excluded");
-  assert.equal(output.productSnapshot.afterRelevantEvent, true);
-  assert.equal(output.productSnapshot.revisionAtLeastEvent, true);
-  assert.equal(output.productSnapshot.revisionMatchesOracle, true);
-  correlation.clear();
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  correlation.begin(beginInput());
-  correlation.recordEvent(event());
-  correlation.recordEvent(event({ sessionId: "conflicting-session", revision: 10 }));
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordCommandLens(lens());
-  correlation.recordPeopleState(people());
-  const output = correlation.seal();
-  assert.equal(output.event.sessionStable, false);
-  assert.equal(output.event.relevantCount, 0);
-  correlation.clear();
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  correlation.begin(beginInput());
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordEvent(event());
-  correlation.recordCommandLens(lens());
-  correlation.recordPeopleState(people());
-  const output = correlation.seal();
-  assert.equal(output.productSnapshot.afterRelevantEvent, false);
-  assert.equal(output.productSnapshot.revisionAtLeastEvent, false);
-  correlation.clear();
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  correlation.begin(beginInput());
-  correlation.recordEvent(event({ full: true, accountScope: false, revision: 9 }));
-  correlation.recordEvent(event({ full: false, accountScope: true, revision: 10 }));
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordCommandLens(lens());
-  correlation.recordPeopleState(people());
-  const output = correlation.seal();
-  assert.equal(output.event.relevantCount, 2);
-  assert.equal(output.event.fullObserved, true);
-  assert.equal(output.event.accountScopeObserved, true);
-  assert.match(output.event.revisionToken, /^[0-9a-f]{16}$/u);
-  correlation.clear();
-}
-
-{
-  const output = capture(newCorrelation());
-  for (const mutate of [
-    (value) => { value.rawAccountId = RAW.owner; },
-    (value) => { value.event.sessionId = RAW.session; },
-    (value) => { value.productSnapshot.revision = 9; },
-    (value) => { value.canonicalWitness.title = RAW.profile; },
-    (value) => { value.peopleState.search = RAW.query; },
-    (value) => { value.event.relevantCount = 3; },
-    (value) => { value.event.accountMatched = false; },
-    (value) => { value.event.sessionStable = false; },
-    (value) => { value.productSnapshot.peerRowCount = -1; },
-    (value) => { value.productSnapshot.afterRelevantEvent = false; },
-    (value) => { value.canonicalWitness.exactPeopleOptionCount = 1.5; },
-    (value) => { value.ownerToken = RAW.owner; },
-    (value) => { value.event.revisionToken = null; },
-    (value) => { value.productSnapshot.profilePresent = true; value.productSnapshot.peerRowCount = 0; },
-    (value) => { value.canonicalWitness.fullPeerQueryEntered = false; },
-    (value) => { value.frontendCanonicalSawAcceptedPeer = false; },
-    (value) => { value.duplicateObserved = true; },
-  ]) {
-    const invalid = structuredClone(output);
-    mutate(invalid);
-    assert.throws(() => assertProductCanonicalCorrelation(invalid));
-  }
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  assert.throws(() => correlation.reset(), /exactly once/u);
-  correlation.begin(beginInput());
-  assert.throws(() => correlation.begin(beginInput()), /before begin/u);
-  assert.throws(() => correlation.seal(), /Command Lens is missing/u);
-  correlation.recordEvent(event());
-  assert.throws(() => correlation.recordEvent({ ...event(), revision: -1 }), /revision/u);
-  correlation.recordProductSnapshot(snapshotInput());
-  correlation.recordCommandLens(lens());
-  assert.throws(() => correlation.recordCommandLens(lens()), /already recorded/u);
-  assert.throws(() => correlation.seal(), /People state is missing/u);
+  correlation.begin({ ownerAccountId: RAW.owner, peerAccountId: RAW.peer });
+  correlation.recordEvaluation(evaluation);
+  correlation.recordEvaluation(evaluation);
+  const changedEvaluation = structuredClone(evaluation);
+  changedEvaluation.product.query = "different-query";
   assert.throws(
-    () => correlation.recordPeopleState({
-      searchObserved: true,
-      search: "",
-      acceptedTabVisible: false,
-      acceptedTabSelected: true,
-    }),
-    /hidden Accepted tab/u,
+    () => correlation.recordEvaluation(changedEvaluation),
+    /duplicate evaluation changed evidence/u,
   );
-  correlation.recordPeopleState(people());
-  assert.equal(correlation.seal().frontendCanonicalSawAcceptedPeer, true);
-  assert.throws(() => correlation.recordProductSnapshot(snapshotInput()), /out of order/u);
-  correlation.clear();
-}
-
-{
-  const correlation = newCorrelation();
-  correlation.reset();
-  correlation.begin(beginInput());
-  correlation.clear();
-  assert.throws(() => correlation.recordEvent(event()), /out of order/u);
-  assert.throws(() => correlation.clear(), /already cleared/u);
-}
-
-{
-  const left = capture(createFlow0ProductCanonicalCorrelation({ runSecret: Buffer.alloc(32, 1) }));
-  const right = capture(createFlow0ProductCanonicalCorrelation({ runSecret: Buffer.alloc(32, 2) }));
-  assert.notEqual(left.peerToken, right.peerToken, "run-local HMAC token did not rekey");
-  assert.notEqual(left.event.revisionToken, right.event.revisionToken, "revision HMAC domain did not rekey");
-}
-
-await provesObserverCaptureAndCleanup();
-await provesObserverRejectionAndDuplicateInstall();
-await provesObserverOverflow();
-await provesHarnessOraclesDoNotConsumeObserverBudget();
-await provesObserverInvocationOrderingAndDrain();
-await provesObserverFailureCleanup();
-await provesObserverUnlistenCutoffIsLocalFirst();
-
-{
-  const invalid = structuredClone(capture(newCorrelation()));
-  Object.assign(invalid.event, {
-    relevantCount: 0,
-    accountMatched: false,
-    sessionStable: false,
-    fullObserved: false,
-    accountScopeObserved: false,
-    revisionToken: null,
-  });
-  invalid.productSnapshot.afterRelevantEvent = true;
-  assert.throws(
-    () => assertProductCanonicalCorrelation(invalid),
-    /post-event product snapshot requires a relevant event/u,
-    "post-event product snapshot must retain causal event proof",
-  );
-}
-
-process.stdout.write("Flow 0 product-canonical correlation tests passed.\n");
-
-async function provesObserverCaptureAndCleanup() {
-  const fake = installObserverPage();
-  const original = window.__TAURI_INTERNALS__.invoke;
-  const originalLength = original.length;
-  await installFlow0ProductCanonicalObserver(fake.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  assert.equal(window.__TAURI_INTERNALS__.invoke.length, originalLength);
-  const passthroughOptions = { marker: "passthrough" };
-  assert.equal(
-    await window.__TAURI_INTERNALS__.invoke("other_command", { value: 1 }, passthroughOptions),
-    "passthrough",
-  );
-  assert.equal(fake.calls.at(-1).receiver, window.__TAURI_INTERNALS__);
-  assert.equal(fake.calls.at(-1).options, passthroughOptions);
-  await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  await invokeFlow0ProductCanonicalOracle(fake.page, "get_app_snapshot", {});
-  fake.emit({
-    revision: 10,
-    accountId: RAW.owner,
-    sessionId: 4,
-    full: false,
-    scopes: [{ kind: "account" }],
-  });
-  const observed = await takeFlow0ProductCanonicalObserver(fake.page);
-  assert.deepEqual(observed.overflow, { events: false, productSnapshots: false });
-  assert.deepEqual(observed.records, [
-    snapshotRecord("product"),
-    {
-      kind: "event",
-      accountId: RAW.owner,
-      sessionId: 4,
-      full: false,
-      accountScope: true,
-      revision: 10,
-    },
-  ]);
-  assert.deepEqual(observed.cleanup, {
-    invokeRestored: true,
-    unlistenAttempted: true,
-    unlistenSucceeded: true,
-    callbackUnregistered: true,
-    globalDeleted: true,
-  });
-  assert.equal(window.__TAURI_INTERNALS__.invoke, original);
-  assert.equal(fake.callbacks.size, 0);
-  assert.equal(window.__hubFlow0ProductCanonicalObserver, undefined);
-  assert.deepEqual(fake.unlistenCalls, [{ event: "app-state-changed", eventId: 51 }]);
-}
-
-async function provesHarnessOraclesDoNotConsumeObserverBudget() {
-  const fake = installObserverPage();
-  await installFlow0ProductCanonicalObserver(fake.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  for (let index = 0; index < 33; index += 1) {
-    await invokeFlow0ProductCanonicalOracle(fake.page, "get_app_snapshot", {});
-  }
-  fake.emit({
-    revision: 12,
-    accountId: RAW.owner,
-    sessionId: 4,
-    full: false,
-    scopes: [{ kind: "account" }],
-  });
-  await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  const observed = await takeFlow0ProductCanonicalObserver(fake.page);
-  assert.deepEqual(observed.overflow, { events: false, productSnapshots: false });
-  assert.deepEqual(observed.records, [
-    {
-      kind: "event",
-      accountId: RAW.owner,
-      sessionId: 4,
-      full: false,
-      accountScope: true,
-      revision: 12,
-    },
-    snapshotRecord("product"),
-  ]);
-}
-
-async function provesObserverInvocationOrderingAndDrain() {
-  const before = deferred();
-  const fakeBefore = installObserverPage({ snapshotGate: before.promise });
-  await installFlow0ProductCanonicalObserver(fakeBefore.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  const preEventSnapshot = window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  fakeBefore.emit({
-    revision: 10,
-    accountId: RAW.owner,
-    sessionId: 4,
-    full: false,
-    scopes: [{ kind: "account" }],
-  });
-  before.resolve();
-  await preEventSnapshot;
-  const beforeObserved = await takeFlow0ProductCanonicalObserver(fakeBefore.page);
-  assert.equal(beforeObserved.records[0].kind, "productSnapshot");
-  assert.equal(beforeObserved.records[1].kind, "event");
-
-  const after = deferred();
-  const fakeAfter = installObserverPage({ snapshotGate: after.promise });
-  await installFlow0ProductCanonicalObserver(fakeAfter.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  fakeAfter.emit({
-    revision: 10,
-    accountId: RAW.owner,
-    sessionId: 4,
-    full: false,
-    scopes: [{ kind: "account" }],
-  });
-  const postEventSnapshot = window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  const taking = takeFlow0ProductCanonicalObserver(fakeAfter.page);
-  after.resolve();
-  await postEventSnapshot;
-  const afterObserved = await taking;
-  assert.equal(afterObserved.records[0].kind, "event");
-  assert.equal(afterObserved.records[1].kind, "productSnapshot");
-}
-
-async function provesObserverRejectionAndDuplicateInstall() {
-  const failure = new Error("snapshot rejection stays transparent");
-  const fake = installObserverPage({ snapshotFailure: failure });
-  await installFlow0ProductCanonicalObserver(fake.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  await assert.rejects(
-    window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {}, { preserve: true }),
-    (error) => error === failure,
-  );
-  await assert.rejects(
-    installFlow0ProductCanonicalObserver(fake.page, {
-      ownerAccountId: RAW.owner,
-      peerAccountId: RAW.peer,
-    }),
-    /already installed/u,
-  );
-  const observed = await takeFlow0ProductCanonicalObserver(fake.page);
-  assert.deepEqual(observed.records, []);
-  assert.equal(observed.cleanup.invokeRestored, true);
-  assert.equal(observed.cleanup.unlistenSucceeded, true);
-}
-
-async function provesObserverOverflow() {
-  const fake = installObserverPage();
-  await installFlow0ProductCanonicalObserver(fake.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  for (let index = 0; index < 32; index += 1) {
-    await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  }
-  await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  fake.emit({
-    revision: 12,
-    accountId: RAW.owner,
-    sessionId: 4,
-    full: true,
-    scopes: [],
-  });
-  const observed = await takeFlow0ProductCanonicalObserver(fake.page);
-  assert.equal(observed.records.length, 32);
-  assert.deepEqual(observed.overflow, { events: true, productSnapshots: true });
-}
-
-async function provesObserverFailureCleanup() {
-  const fake = installObserverPage({ unlistenFailure: new Error("unlisten failed") });
-  const original = window.__TAURI_INTERNALS__.invoke;
-  await installFlow0ProductCanonicalObserver(fake.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-  const observed = await takeFlow0ProductCanonicalObserver(fake.page);
-  assert.deepEqual(observed.cleanup, {
-    invokeRestored: true,
-    unlistenAttempted: true,
-    unlistenSucceeded: false,
-    callbackUnregistered: true,
-    globalDeleted: true,
-  });
-  assert.equal(window.__TAURI_INTERNALS__.invoke, original);
-  assert.equal(fake.callbacks.size, 0);
-  assert.equal(window.__hubFlow0ProductCanonicalObserver, undefined);
-}
-
-async function provesObserverUnlistenCutoffIsLocalFirst() {
-  const unlisten = deferred();
-  const fake = installObserverPage({ unlistenGate: unlisten.promise });
-  await installFlow0ProductCanonicalObserver(fake.page, {
-    ownerAccountId: RAW.owner,
-    peerAccountId: RAW.peer,
-  });
-
-  const taking = takeFlow0ProductCanonicalObserver(fake.page);
-  await fake.unlistenStarted.promise;
-  const callbackRegisteredAtCutoff = fake.callbacks.has(10);
-  const eventDeliveredAtCutoff = fake.emitIfRegistered({
-    revision: 10,
-    accountId: RAW.owner,
-    sessionId: 4,
-    full: false,
-    scopes: [{ kind: "account" }],
-  });
-  await window.__TAURI_INTERNALS__.invoke("get_app_snapshot", {});
-  unlisten.resolve();
-
-  const observed = await taking;
-  assert.equal(callbackRegisteredAtCutoff, false, "local callback must unregister before backend unlisten");
-  assert.equal(eventDeliveredAtCutoff, false, "cutoff event must not reach observer");
-  assert.deepEqual(observed.records, [], "no observer record may cross teardown cutoff");
-  assert.deepEqual(observed.cleanup, {
-    invokeRestored: true,
-    unlistenAttempted: true,
-    unlistenSucceeded: true,
-    callbackUnregistered: true,
-    globalDeleted: true,
-  });
-}
-
-function newCorrelation() {
-  return createFlow0ProductCanonicalCorrelation({ runSecret: Buffer.alloc(32, 9) });
-}
-
-function capture(correlation, options = {}) {
-  correlation.reset();
-  correlation.begin(beginInput());
-  if (options.snapshotBeforeEvent) correlation.recordProductSnapshot(snapshotInput(options));
-  if (!options.noEvent) correlation.recordEvent(event(options.event));
-  if (!options.noSnapshot && !options.snapshotBeforeEvent) {
-    correlation.recordProductSnapshot(snapshotInput(options));
-  }
-  correlation.recordCommandLens(lens(options.lens));
-  correlation.recordPeopleState(people(options.people));
-  return correlation.seal();
-}
-
-function beginInput() {
-  return { ownerAccountId: RAW.owner, peerAccountId: RAW.peer, sessionId: RAW.session };
-}
-
-function event(overrides = {}) {
-  return {
-    accountId: RAW.owner,
-    sessionId: RAW.session,
-    full: true,
-    accountScope: false,
-    revision: 9,
-    ...overrides,
-  };
-}
-
-function snapshotInput({ contacts = [contact()], ...overrides } = {}) {
-  return {
-    source: "product",
-    accountId: RAW.owner,
-    revision: 9,
-    oracleRevision: 9,
-    contacts,
-    ...overrides,
-  };
-}
-
-function contact({ state = "accepted", profile = { displayName: RAW.profile } } = {}) {
-  return { accountId: RAW.peer, state, profile };
-}
-
-function lens(overrides = {}) {
-  return {
-    commandOpened: true,
-    query: RAW.peer,
-    options: [person(), message()],
-    queryCleared: true,
-    commandClosed: true,
-    ...overrides,
-  };
-}
-
-function person() {
-  return { id: `person:${RAW.peer}`, title: fallback() };
-}
-
-function message() {
-  return { id: `message:${RAW.peer}`, title: fallback() };
-}
-
-function fallback() {
-  return RAW.peer.slice(0, 12);
-}
-
-function people(overrides = {}) {
-  return {
+  correlation.recordPeopleState({
     searchObserved: true,
     search: "",
     acceptedTabVisible: true,
     acceptedTabSelected: true,
-    ...overrides,
-  };
+  });
+  const output = correlation.seal();
+  assert.equal(output.frontendCanonicalSawAcceptedPeer, true);
+  assert.match(output.observer.evaluationToken, /^[0-9a-f]{16}$/u);
+  assert.doesNotThrow(() => assertProductCanonicalCorrelation(output));
+  assert.doesNotMatch(
+    JSON.stringify(output),
+    /owner-account|peer-account|127\.0\.0\.1|secret\\file|message plaintext|observer-secret|Peer Visible/u,
+  );
+  assert.equal(secrets.includes(RAW.owner), true);
+  assert.equal(secrets.includes(RAW.peer), true);
+  assert.equal(secrets.includes(RAW.title), true);
+  correlation.clear();
 }
 
-function snapshotRecord(source) {
+async function provesDiscardedDesignsDidNotReturn() {
+  const moduleSource = await readFile(
+    new URL("./flow-0-product-canonical-correlation.mjs", import.meta.url),
+    "utf8",
+  );
+  const smokeSource = await readFile(
+    new URL("../flow-0-product-dom-smoke.mjs", import.meta.url),
+    "utf8",
+  );
+  const forbidden = [
+    /installFlow0ProductCanonicalObserver/u,
+    /takeFlow0ProductCanonicalObserver/u,
+    /invokeFlow0ProductCanonicalOracle/u,
+    /__hubFlow0ProductCanonicalObserver/u,
+    /internals\.invoke\s*=(?!=)/u,
+    /recordProductSnapshot/u,
+    /data-source-revision/u,
+    /sourceRevisionAtLeastEvent/u,
+    /outer.*finaliz/iu,
+    /fallback.*finaliz/iu,
+  ];
+  for (const pattern of forbidden) {
+    assert.equal(pattern.test(moduleSource), false, `discarded module pattern returned: ${pattern}`);
+    assert.equal(pattern.test(smokeSource), false, `discarded smoke pattern returned: ${pattern}`);
+  }
+}
+
+function envelope(overrides = {}) {
+  return { option: evaluationOption(overrides) };
+}
+
+function evaluationOption({
+  enabled = true,
+  evaluationId,
+  expectedQuery = RAW.peer,
+  capacity = 8,
+} = {}) {
   return {
-    kind: "productSnapshot",
-    source,
-    accountId: RAW.owner,
-    revision: 9,
-    contacts: [
-      {
-        accountId: RAW.peer,
-        state: "accepted",
-        profile: { displayName: RAW.profile },
-      },
+    enabled,
+    evaluationId,
+    capacity,
+    expectedQuery,
+    exactOptions: [
+      { kind: "people", domId: commandOptionDomId(`person:${expectedQuery}`) },
+      { kind: "messages", domId: commandOptionDomId(`message:${expectedQuery}`) },
     ],
   };
 }
 
-function installObserverPage({
-  snapshotFailure = null,
-  unlistenFailure = null,
-  snapshotGate = null,
-  unlistenGate = null,
-} = {}) {
-  const callbacks = new Map();
-  const listeners = new Map();
-  const calls = [];
-  const unlistenCalls = [];
-  const unlistenStarted = deferred();
-  let callbackId = 10;
-  globalThis.window = {
-    __TAURI_INTERNALS__: {
-      transformCallback(callback) {
-        const id = callbackId;
-        callbackId += 1;
-        callbacks.set(id, callback);
-        return id;
-      },
-      unregisterCallback(id) {
-        callbacks.delete(id);
-      },
-      async invoke(command, args, options) {
-        calls.push({ command, args, options, receiver: this });
-        if (command === "plugin:event|listen") {
-          assert.deepEqual(args, {
-            event: "app-state-changed",
-            target: { kind: "Any" },
-            handler: 10,
-          });
-          listeners.set(51, args.handler);
-          return 51;
-        }
-        if (command === "plugin:event|unlisten") {
-          unlistenCalls.push(args);
-          unlistenStarted.resolve();
-          if (unlistenFailure !== null) throw unlistenFailure;
-          if (unlistenGate !== null) await unlistenGate;
-          listeners.delete(args.eventId);
-          return null;
-        }
-        if (command === "get_app_snapshot") {
-          if (snapshotFailure !== null) throw snapshotFailure;
-          if (snapshotGate !== null) await snapshotGate;
-          return {
-            revision: 9,
-            account: {
-              accountId: RAW.owner,
-              contacts: [
-                contact(),
-                { accountId: "unrelated-account", state: "accepted", profile: { displayName: "Other" } },
-              ],
-            },
-          };
-        }
-        return "passthrough";
-      },
+function exactDomOptions(peer, title) {
+  return [
+    { id: commandOptionDomId(`person:${peer}`), title },
+    { id: commandOptionDomId(`message:${peer}`), title },
+  ];
+}
+
+function installDom({ query, options }) {
+  let current = { query, options };
+  globalThis.__observerDomMutationCount = 0;
+  globalThis.document = {
+    querySelector(selector) {
+      if (selector === "#command-lens") return {};
+      if (selector === "#command-lens input[role='combobox']") {
+        return { value: current.query };
+      }
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector !== "#command-lens .command-result") return [];
+      return current.options.map((option) => ({
+        id: option.id,
+        querySelector(childSelector) {
+          return childSelector === "strong" ? { textContent: option.title } : null;
+        },
+      }));
     },
   };
   return {
-    callbacks,
-    calls,
-    unlistenCalls,
-    unlistenStarted,
-    page: { evaluate: async (operation, value) => operation(value) },
-    emit(payload) {
-      const handlerId = listeners.get(51);
-      assert.notEqual(handlerId, undefined, "event listener is missing");
-      callbacks.get(handlerId)({ payload });
-    },
-    emitIfRegistered(payload) {
-      const handlerId = listeners.get(51);
-      const callback = handlerId === undefined ? undefined : callbacks.get(handlerId);
-      if (callback === undefined) return false;
-      callback({ payload });
-      return true;
+    set(next) {
+      current = next;
     },
   };
 }
 
-function deferred() {
-  let resolve;
-  const promise = new Promise((accept) => {
-    resolve = accept;
-  });
-  return { promise, resolve };
+function commandOptionDomId(id) {
+  return `command-option-${id.replace(/[^A-Za-z0-9_-]/gu, "-")}`;
+}
+
+function correlationInput() {
+  return {
+    resetCount: 1,
+    sealed: true,
+    attemptToken: "a".repeat(16),
+    ownerToken: "b".repeat(16),
+    peerToken: "c".repeat(16),
+    observer: {
+      evaluationToken: "d".repeat(16),
+      enabled: true,
+      terminal: true,
+      finalizationCount: 1,
+      observationCount: 0,
+      overflow: false,
+      disposition: "completed",
+    },
+    canonicalWitness: {
+      commandOpened: true,
+      fullPeerQueryEntered: true,
+      exactPeopleOptionCount: 1,
+      exactMessageOptionCount: 1,
+      fallbackTitleMatches: false,
+    },
+    peopleState: {
+      searchObserved: true,
+      searchEmpty: true,
+      acceptedTabVisible: true,
+      acceptedTabSelected: true,
+    },
+    frontendCanonicalSawAcceptedPeer: true,
+  };
 }

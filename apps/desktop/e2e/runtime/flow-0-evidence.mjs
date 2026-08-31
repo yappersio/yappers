@@ -98,6 +98,13 @@ export function assertFlow0Evidence(value) {
   if (value.productCanonicalCorrelation !== null) {
     assertProductCanonicalCorrelation(value.productCanonicalCorrelation);
   }
+  if (value.complete) {
+    assert.equal(
+      value.productCanonicalCorrelation?.frontendCanonicalSawAcceptedPeer,
+      true,
+      "complete Flow 0 requires GREEN product-canonical correlation",
+    );
+  }
   if (value.failure !== null) {
     assertExactKeys(value.failure, ["phase", "code"]);
     assert.match(value.failure.phase, /^[a-z0-9_]{1,64}$/u);

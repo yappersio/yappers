@@ -97,11 +97,22 @@ try {
   messageEntryInventedReady.messageEntryCorrelation.readyForOnlinePairedDm = false;
   assert.throws(() => assertFlow0Evidence(messageEntryInventedReady));
   const productCanonicalExtra = fixture();
-  productCanonicalExtra.productCanonicalCorrelation.event.rawRevision = 9;
+  productCanonicalExtra.productCanonicalCorrelation.observer.rawRevision = 9;
   assert.throws(() => assertFlow0Evidence(productCanonicalExtra));
   const productCanonicalInvented = fixture();
   productCanonicalInvented.productCanonicalCorrelation.frontendCanonicalSawAcceptedPeer = false;
   assert.throws(() => assertFlow0Evidence(productCanonicalInvented));
+  const completeWithValidRedCanonical = fixture();
+  completeWithValidRedCanonical.complete = false;
+  completeWithValidRedCanonical.productCanonicalCorrelation.observer.disposition =
+    "capture_failed";
+  completeWithValidRedCanonical.productCanonicalCorrelation.frontendCanonicalSawAcceptedPeer = false;
+  assert.doesNotThrow(() => assertFlow0Evidence(completeWithValidRedCanonical));
+  completeWithValidRedCanonical.complete = true;
+  assert.throws(
+    () => assertFlow0Evidence(completeWithValidRedCanonical),
+    /complete Flow 0 requires GREEN product-canonical correlation/u,
+  );
 
   await assert.rejects(
     writeFlow0Evidence(file, fixture(), ["embedded_recipient_offline_deferred"]),
@@ -122,37 +133,22 @@ try {
   correlation.begin({
     ownerAccountId: "owner-raw",
     peerAccountId: "peer-raw",
-    sessionId: 4,
   });
-  correlation.recordEvent({
-    accountId: "owner-raw",
-    sessionId: 4,
-    full: false,
-    accountScope: true,
-    revision: 9,
-  });
-  correlation.recordProductSnapshot({
-    source: "product",
-    accountId: "owner-raw",
-    revision: 9,
-    oracleRevision: 9,
-    contacts: [
-      {
-        accountId: "peer-raw",
-        state: "accepted",
-        profile: { displayName: "Peer raw" },
-      },
-    ],
-  });
-  correlation.recordCommandLens({
-    commandOpened: true,
-    query: "peer-raw",
-    options: [
-      { id: "person:peer-raw", title: "Peer raw" },
-      { id: "message:peer-raw", title: "Peer raw" },
-    ],
-    queryCleared: true,
-    commandClosed: true,
+  correlation.recordEvaluation({
+    evaluationId: 1,
+    product: {
+      status: "completed",
+      commandOpened: true,
+      query: "peer-raw",
+      fullQueryEntered: true,
+      options: [
+        { kind: "people", title: "Peer raw" },
+        { kind: "messages", title: "Peer raw" },
+      ],
+      exactPeopleOptionCount: 1,
+      exactMessageOptionCount: 1,
+    },
+    observer: transientObserverResult(),
   });
   correlation.recordPeopleState({
     searchObserved: true,
@@ -324,27 +320,17 @@ function productCanonicalCorrelation() {
   return {
     resetCount: 1,
     sealed: true,
-    duplicateObserved: false,
     attemptToken: "a".repeat(16),
     ownerToken: "b".repeat(16),
     peerToken: "c".repeat(16),
-    event: {
-      relevantCount: 1,
-      accountMatched: true,
-      sessionStable: true,
-      fullObserved: false,
-      accountScopeObserved: true,
-      revisionToken: "d".repeat(16),
-    },
-    productSnapshot: {
-      completedCount: 1,
-      afterRelevantEvent: true,
-      accountMatched: true,
-      revisionAtLeastEvent: true,
-      revisionMatchesOracle: true,
-      peerRowCount: 1,
-      peerAccepted: true,
-      profilePresent: false,
+    observer: {
+      evaluationToken: "d".repeat(16),
+      enabled: true,
+      terminal: true,
+      finalizationCount: 1,
+      observationCount: 2,
+      overflow: false,
+      disposition: "completed",
     },
     canonicalWitness: {
       commandOpened: true,
@@ -352,8 +338,6 @@ function productCanonicalCorrelation() {
       exactPeopleOptionCount: 1,
       exactMessageOptionCount: 1,
       fallbackTitleMatches: true,
-      queryCleared: true,
-      commandClosed: true,
     },
     peopleState: {
       searchObserved: true,
@@ -362,5 +346,17 @@ function productCanonicalCorrelation() {
       acceptedTabSelected: true,
     },
     frontendCanonicalSawAcceptedPeer: true,
+  };
+}
+
+function transientObserverResult() {
+  return {
+    evaluationId: 1,
+    enabled: true,
+    terminal: true,
+    finalizationCount: 1,
+    observationCount: 2,
+    overflow: false,
+    disposition: "completed",
   };
 }
