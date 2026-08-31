@@ -235,7 +235,7 @@ try {
     peerAccountId: bReady.accountId,
     peerName: names.b,
   });
-  await openConversation(app("b").page, names.a1);
+  await openConversation(app("b").page, a1Ready.accountId);
   const paired = await sendAndArchive(app("a2").page, bReady.accountId, bodies.paired);
   await waitForIncoming(app("b").page, a1Ready.accountId, bodies.paired, paired.packetId);
   await waitForVerified(app("a2").page, paired.deliveryId, bodies.paired);
@@ -243,7 +243,7 @@ try {
 
   phase = "offline_retry_cancel_restart";
   await stop("b");
-  await openConversation(app("a1").page, names.b);
+  await openConversation(app("a1").page, bReady.accountId);
   const offline = await sendAndArchive(app("a1").page, bReady.accountId, bodies.offline);
   await assertPendingNotMailbox(app("a1").page, offline.deliveryId, bodies.offline);
   await retryVisible(app("a1").page, offline.deliveryId, bodies.offline);
@@ -262,9 +262,9 @@ try {
   await assertCancelled(app("a1").page, cancelled.deliveryId, cancelled.packetId);
   await launch("b");
   await enterReadyShell(app("b").page);
-  await openConversation(app("b").page, names.a1);
+  await openConversation(app("b").page, a1Ready.accountId);
   await waitForIncoming(app("b").page, a1Ready.accountId, bodies.offline, offline.packetId);
-  await openConversation(app("a1").page, names.b);
+  await openConversation(app("a1").page, bReady.accountId);
   await waitForVerified(app("a1").page, offline.deliveryId, bodies.offline);
   const bArchive = await conversation(app("b").page, a1Ready.accountId);
   assert.equal(countPacket(bArchive, offline.packetId), 1);
@@ -301,11 +301,11 @@ try {
     bReady.accountId,
     bodies.revoked,
   );
-  await openConversation(app("a1").page, names.b);
+  await openConversation(app("a1").page, bReady.accountId);
   const active = await sendAndArchive(app("a1").page, bReady.accountId, bodies.active);
-  await openConversation(app("b").page, names.a1);
+  await openConversation(app("b").page, a1Ready.accountId);
   await waitForIncoming(app("b").page, a1Ready.accountId, bodies.active, active.packetId);
-  await openConversation(app("a1").page, names.b);
+  await openConversation(app("a1").page, bReady.accountId);
   await waitForVerified(app("a1").page, active.deliveryId, bodies.active);
   const retained = await conversation(app("b").page, a1Ready.accountId);
   assert.equal(countPacket(retained, paired.packetId), 1, "revoke erased accepted prefix");
@@ -1309,10 +1309,14 @@ function saturatingDomCount(value) {
   return value >= 2 ? 2 : value;
 }
 
-async function openConversation(page, peerName) {
+async function openConversation(page, peerAccountId) {
   await openPeople(page);
   await page.getByRole("tab", { name: /^Accepted\b/u }).click();
-  await page.getByRole("button", { name: `Message ${peerName}`, exact: true }).click();
+  const row = page.locator(
+    `.friends-main .contact-row[data-contact-account-id=${JSON.stringify(peerAccountId)}]`,
+  );
+  await row.waitFor({ timeout: workflowTimeoutMs });
+  await row.locator('button.contact-action[title="Message"]').click();
   await page.getByRole("textbox", { name: "Message draft", exact: true }).waitFor({
     timeout: workflowTimeoutMs,
   });
@@ -1452,7 +1456,7 @@ async function assertRevokedAuthorRejected(page, peerAccountId, body) {
     assert.equal(await page.getByRole("textbox", { name: "Message draft", exact: true }).count(), 0);
     return;
   }
-  await openConversation(page, names.b);
+  await openConversation(page, peerAccountId);
   const before = await conversation(page, peerAccountId);
   await page.getByRole("textbox", { name: "Message draft", exact: true }).fill(body);
   await page.getByRole("button", { name: "Send", exact: true }).click();

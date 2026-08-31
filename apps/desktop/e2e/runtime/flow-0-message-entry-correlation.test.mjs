@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 
 import {
   assertMessageEntryCorrelation,
@@ -180,6 +181,32 @@ for (const key of ["acceptedOnA1", "acceptedOnA2", "acceptedOnB"]) {
   );
   assert.throws(() => correlation.seal(), /out of order/u);
   correlation.clear();
+}
+
+{
+  const smoke = await readFile(
+    new URL("../flow-0-product-dom-smoke.mjs", import.meta.url),
+    "utf8",
+  );
+  const start = smoke.indexOf("async function openConversation(");
+  const end = smoke.indexOf("\n}\n", start);
+  assert.ok(start >= 0 && end > start, "openConversation source is missing");
+  const source = smoke.slice(start, end);
+  assert.match(
+    source,
+    /\.contact-row\[data-contact-account-id=/u,
+    "conversation entry must bind the exact account row",
+  );
+  assert.match(
+    source,
+    /button\.contact-action\[title=\\?"Message\\?"\]/u,
+    "conversation entry must select the exact Message action",
+  );
+  assert.doesNotMatch(
+    source,
+    /peerName|names\.|displayName|getByRole\("button"/u,
+    "conversation entry must not select by display name",
+  );
 }
 
 process.stdout.write("Flow 0 message-entry correlation tests passed.\n");
