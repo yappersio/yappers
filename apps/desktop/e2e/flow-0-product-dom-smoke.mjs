@@ -996,7 +996,7 @@ function assertProductCanonicalObserverCleanup(observed) {
 
 async function observeProductCanonicalCommandLens(page, peerAccountId) {
   const dialog = page.getByRole("dialog", { name: "Command Lens", exact: true });
-  const query = page.getByRole("combobox", { name: "Command Lens", exact: true });
+  const query = dialog.getByRole("combobox", { name: "Command Lens" });
   let commandOpened = false;
   let enteredQuery = "";
   let options = [];
