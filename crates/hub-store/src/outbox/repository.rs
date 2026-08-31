@@ -3255,6 +3255,21 @@ impl<'store> OutboxRepository<'store> {
             verified,
             ReceiptSettlementAuthority::Historical(historical_manifest),
             observed_at_ms,
+            false,
+        )
+    }
+
+    pub fn apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+        &self,
+        verified: VerifiedReceipt,
+        historical_manifest: &DeviceManifest,
+        observed_at_ms: u64,
+    ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
+        self.apply_receipt_in_write_transaction(
+            verified,
+            ReceiptSettlementAuthority::Historical(historical_manifest),
+            observed_at_ms,
+            true,
         )
     }
 
@@ -3268,6 +3283,7 @@ impl<'store> OutboxRepository<'store> {
             verified,
             ReceiptSettlementAuthority::Current(authority_guard),
             observed_at_ms,
+            false,
         )
     }
 
@@ -3276,6 +3292,7 @@ impl<'store> OutboxRepository<'store> {
         verified: VerifiedReceipt,
         authority: ReceiptSettlementAuthority<'_>,
         observed_at_ms: u64,
+        record_direct_attempt: bool,
     ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
         let receipt = verified.receipt();
         let canonical_receipt = encode_canonical_body(receipt)?;
@@ -3286,6 +3303,7 @@ impl<'store> OutboxRepository<'store> {
             &canonical_receipt,
             authority,
             observed_at_ms,
+            record_direct_attempt,
         )?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
@@ -3461,6 +3479,7 @@ fn apply_receipt_in_write(
     canonical_receipt: &[u8],
     authority: ReceiptSettlementAuthority<'_>,
     observed_at_ms: u64,
+    record_direct_attempt: bool,
 ) -> Result<OutboxReceiptApplyOutcome, OutboxStoreError> {
     let unsigned = &receipt.unsigned;
     if let ReceiptSettlementAuthority::Historical(manifest) = &authority {
@@ -3598,6 +3617,30 @@ fn apply_receipt_in_write(
         observed_at_ms,
     )?)
     .unwrap_or(AppliedOutboxDeliveryOwner::Generic);
+    if record_direct_attempt {
+        meta.attempt_count = meta
+            .attempt_count
+            .checked_add(1)
+            .ok_or(OutboxStoreError::AttemptCountExhausted)?;
+        meta.last_attempt_at_ms = Some(observed_at_ms);
+        let current_attempt_key = attempt_key(unsigned.delivery_id, meta.attempt_count);
+        let attempt_value = encode_attempt(observed_at_ms, observed_at_ms);
+        attempts
+            .insert(current_attempt_key.as_slice(), attempt_value.as_slice())
+            .map_err(StoreError::from)?;
+        if meta.attempt_count > MAX_ATTEMPTS_PER_DELIVERY {
+            let expired_key = attempt_key(
+                unsigned.delivery_id,
+                meta.attempt_count - MAX_ATTEMPTS_PER_DELIVERY,
+            );
+            attempts
+                .remove(expired_key.as_slice())
+                .map_err(StoreError::from)?
+                .ok_or(OutboxStoreError::Corrupt(
+                    "outbox retained attempt history has a gap",
+                ))?;
+        }
+    }
     prune_terminal_history(write, &mut outbox, &mut receipts, &mut attempts, &revisions)?;
     let usage_bytes = usage
         .get(USAGE_KEY)

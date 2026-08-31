@@ -717,6 +717,75 @@ fn receipt_state_binding() {
 }
 
 #[test]
+fn direct_receipt_records_one_attempt_atomically() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut key_entropy = TwoFillEntropy::new(130, 131);
+    let device = DeviceKeyBundle::generate(1, &mut key_entropy).unwrap();
+    let recipient_manifest = manifest(recipient(), &device, 1);
+    let mut enqueue_entropy = TwoFillEntropy::new(132, 133);
+    let queued = store
+        .outbox()
+        .enqueue_new_with_payload_source(
+            sender(),
+            recipient(),
+            &mut enqueue_entropy,
+            |allocation, entropy| {
+                let mut envelope = build_envelope(allocation, entropy)?;
+                envelope.recipient_manifest_id = recipient_manifest.manifest_id;
+                envelope.packet_id = derive_packet_id(&envelope.packet_id_body()).unwrap();
+                Ok((envelope, b"sealed-source".to_vec()))
+            },
+        )
+        .unwrap();
+    let receipt = signed_receipt(
+        &device,
+        &recipient_manifest,
+        &queued.envelope,
+        InvalidReceipt::None,
+    );
+    let verified = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
+    let first = store
+        .outbox()
+        .apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+            verified,
+            &recipient_manifest,
+            4_000,
+        )
+        .unwrap();
+    assert_eq!(first.status().attempt_count, 1);
+    assert_eq!(first.status().last_attempt_at_ms, Some(4_000));
+    let history = store
+        .outbox()
+        .attempt_history(queued.envelope.delivery_id, 2)
+        .unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].attempt_number, 1);
+    assert_eq!(history[0].attempted_at_ms, 4_000);
+    assert_eq!(history[0].next_retry_at_ms, 4_000);
+
+    let replay = verify_receipt_for_manifest(&receipt, &recipient_manifest).unwrap();
+    let duplicate = store
+        .outbox()
+        .apply_direct_receipt_attempt_with_historical_authority_with_outcome(
+            replay,
+            &recipient_manifest,
+            5_000,
+        )
+        .unwrap();
+    assert_eq!(duplicate.status().attempt_count, 1);
+    assert_eq!(duplicate.status().last_attempt_at_ms, Some(4_000));
+    assert_eq!(
+        store
+            .outbox()
+            .attempt_history(queued.envelope.delivery_id, 2)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn historical_manifest_receipt_settles_without_current_peer_authority() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();

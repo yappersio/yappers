@@ -361,6 +361,7 @@ impl<'store> DeliveryUseCases<'store> {
             receipt,
             &artifact_governance,
             observed_at_ms,
+            true,
         )
     }
 
@@ -392,6 +393,7 @@ impl<'store> DeliveryUseCases<'store> {
             receipt,
             &artifact_governance,
             observed_at_ms,
+            false,
         )
     }
 
@@ -423,6 +425,7 @@ impl<'store> DeliveryUseCases<'store> {
         receipt: &Receipt,
         artifact_governance: &ValidatedArtifactGovernance,
         observed_at_ms: u64,
+        record_direct_attempt: bool,
     ) -> Result<OutboxReceiptApplyOutcome, ApplyReceiptError> {
         let historical = self
             .store
@@ -433,14 +436,20 @@ impl<'store> DeliveryUseCases<'store> {
                 artifact_governance,
             )?;
         let verified = verify_receipt_for_manifest(receipt, historical.manifest())?;
-        let outcome = self
-            .store
-            .outbox()
-            .apply_receipt_with_historical_authority_with_outcome(
+        let outbox = self.store.outbox();
+        let outcome = if record_direct_attempt {
+            outbox.apply_direct_receipt_attempt_with_historical_authority_with_outcome(
                 verified,
                 historical.manifest(),
                 observed_at_ms,
-            )?;
+            )?
+        } else {
+            outbox.apply_receipt_with_historical_authority_with_outcome(
+                verified,
+                historical.manifest(),
+                observed_at_ms,
+            )?
+        };
         self.app.consume_outbox_receipt_apply_outcome(&outcome);
         Ok(outcome)
     }

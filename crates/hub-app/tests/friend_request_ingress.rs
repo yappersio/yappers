@@ -3132,6 +3132,16 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
         .unwrap()
         .unwrap();
     assert_eq!(refreshed_status.state, hub_store::OutboxState::Delivered);
+    assert_eq!(refreshed_status.attempt_count, 1);
+    assert_eq!(refreshed_status.last_attempt_at_ms, Some(5_000));
+    let attempts = reopened
+        .store()
+        .outbox()
+        .attempt_history(delivery_id, 2)
+        .unwrap();
+    assert_eq!(attempts.len(), 1);
+    assert_eq!(attempts[0].attempt_number, 1);
+    assert_eq!(attempts[0].attempted_at_ms, 5_000);
     let received_identity = reopened
         .store()
         .outbox()
