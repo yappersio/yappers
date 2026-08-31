@@ -995,8 +995,7 @@ async function observeProductCanonicalCommandLens(page, peerAccountId) {
         return (
           input instanceof HTMLInputElement &&
           input.value === expectedQuery &&
-          (expectedOptionIds.some((id) => document.getElementById(id) !== null) ||
-            document.querySelector("#command-lens .command-empty") !== null)
+          expectedOptionIds.every((id) => document.getElementById(id) !== null)
         );
       },
       { expectedQuery: peerAccountId, expectedOptionIds: optionDomIds },

@@ -41,6 +41,7 @@ await provesPageDestructionRejectsIncompleteEvidence();
 provesDisabledAndEnabledProductEquality();
 provesCapacitySaturationIsProductNeutral();
 provesEvaluationIdentityAndRedaction();
+await provesCommandLensReadinessRequiresExactPair();
 await provesDiscardedDesignsDidNotReturn();
 
 process.stdout.write("Flow 0 evaluation-owned terminal seal tests passed.\n");
@@ -307,6 +308,27 @@ async function provesDiscardedDesignsDidNotReturn() {
     assert.equal(pattern.test(moduleSource), false, `discarded module pattern returned: ${pattern}`);
     assert.equal(pattern.test(smokeSource), false, `discarded smoke pattern returned: ${pattern}`);
   }
+}
+
+async function provesCommandLensReadinessRequiresExactPair() {
+  const smoke = await readFile(
+    new URL("../flow-0-product-dom-smoke.mjs", import.meta.url),
+    "utf8",
+  );
+  const start = smoke.indexOf("await page.waitForFunction(", smoke.indexOf("observeProductCanonicalCommandLens"));
+  const end = smoke.indexOf("record = await captureFlow0ProductCanonicalEvaluation", start);
+  assert.ok(start >= 0 && end > start, "Command Lens readiness source is missing");
+  const readiness = smoke.slice(start, end);
+  assert.match(
+    readiness,
+    /expectedOptionIds\.every/u,
+    "readiness must require the complete exact option pair",
+  );
+  assert.doesNotMatch(
+    readiness,
+    /expectedOptionIds\.some|command-empty/u,
+    "transient partial/empty results cannot satisfy readiness",
+  );
 }
 
 function envelope(overrides = {}) {
