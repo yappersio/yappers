@@ -110,7 +110,7 @@ export function assertFlow0Evidence(value) {
     assert.match(value.failure.phase, /^[a-z0-9_]{1,64}$/u);
     assert.match(value.failure.code, /^[a-z0-9_]{1,64}$/u);
   }
-  validateBoundedJson(value.accountDevice, "accountDevice");
+  validateAccountDevice(value.accountDevice, value.complete);
   validateBoundedJson(value.friendship, "friendship");
   validateBoundedJson(value.messages, "messages");
   validateBoundedJson(value.relationshipControls, "relationshipControls");
@@ -227,6 +227,52 @@ function validateFriendCorrelation(value) {
       value[key],
       /^(not_observed|query_error|missing|pending|ignored|accepted|blocked)$/u,
     );
+  }
+}
+
+function validateAccountDevice(value, complete) {
+  if (value === null) {
+    assert.equal(complete, false, "complete Flow 0 requires account/device evidence");
+    return;
+  }
+  assertExactKeys(value, [
+    "backupResumed",
+    "pairedAccountExact",
+    "pairedDeviceDistinct",
+    "pairedRestartExact",
+    "pairedRootSeedAbsent",
+    "revokedFutureAuthoringRejected",
+    "revokedAttemptDisposition",
+    "activeOwnerContinued",
+  ]);
+  for (const key of [
+    "backupResumed",
+    "pairedAccountExact",
+    "pairedDeviceDistinct",
+    "pairedRestartExact",
+    "pairedRootSeedAbsent",
+    "revokedFutureAuthoringRejected",
+    "activeOwnerContinued",
+  ]) {
+    assert.ok(value[key] === null || typeof value[key] === "boolean");
+  }
+  assert.ok(
+    value.revokedAttemptDisposition === null ||
+      /^(?:local_rejected|remote_sender_authority)$/u.test(value.revokedAttemptDisposition),
+  );
+  if (complete) {
+    for (const key of [
+      "backupResumed",
+      "pairedAccountExact",
+      "pairedDeviceDistinct",
+      "pairedRestartExact",
+      "pairedRootSeedAbsent",
+      "revokedFutureAuthoringRejected",
+      "activeOwnerContinued",
+    ]) {
+      assert.equal(value[key], true, `complete Flow 0 requires ${key}`);
+    }
+    assert.notEqual(value.revokedAttemptDisposition, null);
   }
 }
 

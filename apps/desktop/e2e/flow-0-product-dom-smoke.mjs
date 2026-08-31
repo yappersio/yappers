@@ -12,6 +12,7 @@ import {
 } from "./runtime/backup-confirmation-observer.mjs";
 import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
 import { createFlow0MessageEntryCorrelation } from "./runtime/flow-0-message-entry-correlation.mjs";
+import { classifyFlow0RevokedAttempt } from "./runtime/flow-0-revoke-correlation.mjs";
 import {
   captureFlow0ProductCanonicalEvaluation,
   createFlow0ProductCanonicalCorrelation,
@@ -210,6 +211,7 @@ try {
     pairedRestartExact: true,
     pairedRootSeedAbsent: null,
     revokedFutureAuthoringRejected: null,
+    revokedAttemptDisposition: null,
     activeOwnerContinued: null,
   };
   mark("pair_and_restart_a2");
@@ -296,22 +298,55 @@ try {
     a2Ready.deviceId,
     a2Ready.deviceGeneration,
   );
-  await waitForLocalRevoke(app("a2").page, a2Ready.deviceId, a2Ready.deviceGeneration);
-  await assertRevokedAuthorRejected(
-    app("a2").page,
-    bReady.accountId,
-    bodies.revoked,
-  );
   await openConversation(app("a1").page, bReady.accountId);
   const active = await sendAndArchive(app("a1").page, bReady.accountId, bodies.active);
   await openConversation(app("b").page, a1Ready.accountId);
   await waitForIncoming(app("b").page, a1Ready.accountId, bodies.active, active.packetId);
   await openConversation(app("a1").page, bReady.accountId);
   await waitForVerified(app("a1").page, active.deliveryId, bodies.active);
+  const rejectionBaseline = await senderAuthorityRejectionCount(app("b").page);
+  const a2ActivityBefore = await oracle(app("a2").page, "get_recent_activity");
+  const priorA2Deliveries = new Set(a2ActivityBefore.items.map((item) => item.deliveryId));
+  const revokeDisposition = await attemptRevokedAuthoring({
+    page: app("a2").page,
+    recipientPage: app("b").page,
+    peerAccountId: bReady.accountId,
+    body: bodies.revoked,
+    rejectionBaseline,
+  });
   const retained = await conversation(app("b").page, a1Ready.accountId);
+  const a2ActivityAfter = await oracle(app("a2").page, "get_recent_activity");
+  const revokedItems = a2ActivityAfter.items.filter(
+    (item) =>
+      item.direction === "outgoing" &&
+      item.packetKind === "generic" &&
+      item.localDeviceId === a2Ready.deviceId &&
+      item.localDeviceGeneration === a2Ready.deviceGeneration &&
+      !priorA2Deliveries.has(item.deliveryId),
+  );
+  for (const item of revokedItems) {
+    secrets.add(item.deliveryId);
+    secrets.add(item.packetId);
+  }
+  const recipientPacketCount = revokedItems.reduce(
+    (count, item) => count + countPacket(retained, item.packetId),
+    0,
+  );
+  const verifiedReceipt = revokedItems.some((item) => item.state === "received");
+  const finalDisposition = classifyFlow0RevokedAttempt({
+    barrierDelivered: true,
+    localRejected: revokeDisposition === "local_rejected",
+    baselineSenderAuthorityCount: rejectionBaseline,
+    currentSenderAuthorityCount: await senderAuthorityRejectionCount(app("b").page),
+    recipientBodyCount: countBody(retained, bodies.revoked),
+    recipientPacketCount,
+    verifiedReceipt,
+  });
+  assert.equal(finalDisposition, revokeDisposition);
   assert.equal(countPacket(retained, paired.packetId), 1, "revoke erased accepted prefix");
   assert.equal(countBody(retained, bodies.cancelled), 0, "cancelled packet arrived after later barriers");
   evidence.accountDevice.revokedFutureAuthoringRejected = true;
+  evidence.accountDevice.revokedAttemptDisposition = revokeDisposition;
   evidence.accountDevice.activeOwnerContinued = true;
   mark("revoke_a2_and_continue");
 
@@ -1456,35 +1491,50 @@ async function revokeDeviceVisible(page, deviceId, generation) {
     .waitFor({ timeout: workflowTimeoutMs });
 }
 
-async function assertRevokedAuthorRejected(page, peerAccountId, body) {
+async function attemptRevokedAuthoring({
+  page,
+  recipientPage,
+  peerAccountId,
+  body,
+  rejectionBaseline,
+}) {
   const recovery = page.getByRole("heading", { name: "Account recovery required", exact: true });
   if (await recovery.isVisible().catch(() => false)) {
     assert.equal(await page.getByRole("textbox", { name: "Message draft", exact: true }).count(), 0);
-    return;
+    return "local_rejected";
   }
   await openConversation(page, peerAccountId);
-  const before = await conversation(page, peerAccountId);
   await page.getByRole("textbox", { name: "Message draft", exact: true }).fill(body);
   await page.getByRole("button", { name: "Send", exact: true }).click();
-  await page.locator(".message-composer-error").waitFor({ timeout: workflowTimeoutMs });
-  const after = await conversation(page, peerAccountId);
-  assert.equal(countBody(before, body), 0);
-  assert.equal(countBody(after, body), 0);
+  return pollUntil(
+    async () => {
+      const localRejected = await recovery.isVisible().catch(() => false);
+      return classifyFlow0RevokedAttempt({
+        barrierDelivered: true,
+        localRejected,
+        baselineSenderAuthorityCount: rejectionBaseline,
+        currentSenderAuthorityCount: await senderAuthorityRejectionCount(recipientPage),
+        recipientBodyCount: 0,
+        recipientPacketCount: 0,
+        verifiedReceipt: false,
+      });
+    },
+    {
+      timeoutMs: receiptTimeoutMs,
+      message: "revoked A2 attempt had no local or recipient authority rejection",
+    },
+  );
 }
 
-async function waitForLocalRevoke(page, deviceId, generation) {
-  await pollUntil(
-    async () => {
-      const current = await snapshot(page);
-      if (current.account.state === "recovery_required") return true;
-      if (current.account.state !== "ready") return null;
-      const local = current.account.devices.items.find(
-        (item) => item.deviceId === deviceId && item.deviceGeneration === generation,
-      );
-      return local?.status === "revoked" ? true : null;
-    },
-    { timeoutMs: receiptTimeoutMs, message: "A2 did not observe its exact revoked generation" },
-  );
+async function senderAuthorityRejectionCount(page) {
+  const diagnostic = await oracle(page, "get_space_network_diagnostic");
+  const records = diagnostic.friendPacketRejections;
+  assert.ok(Array.isArray(records) && records.length <= 8);
+  for (const record of records) {
+    assert.deepEqual(Object.keys(record), ["failureFamily"]);
+    assert.equal(typeof record.failureFamily, "string");
+  }
+  return records.filter((record) => record.failureFamily === "sender_authority").length;
 }
 
 async function waitForContact(page, accountId, state) {

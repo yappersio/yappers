@@ -113,6 +113,9 @@ try {
     () => assertFlow0Evidence(completeWithValidRedCanonical),
     /complete Flow 0 requires GREEN product-canonical correlation/u,
   );
+  const invalidRevokeDisposition = fixture();
+  invalidRevokeDisposition.accountDevice.revokedAttemptDisposition = "pending_spinner";
+  assert.throws(() => assertFlow0Evidence(invalidRevokeDisposition));
 
   await assert.rejects(
     writeFlow0Evidence(file, fixture(), ["embedded_recipient_offline_deferred"]),
@@ -261,7 +264,16 @@ function fixture() {
     },
     messageEntryCorrelation: messageEntryCorrelation(),
     productCanonicalCorrelation: productCanonicalCorrelation(),
-    accountDevice: { pairedRestartExact: true },
+    accountDevice: {
+      backupResumed: true,
+      pairedAccountExact: true,
+      pairedDeviceDistinct: true,
+      pairedRestartExact: true,
+      pairedRootSeedAbsent: true,
+      revokedFutureAuthoringRejected: true,
+      revokedAttemptDisposition: "remote_sender_authority",
+      activeOwnerContinued: true,
+    },
     friendship: { acceptedOnA1A2B: true },
     messages: {
       onlinePaired: {
