@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac, randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { access, mkdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +11,13 @@ import {
   readBackupConfirmationObserver,
 } from "./runtime/backup-confirmation-observer.mjs";
 import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
+import {
+  assertGitSourceStateUnchanged,
+  loadBinaryProvenance,
+  readCleanGitSourceState,
+  resolveBinaryProvenanceFile,
+  stageRuntimeBinary,
+} from "./runtime/binary-provenance.mjs";
 
 import {
   assertBytesAbsentFromDirectory,
@@ -30,10 +36,9 @@ const repoRoot = path.resolve(desktopDir, "..", "..");
 const targetRoot = path.join(repoRoot, "target");
 const executable =
   process.env.HUB_DESKTOP_EXE ?? path.join(targetRoot, "debug", "hub-desktop.exe");
-const positiveControlFile = path.join(
-  targetRoot,
-  "probe-evidence",
-  "first-message-propagation-correlation-7b8db7e2-pass.json",
+const provenanceFile = resolveBinaryProvenanceFile(
+  executable,
+  process.env.HUB_DESKTOP_PROVENANCE,
 );
 const evidenceFile = path.join(
   targetRoot,
@@ -76,14 +81,16 @@ class SecretRegistry {
 }
 
 await access(executable);
+const sourceState = await readCleanGitSourceState(repoRoot);
+const executionHead = sourceState.sourceSha;
+const provenance = await loadBinaryProvenance({
+  executable,
+  manifestFile: provenanceFile,
+  expectedSourceSha: executionHead,
+  expectedProfile: "debug",
+});
+const binarySha256 = provenance.binarySha256;
 await mkdir(path.dirname(evidenceFile), { recursive: true });
-const positiveControl = JSON.parse(await readFile(positiveControlFile, "utf8"));
-const binarySha256 = await sha256File(executable);
-assert.equal(
-  binarySha256,
-  positiveControl.execution.binarySha256,
-  "desktop executable does not match the retained first-message runtime source",
-);
 
 const runtimeOwner = await createRuntimeRoot("hub-stage4-flow0-");
 const clientById = new Map();
@@ -91,11 +98,12 @@ const apps = new Map();
 const launchedApps = [];
 const secrets = new SecretRegistry();
 const tokenKey = randomBytes(32);
+let runtimeExecutable = null;
 const evidence = {
   complete: false,
   execution: {
-    executionHead: gitHead(),
-    runtimeSourceSha: positiveControl.execution.sourceSha,
+    executionHead,
+    runtimeSourceSha: provenance.sourceSha,
     binarySha256,
     harnessSha256: await sha256File(fileURLToPath(import.meta.url)),
     sharedHarnessSha256: await sha256File(
@@ -131,6 +139,12 @@ invalidEvidenceProbe.execution.manualRetryCount = 1;
 assert.throws(() => assertFlow0Evidence(invalidEvidenceProbe));
 
 try {
+  const staged = await stageRuntimeBinary({
+    sourceFile: executable,
+    runtimeRoot: runtimeOwner.path,
+    expectedBinarySha256: provenance.binarySha256,
+  });
+  runtimeExecutable = staged.executable;
   const clients = await prepareRuntimeClients(runtimeOwner, ["a1", "a2", "b", "c"]);
   for (const client of clients) clientById.set(client.clientId, client);
 
@@ -318,6 +332,11 @@ try {
   } catch (error) {
     cleanupFailures.push(error);
   }
+  try {
+    await assertGitSourceStateUnchanged(repoRoot, executionHead);
+  } catch (error) {
+    cleanupFailures.push(error);
+  }
   evidence.execution.processLeak = evidence.execution.processLeak || apps.size !== 0;
   evidence.execution.teardownStatus = cleanupFailures.length === 0 ? "complete" : "failed";
   evidence.execution.redactionResult = redactionGreen ? "green" : "failed";
@@ -346,9 +365,10 @@ process.stdout.write(`Stage 4 Flow 0 Product-DOM passed; evidence: ${evidenceFil
 
 async function launch(clientId) {
   assert.equal(apps.has(clientId), false, `${clientId} is already running`);
+  assert.notEqual(runtimeExecutable, null, "runtime desktop executable was not staged");
   const current = await launchDesktopClient({
     client: client(clientId),
-    executable,
+    executable: runtimeExecutable,
     chromium,
     startupTimeoutMs,
   });
@@ -1200,14 +1220,6 @@ function errorCode(error) {
     return error.code;
   }
   return "flow0_failed";
-}
-
-function gitHead() {
-  return execFileSync("git", ["rev-parse", "HEAD"], {
-    cwd: repoRoot,
-    encoding: "utf8",
-    windowsHide: true,
-  }).trim();
 }
 
 async function sha256File(file) {
