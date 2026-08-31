@@ -86,6 +86,15 @@ try {
   const rawIdentity = fixture();
   rawIdentity.backupCorrelation.accountId = "raw-account";
   assert.throws(() => assertFlow0Evidence(rawIdentity));
+  const messageEntryExtra = fixture();
+  messageEntryExtra.messageEntryCorrelation.row.rawAccountId = "raw-account";
+  assert.throws(() => assertFlow0Evidence(messageEntryExtra));
+  const messageEntryRawToken = fixture();
+  messageEntryRawToken.messageEntryCorrelation.peerToken = "raw-account";
+  assert.throws(() => assertFlow0Evidence(messageEntryRawToken));
+  const messageEntryInventedReady = fixture();
+  messageEntryInventedReady.messageEntryCorrelation.readyForOnlinePairedDm = false;
+  assert.throws(() => assertFlow0Evidence(messageEntryInventedReady));
 
   await assert.rejects(
     writeFlow0Evidence(file, fixture(), ["embedded_recipient_offline_deferred"]),
@@ -187,6 +196,7 @@ function fixture() {
       },
       a2: { state: "not_observed" },
     },
+    messageEntryCorrelation: messageEntryCorrelation(),
     accountDevice: { pairedRestartExact: true },
     friendship: { acceptedOnA1A2B: true },
     messages: {
@@ -200,5 +210,44 @@ function fixture() {
     },
     relationshipControls: { ignoredPending: true, blockedIgnored: true },
     failure: null,
+  };
+}
+
+function messageEntryCorrelation() {
+  return {
+    resetCount: 1,
+    sealed: true,
+    duplicateObserved: false,
+    attemptToken: "6".repeat(16),
+    ownerToken: "7".repeat(16),
+    peerToken: "8".repeat(16),
+    revisionToken: "9".repeat(16),
+    oracle: {
+      acceptedOnA1: true,
+      acceptedOnA2: true,
+      acceptedOnB: true,
+      canonicalRowCount: 1,
+      canonicalRowAccepted: true,
+      profilePresent: true,
+      profileNameMatchesExpected: true,
+    },
+    acceptedTab: { visible: true, selected: true },
+    row: { accountScopedRowCount: 1, renderedNameMatchesExpected: true },
+    action: {
+      count: 1,
+      visible: true,
+      enabled: true,
+      accessibleNameMatchesExpected: true,
+    },
+    click: { dispatched: true },
+    handoff: {
+      classicSelected: true,
+      canvasObservationAvailable: false,
+      canvasSelected: false,
+      expectedTargetObserved: true,
+      acceptedEligibility: true,
+    },
+    draft: { count: 1, visible: true, enabled: true },
+    readyForOnlinePairedDm: true,
   };
 }

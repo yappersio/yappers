@@ -11,6 +11,7 @@ import {
   readBackupConfirmationObserver,
 } from "./runtime/backup-confirmation-observer.mjs";
 import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
+import { createFlow0MessageEntryCorrelation } from "./runtime/flow-0-message-entry-correlation.mjs";
 import {
   assertGitSourceStateUnchanged,
   loadBinaryProvenance,
@@ -122,6 +123,7 @@ const evidence = {
   backupCorrelation: null,
   friendCorrelation: null,
   friendSyncDiagnostics: null,
+  messageEntryCorrelation: null,
   accountDevice: null,
   friendship: null,
   messages: null,
@@ -221,7 +223,12 @@ try {
   mark("friend_accept");
 
   phase = "online_paired_dm";
-  await openConversation(app("a2").page, names.b);
+  await openConversationWithCorrelation({
+    page: app("a2").page,
+    ownerAccountId: a1Ready.accountId,
+    peerAccountId: bReady.accountId,
+    peerName: names.b,
+  });
   await openConversation(app("b").page, names.a1);
   const paired = await sendAndArchive(app("a2").page, bReady.accountId, bodies.paired);
   await waitForIncoming(app("b").page, a1Ready.accountId, bodies.paired, paired.packetId);
@@ -951,6 +958,208 @@ async function openPeople(page) {
   await page.getByRole("heading", { name: "People", exact: true }).waitFor({
     timeout: workflowTimeoutMs,
   });
+}
+
+async function openConversationWithCorrelation({
+  page,
+  ownerAccountId,
+  peerAccountId,
+  peerName,
+}) {
+  const current = await snapshot(page);
+  const account = readyAccount(current);
+  const matrix = evidence.friendCorrelation;
+  assert.notEqual(matrix, null, "accepted contact matrix evidence is missing");
+  const runSecret = randomBytes(32);
+  const correlation = createFlow0MessageEntryCorrelation({
+    runSecret,
+    registerSecret: (value) => secrets.add(value),
+  });
+  runSecret.fill(0);
+  try {
+  correlation.reset();
+  correlation.begin({
+    ownerAccountId,
+    peerAccountId,
+    expectedDisplayName: peerName,
+    canonicalRevision: current.revision,
+    acceptedOnA1: matrix.a1 === "accepted",
+    acceptedOnA2: matrix.a2 === "accepted",
+    acceptedOnB: matrix.b === "accepted",
+    canonicalContacts: account.contacts,
+  });
+
+  let failure = null;
+  const rememberFailure = (code, cause) => {
+    if (failure === null) {
+      failure = Object.assign(new Error("message-entry correlation stopped"), {
+        code,
+        cause,
+      });
+    }
+  };
+
+  const acceptedTab = page.getByRole("tab", { name: /^Accepted\b/u });
+  try {
+    await openPeople(page);
+    await acceptedTab.click();
+  } catch (error) {
+    rememberFailure("message_entry_people_unavailable", error);
+  }
+  let tabObservation = { visible: false, selected: false };
+  try {
+    const count = await acceptedTab.count();
+    tabObservation = {
+      visible: count === 1 && (await acceptedTab.isVisible()),
+      selected:
+        count === 1 && (await acceptedTab.getAttribute("aria-selected")) === "true",
+    };
+  } catch (error) {
+    rememberFailure("message_entry_capture_unavailable", error);
+  }
+  correlation.recordAcceptedTab(tabObservation);
+
+  let rowObservation = {
+    accountScopedRowCount: 0,
+    renderedName: null,
+    action: { count: 0, visible: false, enabled: false, accessibleName: null },
+  };
+  try {
+    rowObservation = await observeContactRow(page, peerAccountId);
+  } catch (error) {
+    rememberFailure("message_entry_capture_unavailable", error);
+  }
+  correlation.recordDomRow(rowObservation);
+
+  const expectedActionName = `Message ${peerName}`;
+  const messageAction = page.getByRole("button", {
+    name: expectedActionName,
+    exact: true,
+  });
+  correlation.recordAction(rowObservation.action);
+
+  let clickDispatched = false;
+  if (failure === null) {
+    try {
+      await messageAction.click();
+      clickDispatched = true;
+    } catch (error) {
+      rememberFailure("message_entry_action_unavailable", error);
+    }
+  }
+  correlation.recordClick({ dispatched: clickDispatched });
+
+  const draft = page.getByRole("textbox", { name: "Message draft", exact: true });
+  if (clickDispatched) {
+    try {
+      await draft.waitFor({ timeout: workflowTimeoutMs });
+    } catch (error) {
+      rememberFailure("message_entry_transition_unavailable", error);
+    }
+  }
+
+  let routeCount = 0;
+  try {
+    routeCount = await observeExactPeerRouteCount(page, peerAccountId);
+  } catch (error) {
+    rememberFailure("message_entry_capture_unavailable", error);
+  }
+  let acceptedEligibility = false;
+  try {
+    acceptedEligibility =
+      (await contactProjection(page, peerAccountId)) === "accepted";
+  } catch (error) {
+    rememberFailure("message_entry_capture_unavailable", error);
+  }
+  correlation.recordHandoff({
+    classicSelected: routeCount === 1,
+    canvasObservationAvailable: false,
+    canvasSelected: false,
+    expectedTargetObserved: routeCount === 1,
+    acceptedEligibility,
+  });
+
+  let draftObservation = { count: 0, visible: false, enabled: false };
+  try {
+    const count = saturatingDomCount(await draft.count());
+    draftObservation = {
+      count,
+      visible: count === 1 && (await draft.isVisible()),
+      enabled: count === 1 && (await draft.isEnabled()),
+    };
+  } catch (error) {
+    rememberFailure("message_entry_capture_unavailable", error);
+  }
+  correlation.recordDraft(draftObservation);
+
+  const result = correlation.seal();
+  evidence.messageEntryCorrelation = result;
+  if (failure !== null) throw failure;
+  if (!result.readyForOnlinePairedDm) {
+    throw Object.assign(new Error("message-entry correlation did not reach the draft"), {
+      code: "message_entry_not_ready",
+    });
+  }
+  } finally {
+    correlation.clear();
+  }
+}
+
+async function observeContactRow(page, peerAccountId) {
+  return page.locator("[data-contact-account-id]").evaluateAll(
+    (rows, expectedPeer) => {
+      const matching = rows.filter(
+        (row) => row.getAttribute("data-contact-account-id") === expectedPeer,
+      );
+      const renderedName =
+        matching.length === 1
+          ? matching[0].querySelector(".contact-name strong")?.textContent ?? null
+          : null;
+      const actions =
+        matching.length === 1
+          ? [...matching[0].querySelectorAll("button.contact-action")].filter(
+              (button) => button.getAttribute("title") === "Message",
+            )
+          : [];
+      const action = actions.length === 1 ? actions[0] : null;
+      const actionStyle = action === null ? null : getComputedStyle(action);
+      const actionRect = action === null ? null : action.getBoundingClientRect();
+      return {
+        accountScopedRowCount: matching.length >= 2 ? 2 : matching.length,
+        renderedName,
+        action: {
+          count: actions.length >= 2 ? 2 : actions.length,
+          visible:
+            action !== null &&
+            actionStyle?.display !== "none" &&
+            actionStyle?.visibility !== "hidden" &&
+            actionRect !== null &&
+            actionRect.width > 0 &&
+            actionRect.height > 0,
+          enabled: action instanceof HTMLButtonElement && !action.disabled,
+          accessibleName: action?.getAttribute("aria-label") ?? null,
+        },
+      };
+    },
+    peerAccountId,
+  );
+}
+
+async function observeExactPeerRouteCount(page, peerAccountId) {
+  return page.locator("[data-peer-account-id]").evaluateAll(
+    (routes, expectedPeer) => {
+      const count = routes.filter(
+        (route) => route.getAttribute("data-peer-account-id") === expectedPeer,
+      ).length;
+      return count >= 2 ? 2 : count;
+    },
+    peerAccountId,
+  );
+}
+
+function saturatingDomCount(value) {
+  assert.ok(Number.isSafeInteger(value) && value >= 0);
+  return value >= 2 ? 2 : value;
 }
 
 async function openConversation(page, peerName) {

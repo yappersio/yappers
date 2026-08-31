@@ -4,6 +4,7 @@ import { mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { assertObserverShape } from "./backup-confirmation-observer.mjs";
+import { assertMessageEntryCorrelation } from "./flow-0-message-entry-correlation.mjs";
 
 const MAX_EVIDENCE_BYTES = 1_048_576;
 
@@ -43,6 +44,7 @@ export function assertFlow0Evidence(value) {
     "backupCorrelation",
     "friendCorrelation",
     "friendSyncDiagnostics",
+    "messageEntryCorrelation",
     "accountDevice",
     "friendship",
     "messages",
@@ -88,6 +90,9 @@ export function assertFlow0Evidence(value) {
   validateBackupCorrelation(value.backupCorrelation);
   validateFriendCorrelation(value.friendCorrelation);
   validateFriendSyncDiagnostics(value.friendSyncDiagnostics);
+  if (value.messageEntryCorrelation !== null) {
+    assertMessageEntryCorrelation(value.messageEntryCorrelation);
+  }
   if (value.failure !== null) {
     assertExactKeys(value.failure, ["phase", "code"]);
     assert.match(value.failure.phase, /^[a-z0-9_]{1,64}$/u);
