@@ -639,6 +639,7 @@ pub struct SpaceNetworkDiagnostic {
     joined_space_states: Vec<JoinedSpaceStateDiagnostic>,
     target_lifecycle_state: Option<&'static str>,
     target_authority_state: Option<&'static str>,
+    target_room_pseudonym: Option<String>,
     room_live_selection_source: &'static str,
     room_live_provider_directory: &'static str,
     room_join_request_route_selection: &'static str,
@@ -801,6 +802,7 @@ fn network_lifecycle_diagnostic(
 struct MetadataSessionTraceDiagnostic {
     capacity: u16,
     dropped: String,
+    high_water: String,
     events: Vec<MetadataSessionEventDiagnostic>,
 }
 
@@ -835,6 +837,10 @@ struct MetadataSessionEventDiagnostic {
     alpn_outcome: Option<&'static str>,
     hub_authorization_outcome: Option<&'static str>,
     authority_conflict_variant: Option<&'static str>,
+    joined_lifecycle_attempt_pseudonym: Option<String>,
+    room_sync_session_pseudonym: Option<String>,
+    invalidation_scope: Option<&'static str>,
+    source_invalidation_sequence: Option<String>,
     room_sync_work_id_pseudonym: Option<String>,
     room_sync_trigger: Option<&'static str>,
     room_sync_outcome: Option<&'static str>,
@@ -925,6 +931,7 @@ fn metadata_session_diagnostic(
     MetadataSessionTraceDiagnostic {
         capacity: trace.capacity,
         dropped: trace.dropped.to_string(),
+        high_water: trace.high_water.to_string(),
         events: trace
             .events
             .into_iter()
@@ -969,6 +976,12 @@ fn metadata_session_event_diagnostic(
         alpn_outcome: event.alpn_outcome,
         hub_authorization_outcome: event.hub_authorization_outcome,
         authority_conflict_variant: event.authority_conflict_variant,
+        joined_lifecycle_attempt_pseudonym: encode_metadata_pseudonym(
+            event.joined_lifecycle_attempt_pseudonym,
+        ),
+        room_sync_session_pseudonym: encode_metadata_pseudonym(event.room_sync_session_pseudonym),
+        invalidation_scope: event.invalidation_scope,
+        source_invalidation_sequence: encode_optional_u64(event.source_invalidation_sequence),
         room_sync_work_id_pseudonym: encode_metadata_pseudonym(event.room_sync_work_id_pseudonym),
         room_sync_trigger: event.room_sync_trigger,
         room_sync_outcome: event.room_sync_outcome,
@@ -1689,6 +1702,7 @@ pub async fn get_space_network_diagnostic(
             .collect(),
         target_lifecycle_state: recovery.target_lifecycle_state,
         target_authority_state: recovery.target_authority_state,
+        target_room_pseudonym: encode_metadata_pseudonym(recovery.target_room_pseudonym),
         room_live_selection_source: "current_room_authority_and_provider_hints",
         room_live_provider_directory: "wired_current_room_provider_book",
         room_join_request_route_selection: "deterministic_known_contact_delivery_route",
@@ -3267,6 +3281,7 @@ mod tests {
             metadata_session: super::MetadataSessionTraceDiagnostic {
                 capacity: 128,
                 dropped: "0".to_owned(),
+                high_water: "0".to_owned(),
                 events: Vec::new(),
             },
             #[cfg(debug_assertions)]
@@ -3278,6 +3293,7 @@ mod tests {
             joined_space_states: Vec::new(),
             target_lifecycle_state: None,
             target_authority_state: None,
+            target_room_pseudonym: None,
             room_live_selection_source: "current_room_authority_and_provider_hints",
             room_live_provider_directory: "wired_current_room_provider_book",
             room_join_request_route_selection: "deterministic_known_contact_delivery_route",
@@ -3442,6 +3458,7 @@ mod tests {
             hub_app::MetadataSessionCorrelationSnapshot {
                 capacity: 128,
                 dropped: 0,
+                high_water: 1,
                 events: vec![hub_app::MetadataSessionCorrelationEvent {
                     event_sequence: 1,
                     relative_time_bucket: 2,
@@ -3450,6 +3467,20 @@ mod tests {
                         b"raw-room-id",
                     )),
                     authority_conflict_variant: Some("peer_stale_room_authority"),
+                    joined_lifecycle_attempt_pseudonym: Some(
+                        hub_app::MetadataCorrelationPseudonym::from_local_value(
+                            "joined-lifecycle-attempt",
+                            b"raw-attempt-id",
+                        ),
+                    ),
+                    room_sync_session_pseudonym: Some(
+                        hub_app::MetadataCorrelationPseudonym::from_local_value(
+                            "room-sync-session",
+                            b"raw-session-id",
+                        ),
+                    ),
+                    invalidation_scope: Some("space_authority"),
+                    source_invalidation_sequence: Some(9),
                     visible_channel_count: Some(2),
                     ..hub_app::MetadataSessionCorrelationEvent::default()
                 }],
@@ -3459,6 +3490,7 @@ mod tests {
 
         assert_eq!(value["capacity"], 128);
         assert_eq!(value["dropped"], "0");
+        assert_eq!(value["highWater"], "1");
         assert_eq!(value["events"][0]["eventSequence"], "1");
         assert_eq!(
             value["events"][0]["roomPseudonym"].as_str().unwrap().len(),
@@ -3468,8 +3500,26 @@ mod tests {
             value["events"][0]["authorityConflictVariant"],
             "peer_stale_room_authority"
         );
+        assert_eq!(value["events"][0]["invalidationScope"], "space_authority");
+        assert_eq!(value["events"][0]["sourceInvalidationSequence"], "9");
+        assert_eq!(
+            value["events"][0]["joinedLifecycleAttemptPseudonym"]
+                .as_str()
+                .unwrap()
+                .len(),
+            16
+        );
+        assert_eq!(
+            value["events"][0]["roomSyncSessionPseudonym"]
+                .as_str()
+                .unwrap()
+                .len(),
+            16
+        );
         let encoded = serde_json::to_string(&value).unwrap();
         assert!(!encoded.contains("raw-room-id"));
+        assert!(!encoded.contains("raw-attempt-id"));
+        assert!(!encoded.contains("raw-session-id"));
         for forbidden in [
             "accountId",
             "deviceId",
@@ -3574,6 +3624,7 @@ mod tests {
             metadata_session: super::MetadataSessionTraceDiagnostic {
                 capacity: 128,
                 dropped: "0".to_owned(),
+                high_water: "0".to_owned(),
                 events: Vec::new(),
             },
             #[cfg(debug_assertions)]
@@ -3589,6 +3640,7 @@ mod tests {
             }],
             target_lifecycle_state: Some("ready"),
             target_authority_state: Some("current"),
+            target_room_pseudonym: Some("0102030405060708".to_owned()),
             room_live_selection_source: "current_room_authority_and_provider_hints",
             room_live_provider_directory: "wired_current_room_provider_book",
             room_join_request_route_selection: "deterministic_known_contact_delivery_route",
@@ -3612,6 +3664,7 @@ mod tests {
         );
         assert_eq!(value["targetLifecycleState"], "ready");
         assert_eq!(value["targetAuthorityState"], "current");
+        assert_eq!(value["targetRoomPseudonym"], "0102030405060708");
         assert_eq!(value["routes"]["deliveryRoutes"], 1);
         assert_eq!(value["routes"]["staticContactRouteCandidates"], 3);
         assert_eq!(value["routes"]["staticSameAccountDeviceRouteCandidates"], 2);

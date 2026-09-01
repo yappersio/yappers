@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
 import { sanitizeSettledMetadataEvidence } from "./settled-metadata-evidence.mjs";
 import { sanitizeFirstMessageCorrelationEvidence } from "./first-message-correlation.mjs";
+import { validateGovernanceSyncCorrelationEvidence } from "./governance-sync-correlation.mjs";
 
 export { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
 export { sanitizeFirstMessageCorrelationEvidence } from "./first-message-correlation.mjs";
@@ -83,6 +84,10 @@ const METADATA_CORRELATION_EVENT_KEYS = new Set([
   "alpnOutcome",
   "hubAuthorizationOutcome",
   "authorityConflictVariant",
+  "joinedLifecycleAttemptPseudonym",
+  "roomSyncSessionPseudonym",
+  "invalidationScope",
+  "sourceInvalidationSequence",
   "roomSyncWorkIdPseudonym",
   "roomSyncTrigger",
   "roomSyncOutcome",
@@ -100,6 +105,7 @@ const METADATA_CORRELATION_DECIMAL_KEYS = new Set([
   "accountManifestGeneration",
   "canonicalRouteGeneration",
   "scopedProviderSequence",
+  "sourceInvalidationSequence",
 ]);
 const METADATA_CORRELATION_PSEUDONYM_KEYS = new Set([
   "roomPseudonym",
@@ -107,6 +113,8 @@ const METADATA_CORRELATION_PSEUDONYM_KEYS = new Set([
   "metadataHeadPseudonym",
   "canonicalRouteDigestPrefix",
   "selectedCandidatePseudonym",
+  "joinedLifecycleAttemptPseudonym",
+  "roomSyncSessionPseudonym",
   "roomSyncWorkIdPseudonym",
 ]);
 const METADATA_CORRELATION_BOOLEAN_KEYS = new Set([
@@ -1080,12 +1088,13 @@ export function sanitizeMetadataCorrelationTrace(value, clientLabel) {
   assertPlainObject(value, "metadata correlation trace");
   assertExactEvidenceKeys(
     value,
-    ["capacity", "dropped", "events"],
+    ["capacity", "dropped", "highWater", "events"],
     [],
     "metadata correlation trace",
   );
   assert.equal(value.capacity, 128, "metadata correlation capacity changed");
   assert.match(value.dropped, /^(?:0|[1-9][0-9]{0,19})$/u, "metadata dropped is invalid");
+  assert.match(value.highWater, /^(?:0|[1-9][0-9]{0,19})$/u, "metadata high-water is invalid");
   assert.ok(Array.isArray(value.events), "metadata events must be an array");
   assert.ok(value.events.length <= 128, "metadata events exceed capacity");
   let prior = 0n;
@@ -1095,6 +1104,7 @@ export function sanitizeMetadataCorrelationTrace(value, clientLabel) {
     assertExactEvidenceKeys(event, [...METADATA_CORRELATION_EVENT_KEYS], [], location);
     const sequence = BigInt(event.eventSequence);
     assert.ok(sequence > prior, `${location} sequence is not monotonic`);
+    assert.ok(sequence <= BigInt(value.highWater), `${location} exceeds high-water`);
     prior = sequence;
     for (const key of METADATA_CORRELATION_EVENT_KEYS) {
       const item = event[key];
@@ -1122,7 +1132,7 @@ export function sanitizeMetadataCorrelationTrace(value, clientLabel) {
     }
     return { ...event, clientLabel };
   });
-  return { capacity: 128, dropped: value.dropped, events };
+  return { capacity: 128, dropped: value.dropped, highWater: value.highWater, events };
 }
 
 function assertMetadataCorrelationEvidence(value, location) {
@@ -1701,6 +1711,14 @@ function validateEvidence(value, location, diagnosticScope = null) {
     if (location === "evidence" && key === "roomDetailCorrelation") {
       assert.deepEqual(
         sanitizeRoomDetailCorrelationTrace(item),
+        item,
+        `${location}.${key} is not sanitized`,
+      );
+      continue;
+    }
+    if (location === "evidence" && key === "governanceSyncCorrelation") {
+      assert.deepEqual(
+        validateGovernanceSyncCorrelationEvidence(item),
         item,
         `${location}.${key} is not sanitized`,
       );

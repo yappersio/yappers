@@ -201,6 +201,7 @@ pub(crate) struct SiblingRecoveryDiagnostic {
     pub(crate) joined_space_states: Vec<(&'static str, &'static str, u16)>,
     pub(crate) target_lifecycle_state: Option<&'static str>,
     pub(crate) target_authority_state: Option<&'static str>,
+    pub(crate) target_room_pseudonym: Option<hub_app::MetadataCorrelationPseudonym>,
 }
 
 #[derive(Clone, Debug)]
@@ -883,9 +884,13 @@ impl DesktopState {
         space_id: Option<&str>,
     ) -> Result<SiblingRecoveryDiagnostic, DesktopStateError> {
         let target_room_id = space_id.map(rooms::parse_room_id).transpose()?;
+        let target_room_pseudonym = target_room_id.map(|room_id| {
+            hub_app::MetadataCorrelationPseudonym::from_local_value("room", room_id.as_bytes())
+        });
         let Ok(Some(identity)) = self.app.store().local_identity() else {
             return Ok(SiblingRecoveryDiagnostic {
                 failure: Some("identity_unavailable"),
+                target_room_pseudonym,
                 ..SiblingRecoveryDiagnostic::default()
             });
         };
@@ -938,6 +943,7 @@ impl DesktopState {
                     joined_space_states,
                     target_lifecycle_state,
                     target_authority_state,
+                    target_room_pseudonym,
                 },
                 Err(error) => SiblingRecoveryDiagnostic {
                     account_created_rooms: created_rooms,
@@ -947,6 +953,7 @@ impl DesktopState {
                     joined_space_states,
                     target_lifecycle_state,
                     target_authority_state,
+                    target_room_pseudonym,
                 },
             },
         )

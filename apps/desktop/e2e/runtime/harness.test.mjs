@@ -23,6 +23,7 @@ import {
   writeSanitizedEvidence,
 } from "./harness.mjs";
 import { SPACE_PROJECTION_PROVENANCE_CODES } from "./room-detail-correlation.mjs";
+import { sealGovernanceSyncCorrelationEvidence } from "./governance-sync-correlation.mjs";
 import {
   captureSettledMetadataEvidence,
   createSettledMetadataRound,
@@ -687,6 +688,7 @@ try {
   const rawMetadataTrace = {
     capacity: 128,
     dropped: "0",
+    highWater: "2",
     events: [metadataEvent("1"), metadataEvent("2")],
   };
   const attemptHighWater = ["A1", "A2", "B", "C"].map((clientLabel) => ({
@@ -746,6 +748,28 @@ try {
         processLeak: false,
       },
       metadataCorrelation,
+      governanceSyncCorrelation: sealGovernanceSyncCorrelationEvidence({
+        targetRoomPseudonym: "0102030405060708",
+        boundaries: {
+          ownerPreClickHighWater: "1",
+          memberPreClickHighWater: "1",
+          memberPostCommitHighWater: "1",
+        },
+        owner: {
+          capacity: 128,
+          dropped: "0",
+          highWater: "1",
+          retainedLowWater: "1",
+          events: [],
+        },
+        member: {
+          capacity: 128,
+          dropped: "0",
+          highWater: "1",
+          retainedLowWater: "1",
+          events: [],
+        },
+      }),
     },
     { secretValues: ["not-present-probe"] },
   );
@@ -1289,6 +1313,10 @@ function metadataEvent(sequence) {
     alpnOutcome: "accepted",
     hubAuthorizationOutcome: "authorized",
     authorityConflictVariant: null,
+    joinedLifecycleAttemptPseudonym: null,
+    roomSyncSessionPseudonym: null,
+    invalidationScope: null,
+    sourceInvalidationSequence: null,
     roomSyncWorkIdPseudonym: "4142434445464748",
     roomSyncTrigger: "joined_lifecycle",
     roomSyncOutcome: "progress",
