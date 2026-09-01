@@ -432,6 +432,13 @@ export class RuntimeOperationTimeoutError extends Error {
   }
 }
 
+export class PollDeadlineError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "PollDeadlineError";
+  }
+}
+
 export function rethrowIfOperationTimeout(error) {
   if (error instanceof RuntimeOperationTimeoutError) throw error;
 }
@@ -473,7 +480,8 @@ export async function pollUntil(
     const delayMs = Math.min(intervalMs, Math.max(0, deadline - Date.now()));
     if (delayMs > 0) await delay(delayMs);
   }
-  throw new Error(lastError === null ? message : `${message}; ${String(lastError)}`);
+  if (lastError !== null) throw lastError;
+  throw new PollDeadlineError(message);
 }
 
 export async function nullOnRetryableFailure(promise) {

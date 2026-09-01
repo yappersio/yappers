@@ -11,6 +11,7 @@ import {
   launchOwnedProcess,
   nullOnRetryableFailure,
   pollUntil,
+  PollDeadlineError,
   prepareRuntimeClients,
   removeRuntimeRoot,
   rethrowIfOperationTimeout,
@@ -62,6 +63,24 @@ try {
     }),
     (error) =>
       error instanceof RuntimeOperationTimeoutError && error.message === "poll operation timed out",
+  );
+  await assert.rejects(
+    pollUntil(() => null, {
+      message: "poll deadline exhausted",
+      timeoutMs: 20,
+      intervalMs: 1,
+    }),
+    (error) =>
+      error instanceof PollDeadlineError && error.message === "poll deadline exhausted",
+  );
+  const exhaustedRetryable = new Error("exhausted retryable poll operation");
+  await assert.rejects(
+    pollUntil(() => Promise.reject(exhaustedRetryable), {
+      message: "retryable poll deadline",
+      timeoutMs: 20,
+      intervalMs: 1,
+    }),
+    (error) => error === exhaustedRetryable,
   );
   let pollAttempts = 0;
   assert.equal(
