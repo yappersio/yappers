@@ -14,7 +14,13 @@ pub(crate) struct RoomLiveHeadReannounceWake {
     pub(crate) local_account_id: AccountId,
     pub(crate) room_id: RoomId,
     pub(crate) document_id: RoomDocumentId,
-    pub(crate) origin_endpoint_id: IrohEndpointId,
+    pub(crate) origin: RoomLiveHeadReannounceOrigin,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RoomLiveHeadReannounceOrigin {
+    LocalAuthoring,
+    Remote(IrohEndpointId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -252,7 +258,22 @@ impl crate::HubApp {
                 local_account_id,
                 room_id,
                 document_id,
-                origin_endpoint_id,
+                origin: RoomLiveHeadReannounceOrigin::Remote(origin_endpoint_id),
+            });
+    }
+
+    pub(crate) fn publish_locally_authored_room_live_head(
+        &self,
+        local_account_id: AccountId,
+        room_id: RoomId,
+        document_id: RoomDocumentId,
+    ) {
+        self.state_invalidations
+            .publish_room_live_head_reannouncement(RoomLiveHeadReannounceWake {
+                local_account_id,
+                room_id,
+                document_id,
+                origin: RoomLiveHeadReannounceOrigin::LocalAuthoring,
             });
     }
 }
@@ -374,7 +395,7 @@ mod tests {
                 local_account_id,
                 room_id,
                 document_id,
-                origin_endpoint_id,
+                origin: RoomLiveHeadReannounceOrigin::Remote(origin_endpoint_id),
             }
         );
     }
