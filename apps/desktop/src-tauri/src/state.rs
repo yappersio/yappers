@@ -490,6 +490,7 @@ pub enum DesktopStateError {
     SpaceAvatarStorage,
     SpaceAvatarSigning,
     SpaceProjection,
+    SpaceListProjection(SpaceProjectionProvenance),
     SpaceIdempotencyEntropyUnavailable,
     SpaceCreate(Box<RoomCreationError>),
     SpaceInviteNotFound,
