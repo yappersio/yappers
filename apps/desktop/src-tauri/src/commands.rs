@@ -297,7 +297,8 @@ fn room_message_admission_diagnostic(
 impl From<DesktopStateError> for CommandError {
     fn from(error: DesktopStateError) -> Self {
         let diagnostic = match &error {
-            DesktopStateError::SpaceListProjection(provenance) => Some(provenance.code()),
+            DesktopStateError::SpaceDetailProjection(provenance)
+            | DesktopStateError::SpaceListProjection(provenance) => Some(provenance.code()),
             DesktopStateError::SpaceMessageAuthoring(error) => {
                 Some(space_message_authoring_diagnostic(error))
             }
@@ -403,6 +404,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
             DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
             DesktopStateError::SpaceProjection
+            | DesktopStateError::SpaceDetailProjection(_)
             | DesktopStateError::SpaceListProjection(_)
             | DesktopStateError::SpaceCreate(_)
             | DesktopStateError::SpaceMessageAuthoring(_) => "backend_unavailable",
@@ -3945,6 +3947,22 @@ mod tests {
         assert_eq!(
             serde_json::to_value(CommandError::from(DesktopStateError::SpaceProjection)).unwrap(),
             serde_json::json!({ "code": "backend_unavailable" })
+        );
+    }
+
+    #[test]
+    fn space_detail_projection_error_serializes_exact_diagnostic() {
+        assert_eq!(
+            serde_json::to_value(CommandError::from(
+                DesktopStateError::SpaceDetailProjection(
+                    crate::state::SpaceProjectionProvenance::RoomQueryRuntime,
+                ),
+            ))
+            .unwrap(),
+            serde_json::json!({
+                "code": "backend_unavailable",
+                "diagnostic": "room_query_runtime",
+            })
         );
     }
 
