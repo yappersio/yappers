@@ -267,9 +267,42 @@ fn space_governance_diagnostic(error: &hub_app::RoomGovernanceAuthoringError) ->
         Error::InviteDelivery(_) => "invite_delivery",
         Error::PeerGovernance(_) => "peer_governance",
         Error::RoomAccountAuthority(_) => "room_account_authority",
-        Error::RoomDeviceRoute(_) => "room_device_route",
+        Error::RoomDeviceRoute(error) => room_device_route_diagnostic(error),
         Error::TerminalGovernance(_) => "terminal_governance",
         Error::TerminalWitness(_) => "terminal_witness",
+    }
+}
+
+fn room_device_route_diagnostic(error: &hub_store::RoomDeviceRouteStoreError) -> &'static str {
+    use hub_store::RoomDeviceRouteStoreError as Error;
+    match error {
+        Error::Store(_) => "room_device_route_store",
+        Error::Canonical(_) => "room_device_route_canonical",
+        Error::Crypto(_) => "room_device_route_crypto",
+        Error::RoomCore(_) => "room_device_route_room_core",
+        Error::RoomAuthority(_) => "room_device_route_room_authority",
+        Error::DeviceRoute(_) => "room_device_route_canonical_intersection",
+        Error::InvalidSelector => "room_device_route_invalid_selector",
+        Error::InvalidObservedTime => "room_device_route_invalid_observed_time",
+        Error::InvalidRoute => "room_device_route_invalid_route",
+        Error::AuthorityMismatch => "room_device_route_authority_mismatch",
+        Error::CurrentCandidateScopeMismatch => "room_device_route_candidate_scope_mismatch",
+        Error::CurrentCandidatePersistedMismatch => {
+            "room_device_route_candidate_persisted_mismatch"
+        }
+        Error::CurrentCandidateMembershipUnavailable => {
+            "room_device_route_candidate_membership_unavailable"
+        }
+        Error::DeviceNotActive => "room_device_route_device_not_active",
+        Error::RoomUnavailable => "room_device_route_room_unavailable",
+        Error::RoomRevisionChanged => "room_device_route_room_revision_changed",
+        Error::IssuedTooFarInFuture { .. } => "room_device_route_issued_too_far_in_future",
+        Error::RouteGenerationRollback { .. } => "room_device_route_generation_rollback",
+        Error::RouteGenerationConflicted { .. } => "room_device_route_generation_conflicted",
+        Error::RouteExpired { .. } => "room_device_route_expired",
+        Error::RouteChanged => "room_device_route_changed",
+        Error::QuotaExceeded => "room_device_route_quota_exceeded",
+        Error::Corrupt(_) => "room_device_route_corrupt",
     }
 }
 
@@ -3052,7 +3085,7 @@ mod tests {
         SpaceApprovalJoinRequestMutationResponse, SpaceApprovalJoinRequestWrite,
         SpaceApprovalJoinRequestsPageResponse, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
         export_selected_space_attachment, first_message_correlation_diagnostic,
-        network_route_diagnostic, terminal_governance_diagnostic,
+        network_route_diagnostic, room_device_route_diagnostic, terminal_governance_diagnostic,
         terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
     };
@@ -4010,6 +4043,34 @@ mod tests {
                 "diagnostic": "invalid_trusted_state",
             })
         );
+        assert_eq!(
+            serde_json::to_value(CommandError::from(DesktopStateError::SpaceGovernance(
+                Box::new(hub_app::RoomGovernanceAuthoringError::RoomDeviceRoute(
+                    hub_store::RoomDeviceRouteStoreError::RoomRevisionChanged,
+                )),
+            )))
+            .unwrap(),
+            serde_json::json!({
+                "code": "backend_unavailable",
+                "diagnostic": "room_device_route_room_revision_changed",
+            })
+        );
+        for (error, expected) in [
+            (
+                hub_store::RoomDeviceRouteStoreError::CurrentCandidateScopeMismatch,
+                "room_device_route_candidate_scope_mismatch",
+            ),
+            (
+                hub_store::RoomDeviceRouteStoreError::CurrentCandidatePersistedMismatch,
+                "room_device_route_candidate_persisted_mismatch",
+            ),
+            (
+                hub_store::RoomDeviceRouteStoreError::CurrentCandidateMembershipUnavailable,
+                "room_device_route_candidate_membership_unavailable",
+            ),
+        ] {
+            assert_eq!(room_device_route_diagnostic(&error), expected);
+        }
     }
 
     #[test]
