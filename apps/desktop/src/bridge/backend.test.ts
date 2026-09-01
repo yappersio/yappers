@@ -425,7 +425,6 @@ describe("conversation history bridge contract", () => {
         kind: "ready",
         expectedRoomRevision: "9007199254740993",
       },
-      runtimeRevision: "9007199254740994",
       usability: {
         access: "locally_usable",
         freshness: "current",
@@ -452,6 +451,10 @@ describe("conversation history bridge contract", () => {
       (value) => void Object.assign(value.space, { extra: true }),
     ],
     [
+      "removed runtime revision field",
+      (value) => void Object.assign(value.space, { runtimeRevision: "1" }),
+    ],
+    [
       "extra category key",
       (value) =>
         void Object.assign(value.space.categories[0]!, { extra: true }),
@@ -468,10 +471,6 @@ describe("conversation history bridge contract", () => {
     [
       "overflow Space revision",
       (value) => (value.space.revision = "18446744073709551616"),
-    ],
-    [
-      "overflow runtime revision",
-      (value) => (value.space.runtimeRevision = "18446744073709551616"),
     ],
     ["uppercase Space id", (value) => (value.space.spaceId = "A".repeat(64))],
     [
@@ -742,7 +741,6 @@ describe("conversation history bridge contract", () => {
     const value: SpaceDetailResponse = structuredClone(detail);
     value.revision = aboveSafeInteger;
     value.space.revision = "0";
-    value.space.runtimeRevision = "1";
     value.space.name = "🪨".repeat(32);
     value.space.categories = [
       {
@@ -1031,7 +1029,6 @@ describe("spaces query bridge contract", () => {
         kind: "ready",
         expectedRoomRevision: "9007199254740993",
       },
-      runtimeRevision: "9007199254740994",
       usability: {
         access: "locally_usable",
         freshness: "stale",
@@ -1446,7 +1443,6 @@ describe("spaces query bridge contract", () => {
 
   it("keeps every Space u64 field above the safe integer boundary as text", () => {
     expect(spacesPage.revision).toBe(aboveSafeInteger);
-    expect(detail.space.runtimeRevision).toBe("9007199254740994");
     expect(messagesPage.messages[0]?.createdAtMs).toBe("9007199254740995");
     expect(messagesPage.messages[0]?.logicalOrder).toBe("9007199254740996");
     expect(incomingPage.records[0]?.receivedAtMs).toBe("9007199254740997");

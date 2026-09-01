@@ -495,7 +495,6 @@ export interface SpaceDetail {
   channels: SpaceChannelSummary[];
   capabilities: SpaceCapability[];
   messageAuthoring: SpaceMessageAuthoring;
-  runtimeRevision: string;
   usability: SpaceUsability;
   unread: SpaceUnreadState;
   mentionUnread: SpaceUnreadState;
@@ -1872,7 +1871,6 @@ export function parseSpaceDetailResponse(
       "channels",
       "capabilities",
       "messageAuthoring",
-      "runtimeRevision",
       "usability",
       "unread",
       "mentionUnread",
@@ -1946,7 +1944,6 @@ export function parseSpaceDetailResponse(
     "Space capabilities",
   );
   parseSpaceMessageAuthoring(space.messageAuthoring);
-  assertCanonicalU64(space.runtimeRevision, "Space runtime revision");
   parseSpaceUsability(space.usability);
   parseSpaceUnreadState(space.unread, "Space unread");
   parseSpaceUnreadState(space.mentionUnread, "Space mentionUnread");
