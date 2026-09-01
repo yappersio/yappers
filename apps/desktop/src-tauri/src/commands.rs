@@ -243,6 +243,36 @@ fn space_message_authoring_diagnostic(error: &hub_app::RoomMessageAuthoringError
     }
 }
 
+fn space_governance_diagnostic(error: &hub_app::RoomGovernanceAuthoringError) -> &'static str {
+    use hub_app::RoomGovernanceAuthoringError as Error;
+    match error {
+        Error::AccountNotInitialized => "account_not_initialized",
+        Error::AccountAuthorityUnavailable => "account_authority_unavailable",
+        Error::LocalDeviceMismatch => "local_device_mismatch",
+        Error::LocalDeviceInactive => "local_device_inactive",
+        Error::AccessDenied => "access_denied",
+        Error::StaleRevision { .. } => "stale_revision",
+        Error::InvalidTarget => "invalid_target",
+        Error::InvalidTrustedState => "invalid_trusted_state",
+        Error::AuthorSequenceExhausted => "author_sequence_exhausted",
+        Error::Unavailable => "unavailable",
+        Error::Store(_) => "store",
+        Error::Limit(_) => "limit",
+        Error::Canonical(_) => "canonical",
+        Error::Crypto(_) => "crypto",
+        Error::Cutoff(_) => "cutoff",
+        Error::Staging(_) => "staging",
+        Error::Admission(_) => "admission",
+        Error::Authority(_) => "authority",
+        Error::InviteDelivery(_) => "invite_delivery",
+        Error::PeerGovernance(_) => "peer_governance",
+        Error::RoomAccountAuthority(_) => "room_account_authority",
+        Error::RoomDeviceRoute(_) => "room_device_route",
+        Error::TerminalGovernance(_) => "terminal_governance",
+        Error::TerminalWitness(_) => "terminal_witness",
+    }
+}
+
 fn room_message_admission_diagnostic(
     error: &hub_app::sync::RoomDocumentAdmissionError,
 ) -> &'static str {
@@ -302,6 +332,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceMessageAuthoring(error) => {
                 Some(space_message_authoring_diagnostic(error))
             }
+            DesktopStateError::SpaceGovernance(error) => Some(space_governance_diagnostic(error)),
             _ => error.create_space_diagnostic(),
         };
         if let Some(diagnostic) = error.account_projection_diagnostic() {
@@ -407,6 +438,7 @@ impl From<DesktopStateError> for CommandError {
             | DesktopStateError::SpaceDetailProjection(_)
             | DesktopStateError::SpaceListProjection(_)
             | DesktopStateError::SpaceCreate(_)
+            | DesktopStateError::SpaceGovernance(_)
             | DesktopStateError::SpaceMessageAuthoring(_) => "backend_unavailable",
             DesktopStateError::SpaceIdempotencyEntropyUnavailable => {
                 "space_idempotency_entropy_unavailable"
@@ -3962,6 +3994,20 @@ mod tests {
             serde_json::json!({
                 "code": "backend_unavailable",
                 "diagnostic": "room_query_runtime",
+            })
+        );
+    }
+
+    #[test]
+    fn space_governance_error_serializes_closed_diagnostic() {
+        assert_eq!(
+            serde_json::to_value(CommandError::from(DesktopStateError::SpaceGovernance(
+                Box::new(hub_app::RoomGovernanceAuthoringError::InvalidTrustedState),
+            )))
+            .unwrap(),
+            serde_json::json!({
+                "code": "backend_unavailable",
+                "diagnostic": "invalid_trusted_state",
             })
         );
     }

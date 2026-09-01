@@ -492,6 +492,7 @@ pub enum DesktopStateError {
     SpaceProjection,
     SpaceDetailProjection(SpaceProjectionProvenance),
     SpaceListProjection(SpaceProjectionProvenance),
+    SpaceGovernance(Box<hub_app::RoomGovernanceAuthoringError>),
     SpaceIdempotencyEntropyUnavailable,
     SpaceCreate(Box<RoomCreationError>),
     SpaceInviteNotFound,
