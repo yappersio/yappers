@@ -340,7 +340,8 @@ pub use room_existing_recovery::{
     RoomExistingRecoveryStoreError, RoomOrdinaryAtomicInput, RoomOrdinaryAtomicResult,
     RoomOrdinaryAtomicSelection, RoomSyncAtomicStableResult, RoomSyncAttachmentAdmissionBatch,
     RoomSyncAttachmentAdmissionResult, RoomSyncAttachmentAuthority, RoomSyncCommittedDocumentRow,
-    RoomTerminalOrdinaryAtomicInput,
+    RoomSyncReadOnlyStableResult, RoomSyncRecoveryEvidenceReceiptId,
+    RoomSyncRecoveryEvidenceReceiptKind, RoomTerminalOrdinaryAtomicInput,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,

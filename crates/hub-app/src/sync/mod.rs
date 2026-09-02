@@ -123,15 +123,17 @@ pub use room_network::{
     RoomBootstrapDriverError, RoomBootstrapDriverResponder, RoomBootstrapJoinOutcome,
     RoomBootstrapJoinerError, RoomBootstrapNetworkClientError, RoomBootstrapNetworkResponder,
     RoomBootstrapResponderSessionHandler, RoomSiblingDriverError, RoomSiblingDriverResponder,
-    RoomSiblingReceiverDriverError, RoomSyncConvergedDocument, RoomSyncDriverError,
+    RoomSiblingReceiverDriverError, RoomSyncAncillaryRejectedCode, RoomSyncAncillaryResults,
+    RoomSyncAncillaryStatus, RoomSyncAncillaryUnavailableCode, RoomSyncCompletion,
+    RoomSyncCompletionEvidence, RoomSyncConvergedDocument, RoomSyncDriverError,
     RoomSyncDriverResponder, RoomSyncEqualityPage, RoomSyncEstablishedSession,
     RoomSyncInventoryError, RoomSyncNetworkAuth, RoomSyncNetworkClientError, RoomSyncNetworkError,
     RoomSyncNetworkResponder, RoomSyncProviderError, RoomSyncProviderFailure,
     RoomSyncProviderOutcome, RoomSyncRecoveryRecord, RoomSyncResponderSessionHandler,
-    RoomSyncRunOutcome, run_room_bootstrap_joiner, run_room_bootstrap_provider,
-    run_room_sibling_provider, run_room_sibling_receiver, run_room_sync_initiator,
-    run_room_sync_initiator_with_content_provider_catch_up, run_room_sync_recovery_initiator,
-    run_room_sync_responder,
+    RoomSyncRunOutcome, RoomSyncUnacknowledgedStage, run_room_bootstrap_joiner,
+    run_room_bootstrap_provider, run_room_sibling_provider, run_room_sibling_receiver,
+    run_room_sync_initiator, run_room_sync_initiator_with_content_provider_catch_up,
+    run_room_sync_recovery_initiator, run_room_sync_responder,
 };
 pub(crate) use room_network::{RoomSyncExecutionPhase, current_room_sync_equality_page};
 pub(crate) use room_network::{

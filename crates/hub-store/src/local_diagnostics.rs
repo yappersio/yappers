@@ -377,6 +377,11 @@ pub enum LocalDiagnosticRoomSyncFailure {
     ProviderRouteExpired = 286,
     ProviderRouteConflicted = 287,
     ProviderRouteRevalidation = 288,
+    IncompletePostCommitAuthority = 289,
+    IncompleteCloseWrite = 290,
+    IncompleteRemoteClose = 291,
+    IncompleteCleanEof = 292,
+    SessionRetryWithoutClose = 293,
     SessionRoomAuthorityUnavailable = 294,
     SessionRoomAuthorityStateUnavailable = 295,
     SessionRoomAuthorityDocumentUnavailable = 296,
@@ -424,6 +429,7 @@ pub enum LocalDiagnosticRoomSyncFailure {
     SessionExistingRecoverySegmentPlacementMismatch = 338,
     SessionExistingRecoverySegmentBaseLaneMismatch = 339,
     SessionExistingRecoverySelectedSegmentDependencyMissing = 340,
+    SessionExistingRecoveryStableReceiptMissing = 341,
 }
 
 impl LocalDiagnosticRoomSyncFailure {
@@ -1509,6 +1515,11 @@ fn decode_room_sync_failure(
         286 => LocalDiagnosticRoomSyncFailure::ProviderRouteExpired,
         287 => LocalDiagnosticRoomSyncFailure::ProviderRouteConflicted,
         288 => LocalDiagnosticRoomSyncFailure::ProviderRouteRevalidation,
+        289 => LocalDiagnosticRoomSyncFailure::IncompletePostCommitAuthority,
+        290 => LocalDiagnosticRoomSyncFailure::IncompleteCloseWrite,
+        291 => LocalDiagnosticRoomSyncFailure::IncompleteRemoteClose,
+        292 => LocalDiagnosticRoomSyncFailure::IncompleteCleanEof,
+        293 => LocalDiagnosticRoomSyncFailure::SessionRetryWithoutClose,
         294 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityUnavailable,
         295 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityStateUnavailable,
         296 => LocalDiagnosticRoomSyncFailure::SessionRoomAuthorityDocumentUnavailable,
@@ -1562,6 +1573,7 @@ fn decode_room_sync_failure(
         340 => {
             LocalDiagnosticRoomSyncFailure::SessionExistingRecoverySelectedSegmentDependencyMissing
         }
+        341 => LocalDiagnosticRoomSyncFailure::SessionExistingRecoveryStableReceiptMissing,
         _ => {
             return Err(LocalDiagnosticStoreError::Corrupt(
                 "room-sync diagnostic failure is invalid",
