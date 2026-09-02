@@ -338,7 +338,8 @@ pub use room_existing_recovery::{
     RoomExistingRecoveryPeer, RoomExistingRecoveryRepository, RoomExistingRecoveryResult,
     RoomExistingRecoverySealedBundle, RoomExistingRecoveryStableState,
     RoomExistingRecoveryStoreError, RoomOrdinaryAtomicInput, RoomOrdinaryAtomicResult,
-    RoomOrdinaryAtomicSelection, RoomSyncAttachmentAdmissionBatch, RoomSyncAttachmentAuthority,
+    RoomOrdinaryAtomicSelection, RoomSyncAtomicStableResult, RoomSyncAttachmentAdmissionBatch,
+    RoomSyncAttachmentAdmissionResult, RoomSyncAttachmentAuthority, RoomSyncCommittedDocumentRow,
     RoomTerminalOrdinaryAtomicInput,
 };
 pub use room_freeze::{
@@ -420,8 +421,8 @@ pub use room_outbox_store::{
 pub use room_peer_sync_state::{
     MAX_ROOM_PEER_SYNC_STATE_BYTES_TOTAL, MAX_ROOM_PEER_SYNC_STATES_PER_DOCUMENT,
     MAX_ROOM_PEER_SYNC_STATES_TOTAL, RoomPeerSyncCommitError, RoomPeerSyncKey,
-    RoomPeerSyncRepository, RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate,
-    RoomPeerSyncStoreError,
+    RoomPeerSyncRepository, RoomPeerSyncStableBatchDisposition, RoomPeerSyncStableBatchResult,
+    RoomPeerSyncStateSnapshot, RoomPeerSyncStateUpdate, RoomPeerSyncStoreError,
 };
 pub use room_provider_store::{
     MAX_ROOM_PROVIDER_BOOK_BYTES_TOTAL, MAX_ROOM_PROVIDER_BOOK_RECORD_BYTES,
