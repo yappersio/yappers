@@ -2361,10 +2361,32 @@ const fn terminal_client_diagnostic_code(
             terminal_connect_diagnostic_code(error)
         }
         hub_net::RoomTerminalGovernanceClientError::Stream(_) => 10,
-        hub_net::RoomTerminalGovernanceClientError::Frame(_) => 11,
+        hub_net::RoomTerminalGovernanceClientError::Frame(error) => {
+            terminal_frame_diagnostic_code(error)
+        }
+        hub_net::RoomTerminalGovernanceClientError::FrameAt { stage, source } => {
+            terminal_initiator_io_stage_code(*stage)
+                .saturating_mul(100)
+                .saturating_add(terminal_frame_diagnostic_code(source))
+        }
         hub_net::RoomTerminalGovernanceClientError::Service(_) => 12,
         hub_net::RoomTerminalGovernanceClientError::Protocol(_) => 13,
         hub_net::RoomTerminalGovernanceClientError::Io(_) => 14,
+    }
+}
+
+const fn terminal_initiator_io_stage_code(
+    stage: hub_net::RoomTerminalGovernanceInitiatorIoStage,
+) -> u16 {
+    match stage {
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::OpenStream => 1,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::InitiatorHelloWrite => 2,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::InitiatorAuthorityWrite => 3,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::ResponderHelloRead => 4,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::ResponderAuthorityRead => 5,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::ResponderProofRead => 6,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::InitiatorProofWrite => 7,
+        hub_net::RoomTerminalGovernanceInitiatorIoStage::ReadyRead => 8,
     }
 }
 
@@ -2376,10 +2398,75 @@ const fn terminal_acceptance_client_diagnostic_code(
             terminal_connect_diagnostic_code(error)
         }
         hub_net::RoomTerminalGovernanceAcceptanceClientError::Stream(_) => 10,
-        hub_net::RoomTerminalGovernanceAcceptanceClientError::Frame(_) => 11,
+        hub_net::RoomTerminalGovernanceAcceptanceClientError::Frame(error) => {
+            terminal_frame_diagnostic_code(error)
+        }
         hub_net::RoomTerminalGovernanceAcceptanceClientError::Service(_) => 12,
         hub_net::RoomTerminalGovernanceAcceptanceClientError::Protocol(_) => 13,
         hub_net::RoomTerminalGovernanceAcceptanceClientError::Io(_) => 14,
+    }
+}
+
+const fn terminal_frame_diagnostic_code(error: &hub_net::FrameIoError) -> u16 {
+    match error {
+        hub_net::FrameIoError::ReadTimeout => 11,
+        hub_net::FrameIoError::WriteTimeout => 19,
+        hub_net::FrameIoError::ReadHeader(error) => terminal_read_header_diagnostic_code(error),
+        hub_net::FrameIoError::ReadBody(error) => {
+            terminal_read_exact_diagnostic_code(error, 21, 30, 31, 32)
+        }
+        hub_net::FrameIoError::Write(_) => 22,
+        hub_net::FrameIoError::UnexpectedMessageType { .. } => 23,
+        hub_net::FrameIoError::Resource(_) => 24,
+        hub_net::FrameIoError::Frame(_) => 25,
+        hub_net::FrameIoError::Canonical(_) => 26,
+    }
+}
+
+const fn terminal_read_header_diagnostic_code(error: &iroh::endpoint::ReadExactError) -> u16 {
+    match error {
+        iroh::endpoint::ReadExactError::FinishedEarly(_) => 20,
+        iroh::endpoint::ReadExactError::ReadError(error) => match error {
+            iroh::endpoint::ReadError::Reset(_) => 27,
+            iroh::endpoint::ReadError::ConnectionLost(error) => {
+                terminal_header_connection_diagnostic_code(error)
+            }
+            iroh::endpoint::ReadError::ClosedStream
+            | iroh::endpoint::ReadError::ZeroRttRejected => 29,
+        },
+    }
+}
+
+const fn terminal_header_connection_diagnostic_code(
+    error: &iroh::endpoint::ConnectionError,
+) -> u16 {
+    match error {
+        iroh::endpoint::ConnectionError::ApplicationClosed(_) => 28,
+        iroh::endpoint::ConnectionError::LocallyClosed => 33,
+        iroh::endpoint::ConnectionError::TimedOut => 34,
+        iroh::endpoint::ConnectionError::Reset => 35,
+        iroh::endpoint::ConnectionError::ConnectionClosed(_) => 36,
+        iroh::endpoint::ConnectionError::TransportError(_) => 37,
+        iroh::endpoint::ConnectionError::VersionMismatch => 38,
+        iroh::endpoint::ConnectionError::CidsExhausted => 39,
+    }
+}
+
+const fn terminal_read_exact_diagnostic_code(
+    error: &iroh::endpoint::ReadExactError,
+    early: u16,
+    reset: u16,
+    connection_lost: u16,
+    transport: u16,
+) -> u16 {
+    match error {
+        iroh::endpoint::ReadExactError::FinishedEarly(_) => early,
+        iroh::endpoint::ReadExactError::ReadError(error) => match error {
+            iroh::endpoint::ReadError::Reset(_) => reset,
+            iroh::endpoint::ReadError::ConnectionLost(_) => connection_lost,
+            iroh::endpoint::ReadError::ClosedStream
+            | iroh::endpoint::ReadError::ZeroRttRejected => transport,
+        },
     }
 }
 
@@ -2651,6 +2738,137 @@ mod tests {
                 hub_net::FrameIoError::ReadTimeout,
             )),
             11
+        );
+        assert_eq!(
+            terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::FrameAt {
+                stage: hub_net::RoomTerminalGovernanceInitiatorIoStage::ResponderHelloRead,
+                source: hub_net::FrameIoError::ReadHeader(
+                    iroh::endpoint::ReadExactError::ReadError(
+                        iroh::endpoint::ReadError::ConnectionLost(
+                            iroh::endpoint::ConnectionError::ApplicationClosed(
+                                iroh::endpoint::ApplicationClose {
+                                    error_code: 0_u32.into(),
+                                    reason: Vec::new().into(),
+                                },
+                            ),
+                        ),
+                    ),
+                ),
+            },),
+            428
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::WriteTimeout),
+            19
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::ReadHeader(
+                iroh::endpoint::ReadExactError::FinishedEarly(0),
+            )),
+            20
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::ReadHeader(
+                iroh::endpoint::ReadExactError::ReadError(iroh::endpoint::ReadError::Reset(
+                    iroh::endpoint::VarInt::from_u32(7),
+                )),
+            )),
+            27
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::ReadHeader(
+                iroh::endpoint::ReadExactError::ReadError(iroh::endpoint::ReadError::ClosedStream,),
+            )),
+            29
+        );
+        assert_eq!(
+            terminal_header_connection_diagnostic_code(
+                &iroh::endpoint::ConnectionError::ApplicationClosed(
+                    iroh::endpoint::ApplicationClose {
+                        error_code: 7_u32.into(),
+                        reason: b"closed".to_vec().into(),
+                    },
+                ),
+            ),
+            28
+        );
+        assert_eq!(
+            terminal_header_connection_diagnostic_code(
+                &iroh::endpoint::ConnectionError::LocallyClosed,
+            ),
+            33
+        );
+        assert_eq!(
+            terminal_header_connection_diagnostic_code(&iroh::endpoint::ConnectionError::TimedOut,),
+            34
+        );
+        assert_eq!(
+            terminal_header_connection_diagnostic_code(&iroh::endpoint::ConnectionError::Reset),
+            35
+        );
+        assert_eq!(
+            terminal_header_connection_diagnostic_code(
+                &iroh::endpoint::ConnectionError::VersionMismatch,
+            ),
+            38
+        );
+        assert_eq!(
+            terminal_header_connection_diagnostic_code(
+                &iroh::endpoint::ConnectionError::CidsExhausted,
+            ),
+            39
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::ReadBody(
+                iroh::endpoint::ReadExactError::FinishedEarly(1),
+            )),
+            21
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::ReadBody(
+                iroh::endpoint::ReadExactError::ReadError(iroh::endpoint::ReadError::Reset(
+                    iroh::endpoint::VarInt::from_u32(8),
+                )),
+            )),
+            30
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::ReadBody(
+                iroh::endpoint::ReadExactError::ReadError(
+                    iroh::endpoint::ReadError::ZeroRttRejected,
+                ),
+            )),
+            32
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::Write(
+                iroh::endpoint::WriteError::ClosedStream,
+            )),
+            22
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::UnexpectedMessageType {
+                actual: hub_core::message::MessageType::RoomSync,
+            }),
+            23
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::Resource(
+                hub_net::ProtocolResourceError::StreamLimit,
+            )),
+            24
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::Frame(
+                hub_core::frame::FrameError::InvalidMagic,
+            )),
+            25
+        );
+        assert_eq!(
+            terminal_frame_diagnostic_code(&hub_net::FrameIoError::Canonical(
+                hub_core::codec::CanonicalWireError::NonCanonical,
+            )),
+            26
         );
         assert_eq!(
             terminal_client_diagnostic_code(&hub_net::RoomTerminalGovernanceClientError::Service(

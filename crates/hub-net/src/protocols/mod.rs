@@ -111,9 +111,9 @@ pub use room_sync::{
 pub use room_sync_io::{RoomSyncIoError, RoomSyncSessionIo};
 pub use room_terminal_governance::{
     RoomTerminalGovernanceClient, RoomTerminalGovernanceClientError, RoomTerminalGovernanceHandler,
-    RoomTerminalGovernanceInitiatorService, RoomTerminalGovernanceProtocolError,
-    RoomTerminalGovernanceResponderService, RoomTerminalGovernanceServiceError,
-    RoomTerminalGovernanceSession,
+    RoomTerminalGovernanceInitiatorIoStage, RoomTerminalGovernanceInitiatorService,
+    RoomTerminalGovernanceProtocolError, RoomTerminalGovernanceResponderService,
+    RoomTerminalGovernanceServiceError, RoomTerminalGovernanceSession,
 };
 pub use room_terminal_governance_acceptance::{
     RoomTerminalGovernanceAcceptanceClient, RoomTerminalGovernanceAcceptanceClientError,
