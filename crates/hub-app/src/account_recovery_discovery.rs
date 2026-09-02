@@ -22,7 +22,9 @@ use crate::{
 
 const DISCOVERY_MAGIC: &[u8; 8] = b"HUBREC1\0";
 const DISCOVERY_BYTES: usize = 8 + 32 + 32 + 1 + 16 + 2;
-const DISCOVERY_PORT_START: u16 = 49_152;
+// Windows reserves parts of its 49_152+ dynamic range for Hyper-V/WinNAT.
+// Keep Hub's bounded local discovery pool below that OS-managed range.
+const DISCOVERY_PORT_START: u16 = 47_000;
 const DISCOVERY_PORT_COUNT: u16 = 32;
 const ANNOUNCE_INTERVAL: Duration = Duration::from_secs(5);
 const RETRY_COOLDOWN: Duration = Duration::from_secs(20);
@@ -550,6 +552,22 @@ mod tests {
     };
 
     const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    #[tokio::test]
+    async fn discovery_port_pool_supports_two_local_owners() {
+        let first = bind_socket().expect("bind first discovery owner");
+        let second = bind_socket().expect("bind second discovery owner");
+        let first_port = first.local_addr().expect("first discovery address").port();
+        let second_port = second
+            .local_addr()
+            .expect("second discovery address")
+            .port();
+        let end = DISCOVERY_PORT_START + DISCOVERY_PORT_COUNT;
+
+        assert!((DISCOVERY_PORT_START..end).contains(&first_port));
+        assert!((DISCOVERY_PORT_START..end).contains(&second_port));
+        assert_ne!(first_port, second_port);
+    }
 
     #[tokio::test]
     async fn lan_discovery_joins_independent_seed_devices() {
