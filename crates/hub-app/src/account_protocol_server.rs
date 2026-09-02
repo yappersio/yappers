@@ -210,7 +210,8 @@ impl AccountProtocolServer {
                 identity,
                 Arc::clone(&device)
             )),
-            RoomBootstrapDriverResponder::default(),
+            RoomBootstrapDriverResponder::default()
+                .require_explicit_provider_route(mode == EndpointMode::LocalOnly),
         );
         let room_join = try_with_node_shutdown!(RoomOpenJoinNetwork::new(
             Arc::clone(&app),
