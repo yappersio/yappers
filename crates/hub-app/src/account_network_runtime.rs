@@ -33,9 +33,10 @@ use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
 use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
 use crate::route_publication_runtime::RoutePublicationRuntime;
 use crate::sync::{
-    RoomSyncNetworkAuth, RoomSyncNetworkError, RoomTerminalGovernanceAcceptanceNetworkClientError,
-    RoomTerminalGovernanceNetworkClientError, RoomTerminalGovernanceProviderOutcome,
-    run_room_terminal_governance_acceptance_target, run_room_terminal_governance_provider,
+    RoomSyncAddressLookup, RoomSyncNetworkAuth, RoomSyncNetworkError,
+    RoomTerminalGovernanceAcceptanceNetworkClientError, RoomTerminalGovernanceNetworkClientError,
+    RoomTerminalGovernanceProviderOutcome, run_room_terminal_governance_acceptance_target,
+    run_room_terminal_governance_provider,
 };
 use crate::{
     AccountProtocolServer, AccountProtocolServerError, AccountSyncRoute, AccountSyncRuntime,
@@ -726,12 +727,13 @@ impl AccountNetworkRuntime {
         if let Err(error) = durability_startup {
             return Err(backgrounds.fail(error.into()).await);
         }
-        let joined_space_lifecycle = match JoinedSpaceLifecycleRuntime::spawn(
+        let joined_space_lifecycle = match JoinedSpaceLifecycleRuntime::spawn_with_address_lookup(
             Arc::clone(&app),
             endpoint.clone(),
             identity,
             Arc::clone(&device),
             joined_space_peer_routes,
+            RoomSyncAddressLookup::for_endpoint_mode(mode),
         ) {
             Ok(runtime) => runtime,
             Err(error) => return Err(backgrounds.fail(error.into()).await),
@@ -913,6 +915,13 @@ impl AccountNetworkRuntime {
     ) -> Result<crate::RoomLifecycleRecoveryDiagnostic, crate::RoomLifecycleRecoveryCommandError>
     {
         self.joined_space_lifecycle.inspect_room(room_id).await
+    }
+
+    #[must_use]
+    pub fn joined_space_lifecycle_sync_diagnostic_snapshot(
+        &self,
+    ) -> crate::RoomLifecycleSyncDiagnosticSnapshot {
+        self.joined_space_lifecycle.sync_diagnostic_snapshot()
     }
 
     pub async fn retry_joined_space_lifecycle(

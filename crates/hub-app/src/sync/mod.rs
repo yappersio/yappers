@@ -135,7 +135,9 @@ pub use room_network::{
     run_room_sync_initiator, run_room_sync_initiator_with_content_provider_catch_up,
     run_room_sync_recovery_initiator, run_room_sync_responder,
 };
-pub(crate) use room_network::{RoomSyncExecutionPhase, current_room_sync_equality_page};
+pub(crate) use room_network::{
+    RoomSyncAddressLookup, RoomSyncExecutionPhase, current_room_sync_equality_page,
+};
 pub(crate) use room_network::{
     RoomTerminalGovernanceAcceptanceDriverResponder,
     RoomTerminalGovernanceAcceptanceNetworkClientError,

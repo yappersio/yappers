@@ -330,9 +330,11 @@ pub use inbox_processing_runtime::{
     InboxProcessingRuntimeSnapshot,
 };
 pub use joined_space_lifecycle_runtime::{
-    JoinedSpaceLifecycleRuntimeError, RoomLifecycleRecoveryAvailability,
-    RoomLifecycleRecoveryCommandError, RoomLifecycleRecoveryDiagnostic,
-    RoomLifecycleRecoveryLifecycle, RoomLifecycleRecoveryOutcome,
+    JoinedSpaceLifecycleRuntimeError, RoomLifecycleIncompleteSyncCompletion,
+    RoomLifecycleRecoveryAvailability, RoomLifecycleRecoveryCommandError,
+    RoomLifecycleRecoveryDiagnostic, RoomLifecycleRecoveryLifecycle, RoomLifecycleRecoveryOutcome,
+    RoomLifecycleSyncDiagnostic, RoomLifecycleSyncDiagnosticOutcome,
+    RoomLifecycleSyncDiagnosticSnapshot, RoomLifecycleSyncFailureCode,
 };
 pub use local_device::{
     LocalDeviceBindError, LocalDeviceNode, LocalDeviceRouteEnvelopeError, LocalDeviceUnlockError,
