@@ -101,8 +101,6 @@ impl<'store> DeviceRouteRepository<'store> {
         route: &DeviceRouteEnvelope,
         observed_now_ms: u64,
     ) -> Result<DeviceRouteInstallOutcome, DeviceRouteStoreError> {
-        let selector = validate_route_candidate(authority, route, observed_now_ms)?;
-        let digest = derive_device_route_envelope_digest(route)?;
         let mut write = self
             .store
             .database()
@@ -110,51 +108,7 @@ impl<'store> DeviceRouteRepository<'store> {
             .map_err(StoreError::from)?;
         configure_durable_write(&mut write)?;
         ensure_current_authority_in_write(&write, authority)?;
-
-        let outcome;
-        {
-            let mut table = write
-                .open_table(schema::DEVICE_ROUTES)
-                .map_err(StoreError::from)?;
-            let (expected_table_state, usage) = state::audit_table(&table)?;
-            let key = selector_key(selector);
-            let expected = table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec());
-            let current = expected
-                .as_deref()
-                .map(|encoded| decode_record(encoded, selector))
-                .transpose()?;
-            let (proposed, classified) =
-                transition(current.as_ref(), route, digest, observed_now_ms)?;
-            let proposed = encode_record(&proposed, selector)?;
-
-            if expected.as_deref() == Some(proposed.as_slice()) {
-                state::enforce_state(&table, &expected_table_state)?;
-                outcome = DeviceRouteInstallOutcome::AlreadyCurrent;
-            } else {
-                match expected.as_ref() {
-                    None => validate_insert_usage(&usage, selector.account_id, proposed.len())?,
-                    Some(previous) => validate_replace_usage(
-                        &usage,
-                        selector.account_id,
-                        previous.len(),
-                        proposed.len(),
-                    )?,
-                }
-                let proposed_table_state = state::state_after_row_change(
-                    &expected_table_state,
-                    key.as_slice(),
-                    Some(proposed.as_slice()),
-                )?;
-                table
-                    .insert(key.as_slice(), proposed.as_slice())
-                    .map_err(StoreError::from)?;
-                state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
-                outcome = classified;
-            }
-        }
+        let outcome = admit_in_write(&write, authority, route, observed_now_ms)?;
         write.commit().map_err(StoreError::from)?;
         Ok(outcome)
     }
@@ -323,6 +277,54 @@ impl<'store> DeviceRouteRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(selected)
     }
+}
+
+/// Admit a canonical route inside a caller-owned transaction.
+///
+/// The caller must establish the supplied authority in the same transaction.
+pub(crate) fn admit_in_write(
+    write: &redb::WriteTransaction,
+    authority: &GovernanceAuthoritySnapshot,
+    route: &DeviceRouteEnvelope,
+    observed_now_ms: u64,
+) -> Result<DeviceRouteInstallOutcome, DeviceRouteStoreError> {
+    let selector = validate_route_candidate(authority, route, observed_now_ms)?;
+    let digest = derive_device_route_envelope_digest(route)?;
+    let mut table = write
+        .open_table(schema::DEVICE_ROUTES)
+        .map_err(StoreError::from)?;
+    let (expected_table_state, usage) = state::audit_table(&table)?;
+    let key = selector_key(selector);
+    let expected = table
+        .get(key.as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| value.value().to_vec());
+    let current = expected
+        .as_deref()
+        .map(|encoded| decode_record(encoded, selector))
+        .transpose()?;
+    let (proposed, classified) = transition(current.as_ref(), route, digest, observed_now_ms)?;
+    let proposed = encode_record(&proposed, selector)?;
+    if expected.as_deref() == Some(proposed.as_slice()) {
+        state::enforce_state(&table, &expected_table_state)?;
+        return Ok(DeviceRouteInstallOutcome::AlreadyCurrent);
+    }
+    match expected.as_ref() {
+        None => validate_insert_usage(&usage, selector.account_id, proposed.len())?,
+        Some(previous) => {
+            validate_replace_usage(&usage, selector.account_id, previous.len(), proposed.len())?
+        }
+    }
+    let proposed_table_state = state::state_after_row_change(
+        &expected_table_state,
+        key.as_slice(),
+        Some(proposed.as_slice()),
+    )?;
+    table
+        .insert(key.as_slice(), proposed.as_slice())
+        .map_err(StoreError::from)?;
+    state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
+    Ok(classified)
 }
 
 pub(crate) fn recheck_token_in_write(
