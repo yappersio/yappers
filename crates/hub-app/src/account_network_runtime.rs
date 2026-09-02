@@ -14,8 +14,9 @@ use hub_net::{
     endpoint_addr_from_device_route, endpoint_addr_from_hints,
 };
 use hub_store::{
-    DeviceRouteSelector, DueRoomTerminalGovernanceAcceptanceWork, LocalIdentity,
-    OutgoingRoomTerminalGovernanceObligation,
+    DeviceRouteSelector, DueRoomTerminalGovernanceAcceptanceWork,
+    IncomingRoomTerminalGovernanceNotice, LocalIdentity, OutgoingRoomTerminalGovernanceObligation,
+    RoomDeviceRouteAvailability, RoomDeviceRouteSelection,
 };
 
 use crate::account_recovery_discovery::AccountRecoveryDiscoveryRuntime;
@@ -2091,10 +2092,16 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
                 error.route_diagnostic_code(),
             )
         })?;
-    let auth = RoomSyncNetworkAuth::new(app, identity, device).map_err(|error| {
+    let auth = RoomSyncNetworkAuth::new(Arc::clone(&app), identity, device).map_err(|error| {
         RoomTerminalGovernanceRetryFailure::new(
             RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
             100 + room_sync_network_diagnostic_code(&error),
+        )
+    })?;
+    recheck_room_terminal_governance_acceptance_route(&app, &route).map_err(|error| {
+        RoomTerminalGovernanceRetryFailure::new(
+            RoomTerminalGovernanceRetryFailureStage::RouteAuthority,
+            error.route_diagnostic_code(),
         )
     })?;
     let session = auth
@@ -2115,6 +2122,7 @@ pub(crate) async fn deliver_room_terminal_governance_acceptance_once(
 struct RoomTerminalGovernanceAcceptanceRoute {
     work: DueRoomTerminalGovernanceAcceptanceWork,
     destination: IrohEndpointAddr,
+    provider_route: RoomDeviceRouteSelection,
 }
 
 fn build_room_terminal_governance_acceptance_route(
@@ -2179,12 +2187,100 @@ fn build_room_terminal_governance_acceptance_route(
         )
         .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?;
     let capability = &incoming.provider_capability;
-    let destination = device_destination(capability.endpoint_id, capability.route.as_ref())
+    let provider_route = select_current_terminal_acceptance_provider_route(
+        app,
+        local_account_id,
+        incoming,
+        now_ms()
+            .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?,
+    )?;
+    if provider_route.availability() != RoomDeviceRouteAvailability::Selected
+        || provider_route.endpoint_id() != capability.endpoint_id
+    {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute);
+    }
+    let destination = device_destination(provider_route.endpoint_id(), provider_route.route())
         .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint)?;
     if destination.id.as_bytes() != capability.endpoint_id.as_bytes() {
         return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderEndpoint);
     }
-    Ok(RoomTerminalGovernanceAcceptanceRoute { work, destination })
+    Ok(RoomTerminalGovernanceAcceptanceRoute {
+        work,
+        destination,
+        provider_route,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn selected_terminal_acceptance_route_for_test(
+    app: &HubApp,
+    identity: LocalIdentity,
+    work: DueRoomTerminalGovernanceAcceptanceWork,
+) -> Option<hub_core::manifest::DeviceRouteEnvelope> {
+    build_room_terminal_governance_acceptance_route(app, identity, work)
+        .ok()?
+        .provider_route
+        .route()
+        .cloned()
+}
+
+fn recheck_room_terminal_governance_acceptance_route(
+    app: &HubApp,
+    route: &RoomTerminalGovernanceAcceptanceRoute,
+) -> Result<(), RoomTerminalGovernanceAcceptanceDeliveryError> {
+    let current = select_current_terminal_acceptance_provider_route(
+        app,
+        route.work.acceptance.local_account_id,
+        &route.work.incoming_notice,
+        now_ms()
+            .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?,
+    )?;
+    if current.endpoint_id() != route.provider_route.endpoint_id()
+        || current.route() != route.provider_route.route()
+    {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute);
+    }
+    Ok(())
+}
+
+fn select_current_terminal_acceptance_provider_route(
+    app: &HubApp,
+    local_account_id: AccountId,
+    incoming: &IncomingRoomTerminalGovernanceNotice,
+    observed_ms: u64,
+) -> Result<RoomDeviceRouteSelection, RoomTerminalGovernanceAcceptanceDeliveryError> {
+    let authority = app
+        .store()
+        .room_account_authorities()
+        .read(
+            local_account_id,
+            incoming.notice.room_id,
+            incoming.notice.provider_account_id,
+        )
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?
+        .ok_or(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?;
+    let current_room = app
+        .current_room_authority(incoming.notice.room_id)
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?;
+    let selected = app
+        .store()
+        .room_device_routes()
+        .selected_for_current_room_candidate(
+            &authority,
+            current_room.revision(),
+            current_room.core(),
+            incoming.provider_device_id,
+            incoming.provider_device_generation,
+            observed_ms,
+        )
+        .map_err(|_| RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute)?;
+    if selected.availability() != RoomDeviceRouteAvailability::Selected
+        || selected.endpoint_id() != incoming.provider_capability.endpoint_id
+        || selected.route().is_none()
+    {
+        return Err(RoomTerminalGovernanceAcceptanceDeliveryError::InvalidProviderRoute);
+    }
+    Ok(selected)
 }
 
 #[derive(Clone, Debug)]
