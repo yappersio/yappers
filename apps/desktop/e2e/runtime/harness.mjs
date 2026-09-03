@@ -25,6 +25,7 @@ import { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mj
 import { sanitizeSettledMetadataEvidence } from "./settled-metadata-evidence.mjs";
 import { sanitizeFirstMessageCorrelationEvidence } from "./first-message-correlation.mjs";
 import { validateGovernanceSyncCorrelationEvidence } from "./governance-sync-correlation.mjs";
+import { sanitizeMemberActionFailureEvidence } from "./member-action-failure-evidence.mjs";
 
 export { sanitizeRoomDetailCorrelationTrace } from "./room-detail-correlation.mjs";
 export { sanitizeFirstMessageCorrelationEvidence } from "./first-message-correlation.mjs";
@@ -1135,6 +1136,54 @@ export function sanitizeMetadataCorrelationTrace(value, clientLabel) {
   return { capacity: 128, dropped: value.dropped, highWater: value.highWater, events };
 }
 
+export function sanitizeMetadataFailureCorrelation(value) {
+  assertPlainObject(value, "metadata failure correlation");
+  assertExactEvidenceKeys(
+    value,
+    ["targetRoomPseudonym", "owner", "member"],
+    [],
+    "metadata failure correlation",
+  );
+  assert.match(
+    value.targetRoomPseudonym,
+    /^[0-9a-f]{16}$/u,
+    "metadata failure room pseudonym is invalid",
+  );
+  const targetRoomPseudonym = value.targetRoomPseudonym;
+  const owner = sanitizeMetadataCorrelationTrace(value.owner, "A1");
+  const member = sanitizeMetadataCorrelationTrace(value.member, "B");
+  assertMetadataFailureTargetTrace(owner, targetRoomPseudonym, "A1");
+  assertMetadataFailureTargetTrace(member, targetRoomPseudonym, "B");
+  return {
+    targetRoomPseudonym,
+    owner,
+    member,
+  };
+}
+
+export function projectMetadataFailureCorrelationTrace(value, targetRoomPseudonym, clientLabel) {
+  assert.match(
+    targetRoomPseudonym,
+    /^[0-9a-f]{16}$/u,
+    "metadata failure room pseudonym is invalid",
+  );
+  const trace = sanitizeMetadataCorrelationTrace(value, clientLabel);
+  const events = trace.events.filter((event) => event.roomPseudonym === targetRoomPseudonym);
+  assert.ok(events.length > 0, `metadata failure ${clientLabel} trace has no target-room events`);
+  return { ...trace, events };
+}
+
+function assertMetadataFailureTargetTrace(trace, targetRoomPseudonym, clientLabel) {
+  assert.ok(trace.events.length > 0, `metadata failure ${clientLabel} trace has no target-room events`);
+  for (const [index, event] of trace.events.entries()) {
+    assert.equal(
+      event.roomPseudonym,
+      targetRoomPseudonym,
+      `metadata failure ${clientLabel} event ${index} is not target-room bound`,
+    );
+  }
+}
+
 function assertMetadataCorrelationEvidence(value, location) {
   assert.deepEqual(
     sanitizeSettledMetadataEvidence(
@@ -1700,6 +1749,14 @@ function validateEvidence(value, location, diagnosticScope = null) {
       assertMetadataCorrelationEvidence(item, `${location}.${key}`);
       continue;
     }
+    if (location === "evidence" && key === "metadataFailureCorrelation") {
+      assert.deepEqual(
+        sanitizeMetadataFailureCorrelation(item),
+        item,
+        `${location}.${key} is not sanitized`,
+      );
+      continue;
+    }
     if (location === "evidence" && key === "firstMessageCorrelation") {
       assert.deepEqual(
         sanitizeFirstMessageCorrelationEvidence(item),
@@ -1719,6 +1776,14 @@ function validateEvidence(value, location, diagnosticScope = null) {
     if (location === "evidence" && key === "governanceSyncCorrelation") {
       assert.deepEqual(
         validateGovernanceSyncCorrelationEvidence(item),
+        item,
+        `${location}.${key} is not sanitized`,
+      );
+      continue;
+    }
+    if (location === "evidence" && key === "memberActionFailureEvidence") {
+      assert.deepEqual(
+        sanitizeMemberActionFailureEvidence(item),
         item,
         `${location}.${key} is not sanitized`,
       );
