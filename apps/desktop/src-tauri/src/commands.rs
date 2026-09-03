@@ -258,6 +258,11 @@ fn room_authority_diagnostic(error: &hub_app::sync::RoomAuthorityRegistryError) 
         Error::ProjectionCandidateIndexInvalid => "authority_projection_candidate_index_invalid",
         Error::ProjectionChannelIndexMissing => "authority_projection_channel_index_missing",
         Error::ProjectionTransitionInvalid => "authority_projection_transition_invalid",
+        Error::ProjectionSegmentNotActive => "authority_projection_segment_not_active",
+        Error::ProjectionSegmentLineageMismatch => "authority_projection_segment_lineage_mismatch",
+        Error::ProjectionSegmentMaterializationMismatch => {
+            "authority_projection_segment_materialization_mismatch"
+        }
         Error::StaleAccountAuthority => "authority_stale_account",
         Error::RevisionChanged { .. } => "authority_revision_changed",
         Error::PhysicalBlobOperationRequired
@@ -4087,6 +4092,18 @@ mod tests {
             (
                 Error::ProjectionTransitionInvalid,
                 "authority_projection_transition_invalid",
+            ),
+            (
+                Error::ProjectionSegmentNotActive,
+                "authority_projection_segment_not_active",
+            ),
+            (
+                Error::ProjectionSegmentLineageMismatch,
+                "authority_projection_segment_lineage_mismatch",
+            ),
+            (
+                Error::ProjectionSegmentMaterializationMismatch,
+                "authority_projection_segment_materialization_mismatch",
             ),
         ] {
             assert_eq!(super::room_authority_diagnostic(&error), expected);
