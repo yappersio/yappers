@@ -294,6 +294,17 @@ fn room_authority_diagnostic(error: &hub_app::sync::RoomAuthorityRegistryError) 
     }
 }
 
+fn message_durable_mismatch_diagnostic(
+    state: crate::state::SpaceMessageDurableMismatchState,
+) -> &'static str {
+    use crate::state::SpaceMessageDurableMismatchState as State;
+    match state {
+        State::Ready => "authority_durable_mismatch_ready",
+        State::Quarantined => "authority_durable_mismatch_quarantined",
+        State::Changed => "authority_durable_mismatch_changed",
+    }
+}
+
 fn space_governance_diagnostic(error: &hub_app::RoomGovernanceAuthoringError) -> &'static str {
     use hub_app::RoomGovernanceAuthoringError as Error;
     match error {
@@ -419,6 +430,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceMessageAuthority(error) => {
                 Some(room_authority_diagnostic(error))
             }
+            DesktopStateError::SpaceMessageDurableMismatch(state) => {
+                Some(message_durable_mismatch_diagnostic(*state))
+            }
             DesktopStateError::SpaceGovernance(error) => Some(space_governance_diagnostic(error)),
             _ => error.create_space_diagnostic(),
         };
@@ -519,6 +533,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceReadConflict => "space_read_conflict",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
             DesktopStateError::SpaceMessageAuthority(_) => "space_authority_unavailable",
+            DesktopStateError::SpaceMessageDurableMismatch(_) => "space_authority_unavailable",
             DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
             DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
             DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
@@ -4028,6 +4043,23 @@ mod tests {
             serde_json::json!({
                 "code": "space_authority_unavailable",
                 "diagnostic": "authority_room_installing",
+            })
+        );
+    }
+
+    #[test]
+    fn space_message_durable_mismatch_reports_only_closed_post_state() {
+        let value = serde_json::to_value(CommandError::from(
+            DesktopStateError::SpaceMessageDurableMismatch(
+                crate::state::SpaceMessageDurableMismatchState::Quarantined,
+            ),
+        ))
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "code": "space_authority_unavailable",
+                "diagnostic": "authority_durable_mismatch_quarantined",
             })
         );
     }

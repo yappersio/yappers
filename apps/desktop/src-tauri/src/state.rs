@@ -488,6 +488,7 @@ pub enum DesktopStateError {
     SpaceReadConflict,
     SpaceAuthorityUnavailable,
     SpaceMessageAuthority(Box<hub_app::sync::RoomAuthorityRegistryError>),
+    SpaceMessageDurableMismatch(SpaceMessageDurableMismatchState),
     InvalidSpaceAvatar,
     SpaceAvatarStorage,
     SpaceAvatarSigning,
@@ -550,6 +551,13 @@ pub enum DesktopStateError {
     SpaceAttachmentDestinationInvalid,
     SpaceAttachmentStagingUnavailable,
     SpaceAttachmentOpen,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceMessageDurableMismatchState {
+    Ready,
+    Quarantined,
+    Changed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
