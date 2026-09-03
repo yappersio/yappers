@@ -243,6 +243,57 @@ fn space_message_authoring_diagnostic(error: &hub_app::RoomMessageAuthoringError
     }
 }
 
+fn room_authority_diagnostic(error: &hub_app::sync::RoomAuthorityRegistryError) -> &'static str {
+    use hub_app::sync::RoomAuthorityRegistryError as Error;
+    match error {
+        Error::Unavailable => "authority_unavailable",
+        Error::MissingRoom => "authority_missing_room",
+        Error::RoomInstalling => "authority_room_installing",
+        Error::RoomQuarantined => "authority_room_quarantined",
+        Error::MissingDocument => "authority_missing_document",
+        Error::MissingDurableRoom => "authority_missing_durable_room",
+        Error::MissingDurableDocument => "authority_missing_durable_document",
+        Error::DurableMismatch => "authority_durable_mismatch",
+        Error::StaleAccountAuthority => "authority_stale_account",
+        Error::RevisionChanged { .. } => "authority_revision_changed",
+        Error::PhysicalBlobOperationRequired
+        | Error::InvalidDocument
+        | Error::AlreadyInstalled
+        | Error::AuthorityBindingLimit
+        | Error::MissingSessionAuthorityGuard
+        | Error::RoomCommitScopeMismatch
+        | Error::MissingPreparedRoomAuthority
+        | Error::MissingPeerUpdate
+        | Error::InvalidJoinApprovalCommit
+        | Error::InvalidInviteIntentCommit
+        | Error::InvalidBrandingCommit
+        | Error::MissingForwardOperation
+        | Error::AmbiguousForwardOperation
+        | Error::InvalidForwardTarget
+        | Error::RecoveryOverlayScopeMismatch
+        | Error::RecoveryOverlayOrderMismatch
+        | Error::RecoveryOverlayDocumentConflict
+        | Error::RecoveryOverlayBindingConflict
+        | Error::RecoveryOverlayCandidateInUse
+        | Error::BrandingClockUnavailable
+        | Error::BrandingClockOverflow
+        | Error::BrandingLocalIdUnavailable
+        | Error::PostDurableQuarantineFailed { .. }
+        | Error::CoreStore(_)
+        | Error::ChannelIndexStore(_)
+        | Error::SegmentStore(_)
+        | Error::ChannelCatchUpStore(_)
+        | Error::JoinedClosureStore(_)
+        | Error::GovernanceStore(_)
+        | Error::PeerGovernanceStore(_)
+        | Error::RoomAccountAuthorityStore(_)
+        | Error::ExistingRecoveryStore(_)
+        | Error::PeerSyncStore(_)
+        | Error::Store(_)
+        | Error::Entropy(_) => "authority_other",
+    }
+}
+
 fn space_governance_diagnostic(error: &hub_app::RoomGovernanceAuthoringError) -> &'static str {
     use hub_app::RoomGovernanceAuthoringError as Error;
     match error {
@@ -365,6 +416,9 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceMessageAuthoring(error) => {
                 Some(space_message_authoring_diagnostic(error))
             }
+            DesktopStateError::SpaceMessageAuthority(error) => {
+                Some(room_authority_diagnostic(error))
+            }
             DesktopStateError::SpaceGovernance(error) => Some(space_governance_diagnostic(error)),
             _ => error.create_space_diagnostic(),
         };
@@ -464,6 +518,7 @@ impl From<DesktopStateError> for CommandError {
             DesktopStateError::SpaceReadCursorUnavailable => "space_read_cursor_unavailable",
             DesktopStateError::SpaceReadConflict => "space_read_conflict",
             DesktopStateError::SpaceAuthorityUnavailable => "space_authority_unavailable",
+            DesktopStateError::SpaceMessageAuthority(_) => "space_authority_unavailable",
             DesktopStateError::InvalidSpaceAvatar => "space_avatar_invalid",
             DesktopStateError::SpaceAvatarStorage => "space_avatar_storage_failed",
             DesktopStateError::SpaceAvatarSigning => "space_avatar_signing_failed",
@@ -3958,6 +4013,23 @@ mod tests {
         assert_eq!(value["code"], "backend_unavailable");
         assert_eq!(value["diagnostic"], "no_active_segment");
         assert_eq!(value.as_object().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn space_message_authority_error_keeps_public_code_and_closed_diagnostic() {
+        let value = serde_json::to_value(CommandError::from(
+            DesktopStateError::SpaceMessageAuthority(Box::new(
+                hub_app::sync::RoomAuthorityRegistryError::RoomInstalling,
+            )),
+        ))
+        .unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "code": "space_authority_unavailable",
+                "diagnostic": "authority_room_installing",
+            })
+        );
     }
 
     #[test]

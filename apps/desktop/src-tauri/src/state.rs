@@ -487,6 +487,7 @@ pub enum DesktopStateError {
     SpaceReadCursorUnavailable,
     SpaceReadConflict,
     SpaceAuthorityUnavailable,
+    SpaceMessageAuthority(Box<hub_app::sync::RoomAuthorityRegistryError>),
     InvalidSpaceAvatar,
     SpaceAvatarStorage,
     SpaceAvatarSigning,
