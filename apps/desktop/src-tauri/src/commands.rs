@@ -254,6 +254,10 @@ fn room_authority_diagnostic(error: &hub_app::sync::RoomAuthorityRegistryError) 
         Error::MissingDurableRoom => "authority_missing_durable_room",
         Error::MissingDurableDocument => "authority_missing_durable_document",
         Error::DurableMismatch => "authority_durable_mismatch",
+        Error::ProjectionIndexAmbiguous => "authority_projection_index_ambiguous",
+        Error::ProjectionCandidateIndexInvalid => "authority_projection_candidate_index_invalid",
+        Error::ProjectionChannelIndexMissing => "authority_projection_channel_index_missing",
+        Error::ProjectionTransitionInvalid => "authority_projection_transition_invalid",
         Error::StaleAccountAuthority => "authority_stale_account",
         Error::RevisionChanged { .. } => "authority_revision_changed",
         Error::PhysicalBlobOperationRequired
@@ -4062,6 +4066,31 @@ mod tests {
                 "diagnostic": "authority_durable_mismatch_quarantined",
             })
         );
+    }
+
+    #[test]
+    fn room_authority_projection_diagnostics_are_exact_and_closed() {
+        use hub_app::sync::RoomAuthorityRegistryError as Error;
+        for (error, expected) in [
+            (
+                Error::ProjectionIndexAmbiguous,
+                "authority_projection_index_ambiguous",
+            ),
+            (
+                Error::ProjectionCandidateIndexInvalid,
+                "authority_projection_candidate_index_invalid",
+            ),
+            (
+                Error::ProjectionChannelIndexMissing,
+                "authority_projection_channel_index_missing",
+            ),
+            (
+                Error::ProjectionTransitionInvalid,
+                "authority_projection_transition_invalid",
+            ),
+        ] {
+            assert_eq!(super::room_authority_diagnostic(&error), expected);
+        }
     }
 
     #[test]
