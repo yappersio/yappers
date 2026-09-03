@@ -260,6 +260,18 @@ fn room_authority_diagnostic(error: &hub_app::sync::RoomAuthorityRegistryError) 
         Error::ProjectionTransitionInvalid => "authority_projection_transition_invalid",
         Error::ProjectionSegmentNotActive => "authority_projection_segment_not_active",
         Error::ProjectionSegmentLineageMismatch => "authority_projection_segment_lineage_mismatch",
+        Error::ProjectionSegmentCoreHeadsMismatch => {
+            "authority_projection_segment_core_heads_mismatch"
+        }
+        Error::ProjectionSegmentPriorLanesMismatch => {
+            "authority_projection_segment_prior_lanes_mismatch"
+        }
+        Error::ProjectionSegmentBaseLanesMismatch => {
+            "authority_projection_segment_base_lanes_mismatch"
+        }
+        Error::ProjectionSegmentNextLanesMismatch => {
+            "authority_projection_segment_next_lanes_mismatch"
+        }
         Error::ProjectionSegmentMaterializationMismatch => {
             "authority_projection_segment_materialization_mismatch"
         }
@@ -4100,6 +4112,22 @@ mod tests {
             (
                 Error::ProjectionSegmentLineageMismatch,
                 "authority_projection_segment_lineage_mismatch",
+            ),
+            (
+                Error::ProjectionSegmentCoreHeadsMismatch,
+                "authority_projection_segment_core_heads_mismatch",
+            ),
+            (
+                Error::ProjectionSegmentPriorLanesMismatch,
+                "authority_projection_segment_prior_lanes_mismatch",
+            ),
+            (
+                Error::ProjectionSegmentBaseLanesMismatch,
+                "authority_projection_segment_base_lanes_mismatch",
+            ),
+            (
+                Error::ProjectionSegmentNextLanesMismatch,
+                "authority_projection_segment_next_lanes_mismatch",
             ),
             (
                 Error::ProjectionSegmentMaterializationMismatch,
