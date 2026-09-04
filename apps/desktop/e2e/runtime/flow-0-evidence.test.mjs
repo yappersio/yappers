@@ -12,6 +12,9 @@ const file = path.join(root, "evidence.json");
 try {
   const success = fixture();
   assert.doesNotThrow(() => assertFlow0Evidence(success));
+  const noFailureDiagnostics = fixture();
+  delete noFailureDiagnostics.failureDiagnostics;
+  assert.doesNotThrow(() => assertFlow0Evidence(noFailureDiagnostics));
   const finalization = fixture();
   finalization.backupCorrelation.visibleStage = "finalization";
   finalization.backupCorrelation.disposition = "finalization_visible";
@@ -28,6 +31,65 @@ try {
   failure.execution.redactionResult = "failed";
   failure.failure = { phase: "teardown", code: "process_leak" };
   assert.doesNotThrow(() => assertFlow0Evidence(failure));
+  for (const diagnostic of [
+    failureDiagnostic({ networkState: "starting", mailboxState: "starting" }),
+    failureDiagnostic({
+      networkState: "error",
+      networkFailure: "mailbox_route",
+      childState: "mailbox_poll",
+      startupFailureCode: "mailbox_route",
+      mailboxState: "degraded",
+    }),
+    failureDiagnostic({
+      networkState: "stopped",
+      aggregateState: "stopped",
+      mailboxState: "stopped",
+    }),
+  ]) {
+    const evidence = fixture();
+    evidence.complete = false;
+    evidence.failureDiagnostics = [diagnostic];
+    assert.doesNotThrow(() => assertFlow0Evidence(evidence));
+  }
+  const unavailableDiagnostic = fixture();
+  unavailableDiagnostic.complete = false;
+  unavailableDiagnostic.failureDiagnostics = [
+    failureDiagnostic({
+      diagnosticStatus: "unavailable",
+      diagnosticReason: "snapshot_unavailable",
+      networkState: "unavailable",
+      aggregateState: "unavailable",
+      childState: "unavailable",
+      mailboxState: "unavailable",
+    }),
+  ];
+  assert.doesNotThrow(() => assertFlow0Evidence(unavailableDiagnostic));
+  const invokeFailedDiagnostic = fixture();
+  invokeFailedDiagnostic.complete = false;
+  invokeFailedDiagnostic.failureDiagnostics = [
+    failureDiagnostic({
+      diagnosticStatus: "unavailable",
+      diagnosticReason: "invoke_failed",
+      networkState: "error",
+      networkFailure: "runtime_unavailable",
+      aggregateState: "unavailable",
+      childState: "unavailable",
+      mailboxState: "degraded",
+    }),
+  ];
+  assert.doesNotThrow(() => assertFlow0Evidence(invokeFailedDiagnostic));
+  for (const startupFailureCode of [
+    "caller_cancelled",
+    "unwind",
+    "route_publication_runtime_closed",
+    "route_publication_device_route",
+    "route_publication_room_live",
+  ]) {
+    const lifecycleFailure = fixture();
+    lifecycleFailure.complete = false;
+    lifecycleFailure.failureDiagnostics = [failureDiagnostic({ startupFailureCode })];
+    assert.doesNotThrow(() => assertFlow0Evidence(lifecycleFailure));
+  }
 
   const retry = fixture();
   retry.execution.manualRetryCount = 1;
@@ -35,6 +97,28 @@ try {
   const extra = fixture();
   extra.rawPath = "forbidden";
   assert.throws(() => assertFlow0Evidence(extra));
+  const diagnosticExtra = fixture();
+  diagnosticExtra.failureDiagnostics = [failureDiagnostic({ rawAccountId: "raw-account" })];
+  assert.throws(() => assertFlow0Evidence(diagnosticExtra));
+  for (const rawDiagnosticValue of ["raw-account", "raw_account", "C:\\\\secret\\route", "secret value"]) {
+    const rawDiagnostic = fixture();
+    rawDiagnostic.failureDiagnostics = [failureDiagnostic({ networkFailure: rawDiagnosticValue })];
+    assert.throws(() => assertFlow0Evidence(rawDiagnostic));
+  }
+  const unknownOwner = fixture();
+  unknownOwner.failureDiagnostics = [failureDiagnostic({ aggregateState: "future_owner" })];
+  assert.throws(() => assertFlow0Evidence(unknownOwner));
+  for (const impossibleNetworkFailure of [
+    "caller_cancelled",
+    "unwind",
+    "route_publication_runtime_closed",
+  ]) {
+    const invalidNetworkFailure = fixture();
+    invalidNetworkFailure.failureDiagnostics = [
+      failureDiagnostic({ networkFailure: impossibleNetworkFailure }),
+    ];
+    assert.throws(() => assertFlow0Evidence(invalidNetworkFailure));
+  }
   const invalidDisposition = fixture();
   invalidDisposition.backupCorrelation.disposition = "invented_success";
   assert.throws(() => assertFlow0Evidence(invalidDisposition));
@@ -262,6 +346,7 @@ function fixture() {
       },
       a2: { state: "not_observed" },
     },
+    failureDiagnostics: null,
     messageEntryCorrelation: messageEntryCorrelation(),
     productCanonicalCorrelation: productCanonicalCorrelation(),
     accountDevice: {
@@ -286,6 +371,21 @@ function fixture() {
     },
     relationshipControls: { ignoredPending: true, blockedIgnored: true },
     failure: null,
+  };
+}
+
+function failureDiagnostic(overrides = {}) {
+  return {
+    clientId: "a1",
+    diagnosticStatus: "available",
+    diagnosticReason: "captured",
+    networkState: "ready",
+    networkFailure: null,
+    aggregateState: "full",
+    childState: "unavailable",
+    startupFailureCode: null,
+    mailboxState: "ready",
+    ...overrides,
   };
 }
 

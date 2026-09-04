@@ -129,6 +129,7 @@ const evidence = {
   backupCorrelation: null,
   friendCorrelation: null,
   friendSyncDiagnostics: null,
+  failureDiagnostics: null,
   messageEntryCorrelation: null,
   productCanonicalCorrelation: null,
   accountDevice: null,
@@ -198,7 +199,7 @@ try {
   rememberAccountSecrets({ account: a2BeforeRestart });
   await stop("a2");
   await launch("a2");
-  await enterReadyShell(app("a2").page);
+  await enterReadyShellWithDiagnostics(app("a2").page, "a2");
   const a2Ready = readyAccount(await snapshot(app("a2").page));
   assert.equal(a2Ready.accountId, a1Ready.accountId);
   assert.equal(a2Ready.deviceId, a2BeforeRestart.deviceId);
@@ -260,10 +261,10 @@ try {
   await assertCancelled(app("a1").page, cancelled.deliveryId, cancelled.packetId);
   await stop("a1");
   await launch("a1");
-  await enterReadyShell(app("a1").page);
+  await enterReadyShellWithDiagnostics(app("a1").page, "a1");
   await assertCancelled(app("a1").page, cancelled.deliveryId, cancelled.packetId);
   await launch("b");
-  await enterReadyShell(app("b").page);
+  await enterReadyShellWithDiagnostics(app("b").page, "b");
   await openConversation(app("b").page, a1Ready.accountId);
   await waitForIncoming(app("b").page, a1Ready.accountId, bodies.offline, offline.packetId);
   await openConversation(app("a1").page, bReady.accountId);
@@ -739,6 +740,83 @@ async function enterReadyShell(page) {
     if (await enter.isVisible().catch(() => false)) await enter.click();
   }
   await waitForHome(page);
+}
+
+async function enterReadyShellWithDiagnostics(page, clientId) {
+  try {
+    await enterReadyShell(page);
+  } catch (error) {
+    evidence.failureDiagnostics = [await captureRuntimeReadinessDiagnostic(page, clientId)];
+    throw error;
+  }
+}
+
+async function captureRuntimeReadinessDiagnostic(page, clientId) {
+  let current;
+  try {
+    current = await withTimeout(
+      snapshot(page),
+      5_000,
+      "Flow 0 readiness snapshot timed out",
+    );
+  } catch {
+    return {
+      clientId,
+      diagnosticStatus: "unavailable",
+      diagnosticReason: "snapshot_unavailable",
+      networkState: "unavailable",
+      networkFailure: null,
+      aggregateState: "unavailable",
+      childState: "unavailable",
+      startupFailureCode: null,
+      mailboxState: "unavailable",
+    };
+  }
+  const networkState = current?.backend?.network?.state ?? null;
+  const mailboxState = current?.backend?.mailbox?.state ?? null;
+
+  let diagnostic;
+  try {
+    diagnostic = await withTimeout(
+      oracle(page, "get_space_network_diagnostic", { spaceId: null }),
+      5_000,
+      "Flow 0 readiness diagnostic timed out",
+    );
+  } catch (error) {
+    return {
+      clientId,
+      diagnosticStatus: "unavailable",
+      diagnosticReason:
+        error?.name === "RuntimeOperationTimeoutError" ? "invoke_timeout" : "invoke_failed",
+      networkState,
+      networkFailure: null,
+      aggregateState: "unavailable",
+      childState: "unavailable",
+      startupFailureCode: null,
+      mailboxState,
+    };
+  }
+  const events = Array.isArray(diagnostic?.lifecycle?.events)
+    ? diagnostic.lifecycle.events
+    : [];
+  const latestStart = events.findLast((event) => event?.operation === "full_start");
+  return {
+    clientId,
+    diagnosticStatus: "available",
+    diagnosticReason: "captured",
+    networkState,
+    networkFailure:
+      typeof diagnostic?.networkFailure === "string" ? diagnostic.networkFailure : null,
+    aggregateState: diagnostic?.networkOwner ?? null,
+    childState:
+      typeof latestStart?.childRuntime === "string" ? latestStart.childRuntime : "unavailable",
+    startupFailureCode:
+      typeof latestStart?.primaryOutcome === "string" &&
+      latestStart.primaryOutcome !== "completed"
+        ? latestStart.primaryOutcome
+        : null,
+    mailboxState,
+  };
 }
 
 async function waitForHome(page) {

@@ -8,6 +8,140 @@ import { assertMessageEntryCorrelation } from "./flow-0-message-entry-correlatio
 import { assertProductCanonicalCorrelation } from "./flow-0-product-canonical-correlation.mjs";
 
 const MAX_EVIDENCE_BYTES = 1_048_576;
+const FLOW_0_EVIDENCE_KEYS = [
+  "complete",
+  "execution",
+  "phases",
+  "backupFormCorrelation",
+  "backupLeafCorrelation",
+  "backupCorrelation",
+  "friendCorrelation",
+  "friendSyncDiagnostics",
+  "messageEntryCorrelation",
+  "productCanonicalCorrelation",
+  "accountDevice",
+  "friendship",
+  "messages",
+  "relationshipControls",
+  "failure",
+];
+const FLOW_0_EVIDENCE_KEYS_WITH_FAILURE_DIAGNOSTICS = [
+  ...FLOW_0_EVIDENCE_KEYS.slice(0, 8),
+  "failureDiagnostics",
+  ...FLOW_0_EVIDENCE_KEYS.slice(8),
+];
+const CHILD_RUNTIME_STATES = new Set([
+  "attachment_reconciliation",
+  "content_provider_lifecycle",
+  "room_content_provider_live",
+  "room_branding_provider_lifecycle",
+  "room_branding_provider_live",
+  "room_branding_recovery",
+  "protocol_server",
+  "mailbox_poll",
+  "account_recovery_discovery",
+  "joined_space_lifecycle",
+  "room_durability_repair",
+  "room_live_delivery",
+  "room_live_prewarm",
+  "room_join_bootstrap",
+  "account_sync",
+  "route_publication",
+  "manifest_refresh",
+  "delivery_retry",
+  "room_terminal_governance_retry",
+  "inbox_processing",
+  "relationship_publication",
+  "unavailable",
+]);
+const NETWORK_FAILURE_CODES = new Set([
+  "account_state_unavailable",
+  "content_storage",
+  "embedded_mailbox_config",
+  "embedded_mailbox_service",
+  "embedded_mailbox_route",
+  "runtime_unavailable",
+  "network_generation_exhausted",
+  "network_shutdown",
+  "mailbox_shutdown",
+  "shutdown_interrupted",
+  "content_shutdown",
+  "supervisor_stopped",
+  "cleanup_ambiguous",
+  "restart_counter_exhausted",
+  "authority_unstable",
+  "mailbox_route",
+  "refresh_stop_failed",
+  "restart_validation_stop_failed",
+  "account_not_initialized",
+  "clock_unavailable",
+  "clock_overflow",
+  "child_shutdown",
+  "startup_cleanup",
+  "relationship_publication_startup_fatal",
+  "inbox_processing_startup_fatal",
+  "authority_restart_required",
+  "protocol",
+  "rebuild_synced_relationship_descriptor_mismatch",
+  "rebuild_synced_relationship_governance_mismatch",
+  "rebuild_synced_relationship_peer_authority_missing",
+  "rebuild_prepare",
+  "rebuild_candidate_changed",
+  "rebuild_candidate_mismatch",
+  "rebuild_store",
+  "rebuild_authority",
+  "manifest_authority",
+  "hub_card",
+  "device_route",
+  "endpoint_hints",
+  "delivery_retry",
+  "room_join_bootstrap",
+  "mailbox_inbox",
+  "local_mailbox_route",
+  "mailbox_poll",
+  "manifest_refresh",
+  "route_publication",
+  "account_sync",
+  "joined_space_lifecycle_runtime_closed",
+  "joined_space_lifecycle",
+  "room_durability_repair",
+  "inbox_processing",
+  "account_recovery_discovery",
+  "relationship_publication",
+  "room_terminal_governance_retry",
+  "content_provider_lifecycle",
+  "branding_provider_lifecycle",
+  "room_live",
+  "pairing_runtime",
+  "local_account_activation",
+]);
+const STARTUP_FAILURE_CODES = new Set([
+  ...NETWORK_FAILURE_CODES,
+  "caller_cancelled",
+  "unwind",
+  "route_publication_invalid_config",
+  "route_publication_runtime_closed",
+  "route_publication_startup_already_observed",
+  "route_publication_runtime_join",
+  "route_publication_shutdown_timeout",
+  "route_publication_clock_unavailable",
+  "route_publication_clock_overflow",
+  "route_publication_blocking_task",
+  "route_publication_superseded",
+  "route_publication_target_derivation",
+  "route_publication_target_checkpoint_rebuild",
+  "route_publication_target_peer_card_load",
+  "route_publication_local_hub_card",
+  "route_publication_canonical",
+  "route_publication_device_route",
+  "route_publication_manifest_authority",
+  "route_publication_complete_governance",
+  "route_publication_manifest",
+  "route_publication_manifest_refresh",
+  "route_publication_endpoint_hints",
+  "route_publication_accepted_contact_resolver",
+  "route_publication_room_live",
+]);
 
 export async function writeFlow0Evidence(file, value, secretValues) {
   assertFlow0Evidence(value);
@@ -36,23 +170,11 @@ export async function writeFlow0Evidence(file, value, secretValues) {
 }
 
 export function assertFlow0Evidence(value) {
-  assertExactKeys(value, [
-    "complete",
-    "execution",
-    "phases",
-    "backupFormCorrelation",
-    "backupLeafCorrelation",
-    "backupCorrelation",
-    "friendCorrelation",
-    "friendSyncDiagnostics",
-    "messageEntryCorrelation",
-    "productCanonicalCorrelation",
-    "accountDevice",
-    "friendship",
-    "messages",
-    "relationshipControls",
-    "failure",
-  ]);
+  const hasFailureDiagnostics = Object.hasOwn(value, "failureDiagnostics");
+  assertExactKeys(
+    value,
+    hasFailureDiagnostics ? FLOW_0_EVIDENCE_KEYS_WITH_FAILURE_DIAGNOSTICS : FLOW_0_EVIDENCE_KEYS,
+  );
   assert.equal(typeof value.complete, "boolean");
   assertExactKeys(value.execution, [
     "executionHead",
@@ -92,6 +214,7 @@ export function assertFlow0Evidence(value) {
   validateBackupCorrelation(value.backupCorrelation);
   validateFriendCorrelation(value.friendCorrelation);
   validateFriendSyncDiagnostics(value.friendSyncDiagnostics);
+  if (hasFailureDiagnostics) validateFailureDiagnostics(value.failureDiagnostics);
   if (value.messageEntryCorrelation !== null) {
     assertMessageEntryCorrelation(value.messageEntryCorrelation);
   }
@@ -114,6 +237,53 @@ export function assertFlow0Evidence(value) {
   validateBoundedJson(value.friendship, "friendship");
   validateBoundedJson(value.messages, "messages");
   validateBoundedJson(value.relationshipControls, "relationshipControls");
+}
+
+function validateFailureDiagnostics(value) {
+  if (value === null) return;
+  assert.ok(Array.isArray(value) && value.length <= 1);
+  for (const item of value) {
+    assertExactKeys(item, [
+      "clientId",
+      "diagnosticStatus",
+      "diagnosticReason",
+      "networkState",
+      "networkFailure",
+      "aggregateState",
+      "childState",
+      "startupFailureCode",
+      "mailboxState",
+    ]);
+    assert.match(item.clientId, /^(a1|a2|b|c)$/u);
+    assert.match(item.diagnosticStatus, /^(available|unavailable)$/u);
+    assert.match(
+      item.diagnosticReason,
+      /^(captured|invoke_timeout|invoke_failed|snapshot_unavailable)$/u,
+    );
+    assert.equal(
+      item.diagnosticStatus === "available",
+      item.diagnosticReason === "captured",
+      "available diagnostics must be captured",
+    );
+    assert.match(
+      item.networkState,
+      /^(starting|ready|error|stopped|waiting_for_account|unconfigured|unavailable)$/u,
+    );
+    assert.ok(item.networkFailure === null || NETWORK_FAILURE_CODES.has(item.networkFailure));
+    assert.match(item.aggregateState, /^(full|recovery|shutting_down|stopped|unavailable)$/u);
+    assert.equal(CHILD_RUNTIME_STATES.has(item.childState), true);
+    assert.ok(item.startupFailureCode === null || STARTUP_FAILURE_CODES.has(item.startupFailureCode));
+    assert.match(
+      item.mailboxState,
+      /^(disabled|starting|ready|degraded|stopped|unavailable)$/u,
+    );
+    if (item.diagnosticReason === "snapshot_unavailable") {
+      assert.equal(item.networkState, "unavailable");
+      assert.equal(item.mailboxState, "unavailable");
+    } else {
+      assert.notEqual(item.networkState, "unavailable");
+    }
+  }
 }
 
 function validateBackupFormCorrelation(value) {
