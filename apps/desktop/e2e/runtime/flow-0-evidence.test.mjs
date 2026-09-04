@@ -3,13 +3,27 @@ import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { assertFlow0Evidence, writeFlow0Evidence } from "./flow-0-evidence.mjs";
+import {
+  assertFlow0Evidence,
+  flow0EvidenceErrorCode,
+  writeFlow0Evidence,
+} from "./flow-0-evidence.mjs";
 import { createFlow0ProductCanonicalCorrelation } from "./flow-0-product-canonical-correlation.mjs";
 
 const root = await mkdtemp(path.join(os.tmpdir(), "hub-flow0-evidence-test-"));
 const file = path.join(root, "evidence.json");
 
 try {
+  let assertionError;
+  try {
+    assert.equal(1, 2);
+  } catch (error) {
+    assertionError = error;
+  }
+  assert.equal(flow0EvidenceErrorCode(assertionError), "flow0_assertion_failed");
+  assert.equal(flow0EvidenceErrorCode({ code: "space_access_denied" }), "space_access_denied");
+  assert.equal(flow0EvidenceErrorCode({ code: "ERR_ASSERTION" }), "ERR_ASSERTION");
+
   const success = fixture();
   assert.doesNotThrow(() => assertFlow0Evidence(success));
   const noFailureDiagnostics = fixture();

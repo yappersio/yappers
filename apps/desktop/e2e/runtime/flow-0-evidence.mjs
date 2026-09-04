@@ -169,6 +169,16 @@ export async function writeFlow0Evidence(file, value, secretValues) {
   }
 }
 
+export function flow0EvidenceErrorCode(error) {
+  if (error instanceof assert.AssertionError && error.code === "ERR_ASSERTION") {
+    return "flow0_assertion_failed";
+  }
+  if (error !== null && typeof error === "object" && typeof error.code === "string") {
+    return error.code;
+  }
+  return "flow0_failed";
+}
+
 export function assertFlow0Evidence(value) {
   const hasFailureDiagnostics = Object.hasOwn(value, "failureDiagnostics");
   assertExactKeys(

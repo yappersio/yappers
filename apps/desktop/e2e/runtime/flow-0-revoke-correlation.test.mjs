@@ -18,6 +18,10 @@ assert.equal(
   classifyFlow0RevokedAttempt(input({ currentSenderAuthorityCount: 1 })),
   "remote_sender_authority",
 );
+assert.equal(
+  classifyFlow0RevokedAttempt(input({ currentSenderAuthorityCount: 2 })),
+  "remote_sender_authority",
+);
 assert.equal(classifyFlow0RevokedAttempt(input()), null, "pending spinner is not rejection");
 assert.equal(
   classifyFlow0RevokedAttempt(input({ barrierDelivered: true })),
@@ -29,7 +33,6 @@ for (const overrides of [
   { recipientBodyCount: 1 },
   { recipientPacketCount: 1 },
   { verifiedReceipt: true },
-  { currentSenderAuthorityCount: 2 },
   { baselineSenderAuthorityCount: 8, currentSenderAuthorityCount: 8 },
 ]) {
   assert.throws(() => classifyFlow0RevokedAttempt(input(overrides)));

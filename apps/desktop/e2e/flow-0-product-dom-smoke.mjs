@@ -10,7 +10,11 @@ import {
   installBackupConfirmationObserver,
   readBackupConfirmationObserver,
 } from "./runtime/backup-confirmation-observer.mjs";
-import { assertFlow0Evidence, writeFlow0Evidence } from "./runtime/flow-0-evidence.mjs";
+import {
+  assertFlow0Evidence,
+  flow0EvidenceErrorCode,
+  writeFlow0Evidence,
+} from "./runtime/flow-0-evidence.mjs";
 import { createFlow0MessageEntryCorrelation } from "./runtime/flow-0-message-entry-correlation.mjs";
 import { classifyFlow0RevokedAttempt } from "./runtime/flow-0-revoke-correlation.mjs";
 import {
@@ -321,6 +325,7 @@ try {
     (item) =>
       item.direction === "outgoing" &&
       item.packetKind === "generic" &&
+      item.peerAccountId === bReady.accountId &&
       item.localDeviceId === a2Ready.deviceId &&
       item.localDeviceGeneration === a2Ready.deviceGeneration &&
       !priorA2Deliveries.has(item.deliveryId),
@@ -344,6 +349,21 @@ try {
     verifiedReceipt,
   });
   assert.equal(finalDisposition, revokeDisposition);
+  if (finalDisposition === "remote_sender_authority") {
+    assert.equal(revokedItems.length, 1, "revoked action did not create one exact Activity delivery");
+    const [revokedItem] = revokedItems;
+    assert.ok(revokedItem.deliveryId.length > 0 && revokedItem.packetId.length > 0);
+    assert.ok(
+      Number.isSafeInteger(revokedItem.deliveryRevision) && revokedItem.deliveryRevision >= 0,
+    );
+    assert.ok(
+      Number.isSafeInteger(revokedItem.localDelivery?.attemptCount) &&
+        revokedItem.localDelivery.attemptCount >= 1,
+      "revoked Activity delivery has no network attempt",
+    );
+  } else {
+    assert.equal(revokedItems.length, 0, "local revoke rejection created an Activity delivery");
+  }
   assert.equal(countPacket(retained, paired.packetId), 1, "revoke erased accepted prefix");
   assert.equal(countBody(retained, bodies.cancelled), 0, "cancelled packet arrived after later barriers");
   evidence.accountDevice.revokedFutureAuthoringRejected = true;
@@ -354,7 +374,7 @@ try {
   assertNoPageErrors();
 } catch (error) {
   primaryFailure = error;
-  evidence.failure = { phase, code: errorCode(error) };
+  evidence.failure = { phase, code: flow0EvidenceErrorCode(error) };
 } finally {
   const cleanupFailures = [];
   const stops = await Promise.allSettled([...apps.keys()].map((clientId) => stop(clientId)));

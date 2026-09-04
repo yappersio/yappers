@@ -42,7 +42,6 @@ export function classifyFlow0RevokedAttempt(value) {
   );
   const delta = value.currentSenderAuthorityCount - value.baselineSenderAuthorityCount;
   if (delta === 0) return null;
-  assert.equal(delta, 1, "sender-authority diagnostic delta is ambiguous");
   return "remote_sender_authority";
 }
 
