@@ -332,6 +332,15 @@ impl AccountNetworkSupervisor {
     }
 
     #[must_use]
+    pub fn room_branding_recovery_snapshot(
+        &self,
+    ) -> Option<crate::RoomBrandingRecoveryRuntimeSnapshot> {
+        self.active_runtime()
+            .ok()
+            .and_then(AccountNetworkRuntime::room_branding_recovery_snapshot)
+    }
+
+    #[must_use]
     pub fn inbox_processing_snapshot(&self) -> Option<crate::InboxProcessingRuntimeSnapshot> {
         self.runtime
             .as_ref()

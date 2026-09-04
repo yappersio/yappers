@@ -448,8 +448,9 @@ pub use room_branding_fetch::{
 };
 pub use room_branding_provider_lifecycle::{
     MAX_ROOM_BRANDING_PROVIDER_LIFECYCLE_ROOMS, RoomBrandingProviderLifecycleFailure,
-    RoomBrandingProviderLifecycleFailureKind, RoomBrandingProviderLifecycleReconcileError,
-    RoomBrandingProviderLifecycleReport, reconcile_room_branding_provider_lifecycle,
+    RoomBrandingProviderLifecycleFailureKind, RoomBrandingProviderLifecycleFailureStage,
+    RoomBrandingProviderLifecycleReconcileError, RoomBrandingProviderLifecycleReport,
+    reconcile_room_branding_provider_lifecycle,
 };
 pub use room_branding_provider_lifecycle_runtime::{
     RoomBrandingProviderLifecycleRuntime, RoomBrandingProviderLifecycleRuntimeConfig,

@@ -940,6 +940,20 @@ impl AccountNetworkRuntime {
     }
 
     #[must_use]
+    pub fn room_branding_recovery_snapshot(
+        &self,
+    ) -> Option<crate::RoomBrandingRecoveryRuntimeSnapshot> {
+        let snapshots = self
+            .content
+            .as_ref()?
+            .branding_recovery
+            .as_ref()?
+            .snapshot();
+        let snapshot = snapshots.borrow().clone();
+        snapshot
+    }
+
+    #[must_use]
     pub fn inbox_processing_snapshot(&self) -> InboxProcessingRuntimeSnapshot {
         self.inbox_processing.snapshot()
     }
