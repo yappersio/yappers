@@ -440,7 +440,7 @@ fn derive_work(
     }]);
     let checkpoint = app
         .rebuild_account_view(identity.account_id())
-        .map_err(|_| RoutePublicationRuntimeError::TargetCheckpointRebuild)?;
+        .map_err(|error| RoutePublicationRuntimeError::target_checkpoint_rebuild(&error))?;
     for contact in checkpoint
         .snapshot
         .id_body

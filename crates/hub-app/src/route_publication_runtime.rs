@@ -254,8 +254,22 @@ pub enum RoutePublicationRuntimeError {
     Superseded,
     #[error("route publication target derivation failed")]
     TargetDerivation,
-    #[error("route publication target checkpoint rebuild failed")]
-    TargetCheckpointRebuild,
+    #[error("route publication target checkpoint synced relationship descriptor mismatch")]
+    TargetCheckpointRebuildSyncedRelationshipDescriptorMismatch,
+    #[error("route publication target checkpoint synced relationship governance mismatch")]
+    TargetCheckpointRebuildSyncedRelationshipGovernanceMismatch,
+    #[error("route publication target checkpoint synced relationship peer authority missing")]
+    TargetCheckpointRebuildSyncedRelationshipPeerAuthorityMissing,
+    #[error("route publication target checkpoint preparation failed")]
+    TargetCheckpointRebuildPrepare,
+    #[error("route publication target checkpoint publication candidate changed")]
+    TargetCheckpointRebuildCandidateChanged,
+    #[error("route publication target checkpoint publication candidate mismatch")]
+    TargetCheckpointRebuildCandidateMismatch,
+    #[error("route publication target checkpoint store failed")]
+    TargetCheckpointRebuildStore,
+    #[error("route publication target checkpoint authority failed")]
+    TargetCheckpointRebuildAuthority,
     #[error("route publication target peer-card load failed")]
     TargetPeerCardLoad,
     #[error(transparent)]
@@ -281,6 +295,65 @@ pub enum RoutePublicationRuntimeError {
 }
 
 impl RoutePublicationRuntimeError {
+    fn target_checkpoint_rebuild(error: &crate::RebuildAccountViewError) -> Self {
+        match error {
+            crate::RebuildAccountViewError::Prepare(error) => match error.as_ref() {
+                crate::AccountViewPublicationError::SyncedRelationshipDescriptorMismatch => {
+                    Self::TargetCheckpointRebuildSyncedRelationshipDescriptorMismatch
+                }
+                crate::AccountViewPublicationError::SyncedRelationshipGovernanceMismatch => {
+                    Self::TargetCheckpointRebuildSyncedRelationshipGovernanceMismatch
+                }
+                crate::AccountViewPublicationError::SyncedRelationshipPeerAuthorityMissing => {
+                    Self::TargetCheckpointRebuildSyncedRelationshipPeerAuthorityMissing
+                }
+                crate::AccountViewPublicationError::Store(_)
+                | crate::AccountViewPublicationError::GovernanceStore(_)
+                | crate::AccountViewPublicationError::Governance(_)
+                | crate::AccountViewPublicationError::Manifest(_)
+                | crate::AccountViewPublicationError::DocumentCatalog(_)
+                | crate::AccountViewPublicationError::Source(_)
+                | crate::AccountViewPublicationError::Account(_)
+                | crate::AccountViewPublicationError::Document(_)
+                | crate::AccountViewPublicationError::RelationshipDocument(_)
+                | crate::AccountViewPublicationError::View(_)
+                | crate::AccountViewPublicationError::Canonical(_)
+                | crate::AccountViewPublicationError::Limit(_)
+                | crate::AccountViewPublicationError::PeerGovernance(_)
+                | crate::AccountViewPublicationError::RelationshipStoreShape(_)
+                | crate::AccountViewPublicationError::RelationshipStoreBuild(_)
+                | crate::AccountViewPublicationError::RelationshipPolicy(_)
+                | crate::AccountViewPublicationError::Lane(_)
+                | crate::AccountViewPublicationError::Direction(_)
+                | crate::AccountViewPublicationError::Pair(_)
+                | crate::AccountViewPublicationError::Private(_)
+                | crate::AccountViewPublicationError::EvidenceMismatch => {
+                    Self::TargetCheckpointRebuildPrepare
+                }
+            },
+            crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateChanged,
+            ) => Self::TargetCheckpointRebuildCandidateChanged,
+            crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::CandidateMismatch,
+            ) => Self::TargetCheckpointRebuildCandidateMismatch,
+            crate::RebuildAccountViewError::Store(
+                hub_store::AccountViewCheckpointStoreError::Store(_)
+                | hub_store::AccountViewCheckpointStoreError::Governance(_)
+                | hub_store::AccountViewCheckpointStoreError::Source(_)
+                | hub_store::AccountViewCheckpointStoreError::Manifest(_)
+                | hub_store::AccountViewCheckpointStoreError::Document(_)
+                | hub_store::AccountViewCheckpointStoreError::Relationship(_)
+                | hub_store::AccountViewCheckpointStoreError::PairingCatchUp(_)
+                | hub_store::AccountViewCheckpointStoreError::InvalidCheckpoint
+                | hub_store::AccountViewCheckpointStoreError::InvalidPublication
+                | hub_store::AccountViewCheckpointStoreError::UsageMismatch
+                | hub_store::AccountViewCheckpointStoreError::PeerGovernance,
+            ) => Self::TargetCheckpointRebuildStore,
+            crate::RebuildAccountViewError::Authority(_) => Self::TargetCheckpointRebuildAuthority,
+        }
+    }
+
     #[must_use]
     pub const fn as_code(&self) -> &'static str {
         match self {
@@ -294,7 +367,26 @@ impl RoutePublicationRuntimeError {
             Self::BlockingTask => "route_publication_blocking_task",
             Self::Superseded => "route_publication_superseded",
             Self::TargetDerivation => "route_publication_target_derivation",
-            Self::TargetCheckpointRebuild => "route_publication_target_checkpoint_rebuild",
+            Self::TargetCheckpointRebuildSyncedRelationshipDescriptorMismatch => {
+                "route_publication_target_checkpoint_synced_relationship_descriptor_mismatch"
+            }
+            Self::TargetCheckpointRebuildSyncedRelationshipGovernanceMismatch => {
+                "route_publication_target_checkpoint_synced_relationship_governance_mismatch"
+            }
+            Self::TargetCheckpointRebuildSyncedRelationshipPeerAuthorityMissing => {
+                "route_publication_target_checkpoint_synced_relationship_peer_authority_missing"
+            }
+            Self::TargetCheckpointRebuildPrepare => "route_publication_target_checkpoint_prepare",
+            Self::TargetCheckpointRebuildCandidateChanged => {
+                "route_publication_target_checkpoint_candidate_changed"
+            }
+            Self::TargetCheckpointRebuildCandidateMismatch => {
+                "route_publication_target_checkpoint_candidate_mismatch"
+            }
+            Self::TargetCheckpointRebuildStore => "route_publication_target_checkpoint_store",
+            Self::TargetCheckpointRebuildAuthority => {
+                "route_publication_target_checkpoint_authority"
+            }
             Self::TargetPeerCardLoad => "route_publication_target_peer_card_load",
             Self::LocalHubCard(_) => "route_publication_local_hub_card",
             Self::Canonical(_) => "route_publication_canonical",

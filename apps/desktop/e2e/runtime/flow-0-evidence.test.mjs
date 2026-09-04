@@ -98,11 +98,29 @@ try {
     "route_publication_runtime_closed",
     "route_publication_device_route",
     "route_publication_room_live",
+    "route_publication_target_checkpoint_synced_relationship_descriptor_mismatch",
+    "route_publication_target_checkpoint_synced_relationship_governance_mismatch",
+    "route_publication_target_checkpoint_synced_relationship_peer_authority_missing",
+    "route_publication_target_checkpoint_prepare",
+    "route_publication_target_checkpoint_candidate_changed",
+    "route_publication_target_checkpoint_candidate_mismatch",
+    "route_publication_target_checkpoint_store",
+    "route_publication_target_checkpoint_authority",
   ]) {
     const lifecycleFailure = fixture();
     lifecycleFailure.complete = false;
     lifecycleFailure.failureDiagnostics = [failureDiagnostic({ startupFailureCode })];
     assert.doesNotThrow(() => assertFlow0Evidence(lifecycleFailure));
+  }
+  for (const invalidStartupFailureCode of [
+    "route_publication_target_checkpoint_rebuild",
+    "route_publication_target_checkpoint_future",
+  ]) {
+    const invalidStartup = fixture();
+    invalidStartup.failureDiagnostics = [
+      failureDiagnostic({ startupFailureCode: invalidStartupFailureCode }),
+    ];
+    assert.throws(() => assertFlow0Evidence(invalidStartup));
   }
 
   const retry = fixture();

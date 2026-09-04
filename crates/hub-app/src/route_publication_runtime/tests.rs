@@ -14,7 +14,7 @@ use super::{
     MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM,
     ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationRuntime, RoutePublicationRuntimeConfig,
-    RuntimeCommand, StableTargetSelector, TargetScope,
+    RoutePublicationRuntimeError, RuntimeCommand, StableTargetSelector, TargetScope,
     scheduler::{
         accepted_contact_carrier, earliest_retry_deadline, has_due_work_now,
         prune_stale_resolver_terminal_entries, record_prepare_failure,
@@ -22,6 +22,10 @@ use super::{
         select_due_work, trusted_completion_is_current,
     },
 };
+
+fn target_checkpoint_error(source: crate::RebuildAccountViewError) -> RoutePublicationRuntimeError {
+    RoutePublicationRuntimeError::target_checkpoint_rebuild(&source)
+}
 
 fn digest(marker: u8) -> DeviceRouteEnvelopeDigest {
     DeviceRouteEnvelopeDigest::from_bytes([marker; 32])
@@ -55,6 +59,98 @@ fn accepted_contact_resolver_targets_active_selector_without_signer_card() {
     assert_eq!(
         accepted_contact_carrier(&[], selector),
         CarrierKind::AcceptedContactResolver
+    );
+}
+
+#[test]
+fn target_checkpoint_rebuild_maps_all_prepare_failure_families() {
+    use crate::AccountViewPublicationError as Prepare;
+
+    let cases = [
+        (
+            Prepare::SyncedRelationshipDescriptorMismatch,
+            RoutePublicationRuntimeError::TargetCheckpointRebuildSyncedRelationshipDescriptorMismatch,
+            "route_publication_target_checkpoint_synced_relationship_descriptor_mismatch",
+        ),
+        (
+            Prepare::SyncedRelationshipGovernanceMismatch,
+            RoutePublicationRuntimeError::TargetCheckpointRebuildSyncedRelationshipGovernanceMismatch,
+            "route_publication_target_checkpoint_synced_relationship_governance_mismatch",
+        ),
+        (
+            Prepare::SyncedRelationshipPeerAuthorityMissing,
+            RoutePublicationRuntimeError::TargetCheckpointRebuildSyncedRelationshipPeerAuthorityMissing,
+            "route_publication_target_checkpoint_synced_relationship_peer_authority_missing",
+        ),
+        (
+            Prepare::EvidenceMismatch,
+            RoutePublicationRuntimeError::TargetCheckpointRebuildPrepare,
+            "route_publication_target_checkpoint_prepare",
+        ),
+    ];
+
+    for (source, expected, code) in cases {
+        let error =
+            target_checkpoint_error(crate::RebuildAccountViewError::Prepare(Box::new(source)));
+        assert_eq!(
+            std::mem::discriminant(&error),
+            std::mem::discriminant(&expected)
+        );
+        assert_eq!(error.as_code(), code);
+    }
+}
+
+#[test]
+fn target_checkpoint_rebuild_distinguishes_candidate_changed_and_mismatch() {
+    use hub_store::AccountViewCheckpointStoreError as Store;
+
+    let changed = target_checkpoint_error(crate::RebuildAccountViewError::Store(
+        Store::CandidateChanged,
+    ));
+    let mismatch = target_checkpoint_error(crate::RebuildAccountViewError::Store(
+        Store::CandidateMismatch,
+    ));
+
+    assert!(matches!(
+        &changed,
+        RoutePublicationRuntimeError::TargetCheckpointRebuildCandidateChanged
+    ));
+    assert_eq!(
+        changed.as_code(),
+        "route_publication_target_checkpoint_candidate_changed"
+    );
+    assert!(matches!(
+        &mismatch,
+        RoutePublicationRuntimeError::TargetCheckpointRebuildCandidateMismatch
+    ));
+    assert_eq!(
+        mismatch.as_code(),
+        "route_publication_target_checkpoint_candidate_mismatch"
+    );
+    assert_ne!(changed.as_code(), mismatch.as_code());
+}
+
+#[test]
+fn target_checkpoint_rebuild_maps_store_and_authority_families() {
+    let store = target_checkpoint_error(crate::RebuildAccountViewError::Store(
+        hub_store::AccountViewCheckpointStoreError::InvalidCheckpoint,
+    ));
+    let authority = target_checkpoint_error(crate::RebuildAccountViewError::Authority(
+        crate::SyncAuthorityStateError::AccountNotInstalled,
+    ));
+
+    assert!(matches!(
+        &store,
+        RoutePublicationRuntimeError::TargetCheckpointRebuildStore
+    ));
+    assert_eq!(store.as_code(), "route_publication_target_checkpoint_store");
+    assert!(matches!(
+        &authority,
+        RoutePublicationRuntimeError::TargetCheckpointRebuildAuthority
+    ));
+    assert_eq!(
+        authority.as_code(),
+        "route_publication_target_checkpoint_authority"
     );
 }
 
