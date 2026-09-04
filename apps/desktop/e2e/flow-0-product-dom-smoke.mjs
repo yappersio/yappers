@@ -1519,8 +1519,28 @@ async function assertPendingNotMailbox(page, deliveryId, body) {
     { timeoutMs: workflowTimeoutMs, message: "offline delivery did not remain pending" },
   );
   const bubble = page.locator(".message-bubble").filter({ hasText: body });
-  await bubble.getByText("Waiting for a verified receipt", { exact: true }).waitFor();
+  const deliveryState = await pollUntil(
+    async () => {
+      const delivery = bubble.locator(".message-delivery");
+      if ((await delivery.count()) !== 1 || !(await delivery.isVisible())) {
+        return null;
+      }
+      const state = await delivery.getAttribute("data-delivery-state");
+      return state === "pending" || state === "degraded" ? state : null;
+    },
+    { timeoutMs: workflowTimeoutMs, message: "offline delivery did not show pending or degraded state" },
+  );
+  await bubble
+    .getByText(
+      deliveryState === "pending"
+        ? "Waiting for a verified receipt"
+        : "Delivery state could not be fully refreshed",
+      { exact: true },
+    )
+    .waitFor();
   assert.equal(await bubble.getByText("Submitted to mailbox · Queued", { exact: true }).count(), 0);
+  assert.equal(await bubble.locator('.message-delivery[data-delivery-state="verified"]').count(), 0);
+  assert.equal(await bubble.getByText("Receipt verified", { exact: true }).count(), 0);
 }
 
 async function retryVisible(page, deliveryId, body) {
