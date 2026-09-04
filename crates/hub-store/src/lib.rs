@@ -341,7 +341,8 @@ pub use room_existing_recovery::{
     RoomOrdinaryAtomicSelection, RoomSyncAtomicStableResult, RoomSyncAttachmentAdmissionBatch,
     RoomSyncAttachmentAdmissionResult, RoomSyncAttachmentAuthority, RoomSyncCommittedDocumentRow,
     RoomSyncReadOnlyStableResult, RoomSyncRecoveryEvidenceReceiptId,
-    RoomSyncRecoveryEvidenceReceiptKind, RoomTerminalOrdinaryAtomicInput,
+    RoomSyncRecoveryEvidenceReceiptKind, RoomSyncServedDocumentExpectation,
+    RoomTerminalOrdinaryAtomicInput,
 };
 pub use room_freeze::{
     MAX_ROOM_FREEZE_OPENING_RECORDS, MAX_ROOM_FREEZE_OPENING_RECORDS_PER_ROOM,
