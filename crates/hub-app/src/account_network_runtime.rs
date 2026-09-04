@@ -32,7 +32,7 @@ use crate::room_durability_repair_runtime::{
 };
 use crate::room_live_delivery_runtime::RoomLiveDeliveryRuntime;
 use crate::room_live_prewarm_runtime::RoomLivePrewarmRuntime;
-use crate::route_publication_runtime::RoutePublicationRuntime;
+use crate::route_publication_runtime::{RoutePublicationRuntime, RoutePublicationStartupTargets};
 use crate::sync::{
     RoomSyncAddressLookup, RoomSyncNetworkAuth, RoomSyncNetworkError,
     RoomTerminalGovernanceAcceptanceNetworkClientError, RoomTerminalGovernanceNetworkClientError,
@@ -658,6 +658,7 @@ impl AccountNetworkRuntime {
         let room_join_bootstrap_peers = routes.room_join_bootstrap_peers.clone();
         let joined_space_peer_routes = routes.joined_space_peer_routes.clone();
         let manifest_devices = routes.manifest_devices.clone();
+        let route_publication_startup_targets = routes.route_publication_startup_targets.clone();
         let endpoint = server.endpoint().clone();
         let room_invite_driver = Arc::new(ProductionRoomInviteRetryDriver::new(Arc::clone(&app)));
         let room_join_request_driver =
@@ -810,6 +811,7 @@ impl AccountNetworkRuntime {
             Arc::clone(&device),
             mailbox.clone(),
             server.room_live_sessions(),
+            route_publication_startup_targets,
             config.route_publication,
         ) {
             Ok(runtime) => runtime,
@@ -1759,6 +1761,7 @@ struct AccountNetworkRoutes {
     delivery_peers: BTreeSet<AccountId>,
     room_join_bootstrap_peers: BTreeSet<AccountId>,
     manifest_devices: BTreeSet<(DeviceId, u32)>,
+    route_publication_startup_targets: RoutePublicationStartupTargets,
     report: AccountNetworkRouteReport,
     delivery: Vec<DeliveryRetryRoute>,
     room_join_bootstrap: Vec<RoomJoinBootstrapRoute>,
@@ -1774,6 +1777,8 @@ fn build_routes(
     authority: &crate::CurrentManifestAuthority,
 ) -> Result<AccountNetworkRoutes, AccountNetworkRuntimeError> {
     let checkpoint = app.rebuild_account_view(identity.account_id())?;
+    let route_publication_startup_targets =
+        RoutePublicationStartupTargets::from_checkpoint(&checkpoint);
     let manifest = authority.manifest();
     if checkpoint.snapshot.id_body.manifest.manifest_id != manifest.manifest_id {
         return Err(AccountNetworkRuntimeError::AuthorityRestartRequired {
@@ -1959,6 +1964,7 @@ fn build_routes(
         delivery_peers,
         room_join_bootstrap_peers,
         manifest_devices,
+        route_publication_startup_targets,
         report,
         delivery,
         room_join_bootstrap,

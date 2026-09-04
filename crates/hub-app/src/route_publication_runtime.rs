@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
 use hub_core::ids::{AccountId, DeviceId, RoomId};
 use hub_core::{ids::DeviceRouteEnvelopeDigest, manifest::DeviceRouteEnvelope};
@@ -30,6 +30,42 @@ pub const MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT: usize = 4;
 pub const MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM: usize = 4;
 
 const COMMAND_CAPACITY: usize = 1;
+
+#[derive(Clone, Debug)]
+pub(crate) struct RoutePublicationStartupTargets {
+    local_account_id: AccountId,
+    accepted_accounts: Vec<AccountId>,
+}
+
+impl RoutePublicationStartupTargets {
+    pub(crate) fn from_checkpoint(
+        checkpoint: &hub_core::account_view::AccountViewCheckpoint,
+    ) -> Self {
+        let accepted_accounts = checkpoint
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == hub_core::wire::ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Self {
+            local_account_id: checkpoint.account_id,
+            accepted_accounts,
+        }
+    }
+
+    pub(super) const fn local_account_id(&self) -> AccountId {
+        self.local_account_id
+    }
+
+    pub(super) fn accepted_accounts(&self) -> &[AccountId] {
+        &self.accepted_accounts
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoutePublicationRuntimeConfig {
@@ -106,6 +142,7 @@ impl RoutePublicationRuntime {
         device: Arc<DeviceKeyBundle>,
         mailbox: DefaultMailboxRoute,
         sessions: RoomLiveSessionHandle,
+        startup_targets: RoutePublicationStartupTargets,
         config: RoutePublicationRuntimeConfig,
     ) -> Result<Self, RoutePublicationRuntimeError> {
         let config = config.validate()?;
@@ -119,6 +156,7 @@ impl RoutePublicationRuntime {
             device,
             mailbox,
             sessions,
+            startup_targets,
             config,
             command_rx,
             snapshot_tx,

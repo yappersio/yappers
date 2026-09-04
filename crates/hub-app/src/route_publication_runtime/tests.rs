@@ -14,12 +14,14 @@ use super::{
     MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ACCOUNT, MAX_ROUTE_PUBLICATION_CONCURRENCY_PER_ROOM,
     ROUTE_PUBLICATION_DEBOUNCE, ROUTE_PUBLICATION_REFRESH_HORIZON_MS,
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationRuntime, RoutePublicationRuntimeConfig,
-    RoutePublicationRuntimeError, RuntimeCommand, StableTargetSelector, TargetScope,
+    RoutePublicationRuntimeError, RoutePublicationStartupTargets, RoutePublicationTrigger,
+    RuntimeCommand, StableTargetSelector, TargetScope,
     scheduler::{
-        accepted_contact_carrier, earliest_retry_deadline, has_due_work_now,
-        prune_stale_resolver_terminal_entries, record_prepare_failure,
-        resolver_terminal_relation_is_current, retry_delay_ms, round_robin_indices,
-        select_due_work, trusted_completion_is_current,
+        StartupReplyGate, accepted_accounts_for_work, accepted_contact_carrier, derive_work,
+        earliest_retry_deadline, has_due_work_now, prune_stale_resolver_terminal_entries,
+        record_prepare_failure, resolver_terminal_relation_is_current, retry_delay_ms,
+        round_robin_indices, select_due_work, startup_enqueued_local_resolver,
+        trusted_completion_is_current,
     },
 };
 
@@ -60,6 +62,117 @@ fn accepted_contact_resolver_targets_active_selector_without_signer_card() {
         accepted_contact_carrier(&[], selector),
         CarrierKind::AcceptedContactResolver
     );
+}
+
+#[test]
+fn startup_success_requires_local_mailbox_resolver_enqueue() {
+    let contact = work(4, false);
+    let room = work(5, true);
+    let local = LogicalWorkKey {
+        carrier_kind: CarrierKind::MailboxResolver,
+        target_scope: TargetScope::Local(contact.stable_target_selector.account_id),
+        ..contact
+    };
+    assert!(!startup_enqueued_local_resolver(
+        RoutePublicationTrigger::Startup,
+        &[contact, room],
+    ));
+    assert!(startup_enqueued_local_resolver(
+        RoutePublicationTrigger::Startup,
+        &[local],
+    ));
+    assert!(!startup_enqueued_local_resolver(
+        RoutePublicationTrigger::AuthorityWake,
+        &[local],
+    ));
+}
+
+#[tokio::test]
+async fn startup_reply_survives_mixed_target_concurrency_truncation() {
+    let account_id = hub_core::ids::AccountId::from_bytes([1; 32]);
+    let local = LogicalWorkKey {
+        inner_route_digest: digest(1),
+        carrier_kind: CarrierKind::MailboxResolver,
+        target_scope: TargetScope::Local(account_id),
+        stable_target_selector: StableTargetSelector {
+            account_id,
+            device_id: hub_core::ids::DeviceId::from_bytes([1; 32]),
+            device_generation: 1,
+        },
+    };
+    let mixed = std::iter::once(local)
+        .chain((2_u8..=8).map(|marker| work(marker, marker % 2 == 0)))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    assert!(mixed.len() > MAX_ROUTE_PUBLICATION_CONCURRENCY);
+    let mut cursor = 0;
+    let mut selected = select_due_work(
+        &mixed,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        &BTreeMap::new(),
+        &mut cursor,
+    );
+    selected.truncate(MAX_ROUTE_PUBLICATION_CONCURRENCY);
+    assert!(selected.contains(&local));
+
+    let (reply, mut startup) = oneshot::channel();
+    let mut gate = StartupReplyGate::new(reply);
+    gate.observe_enqueued(RoutePublicationTrigger::AuthorityWake, &selected, 7);
+    assert!(matches!(
+        startup.try_recv(),
+        Err(oneshot::error::TryRecvError::Empty)
+    ));
+    gate.observe_enqueued(RoutePublicationTrigger::Startup, &selected, 7);
+    let report = tokio::time::timeout(Duration::from_millis(100), startup)
+        .await
+        .expect("startup reply deadline")
+        .expect("startup reply channel")
+        .expect("startup report");
+    assert_eq!(report.route_generation, 7);
+}
+
+#[test]
+fn startup_target_seed_uses_matching_prebuilt_checkpoint_scope() {
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let directory = tempfile::tempdir().unwrap();
+    let app = crate::HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("route-publication-startup-seed-test");
+    app.import_account(MNEMONIC, crate::InitialVaultProtector::Password(&password))
+        .unwrap();
+    let identity = app.store().local_identity().unwrap().unwrap();
+    let checkpoint = app.rebuild_account_view(identity.account_id()).unwrap();
+    let peer_account = hub_core::ids::AccountId::from_bytes([0xe1; 32]);
+    let seed = RoutePublicationStartupTargets {
+        local_account_id: checkpoint.account_id,
+        accepted_accounts: vec![peer_account],
+    };
+
+    assert_eq!(
+        accepted_accounts_for_work(&app, identity, Some(&seed)).unwrap(),
+        vec![peer_account]
+    );
+    assert!(
+        accepted_accounts_for_work(&app, identity, None)
+            .unwrap()
+            .is_empty()
+    );
+
+    let work = derive_work(&app, identity, digest(7), Some(&seed)).unwrap();
+    assert!(work.iter().any(|key| {
+        key.carrier_kind == CarrierKind::MailboxResolver
+            && key.target_scope == TargetScope::Local(identity.account_id())
+    }));
+
+    let mismatched = RoutePublicationStartupTargets {
+        local_account_id: hub_core::ids::AccountId::from_bytes([0xf1; 32]),
+        accepted_accounts: Vec::new(),
+    };
+    assert!(matches!(
+        derive_work(&app, identity, digest(7), Some(&mismatched)),
+        Err(RoutePublicationRuntimeError::TargetDerivation)
+    ));
 }
 
 #[test]

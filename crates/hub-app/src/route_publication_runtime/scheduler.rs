@@ -6,6 +6,7 @@ use std::{
 };
 
 use hub_core::{
+    ids::AccountId,
     manifest::{DeviceRouteEnvelope, derive_device_route_envelope_digest},
     wire::ContactState,
 };
@@ -30,7 +31,8 @@ use super::{
     CarrierKind, LogicalWorkKey, MAX_ROUTE_PUBLICATION_ATTEMPTS, MAX_ROUTE_PUBLICATION_CONCURRENCY,
     MAX_ROUTE_PUBLICATION_TARGETS_PER_SWEEP, PreparedPublication, RoutePublicationReport,
     RoutePublicationRuntimeConfig, RoutePublicationRuntimeError, RoutePublicationSnapshot,
-    RoutePublicationTrigger, RuntimeCommand, StableTargetSelector, TargetScope,
+    RoutePublicationStartupTargets, RoutePublicationTrigger, RuntimeCommand, StableTargetSelector,
+    TargetScope,
 };
 
 struct RuntimeInputs {
@@ -40,6 +42,7 @@ struct RuntimeInputs {
     device: Arc<DeviceKeyBundle>,
     mailbox: DefaultMailboxRoute,
     sessions: RoomLiveSessionHandle,
+    startup_targets: RoutePublicationStartupTargets,
     config: RoutePublicationRuntimeConfig,
 }
 
@@ -66,6 +69,36 @@ struct AcceptedContactResolverTerminal {
     outcome: hub_store::AcceptedContactExactRouteOutcome,
 }
 
+pub(super) struct StartupReplyGate {
+    reply: Option<oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>>,
+}
+
+impl StartupReplyGate {
+    pub(super) const fn new(
+        reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
+    ) -> Self {
+        Self { reply: Some(reply) }
+    }
+
+    pub(super) fn observe_enqueued(
+        &mut self,
+        trigger: RoutePublicationTrigger,
+        selected: &[LogicalWorkKey],
+        route_generation: u64,
+    ) {
+        if !startup_enqueued_local_resolver(trigger, selected) {
+            return;
+        }
+        if let Some(reply) = self.reply.take() {
+            let _ = reply.send(Ok(RoutePublicationReport {
+                route_generation,
+                attempts: 1,
+                ..RoutePublicationReport::default()
+            }));
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn spawn_runtime(
     app: Arc<HubApp>,
@@ -74,6 +107,7 @@ pub(super) fn spawn_runtime(
     device: Arc<DeviceKeyBundle>,
     mailbox: DefaultMailboxRoute,
     sessions: RoomLiveSessionHandle,
+    startup_targets: RoutePublicationStartupTargets,
     config: RoutePublicationRuntimeConfig,
     command_rx: mpsc::Receiver<RuntimeCommand>,
     snapshots: watch::Sender<Option<RoutePublicationSnapshot>>,
@@ -87,6 +121,7 @@ pub(super) fn spawn_runtime(
             device,
             mailbox,
             sessions,
+            startup_targets,
             config,
         },
         command_rx,
@@ -101,18 +136,14 @@ async fn run(
     snapshots: watch::Sender<Option<RoutePublicationSnapshot>>,
     startup_reply: oneshot::Sender<Result<RoutePublicationReport, RoutePublicationRuntimeError>>,
 ) {
-    let startup = match prepare_cycle(&inputs).await {
+    let startup = match prepare_cycle(&inputs, Some(&inputs.startup_targets)).await {
         Ok(prepared) => prepared,
         Err(error) => {
             let _ = startup_reply.send(Err(error));
             return;
         }
     };
-    let _ = startup_reply.send(Ok(RoutePublicationReport {
-        route_generation: startup.publication.route.unsigned.route_generation,
-        attempts: 1,
-        ..RoutePublicationReport::default()
-    }));
+    let mut startup_reply = StartupReplyGate::new(startup_reply);
 
     let mut jobs = JoinSet::<CarrierCompletion>::new();
     let mut observed_addr = inputs.endpoint.addr();
@@ -140,7 +171,7 @@ async fn run(
         if let Some(trigger) = pending_trigger.take() {
             let cycle = match prepared_pending.take() {
                 Some(cycle) => Ok(cycle),
-                None => prepare_cycle(&inputs).await,
+                None => prepare_cycle(&inputs, None).await,
             };
             match cycle {
                 Ok(cycle) => {
@@ -198,10 +229,12 @@ async fn run(
                         }));
                     } else if jobs.len() < MAX_ROUTE_PUBLICATION_CONCURRENCY {
                         selected.truncate(MAX_ROUTE_PUBLICATION_CONCURRENCY - jobs.len());
+                        let route_generation = cycle.publication.route.unsigned.route_generation;
                         for key in &selected {
                             retry_after.remove(key);
                         }
                         in_flight.extend(selected.iter().copied());
+                        let enqueued = selected.clone();
                         spawn_carriers(
                             &mut jobs,
                             &inputs,
@@ -211,6 +244,7 @@ async fn run(
                             selected,
                             &attempts,
                         );
+                        startup_reply.observe_enqueued(trigger, &enqueued, route_generation);
                     } else {
                         pending_trigger = Some(trigger);
                     }
@@ -383,6 +417,7 @@ pub(super) fn earliest_retry_deadline(
 
 async fn prepare_cycle(
     inputs: &RuntimeInputs,
+    startup_targets: Option<&RoutePublicationStartupTargets>,
 ) -> Result<PreparedCycle, RoutePublicationRuntimeError> {
     let now_ms = system_now_ms()?;
     let minimum_selection_expires_at_ms = now_ms
@@ -393,6 +428,7 @@ async fn prepare_cycle(
     let identity = inputs.identity;
     let device = Arc::clone(&inputs.device);
     let mailbox = inputs.mailbox.clone();
+    let startup_targets = startup_targets.cloned();
     tokio::task::spawn_blocking(move || {
         let prepared = app.prepare_local_hub_card_for_active_device_through(
             identity,
@@ -415,17 +451,29 @@ async fn prepare_cycle(
             route,
             digest,
         };
-        let work = derive_work(&app, identity, digest)?;
+        let work = derive_work(&app, identity, digest, startup_targets.as_ref())?;
         Ok(PreparedCycle { publication, work })
     })
     .await
     .map_err(|_| RoutePublicationRuntimeError::BlockingTask)?
 }
 
-fn derive_work(
+pub(super) fn startup_enqueued_local_resolver(
+    trigger: RoutePublicationTrigger,
+    selected: &[LogicalWorkKey],
+) -> bool {
+    trigger == RoutePublicationTrigger::Startup
+        && selected.iter().any(|key| {
+            key.carrier_kind == CarrierKind::MailboxResolver
+                && matches!(key.target_scope, TargetScope::Local(_))
+        })
+}
+
+pub(super) fn derive_work(
     app: &HubApp,
     identity: LocalIdentity,
     digest: hub_core::ids::DeviceRouteEnvelopeDigest,
+    startup_targets: Option<&RoutePublicationStartupTargets>,
 ) -> Result<Vec<LogicalWorkKey>, RoutePublicationRuntimeError> {
     let local_selector = StableTargetSelector {
         account_id: identity.account_id(),
@@ -438,28 +486,19 @@ fn derive_work(
         target_scope: TargetScope::Local(identity.account_id()),
         stable_target_selector: local_selector,
     }]);
-    let checkpoint = app
-        .rebuild_account_view(identity.account_id())
-        .map_err(|error| RoutePublicationRuntimeError::target_checkpoint_rebuild(&error))?;
-    for contact in checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .filter(|contact| contact.state == ContactState::ACCEPTED)
-    {
+    let accepted_accounts = accepted_accounts_for_work(app, identity, startup_targets)?;
+    for peer_account in accepted_accounts {
         let Some(peer) = app
             .store()
             .hub_cards()
-            .current(contact.peer_account)
+            .current(peer_account)
             .map_err(|_| RoutePublicationRuntimeError::TargetPeerCardLoad)?
         else {
             continue;
         };
         for device in peer.manifest().id_body.active_devices.as_slice() {
             let selector = StableTargetSelector {
-                account_id: contact.peer_account,
+                account_id: peer_account,
                 device_id: device.device_id,
                 device_generation: device.device_generation,
             };
@@ -467,7 +506,7 @@ fn derive_work(
             work.insert(LogicalWorkKey {
                 inner_route_digest: digest,
                 carrier_kind,
-                target_scope: TargetScope::Contact(contact.peer_account),
+                target_scope: TargetScope::Contact(peer_account),
                 stable_target_selector: selector,
             });
         }
@@ -481,6 +520,32 @@ fn derive_work(
         });
     }
     Ok(work.into_iter().collect())
+}
+
+pub(super) fn accepted_accounts_for_work(
+    app: &HubApp,
+    identity: LocalIdentity,
+    startup_targets: Option<&RoutePublicationStartupTargets>,
+) -> Result<Vec<AccountId>, RoutePublicationRuntimeError> {
+    match startup_targets {
+        Some(targets) if targets.local_account_id() == identity.account_id() => {
+            Ok(targets.accepted_accounts().to_vec())
+        }
+        Some(_) => return Err(RoutePublicationRuntimeError::TargetDerivation),
+        None => Ok(app
+            .rebuild_account_view(identity.account_id())
+            .map_err(|error| RoutePublicationRuntimeError::target_checkpoint_rebuild(&error))?
+            .snapshot
+            .id_body
+            .contacts
+            .as_slice()
+            .iter()
+            .filter(|contact| contact.state == ContactState::ACCEPTED)
+            .map(|contact| contact.peer_account)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()),
+    }
 }
 
 pub(super) fn accepted_contact_carrier(
