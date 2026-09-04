@@ -55,6 +55,7 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::get_desktop_build_provenance,
             commands::get_app_snapshot,
             commands::get_account_sync_diagnostic,
             commands::get_space_network_diagnostic,
@@ -224,6 +225,13 @@ mod tests {
             .and_then(|(_, rest)| rest.split_once("])"))
             .map(|(handler, _)| handler)
             .expect("Tauri handler list is present");
+        assert_eq!(
+            handler
+                .matches("commands::get_desktop_build_provenance")
+                .count(),
+            1,
+            "desktop build provenance command must be registered exactly once"
+        );
         for command in [
             "commands::export_open_space_link",
             "commands::create_approval_space_link",

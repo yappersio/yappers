@@ -664,6 +664,31 @@ pub fn get_app_snapshot(state: State<'_, DesktopState>) -> Result<AppSnapshot, C
     state.snapshot().map_err(Into::into)
 }
 
+#[derive(Debug, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopBuildProvenance {
+    source_sha: &'static str,
+    worktree_state: &'static str,
+    profile: &'static str,
+    features: Vec<&'static str>,
+    frontend_dist_sha256: &'static str,
+}
+
+#[tauri::command]
+pub fn get_desktop_build_provenance() -> DesktopBuildProvenance {
+    let features = env!("HUB_DESKTOP_BUILD_FEATURES")
+        .split(',')
+        .filter(|feature| !feature.is_empty())
+        .collect();
+    DesktopBuildProvenance {
+        source_sha: env!("HUB_DESKTOP_BUILD_SOURCE_SHA"),
+        worktree_state: env!("HUB_DESKTOP_BUILD_WORKTREE_STATE"),
+        profile: env!("HUB_DESKTOP_BUILD_PROFILE"),
+        features,
+        frontend_dist_sha256: env!("HUB_DESKTOP_BUILD_FRONTEND_DIST_SHA256"),
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AccountSyncDiagnostic {
@@ -3189,10 +3214,39 @@ mod tests {
         SpaceApprovalJoinRequestMutationResponse, SpaceApprovalJoinRequestWrite,
         SpaceApprovalJoinRequestsPageResponse, SpaceNetworkDiagnostic, delivery_retry_diagnostic,
         export_selected_space_attachment, first_message_correlation_diagnostic,
-        network_route_diagnostic, room_device_route_diagnostic, terminal_governance_diagnostic,
-        terminal_governance_retained_driver_diagnostic,
+        get_desktop_build_provenance, network_route_diagnostic, room_device_route_diagnostic,
+        terminal_governance_diagnostic, terminal_governance_retained_driver_diagnostic,
         terminal_governance_retained_failure_diagnostic,
     };
+
+    #[test]
+    fn desktop_build_provenance_is_canonical_and_bounded() {
+        let provenance = get_desktop_build_provenance();
+        assert_eq!(provenance.source_sha.len(), 40);
+        assert!(
+            provenance
+                .source_sha
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+        assert!(!provenance.profile.is_empty());
+        assert!(matches!(provenance.worktree_state, "clean" | "dirty"));
+        assert!(provenance.features.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(provenance.features.len() <= 2);
+        assert!(
+            provenance
+                .features
+                .iter()
+                .all(|feature| matches!(*feature, "custom-protocol" | "webdriver"))
+        );
+        assert_eq!(provenance.frontend_dist_sha256.len(), 64);
+        assert!(
+            provenance
+                .frontend_dist_sha256
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        );
+    }
     use hub_app::{
         AccountProjectionError, DeliveryRetryRuntimeReport, DeliveryRetryRuntimeSnapshot,
         DeliveryRetryTrigger, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket,

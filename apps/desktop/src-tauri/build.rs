@@ -1,3 +1,251 @@
+use sha2::{Digest, Sha256};
+use std::{
+    env,
+    fmt::Write,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const FRONTEND_DIST_HASH_DOMAIN: &[u8] = b"hub.desktop-frontend-dist.v1\0";
+
 fn main() {
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let repo_root = manifest_dir
+        .join("../../..")
+        .canonicalize()
+        .expect("desktop build requires repository root");
+    emit_git_reruns(&repo_root);
+    emit_executable_input_reruns(&repo_root, &manifest_dir);
+    println!("cargo:rerun-if-env-changed=PROFILE");
+    for feature in [
+        "CARGO_FEATURE_DEFAULT",
+        "CARGO_FEATURE_CUSTOM_PROTOCOL",
+        "CARGO_FEATURE_WEBDRIVER",
+    ] {
+        println!("cargo:rerun-if-env-changed={feature}");
+    }
+
+    let source_sha = git_source_sha(&repo_root);
+    let worktree_state = git_worktree_state(&repo_root);
+    let frontend_dist_sha256 = frontend_dist_sha256(&manifest_dir.join("../dist"));
+    let profile = env::var("PROFILE").expect("desktop build profile");
+    assert!(
+        !profile.is_empty()
+            && profile
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')),
+        "desktop build profile is invalid"
+    );
+    let mut features = env::vars()
+        .filter_map(|(key, value)| {
+            (value == "1" && key != "CARGO_FEATURE_DEFAULT")
+                .then(|| key.strip_prefix("CARGO_FEATURE_").map(str::to_owned))
+                .flatten()
+        })
+        .map(|feature| feature.to_ascii_lowercase().replace('_', "-"))
+        .collect::<Vec<_>>();
+    features.sort_unstable();
+    features.dedup();
+    println!("cargo:rustc-env=HUB_DESKTOP_BUILD_SOURCE_SHA={source_sha}");
+    println!("cargo:rustc-env=HUB_DESKTOP_BUILD_WORKTREE_STATE={worktree_state}");
+    println!("cargo:rustc-env=HUB_DESKTOP_BUILD_FRONTEND_DIST_SHA256={frontend_dist_sha256}");
+    println!("cargo:rustc-env=HUB_DESKTOP_BUILD_PROFILE={profile}");
+    println!(
+        "cargo:rustc-env=HUB_DESKTOP_BUILD_FEATURES={}",
+        features.join(",")
+    );
     tauri_build::build();
+}
+
+fn frontend_dist_sha256(root: &Path) -> String {
+    let root = root
+        .canonicalize()
+        .expect("desktop build requires frontend dist");
+    let mut files = Vec::new();
+    collect_dist_files(&root, &root, &mut files);
+    assert!(!files.is_empty(), "desktop frontend dist is empty");
+    files.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+
+    let mut hasher = Sha256::new();
+    hasher.update(FRONTEND_DIST_HASH_DOMAIN);
+    for (relative, path) in files {
+        let relative = relative.as_bytes();
+        let bytes = fs::read(path).expect("desktop frontend dist file read failed");
+        hasher.update(
+            u64::try_from(relative.len())
+                .expect("desktop frontend dist path is too long")
+                .to_be_bytes(),
+        );
+        hasher.update(relative);
+        hasher.update(
+            u64::try_from(bytes.len())
+                .expect("desktop frontend dist file is too large")
+                .to_be_bytes(),
+        );
+        hasher.update(bytes);
+    }
+    let mut encoded = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        write!(&mut encoded, "{byte:02x}").expect("desktop frontend dist hash encode failed");
+    }
+    encoded
+}
+
+fn collect_dist_files(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) {
+    for entry in fs::read_dir(directory).expect("desktop frontend dist directory read failed") {
+        let entry = entry.expect("desktop frontend dist entry read failed");
+        let file_type = entry
+            .file_type()
+            .expect("desktop frontend dist entry type failed");
+        let path = entry.path();
+        if file_type.is_dir() {
+            collect_dist_files(root, &path, files);
+            continue;
+        }
+        assert!(
+            file_type.is_file(),
+            "desktop frontend dist contains a non-file entry"
+        );
+        let relative = path
+            .strip_prefix(root)
+            .expect("desktop frontend dist path escaped root")
+            .components()
+            .map(|component| {
+                component
+                    .as_os_str()
+                    .to_str()
+                    .expect("desktop frontend dist path is not UTF-8")
+            })
+            .collect::<Vec<_>>()
+            .join("/");
+        assert!(!relative.is_empty(), "desktop frontend dist path is empty");
+        files.push((relative, path));
+    }
+}
+
+fn emit_executable_input_reruns(repo_root: &Path, manifest_dir: &Path) {
+    for path in [
+        repo_root.join("Cargo.toml"),
+        repo_root.join("Cargo.lock"),
+        repo_root.join("crates"),
+        repo_root.join("vendor"),
+        repo_root.join("apps/hub-mailbox"),
+        manifest_dir.join("Cargo.toml"),
+        manifest_dir.join("build.rs"),
+        manifest_dir.join("src"),
+        manifest_dir.join("icons"),
+        manifest_dir.join("tauri.conf.json"),
+        manifest_dir.join("tauri.linux.conf.json"),
+        manifest_dir.join("tauri.macos.conf.json"),
+        manifest_dir.join("../src"),
+        manifest_dir.join("../dist"),
+        manifest_dir.join("../index.html"),
+        manifest_dir.join("../package.json"),
+        manifest_dir.join("../package-lock.json"),
+        manifest_dir.join("../tsconfig.json"),
+        manifest_dir.join("../vite.config.ts"),
+    ] {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
+
+fn git_source_sha(repo_root: &Path) -> String {
+    let output = Command::new("git")
+        .args(["-C"])
+        .arg(repo_root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .expect("desktop build requires git");
+    assert!(
+        output.status.success(),
+        "desktop build git HEAD query failed"
+    );
+    let sha = String::from_utf8(output.stdout)
+        .expect("desktop build git SHA is UTF-8")
+        .trim()
+        .to_ascii_lowercase();
+    assert!(
+        sha.len() == 40 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "desktop build git SHA is invalid"
+    );
+    sha
+}
+
+fn git_worktree_state(repo_root: &Path) -> &'static str {
+    let output = Command::new("git")
+        .args(["-C"])
+        .arg(repo_root)
+        .args(["status", "--porcelain=v1", "--untracked-files=all"])
+        .output()
+        .expect("desktop build requires git worktree status");
+    assert!(
+        output.status.success(),
+        "desktop build git worktree status query failed"
+    );
+    if output.stdout.is_empty() {
+        "clean"
+    } else {
+        "dirty"
+    }
+}
+
+fn emit_git_reruns(repo_root: &Path) {
+    let dot_git = repo_root.join(".git");
+    let git_dir = if dot_git.is_dir() {
+        dot_git
+    } else {
+        println!("cargo:rerun-if-changed={}", dot_git.display());
+        let pointer = fs::read_to_string(&dot_git).expect("desktop build gitdir pointer");
+        let value = pointer
+            .trim()
+            .strip_prefix("gitdir: ")
+            .expect("desktop build gitdir pointer is invalid");
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            path
+        } else {
+            repo_root.join(path)
+        }
+    };
+    let common_dir_file = git_dir.join("commondir");
+    let common_dir = match fs::read_to_string(&common_dir_file) {
+        Ok(value) => {
+            println!("cargo:rerun-if-changed={}", common_dir_file.display());
+            let path = PathBuf::from(value.trim());
+            if path.is_absolute() {
+                path
+            } else {
+                git_dir.join(path)
+            }
+        }
+        Err(_) => git_dir.clone(),
+    };
+    let head = git_dir.join("HEAD");
+    println!("cargo:rerun-if-changed={}", head.display());
+    println!(
+        "cargo:rerun-if-changed={}",
+        common_dir.join("packed-refs").display()
+    );
+    if let Ok(value) = fs::read_to_string(&head)
+        && let Some(reference) = value.trim().strip_prefix("ref: ")
+    {
+        assert!(
+            !reference.is_empty()
+                && reference
+                    .split('/')
+                    .all(|part| !part.is_empty() && part != "." && part != ".."),
+            "desktop build git HEAD ref is invalid"
+        );
+        println!(
+            "cargo:rerun-if-changed={}",
+            git_dir.join(reference).display()
+        );
+        if common_dir != git_dir {
+            println!(
+                "cargo:rerun-if-changed={}",
+                common_dir.join(reference).display()
+            );
+        }
+    }
 }
