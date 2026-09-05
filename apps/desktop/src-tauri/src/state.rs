@@ -122,6 +122,8 @@ pub struct DesktopState {
     space_projection_diagnostic: space_projection_diagnostic::SpaceProjectionDiagnosticRuntime,
     #[cfg(test)]
     content_test_gates: AsyncMutex<rooms::DesktopContentTestGates>,
+    #[cfg(test)]
+    space_message_test_gate: rooms::DesktopSpaceMessageTestGate,
     attachment_selections: Mutex<AttachmentSelectionRegistry>,
     content_resource_signals: tokio::sync::watch::Sender<ContentResourceSignals>,
     network_condition: Mutex<NetworkCondition>,
@@ -1127,6 +1129,8 @@ impl DesktopState {
                 space_projection_diagnostic::SpaceProjectionDiagnosticRuntime::default(),
             #[cfg(test)]
             content_test_gates: AsyncMutex::new(rooms::DesktopContentTestGates::default()),
+            #[cfg(test)]
+            space_message_test_gate: rooms::DesktopSpaceMessageTestGate::default(),
             attachment_selections: Mutex::new(AttachmentSelectionRegistry::default()),
             content_resource_signals,
             network_condition: Mutex::new(NetworkCondition::healthy(network_status)),
