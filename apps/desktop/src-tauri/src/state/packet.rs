@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
-    ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery,
+    ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryRuntimeReport, FriendPacketDelivery,
     MailboxDeleteResult, NetworkActivityItem, NetworkActivityState,
     enqueue_friend_packet_for_retry,
 };
@@ -426,7 +426,7 @@ impl From<ActivityQueryCursor> for ActivityCursorSnapshot {
 }
 
 impl DeliveryActionResponse {
-    fn from_retry((revision, report): (u64, DeliveryRetryReport)) -> Self {
+    fn from_retry((revision, report): (u64, DeliveryRetryRuntimeReport)) -> Self {
         Self {
             revision,
             attempted: report.attempted,

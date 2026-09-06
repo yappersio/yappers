@@ -4,10 +4,8 @@ use hub_core::ids::{AccountId, DeliveryId};
 
 use crate::{
     AccountNetworkSupervisor, AccountNetworkSupervisorError, DeliveryCancelReport,
-    DeliveryRetryReport, FriendPacketOutboundError,
-    friend_packet_outbound::{
-        cancel_friend_delivery_on_endpoint, retry_friend_delivery_on_endpoint,
-    },
+    DeliveryRetryRuntimeReport, FriendPacketOutboundError,
+    friend_packet_outbound::cancel_friend_delivery_on_endpoint,
 };
 
 impl AccountNetworkSupervisor {
@@ -16,29 +14,11 @@ impl AccountNetworkSupervisor {
         peer_account: AccountId,
         delivery_id: DeliveryId,
         now_ms: u64,
-    ) -> Result<DeliveryRetryReport, AccountPacketError> {
-        let app = self.shared_app();
-        let mailbox = self.mailbox_route()?;
-        let (identity, endpoint, device) = {
-            let runtime = self.active_runtime()?;
-            (
-                runtime.identity(),
-                runtime.endpoint().clone(),
-                runtime.signing_device(),
-            )
-        };
-        retry_friend_delivery_on_endpoint(
-            &app,
-            identity,
-            &endpoint,
-            device,
-            &mailbox,
-            peer_account,
-            delivery_id,
-            now_ms,
-        )
-        .await
-        .map_err(Into::into)
+    ) -> Result<DeliveryRetryRuntimeReport, AccountPacketError> {
+        self.active_runtime()?
+            .retry_delivery(peer_account, delivery_id, now_ms)
+            .await
+            .map_err(|error| AccountPacketError::Runtime(Box::new(error)))
     }
 
     pub async fn cancel_delivery(
@@ -76,6 +56,8 @@ impl AccountNetworkSupervisor {
 pub enum AccountPacketError {
     #[error(transparent)]
     Network(#[from] AccountNetworkSupervisorError),
+    #[error(transparent)]
+    Runtime(Box<crate::AccountNetworkRuntimeError>),
     #[error(transparent)]
     Outbound(#[from] FriendPacketOutboundError),
 }

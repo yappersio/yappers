@@ -242,6 +242,23 @@ impl DeliveryRetryRoute {
             .await
     }
 
+    async fn flush_delivery(
+        &self,
+        retry: &crate::DeliveryRetry<'_>,
+        endpoint: &IrohEndpoint,
+        delivery_id: hub_core::ids::DeliveryId,
+        now_ms: u64,
+    ) -> Result<crate::DeliveryRetryReport, DeliveryRetryError> {
+        retry
+            .flush_route_configured(
+                endpoint,
+                self.retry_target(),
+                self.manifest_refresh.as_ref(),
+                DeliveryRetryBatch::delivery(now_ms, delivery_id),
+            )
+            .await
+    }
+
     fn room_invite_route(&self) -> room_invites::RoomInviteRetryRoute {
         room_invites::RoomInviteRetryRoute::new(
             Arc::clone(&self.local_device),
@@ -598,6 +615,28 @@ impl DeliveryRetryRuntime {
             .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
     }
 
+    pub async fn flush_delivery_now(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+        now_ms: u64,
+    ) -> Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::FlushDelivery {
+                key: (local_account, peer_account),
+                delivery_id,
+                now_ms,
+                reply,
+            })
+            .await
+            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?;
+        response
+            .await
+            .map_err(|_| DeliveryRetryRuntimeError::RuntimeClosed)?
+    }
+
     pub async fn shutdown(mut self) -> Result<(), DeliveryRetryRuntimeError> {
         let (reply, response) = oneshot::channel();
         self.commands
@@ -645,6 +684,12 @@ enum RuntimeCommand {
         reply: oneshot::Sender<bool>,
     },
     FlushAll {
+        now_ms: u64,
+        reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
+    },
+    FlushDelivery {
+        key: (AccountId, AccountId),
+        delivery_id: hub_core::ids::DeliveryId,
         now_ms: u64,
         reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
     },

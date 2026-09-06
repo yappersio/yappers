@@ -123,33 +123,6 @@ async fn send_friend_packet_with_payload_class(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn retry_friend_delivery_on_endpoint(
-    app: &std::sync::Arc<HubApp>,
-    identity: LocalIdentity,
-    endpoint: &IrohEndpoint,
-    device: std::sync::Arc<DeviceKeyBundle>,
-    mailbox: &DefaultMailboxRoute,
-    peer_account: AccountId,
-    delivery_id: DeliveryId,
-    now_ms: u64,
-) -> Result<DeliveryRetryReport, FriendPacketOutboundError> {
-    let mut entropy = OsEntropy;
-    FriendPacketRoute::prepare_for_active_device(
-        app,
-        identity,
-        endpoint,
-        &device,
-        mailbox,
-        peer_account,
-        now_ms,
-        &mut entropy,
-    )?
-    .flush_delivery(app, endpoint, delivery_id, now_ms)
-    .await
-    .map_err(Into::into)
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(crate) async fn cancel_friend_delivery_on_endpoint(
     app: &std::sync::Arc<HubApp>,
     identity: LocalIdentity,
@@ -396,30 +369,6 @@ impl FriendPacketRoute {
                 target,
                 self.manifest_refresh.as_ref(),
                 DeliveryRetryBatch::route(now_ms, ROUTE_FLUSH_LIMIT, force),
-            )
-            .await
-    }
-
-    async fn flush_delivery(
-        &self,
-        app: &HubApp,
-        endpoint: &IrohEndpoint,
-        delivery_id: DeliveryId,
-        now_ms: u64,
-    ) -> Result<DeliveryRetryReport, DeliveryRetryError> {
-        let target = DeliveryRetryTarget {
-            destination: &self.direct,
-            mailbox: Some(&self.mailbox),
-            local_device: &self.device,
-            local_account: self.local_account,
-            peer_account: self.peer_account,
-        };
-        app.delivery_retry()
-            .flush_route_configured(
-                endpoint,
-                target,
-                self.manifest_refresh.as_ref(),
-                DeliveryRetryBatch::delivery(now_ms, delivery_id),
             )
             .await
     }

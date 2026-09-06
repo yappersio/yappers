@@ -905,6 +905,23 @@ impl AccountNetworkRuntime {
         *self.delivery_retry.subscribe().borrow()
     }
 
+    pub(crate) async fn retry_delivery(
+        &self,
+        peer_account: AccountId,
+        delivery_id: hub_core::ids::DeliveryId,
+        now_ms: u64,
+    ) -> Result<crate::DeliveryRetryRuntimeReport, AccountNetworkRuntimeError> {
+        self.delivery_retry
+            .flush_delivery_now(
+                self.identity().account_id(),
+                peer_account,
+                delivery_id,
+                now_ms,
+            )
+            .await
+            .map_err(Into::into)
+    }
+
     #[must_use]
     pub fn room_terminal_governance_retry_snapshot(
         &self,

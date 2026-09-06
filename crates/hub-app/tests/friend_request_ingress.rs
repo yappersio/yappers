@@ -4119,7 +4119,15 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             .len(),
         1
     );
-    let recovery_flush = runtime.flush_now(ACTIVITY_BASE_MS + 3_201).await.unwrap();
+    let recovery_flush = runtime
+        .flush_delivery_now(
+            sender_account,
+            receiver_account,
+            authored_packet.packet.packet.delivery_id,
+            ACTIVITY_BASE_MS + 3_201,
+        )
+        .await
+        .unwrap();
     assert_eq!(recovery_flush.attempted, 1);
     let stored_receipt = receiver_app
         .store()

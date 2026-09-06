@@ -4,7 +4,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use hub_core::ids::AccountId;
+use hub_core::ids::{AccountId, DeliveryId};
 use hub_net::{IrohEndpoint, wait_for_endpoint_addr_change};
 use hub_store::{
     AcceptedIncomingRoomInviteTargetCursor, OutgoingRoomInviteTargetCursor,
@@ -26,6 +26,7 @@ use super::{
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
 const MAX_CANDIDATES_PER_CLASS_QUANTUM: usize = 1;
+const MAX_PENDING_EXPLICIT_DELIVERIES: usize = 64;
 type RetryRouteKey = (AccountId, AccountId);
 type RetryCursorMap<C> = Arc<Mutex<BTreeMap<RetryRouteKey, Option<C>>>>;
 
@@ -147,10 +148,6 @@ impl PeerOwnerQueue {
         }
         selected
     }
-
-    fn is_idle(&self) -> bool {
-        self.pending.is_empty() && self.active.is_empty()
-    }
 }
 
 struct ActiveBatch {
@@ -162,7 +159,13 @@ struct ActiveBatch {
 struct PeerFlushCompletion {
     key: RetryRouteKey,
     trigger: DeliveryRetryTrigger,
+    explicit_delivery: Option<DeliveryId>,
     report: DeliveryRetryRuntimeReport,
+}
+
+struct ExplicitRetryRequest {
+    now_ms: u64,
+    waiters: Vec<oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
 }
 
 struct RuntimeInputs {
@@ -201,16 +204,17 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     let mut flushes = tokio::task::JoinSet::new();
     let mut owners = PeerOwnerQueue::default();
     let startup_keys = routes.keys().copied().collect::<BTreeSet<_>>();
-    let mut active_batch = if startup_keys.is_empty() {
+    let mut active_batches = if startup_keys.is_empty() {
         let _ = startup_reply.send(Ok(DeliveryRetryRuntimeReport::default()));
-        None
+        Vec::new()
     } else {
-        Some(ActiveBatch {
+        vec![ActiveBatch {
             remaining: startup_keys.clone(),
             report: DeliveryRetryRuntimeReport::default(),
             reply: startup_reply,
-        })
+        }]
     };
+    let mut explicit_retries = BTreeMap::<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>::new();
     let mut observed_addr = endpoint.addr();
     let mut interval = tokio::time::interval_at(
         tokio::time::Instant::now() + config.interval,
@@ -224,6 +228,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         &app,
         &endpoint,
         &routes,
+        &explicit_retries,
         config,
         room_control.clone(),
     );
@@ -263,7 +268,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     let removed = routes.remove(&key).is_some();
                     if removed {
                         owners.remove(&key);
-                        finish_batch_key(&mut active_batch, key, None);
+                        finish_batch_key(&mut active_batches, key, None);
+                        fail_explicit_route(&mut explicit_retries, key);
                         {
                             let mut invite_cursors = room_control.invite_cursors.lock().await;
                             remove_cursor(&mut *invite_cursors, &key);
@@ -282,30 +288,80 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     let _ = reply.send(removed);
                 }
                 Some(RuntimeCommand::FlushAll { now_ms, reply }) => {
-                    if owners.is_idle() && active_batch.is_none() {
-                        let keys = routes.keys().copied().collect::<BTreeSet<_>>();
-                        if keys.is_empty() {
-                            let _ = reply.send(Ok(DeliveryRetryRuntimeReport::default()));
+                    let keys = routes.keys().copied().collect::<BTreeSet<_>>();
+                    if keys.is_empty() {
+                        let _ = reply.send(Ok(DeliveryRetryRuntimeReport::default()));
+                    } else {
+                        let pending_keys = keys
+                            .iter()
+                            .copied()
+                            .filter(|key| {
+                                !owners.active.contains(key)
+                                    || explicit_retries
+                                        .keys()
+                                        .any(|(route_key, _)| route_key == key)
+                            })
+                            .collect::<Vec<_>>();
+                        active_batches.push(ActiveBatch {
+                            remaining: keys,
+                            report: DeliveryRetryRuntimeReport::default(),
+                            reply,
+                        });
+                        owners.queue(pending_keys, DeliveryRetryTrigger::Manual);
+                        spawn_available_peer_owners_at(
+                            &mut flushes,
+                            &mut owners,
+                            &app,
+                            &endpoint,
+                            &routes,
+                            &explicit_retries,
+                            now_ms,
+                            config,
+                            room_control.clone(),
+                        );
+                    }
+                }
+                Some(RuntimeCommand::FlushDelivery {
+                    key,
+                    delivery_id,
+                    now_ms,
+                    reply,
+                }) => {
+                    if !routes.contains_key(&key) {
+                        let _ = reply.send(Err(DeliveryRetryRuntimeError::PeerRouteUnavailable));
+                    } else {
+                        let explicit_key = (key, delivery_id);
+                        let waiter_count = explicit_retries
+                            .values()
+                            .map(|request| request.waiters.len())
+                            .sum::<usize>();
+                        if waiter_count >= MAX_PENDING_EXPLICIT_DELIVERIES {
+                            let _ = reply.send(Err(DeliveryRetryRuntimeError::RuntimeBusy));
+                        } else if let Some(request) = explicit_retries.get_mut(&explicit_key) {
+                            request.now_ms = request.now_ms.max(now_ms);
+                            request.waiters.push(reply);
+                        } else if explicit_retries.len() >= MAX_PENDING_EXPLICIT_DELIVERIES {
+                            let _ = reply.send(Err(DeliveryRetryRuntimeError::RuntimeBusy));
                         } else {
-                            active_batch = Some(ActiveBatch {
-                                remaining: keys.clone(),
-                                report: DeliveryRetryRuntimeReport::default(),
-                                reply,
-                            });
-                            owners.queue(keys, DeliveryRetryTrigger::Manual);
-                            spawn_available_peer_owners_at(
+                            explicit_retries.insert(
+                                explicit_key,
+                                ExplicitRetryRequest {
+                                    now_ms,
+                                    waiters: vec![reply],
+                                },
+                            );
+                            owners.queue([key], DeliveryRetryTrigger::Manual);
+                            spawn_available_peer_owners(
                                 &mut flushes,
                                 &mut owners,
                                 &app,
                                 &endpoint,
                                 &routes,
-                                now_ms,
+                                &explicit_retries,
                                 config,
                                 room_control.clone(),
                             );
                         }
-                    } else {
-                        let _ = reply.send(Err(DeliveryRetryRuntimeError::RuntimeBusy));
                     }
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
@@ -342,6 +398,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &app,
                         &endpoint,
                         &routes,
+                        &explicit_retries,
                         config,
                         room_control.clone(),
                     );
@@ -357,6 +414,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &app,
                         &endpoint,
                         &routes,
+                        &explicit_retries,
                         config,
                         room_control.clone(),
                     );
@@ -376,6 +434,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     &app,
                     &endpoint,
                     &routes,
+                    &explicit_retries,
                     config,
                     room_control.clone(),
                 );
@@ -399,6 +458,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &app,
                         &endpoint,
                         &routes,
+                        &explicit_retries,
                         config,
                         room_control.clone(),
                     );
@@ -407,11 +467,20 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             Some(completed) = flushes.join_next(), if !flushes.is_empty() => {
                 if let Ok(completed) = completed {
                     owners.complete(completed.key);
-                    finish_batch_key(
-                        &mut active_batch,
-                        completed.key,
-                        Some(completed.report),
-                    );
+                    if let Some(delivery_id) = completed.explicit_delivery {
+                        finish_explicit_retry(
+                            &mut explicit_retries,
+                            completed.key,
+                            delivery_id,
+                            completed.report,
+                        );
+                    } else {
+                        finish_batch_key(
+                            &mut active_batches,
+                            completed.key,
+                            Some(completed.report),
+                        );
+                    }
                     publish_snapshot(&snapshots, completed.trigger, completed.report);
                 }
                 spawn_available_peer_owners(
@@ -420,6 +489,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     &app,
                     &endpoint,
                     &routes,
+                    &explicit_retries,
                     config,
                     room_control.clone(),
                 );
@@ -471,6 +541,7 @@ fn spawn_available_peer_owners(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
+    explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
     config: DeliveryRetryRuntimeConfig,
     room_control: RoomControlRetryState,
 ) {
@@ -480,6 +551,7 @@ fn spawn_available_peer_owners(
         app,
         endpoint,
         routes,
+        explicit_retries,
         unix_time_ms(),
         config,
         room_control,
@@ -493,6 +565,7 @@ fn spawn_available_peer_owners_at(
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
+    explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
     room_control: RoomControlRetryState,
@@ -500,23 +573,47 @@ fn spawn_available_peer_owners_at(
     for (key, trigger, route) in
         owners.take_available(MAX_ROUTES_PER_TRIGGER, |key| routes.get(key).cloned())
     {
+        let explicit = explicit_retries
+            .iter()
+            .find_map(|((route_key, delivery_id), request)| {
+                (*route_key == key).then_some((*delivery_id, request.now_ms))
+            });
+        if explicit.is_some() {
+            owners.queue([key], trigger);
+        }
         let app = Arc::clone(app);
         let endpoint = endpoint.clone();
         let room_control = room_control.clone();
         flushes.spawn(async move {
-            let report = flush_routes(
-                app,
-                endpoint,
-                vec![route],
-                now_ms,
-                config,
-                trigger.resets_backoff(),
-                room_control,
-            )
-            .await;
+            let report = match explicit {
+                Some((delivery_id, explicit_now_ms)) => {
+                    flush_explicit_delivery(
+                        app,
+                        endpoint,
+                        route,
+                        delivery_id,
+                        explicit_now_ms,
+                        config,
+                    )
+                    .await
+                }
+                None => {
+                    flush_routes(
+                        app,
+                        endpoint,
+                        vec![route],
+                        now_ms,
+                        config,
+                        trigger.resets_backoff(),
+                        room_control,
+                    )
+                    .await
+                }
+            };
             PeerFlushCompletion {
                 key,
                 trigger,
+                explicit_delivery: explicit.map(|(delivery_id, _)| delivery_id),
                 report,
             }
         });
@@ -524,23 +621,79 @@ fn spawn_available_peer_owners_at(
 }
 
 fn finish_batch_key(
-    active_batch: &mut Option<ActiveBatch>,
+    active_batches: &mut Vec<ActiveBatch>,
     key: RetryRouteKey,
     report: Option<DeliveryRetryRuntimeReport>,
 ) {
-    let Some(batch) = active_batch.as_mut() else {
-        return;
-    };
-    if !batch.remaining.remove(&key) {
-        return;
+    for batch in active_batches.iter_mut() {
+        if batch.remaining.remove(&key)
+            && let Some(report) = report
+        {
+            merge_report(&mut batch.report, report);
+        }
     }
-    if let Some(report) = report {
-        merge_report(&mut batch.report, report);
-    }
-    if batch.remaining.is_empty() {
-        let batch = active_batch.take().expect("completed batch is present");
+    let mut index = 0;
+    while index < active_batches.len() {
+        if !active_batches[index].remaining.is_empty() {
+            index += 1;
+            continue;
+        }
+        let batch = active_batches.remove(index);
         let _ = batch.reply.send(Ok(batch.report));
     }
+}
+
+fn finish_explicit_retry(
+    explicit_retries: &mut BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
+    key: RetryRouteKey,
+    delivery_id: DeliveryId,
+    report: DeliveryRetryRuntimeReport,
+) {
+    if let Some(request) = explicit_retries.remove(&(key, delivery_id)) {
+        for waiter in request.waiters {
+            let _ = waiter.send(Ok(report));
+        }
+    }
+}
+
+fn fail_explicit_route(
+    explicit_retries: &mut BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
+    key: RetryRouteKey,
+) {
+    let deliveries = explicit_retries
+        .keys()
+        .filter_map(|(route_key, delivery_id)| (*route_key == key).then_some(*delivery_id))
+        .collect::<Vec<_>>();
+    for delivery_id in deliveries {
+        if let Some(request) = explicit_retries.remove(&(key, delivery_id)) {
+            for waiter in request.waiters {
+                let _ = waiter.send(Err(DeliveryRetryRuntimeError::PeerRouteUnavailable));
+            }
+        }
+    }
+}
+
+async fn flush_explicit_delivery(
+    app: Arc<HubApp>,
+    endpoint: IrohEndpoint,
+    route: DeliveryRetryRoute,
+    delivery_id: DeliveryId,
+    now_ms: u64,
+    config: DeliveryRetryRuntimeConfig,
+) -> DeliveryRetryRuntimeReport {
+    let retry = app.delivery_retry().with_policy(config.policy);
+    let mut report = DeliveryRetryRuntimeReport {
+        routes_considered: 1,
+        ..DeliveryRetryRuntimeReport::default()
+    };
+    match route
+        .flush_delivery(&retry, &endpoint, delivery_id, now_ms)
+        .await
+    {
+        Ok(delivery) => merge_generic_delivery_report(&mut report, delivery),
+        Err(_) => report.failed_routes = 1,
+    }
+    report
 }
 
 fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRuntimeReport) {
@@ -638,6 +791,21 @@ fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRun
         .room_join_grants_mailbox_failed
         .saturating_add(report.room_join_grants_mailbox_failed);
     total.exact.merge(report.exact);
+}
+
+fn merge_generic_delivery_report(
+    total: &mut DeliveryRetryRuntimeReport,
+    report: crate::DeliveryRetryReport,
+) {
+    total.attempted = total.attempted.saturating_add(report.attempted);
+    total.delivered = total.delivered.saturating_add(report.delivered);
+    total.deferred = total.deferred.saturating_add(report.deferred);
+    total.unsupported = total.unsupported.saturating_add(report.unsupported);
+    total.mailbox_acknowledged = total
+        .mailbox_acknowledged
+        .saturating_add(report.mailbox_acknowledged);
+    total.mailbox_failed = total.mailbox_failed.saturating_add(report.mailbox_failed);
+    total.exact.absorb_report(report);
 }
 
 async fn flush_routes(

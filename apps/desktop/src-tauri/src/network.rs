@@ -8,8 +8,8 @@ use hub_app::{
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
     AccountPairingApprovalReport, AccountSpaceAttachmentError, AccountSyncRuntimeSnapshot,
-    CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, HubApp,
-    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryRuntimeReport,
+    HubApp, RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
     RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
     RoomApprovalJoinProgress, RoomJoinLink, RoomJoinOutcome, RoomLifecycleRecoveryCommandError,
     RoomLifecycleRecoveryDiagnostic, RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome,
@@ -925,7 +925,7 @@ impl DesktopNetwork {
         peer_account: AccountId,
         delivery_id: DeliveryId,
         now_ms: u64,
-    ) -> Result<DeliveryRetryReport, DesktopPacketNetworkError> {
+    ) -> Result<DeliveryRetryRuntimeReport, DesktopPacketNetworkError> {
         if !self.ensure_running(app).await? {
             return Err(DesktopPacketNetworkError::Unconfigured);
         }
