@@ -24,6 +24,7 @@ mod durability;
 #[cfg(test)]
 mod durability_tests;
 mod generated_channel_index;
+mod generation_staging;
 mod governance;
 mod governance_dag;
 #[cfg(test)]
@@ -131,6 +132,11 @@ pub use generated_channel_index::{
     GeneratedRoomChannelIndexError, GeneratedRoomChannelIndexProjection,
     project_accepted_generated_room_channel_index, project_generated_room_channel_index,
     project_retained_room_segments_after_retention,
+};
+pub use generation_staging::{
+    RoomCoreGenerationBaseline, RoomCoreGenerationMetrics, RoomCoreGenerationStagingError,
+    ValidatedRoomCoreGeneration, validate_room_core_generation_changes,
+    validate_room_core_generation_snapshot,
 };
 pub use governance::{
     AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,
