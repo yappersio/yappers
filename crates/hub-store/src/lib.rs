@@ -329,6 +329,10 @@ pub use room_core::{
 pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
 };
+pub use room_core_generation::{
+    RoomCoreGenerationHistoryEntryInput, RoomCoreGenerationHistoryInput,
+    RoomCoreGenerationHistoryRepository, RoomCoreGenerationHistoryStoreError,
+};
 pub use room_device_route::{
     MAX_ROOM_DEVICE_ROUTE_BYTES_TOTAL, MAX_ROOM_DEVICE_ROUTES_PER_AUTHORITY,
     MAX_ROOM_DEVICE_ROUTES_TOTAL, RoomDeviceRouteAdmission, RoomDeviceRouteAvailability,

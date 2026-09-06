@@ -70,7 +70,7 @@ impl Store {
         crate::hub_card::local_route::recover_stale_transport_routes(&store.database)?;
         crate::hub_card::local_route::audit(&store.database)?;
         crate::room_core::audit(&store.database)?;
-        crate::room_core_generation::audit(&store.database)?;
+        crate::room_core_generation::audit(&store)?;
         crate::room_joined_closure::audit(&store.database)?;
         match crate::room_branding::transaction::audit(&store.database) {
             Ok(()) => {}
@@ -360,6 +360,11 @@ impl Store {
     #[must_use]
     pub fn room_core(&self) -> crate::RoomCoreRepository<'_> {
         crate::RoomCoreRepository::new(self)
+    }
+
+    #[must_use]
+    pub fn room_core_generations(&self) -> crate::RoomCoreGenerationHistoryRepository<'_> {
+        crate::RoomCoreGenerationHistoryRepository::new(self)
     }
 
     #[must_use]
