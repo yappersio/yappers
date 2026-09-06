@@ -330,7 +330,8 @@ pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
 };
 pub use room_core_generation::{
-    RoomCoreGenerationHistoryEntryInput, RoomCoreGenerationHistoryInput,
+    RoomCoreGenerationDocumentSummary, RoomCoreGenerationHistoryEntryInput,
+    RoomCoreGenerationHistoryIndex, RoomCoreGenerationHistoryInput,
     RoomCoreGenerationHistoryRepository, RoomCoreGenerationHistoryStoreError,
 };
 pub use room_device_route::{
