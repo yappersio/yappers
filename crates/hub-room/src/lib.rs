@@ -151,7 +151,8 @@ pub use generation_sync::{
     RoomCoreGenerationSyncStaging,
 };
 pub use generation_transition::{
-    RoomCoreGenerationChainAccumulator, RoomCoreGenerationTransitionError,
+    RoomCoreGenerationAuthoringContext, RoomCoreGenerationChainAccumulator,
+    RoomCoreGenerationTransitionError,
 };
 pub use governance::{
     AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,

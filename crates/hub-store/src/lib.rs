@@ -330,7 +330,8 @@ pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
 };
 pub use room_core_generation::{
-    MAX_ROOM_CORE_GENERATION_HISTORY_ENTRIES, RoomCoreGenerationDocumentSummary,
+    MAX_ROOM_CORE_GENERATION_HISTORY_ENTRIES, RoomCoreCheckpointAuthoringContext,
+    RoomCoreCheckpointAuthoringGuard, RoomCoreGenerationDocumentSummary,
     RoomCoreGenerationHistoryEntryInput, RoomCoreGenerationHistoryIndex,
     RoomCoreGenerationHistoryInput, RoomCoreGenerationHistoryRepository,
     RoomCoreGenerationHistoryStoreError, RoomCoreGenerationSyncDocument,
