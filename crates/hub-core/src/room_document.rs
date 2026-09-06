@@ -112,7 +112,7 @@ impl RoomDocumentIdBody {
             self.channel_id,
             self.segment_id,
         ) {
-            (RoomDocumentKind::ROOM_CORE, 1, None, None) => Ok(()),
+            (RoomDocumentKind::ROOM_CORE, 1.., None, None) => Ok(()),
             (RoomDocumentKind::CHANNEL_INDEX, 1.., Some(channel), None)
                 if channel.as_bytes() != &[0; 32] =>
             {
@@ -129,11 +129,16 @@ impl RoomDocumentIdBody {
 
     #[must_use]
     pub const fn room_core(room_id: RoomId) -> Self {
+        Self::room_core_generation(room_id, 1)
+    }
+
+    #[must_use]
+    pub const fn room_core_generation(room_id: RoomId, generation: u32) -> Self {
         Self {
             version: WireVersion::new(),
             room_id,
             document_kind: RoomDocumentKind::ROOM_CORE,
-            generation: 1,
+            generation,
             channel_id: None,
             segment_id: None,
         }
