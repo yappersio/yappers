@@ -62,6 +62,7 @@ pub mod room_cutoff;
 pub mod room_document;
 pub mod room_durability;
 pub mod room_governance;
+pub mod room_governance_evidence;
 pub mod room_join;
 pub mod room_join_session;
 pub mod room_lifecycle;

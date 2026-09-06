@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
+    bounded::BoundedVec,
     ids::{
         AccountId, RoomApprovalJoinRequestDigest, RoomJoinLinkId, RoomJoinLinkSecretCommitment,
         RoomOperationId,
@@ -11,7 +12,12 @@ use hub_core::{
         DecodedRoomGovernanceAction, RoomApprovalMemberJoinAction, RoomBanCutoff,
         RoomJoinLinkCreatedAction, RoomJoinLinkRevokedAction, RoomRole, derive_room_join_link_id,
     },
+    room_governance_evidence::{
+        RoomGovernanceEvidenceCatalog, RoomGovernanceEvidenceDispositionCode,
+        RoomGovernanceEvidenceRecord, RoomGovernanceSemanticReasonCode,
+    },
     room_join::{RoomMembershipWitness, RoomMembershipWitnessKind},
+    wire::WireVersion,
 };
 
 use crate::RoomGovernanceDagReduction;
@@ -143,6 +149,43 @@ impl RoomGovernanceEvidenceSet {
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
     }
+
+    pub(crate) fn canonical_catalog(
+        &self,
+        room_id: hub_core::ids::RoomId,
+    ) -> Result<RoomGovernanceEvidenceCatalog, RoomGovernanceEvidenceError> {
+        let records = self
+            .records
+            .iter()
+            .map(|record| {
+                let (disposition, semantic_reason) = match record.disposition {
+                    RoomGovernanceEvidenceDisposition::AcceptedEffect => {
+                        (RoomGovernanceEvidenceDispositionCode::ACCEPTED_EFFECT, None)
+                    }
+                    RoomGovernanceEvidenceDisposition::PermissionNoEffect(reason) => (
+                        RoomGovernanceEvidenceDispositionCode::PERMISSION_NO_EFFECT,
+                        Some(reason.canonical_code()),
+                    ),
+                    RoomGovernanceEvidenceDisposition::ConcurrentNoEffect(reason) => (
+                        RoomGovernanceEvidenceDispositionCode::CONCURRENT_NO_EFFECT,
+                        Some(reason.canonical_code()),
+                    ),
+                };
+                RoomGovernanceEvidenceRecord {
+                    version: WireVersion::new(),
+                    operation_id: record.operation_id,
+                    disposition,
+                    semantic_reason,
+                }
+            })
+            .collect();
+        Ok(RoomGovernanceEvidenceCatalog {
+            version: WireVersion::new(),
+            room_id,
+            records: BoundedVec::new(records)
+                .map_err(|_| RoomGovernanceEvidenceError::CatalogLimit)?,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -151,6 +194,64 @@ pub enum RoomGovernanceEvidenceError {
     InvalidRoomSafety,
     #[error("one governance operation has conflicting evidence dispositions")]
     ConflictingDisposition,
+    #[error("room governance evidence exceeds the canonical catalog bound")]
+    CatalogLimit,
+}
+
+impl RoomGovernanceRejectionReason {
+    const fn canonical_code(self) -> RoomGovernanceSemanticReasonCode {
+        match self {
+            Self::ConcurrentOwnershipTransfer => {
+                RoomGovernanceSemanticReasonCode::CONCURRENT_OWNERSHIP_TRANSFER
+            }
+            Self::ConcurrentRevocation => RoomGovernanceSemanticReasonCode::CONCURRENT_REVOCATION,
+            Self::ConcurrentTargetDenial => {
+                RoomGovernanceSemanticReasonCode::CONCURRENT_TARGET_DENIAL
+            }
+            Self::AuthorBanned => unreachable!(),
+            Self::OwnerRequired => RoomGovernanceSemanticReasonCode::OWNER_REQUIRED,
+            Self::AdminRequired => RoomGovernanceSemanticReasonCode::ADMIN_REQUIRED,
+            Self::CannotTargetOwner => RoomGovernanceSemanticReasonCode::CANNOT_TARGET_OWNER,
+            Self::AdminCannotTargetAdmin => {
+                RoomGovernanceSemanticReasonCode::ADMIN_CANNOT_TARGET_ADMIN
+            }
+            Self::TargetMustBeMember => RoomGovernanceSemanticReasonCode::TARGET_MUST_BE_MEMBER,
+            Self::TargetAlreadyMember => RoomGovernanceSemanticReasonCode::TARGET_ALREADY_MEMBER,
+            Self::TargetBanned => RoomGovernanceSemanticReasonCode::TARGET_BANNED,
+            Self::OpenMemberJoinPolicyNotOpen => {
+                RoomGovernanceSemanticReasonCode::OPEN_MEMBER_JOIN_POLICY_NOT_OPEN
+            }
+            Self::OpenMemberJoinTargetMustBeAuthor => {
+                RoomGovernanceSemanticReasonCode::OPEN_MEMBER_JOIN_TARGET_MUST_BE_AUTHOR
+            }
+            Self::ApprovalPolicyRequired => {
+                RoomGovernanceSemanticReasonCode::APPROVAL_POLICY_REQUIRED
+            }
+            Self::InvalidLinkGeneration => {
+                RoomGovernanceSemanticReasonCode::INVALID_LINK_GENERATION
+            }
+            Self::IncompleteLinkFrontier => {
+                RoomGovernanceSemanticReasonCode::INCOMPLETE_LINK_FRONTIER
+            }
+            Self::InvalidPriorLinkOperation => {
+                RoomGovernanceSemanticReasonCode::INVALID_PRIOR_LINK_OPERATION
+            }
+            Self::LinkGenerationOverflow => {
+                RoomGovernanceSemanticReasonCode::LINK_GENERATION_OVERFLOW
+            }
+            Self::LinkCreateNotWinning => RoomGovernanceSemanticReasonCode::LINK_CREATE_NOT_WINNING,
+            Self::LinkGenerationClosed => RoomGovernanceSemanticReasonCode::LINK_GENERATION_CLOSED,
+            Self::ApprovalRequestAlreadyGranted => {
+                RoomGovernanceSemanticReasonCode::APPROVAL_REQUEST_ALREADY_GRANTED
+            }
+            Self::ApprovalRequestLinkMismatch => {
+                RoomGovernanceSemanticReasonCode::APPROVAL_REQUEST_LINK_MISMATCH
+            }
+            Self::ApprovalGrantPrecededByLinkClosure => {
+                RoomGovernanceSemanticReasonCode::APPROVAL_GRANT_PRECEDED_BY_LINK_CLOSURE
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
