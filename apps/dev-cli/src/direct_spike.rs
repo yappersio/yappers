@@ -335,11 +335,11 @@ pub async fn run(data_root: &Path) -> Result<()> {
     )?;
     let request_packet_id = authored_request.request.packet.packet_id;
     let request_receipt = FriendRequestClient::new()
-        .send_with_authority_pages(
+        .send(
             node_a_router.endpoint(),
             node_b_router.endpoint().addr(),
             &FriendControlBody::Request(authored_request.request.clone()),
-            &authored_request.authority_pages,
+            &authored_request.authority_plan,
         )
         .await?;
     verify_receipt_for_manifest(&request_receipt.body.receipt, &node_b.proof.manifest)?;
@@ -369,11 +369,11 @@ pub async fn run(data_root: &Path) -> Result<()> {
         &mut entropy,
     )?;
     let decision_receipt = FriendRequestClient::new()
-        .send_with_authority_pages(
+        .send(
             node_b_router.endpoint(),
             node_a_router.endpoint().addr(),
             &FriendControlBody::Decision(accepted.decision),
-            &accepted.authority_pages,
+            &accepted.authority_plan,
         )
         .await?;
     verify_receipt_for_manifest(&decision_receipt.body.receipt, &node_a.proof.manifest)?;
@@ -394,7 +394,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         now_ms(),
         &mut entropy,
     )?;
-    let packet_id = authored_packet.packet.packet.packet_id;
+    let packet_id = authored_packet.envelope.packet_id;
     let retry_route = DeliveryRetryRoute::new(
         &node_a_app,
         Arc::clone(&node_a_device),
@@ -569,7 +569,7 @@ pub async fn run(data_root: &Path) -> Result<()> {
         node_b_app
             .store()
             .inbox()
-            .lookup_receipt(mailbox_packet.packet.packet.packet_id)?
+            .lookup_receipt(mailbox_packet.envelope.packet_id)?
             .is_some(),
         "recipient did not persist mailbox packet receipt",
     )?;

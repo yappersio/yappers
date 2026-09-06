@@ -286,7 +286,6 @@ impl AcceptedFixture {
                 &mut PatternEntropy(marker),
             )
             .unwrap()
-            .delivery
     }
 
     pub(crate) fn install_second_device_app(&self) -> (tempfile::TempDir, Arc<HubApp>) {

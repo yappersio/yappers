@@ -227,7 +227,6 @@ impl AcceptedDeliveryFixture {
                 &mut PatternEntropy(entropy),
             )
             .unwrap()
-            .delivery
     }
 
     fn enqueue_control(&self, entropy: u8) -> hub_store::OutboxDelivery {

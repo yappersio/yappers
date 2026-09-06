@@ -304,9 +304,7 @@ pub use friend_code_resolution::{
     FriendCodeResolutionError, ResolvedFriendCode, resolve_friend_code,
 };
 pub use friend_ingress::{FriendIngressError, FriendRequestIngress};
-pub use friend_packet_authoring::{
-    AuthoredFriendPacket, FriendPacketAuthoring, FriendPacketAuthoringError,
-};
+pub use friend_packet_authoring::{FriendPacketAuthoring, FriendPacketAuthoringError};
 pub use friend_packet_ingress::{FriendPacketIngress, FriendPacketIngressError};
 pub use friend_packet_outbound::{
     FriendPacketDelivery, FriendPacketOutboundError, retry_friend_deliveries, send_friend_packet,

@@ -214,7 +214,8 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
             offer,
             &mut PatternEntropy(182),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.sender_app, &pair.sender_device);
     assert!(
         pair.sender_app
             .store()
@@ -261,7 +262,8 @@ async fn durable_audio_offer_accept_uses_receipts_without_media_payload_source()
             accept,
             &mut PatternEntropy(184),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.receiver_app, &pair.receiver_device);
     assert!(
         pair.receiver_app
             .store()
@@ -321,7 +323,8 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
             offer,
             &mut PatternEntropy(191),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.sender_app, &pair.sender_device);
     let offer_receipt = FriendPacketIngress::new(
         Arc::clone(&pair.receiver_app),
         Arc::clone(&pair.receiver_device),
@@ -349,7 +352,8 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
             accept,
             &mut PatternEntropy(193),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.receiver_app, &pair.receiver_device);
     FriendPacketIngress::new(
         Arc::clone(&pair.sender_app),
         Arc::clone(&pair.sender_device),
@@ -428,7 +432,8 @@ async fn live_audio_runtime_binds_durable_acceptance_and_stops_on_authority_chan
             stop,
             &mut PatternEntropy(196),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.receiver_app, &pair.receiver_device);
     FriendPacketIngress::new(
         Arc::clone(&pair.sender_app),
         Arc::clone(&pair.sender_device),
@@ -797,7 +802,8 @@ fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, n
             offer,
             &mut PatternEntropy(201),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.sender_app, &pair.sender_device);
     let offer_receipt = FriendPacketIngress::new(
         Arc::clone(&pair.receiver_app),
         Arc::clone(&pair.receiver_device),
@@ -824,7 +830,8 @@ fn establish_audio_controls(pair: &AcceptedPair, context: AudioSessionContext, n
             accept,
             &mut PatternEntropy(203),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&pair.receiver_app, &pair.receiver_device);
     FriendPacketIngress::new(
         Arc::clone(&pair.sender_app),
         Arc::clone(&pair.sender_device),

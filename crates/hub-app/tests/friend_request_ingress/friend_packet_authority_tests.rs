@@ -1126,7 +1126,8 @@ async fn direct_historical_packet_and_delayed_receipt_survive_restart_and_revoke
             ACTIVITY_BASE_MS + 3_200,
             &mut PatternEntropy(232),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
     let envelope = authored_packet.packet.packet.clone();
     let packet_id = envelope.packet_id;
     let delivery_id = envelope.delivery_id;

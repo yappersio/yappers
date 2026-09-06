@@ -6,16 +6,15 @@ use hub_core::{
         AUDIO_STOP_CONTENT_TYPE, AudioAccept, AudioOffer, AudioParticipant, AudioReject, AudioStop,
     },
     codec::encode_canonical_body,
-    friend::FriendPacketBody,
     ids::AccountId,
     manifest::ManifestProofBytes,
-    wire::{ContentType, PacketKind, PayloadClass, WireVersion},
+    wire::{ContentType, PacketKind, PayloadClass},
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, PacketMetadata, encrypt_packet_with_nonce};
 use hub_store::{AudioControl, OutboxDelivery, SenderSelector};
 
 use crate::{
-    AuthoredFriendPacket, HubApp,
+    HubApp,
     friend_ingress::validate_manifest_proof,
     friend_packet_authoring::{require_accepted_contact, validate_local_device},
 };
@@ -35,7 +34,7 @@ impl<'app> AudioControlAuthoring<'app> {
         local_manifest_proof: ManifestProofBytes,
         offer: AudioOffer,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, AudioControlAuthoringError> {
+    ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
             local_manifest_proof,
@@ -50,7 +49,7 @@ impl<'app> AudioControlAuthoring<'app> {
         local_manifest_proof: ManifestProofBytes,
         accept: AudioAccept,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, AudioControlAuthoringError> {
+    ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
             local_manifest_proof,
@@ -65,7 +64,7 @@ impl<'app> AudioControlAuthoring<'app> {
         local_manifest_proof: ManifestProofBytes,
         reject: AudioReject,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, AudioControlAuthoringError> {
+    ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
             local_manifest_proof,
@@ -80,7 +79,7 @@ impl<'app> AudioControlAuthoring<'app> {
         local_manifest_proof: ManifestProofBytes,
         stop: AudioStop,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, AudioControlAuthoringError> {
+    ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         self.enqueue(
             device,
             local_manifest_proof,
@@ -95,7 +94,7 @@ impl<'app> AudioControlAuthoring<'app> {
         local_manifest_proof: ManifestProofBytes,
         control: OutboundAudioControl,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, AudioControlAuthoringError> {
+    ) -> Result<OutboxDelivery, AudioControlAuthoringError> {
         let local = validate_manifest_proof(&local_manifest_proof)?;
         let local_account = local.manifest.id_body.account_id;
         validate_local_device(self.app, &local.manifest, &device)?;
@@ -153,10 +152,7 @@ impl<'app> AudioControlAuthoring<'app> {
             .app
             .activity()
             .publish_sent(&device, &local.manifest, &delivery.envelope);
-        let authority = self
-            .app
-            .prepare_packet_authority(&delivery.envelope, &device)?;
-        Ok(authored_packet(authority, delivery))
+        Ok(delivery)
     }
 }
 
@@ -246,21 +242,6 @@ impl OutboundAudioControl {
     }
 }
 
-fn authored_packet(
-    authority: crate::PreparedPacketAuthority,
-    delivery: OutboxDelivery,
-) -> AuthoredFriendPacket {
-    AuthoredFriendPacket {
-        packet: FriendPacketBody {
-            version: WireVersion::new(),
-            authority: authority.carrier,
-            packet: delivery.envelope.clone(),
-        },
-        authority_plan: authority.page_plan,
-        delivery,
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum AudioControlAuthoringError {
     #[error("friend packet authoring failed: {0}")]
@@ -279,8 +260,6 @@ pub enum AudioControlAuthoringError {
     PeerRouteUnavailable,
     #[error("audio control protocol constant is invalid")]
     InvalidProtocolConstant,
-    #[error(transparent)]
-    PacketRetryAuthority(#[from] crate::PacketRetryAuthorityError),
 }
 
 impl From<crate::FriendPacketAuthoringError> for AudioControlAuthoringError {

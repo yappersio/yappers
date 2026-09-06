@@ -7,7 +7,6 @@ use hub_core::{
         ContentProviderHints, ContentVerifiedReceipt,
     },
     content_provider::{CONTENT_PROVIDER_CLAIM_CONTENT_TYPE, ContentProviderClaim},
-    friend::FriendPacketBody,
     ids::{AccountId, DeliveryId},
     wire::{ContactState, ContentType, PacketKind, PayloadClass, WireVersion},
 };
@@ -46,7 +45,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         payload: &[u8],
         created_at_ms: u64,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
         self.enqueue_with_payload_class(
             device,
             local_manifest_authority,
@@ -239,7 +238,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         payload: &[u8],
         created_at_ms: u64,
         entropy: &mut E,
-    ) -> Result<AuthoredFriendPacket, FriendPacketAuthoringError> {
+    ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
         crate::supported_friend_content::SupportedFriendPacketContent::validate(
             content_type.as_str(),
             1,
@@ -318,18 +317,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             .app
             .activity()
             .publish_sent(&device, &local.manifest, &delivery.envelope);
-        let authority = self
-            .app
-            .prepare_packet_authority(&delivery.envelope, &device)?;
-        Ok(AuthoredFriendPacket {
-            packet: FriendPacketBody {
-                version: WireVersion::new(),
-                authority: authority.carrier,
-                packet: delivery.envelope.clone(),
-            },
-            authority_plan: authority.page_plan,
-            delivery,
-        })
+        Ok(delivery)
     }
 
     pub async fn refresh_stale_recipient_manifest<E: EntropySource>(
@@ -568,13 +556,6 @@ pub(crate) fn require_accepted_contact(
     }
 }
 
-#[derive(Debug)]
-pub struct AuthoredFriendPacket {
-    pub packet: FriendPacketBody,
-    pub authority_plan: hub_core::sender_authority::ArtifactAuthorityPagePlan,
-    pub delivery: OutboxDelivery,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum FriendPacketAuthoringError {
     #[error("friend packet content is unsupported")]
@@ -633,8 +614,6 @@ pub enum FriendPacketAuthoringError {
     ContentOffer(#[from] hub_crypto::ContentOfferError),
     #[error(transparent)]
     ManifestAuthority(#[from] crate::ManifestAuthorityError),
-    #[error(transparent)]
-    PacketRetryAuthority(#[from] crate::PacketRetryAuthorityError),
     #[error(transparent)]
     ContentSource(#[from] hub_crypto::SealedContentSourceError),
     #[error(transparent)]

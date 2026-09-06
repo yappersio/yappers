@@ -106,6 +106,33 @@ impl EntropySource for PatternEntropy {
     }
 }
 
+struct TestAuthoredFriendPacket {
+    packet: FriendPacketBody,
+    authority_plan: ArtifactAuthorityPagePlan,
+    delivery: hub_store::OutboxDelivery,
+}
+
+trait PrepareTestFriendPacket {
+    fn prepare_for_test(self, app: &HubApp, device: &DeviceKeyBundle) -> TestAuthoredFriendPacket;
+}
+
+impl PrepareTestFriendPacket for hub_store::OutboxDelivery {
+    fn prepare_for_test(self, app: &HubApp, device: &DeviceKeyBundle) -> TestAuthoredFriendPacket {
+        let authority = app
+            .prepare_packet_authority(&self.envelope, device)
+            .expect("prepare test packet authority");
+        TestAuthoredFriendPacket {
+            packet: FriendPacketBody {
+                version: WireVersion::new(),
+                authority: authority.carrier,
+                packet: self.envelope.clone(),
+            },
+            authority_plan: authority.page_plan,
+            delivery: self,
+        }
+    }
+}
+
 fn endpoint_only_route(
     device: &DeviceKeyBundle,
     account_id: AccountId,
@@ -2466,7 +2493,8 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             ACTIVITY_BASE_MS + 2_800,
             &mut PatternEntropy(160),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
     let sender_page = sender_app
         .store()
         .message_archive()
@@ -2554,7 +2582,8 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             ACTIVITY_BASE_MS + 2_900,
             &mut PatternEntropy(165),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
     let authored_activity_invalidation = sender_invalidations.try_recv().unwrap();
     assert_eq!(authored_activity_invalidation.account_id, sender_account);
     assert_eq!(
@@ -2641,7 +2670,8 @@ async fn exact_text_packets_archive_on_sender_and_receiver_only() {
             2_900,
             &mut PatternEntropy(170),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
     receiver_packet_ingress
         .receive_test(sender_live.peer(), octets.packet)
         .unwrap();
@@ -2841,7 +2871,8 @@ async fn stale_manifest_refresh_and_retrieve_scenario() {
             3_200,
             &mut PatternEntropy(180),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
     let delivery_id = authored_packet.delivery.envelope.delivery_id;
     assert_eq!(
         authored_packet.delivery.envelope.recipient_key_slots.len(),
@@ -4032,7 +4063,8 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             ACTIVITY_BASE_MS + 3_200,
             &mut PatternEntropy(120),
         )
-        .unwrap();
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
     let packet_id = authored_packet.packet.packet.packet_id;
     let packet_ciphertext_bytes =
         u64::try_from(authored_packet.packet.packet.ciphertext.len()).unwrap();

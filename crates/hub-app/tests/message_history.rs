@@ -1,10 +1,15 @@
-use std::sync::Arc;
+use std::{collections::BTreeSet, sync::Arc};
 
 #[path = "support/content_friend.rs"]
 mod content_friend;
+#[path = "support/large_governance.rs"]
+mod large_governance;
 mod support;
 
-use hub_app::{FriendPacketIngress, HubApp, MessageHistoryError};
+use hub_app::{
+    FriendPacketAuthoringError, FriendPacketIngress, HubApp, MessageHistoryError,
+    PacketRetryAuthorityError,
+};
 use hub_core::{
     codec::encode_canonical_body,
     friend::FriendPacketBody,
@@ -14,12 +19,17 @@ use hub_core::{
     wire::{ContentType, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
+    AccountMnemonic, CryptoError, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
     LocalMessageDirection, PacketMetadata, RootSigningKey, VaultPassword, VaultRecord,
-    encrypt_packet,
+    VaultRecordKind, decrypt_packet, encrypt_packet,
 };
-use hub_store::{InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveStoreError};
-use hub_viewbase::validate_complete_governance;
+use hub_store::{
+    InitialIdentity, MESSAGE_ARCHIVE_CONTENT_TYPE, MessageArchiveStoreError, OutboxState,
+    SourceSelector, VaultKey,
+};
+use hub_viewbase::{
+    ExternalContactEvidenceCatalog, HistoricalPacketAuthorError, validate_complete_governance,
+};
 use iroh::SecretKey;
 
 const MNEMONIC: &str =
@@ -29,10 +39,25 @@ const SECOND_MNEMONIC: &str =
 
 struct PatternEntropy(u8);
 
+struct FailOnThirdEntropy {
+    calls: usize,
+}
+
 impl EntropySource for PatternEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
         destination.fill(self.0);
         self.0 = self.0.wrapping_add(1);
+        Ok(())
+    }
+}
+
+impl EntropySource for FailOnThirdEntropy {
+    fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
+        self.calls += 1;
+        if self.calls == 3 {
+            return Err(EntropyError::Unavailable);
+        }
+        destination.fill(u8::try_from(self.calls).unwrap());
         Ok(())
     }
 }
@@ -356,6 +381,303 @@ async fn clear_removes_conversation_rows_and_usage() {
     assert_eq!(cleared.conversation_encoded_bytes, 0);
     assert_eq!(cleared.total_messages, 0);
     assert_eq!(cleared.total_encoded_bytes, 0);
+}
+
+fn pending_identity_set(app: &HubApp) -> BTreeSet<([u8; 16], u32, [u8; 32])> {
+    app.store()
+        .outbox()
+        .pending_due(u64::MAX, 100)
+        .unwrap()
+        .into_iter()
+        .map(|delivery| {
+            (
+                *delivery.envelope.delivery_id.as_bytes(),
+                delivery.envelope.delivery_revision,
+                *delivery.envelope.packet_id.as_bytes(),
+            )
+        })
+        .collect()
+}
+
+fn archive_identity_set(
+    app: &HubApp,
+    account_id: AccountId,
+    peer_account_id: AccountId,
+) -> BTreeSet<([u8; 16], [u8; 32], u8)> {
+    app.store()
+        .message_archive()
+        .page(account_id, peer_account_id, None, 100)
+        .unwrap()
+        .messages
+        .into_iter()
+        .map(|message| {
+            (
+                *message.delivery_id().as_bytes(),
+                *message.packet_id().as_bytes(),
+                message.direction() as u8,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn later_retry_proof_failure_preserves_queued_text_across_revoke_and_restart() {
+    let Fixture {
+        _directory: directory,
+        app,
+        local,
+        peer,
+    } = Fixture::new().await;
+    let account_id = local.root.account_id();
+    let peer_account_id = peer.root.account_id();
+    let device_d2 = Arc::new(DeviceKeyBundle::generate(1, &mut PatternEntropy(181)).unwrap());
+    let authority = large_governance::authorize_retained_device(&app, &local.root, &device_d2);
+    app.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())
+        .unwrap();
+    app.rebuild_account_view(account_id).unwrap();
+    let sender_manifest = authority.manifest().clone();
+    let d2_source = SourceSelector {
+        account_id,
+        device_id: device_d2.device_id(),
+        device_generation: device_d2.generation(),
+    };
+    assert_eq!(app.store().local_sources().head(d2_source).unwrap(), None);
+    let pending_before = pending_identity_set(&app);
+    let archive_before = archive_identity_set(&app, account_id, peer_account_id);
+    let text = b"queued before later retry proof failure";
+
+    let delivery: hub_store::OutboxDelivery = app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&device_d2),
+            authority.clone(),
+            peer_account_id,
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            text,
+            3_400,
+            &mut PatternEntropy(182),
+        )
+        .unwrap();
+    assert_eq!(delivery.state, OutboxState::Pending);
+    assert_eq!(delivery.envelope.from_account, account_id);
+    assert_eq!(delivery.envelope.to_account, peer_account_id);
+    assert_eq!(delivery.envelope.from_device, device_d2.device_id());
+    // Packet outbox/archive acceptance is not an account source-chain write.
+    // This newly authorized D2 has no activity publication descriptor, so the
+    // best-effort activity projection cannot create a source operation.
+    assert_eq!(app.store().local_sources().head(d2_source).unwrap(), None);
+    assert_eq!(
+        decrypt_packet(
+            &peer.device,
+            &peer.manifest,
+            &sender_manifest,
+            &delivery.envelope,
+        )
+        .unwrap(),
+        text
+    );
+    let mut expected_pending = pending_before.clone();
+    assert!(expected_pending.insert((
+        *delivery.envelope.delivery_id.as_bytes(),
+        delivery.envelope.delivery_revision,
+        *delivery.envelope.packet_id.as_bytes(),
+    )));
+    let mut expected_archive = archive_before.clone();
+    assert!(expected_archive.insert((
+        *delivery.envelope.delivery_id.as_bytes(),
+        *delivery.envelope.packet_id.as_bytes(),
+        LocalMessageDirection::Outgoing as u8,
+    )));
+    assert_eq!(pending_identity_set(&app), expected_pending);
+    assert_eq!(
+        archive_identity_set(&app, account_id, peer_account_id),
+        expected_archive
+    );
+    let page = app
+        .message_history()
+        .page(&device_d2, account_id, peer_account_id, None, 100)
+        .unwrap();
+    assert_eq!(
+        page.messages
+            .iter()
+            .filter(|message| message.delivery_id == delivery.envelope.delivery_id)
+            .count(),
+        1
+    );
+    let queued_message = page
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == delivery.envelope.delivery_id)
+        .unwrap();
+    assert_eq!(queued_message.text.as_bytes(), text);
+    assert_eq!(queued_message.direction, LocalMessageDirection::Outgoing);
+
+    let prepared = app
+        .devices()
+        .prepare_revoke(device_d2.device_id(), device_d2.generation())
+        .unwrap();
+    assert_eq!(prepared.frozen_seq(), 0);
+    assert_eq!(prepared.frozen_head(), None);
+    let root = app
+        .store()
+        .vault()
+        .unlock_root_password(
+            VaultKey::new(account_id, VaultRecordKind::Root),
+            &VaultPassword::new("message-history-test"),
+            0,
+        )
+        .unwrap();
+    app.devices().commit_revoke(root, prepared).unwrap();
+    let current = app.current_manifest_authority(account_id).unwrap();
+    assert!(
+        current
+            .manifest()
+            .id_body
+            .active_devices
+            .as_slice()
+            .iter()
+            .any(|entry| {
+                entry.device_id == local.device.device_id()
+                    && entry.device_generation == local.device.generation()
+            })
+    );
+    assert!(matches!(
+        app.prepare_packet_authority(&delivery.envelope, &device_d2),
+        Err(PacketRetryAuthorityError::HistoricalAuthor(
+            HistoricalPacketAuthorError::CurrentAuthorInactive
+        ))
+    ));
+    assert_eq!(pending_identity_set(&app), expected_pending);
+    assert_eq!(
+        archive_identity_set(&app, account_id, peer_account_id),
+        expected_archive
+    );
+
+    drop(page);
+    drop(current);
+    drop(authority);
+    drop(app);
+    let reopened = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    assert_eq!(pending_identity_set(&reopened), expected_pending);
+    assert_eq!(
+        reopened
+            .store()
+            .outbox()
+            .get(delivery.envelope.delivery_id)
+            .unwrap(),
+        Some(delivery.clone())
+    );
+    assert_eq!(
+        archive_identity_set(&reopened, account_id, peer_account_id),
+        expected_archive
+    );
+    let reopened_page = reopened
+        .message_history()
+        .page(&device_d2, account_id, peer_account_id, None, 100)
+        .unwrap();
+    assert_eq!(
+        reopened_page
+            .messages
+            .iter()
+            .filter(|message| message.delivery_id == delivery.envelope.delivery_id)
+            .count(),
+        1
+    );
+    let reopened_message = reopened_page
+        .messages
+        .iter()
+        .find(|message| message.delivery_id == delivery.envelope.delivery_id)
+        .unwrap();
+    assert_eq!(reopened_message.text.as_bytes(), text);
+    assert_eq!(reopened_message.packet_id, delivery.envelope.packet_id);
+    assert_eq!(reopened_message.direction, LocalMessageDirection::Outgoing);
+}
+
+#[tokio::test]
+async fn later_retry_proof_failure_precommit_route_and_entropy_errors_are_effect_free() {
+    let route_fixture = Fixture::new().await;
+    let route_pending = pending_identity_set(&route_fixture.app);
+    let route_archive = archive_identity_set(
+        &route_fixture.app,
+        route_fixture.local_account_id(),
+        route_fixture.peer_account_id(),
+    );
+    route_fixture
+        .app
+        .store()
+        .hub_cards()
+        .remove_account(route_fixture.peer_account_id())
+        .unwrap();
+    let route_error = route_fixture
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&route_fixture.local.device),
+            route_fixture
+                .app
+                .current_manifest_authority(route_fixture.local_account_id())
+                .unwrap(),
+            route_fixture.peer_account_id(),
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"route precommit failure",
+            3_500,
+            &mut PatternEntropy(191),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        route_error,
+        FriendPacketAuthoringError::PeerRouteUnavailable
+    ));
+    assert_eq!(pending_identity_set(&route_fixture.app), route_pending);
+    assert_eq!(
+        archive_identity_set(
+            &route_fixture.app,
+            route_fixture.local_account_id(),
+            route_fixture.peer_account_id(),
+        ),
+        route_archive
+    );
+
+    let entropy_fixture = Fixture::new().await;
+    let entropy_pending = pending_identity_set(&entropy_fixture.app);
+    let entropy_archive = archive_identity_set(
+        &entropy_fixture.app,
+        entropy_fixture.local_account_id(),
+        entropy_fixture.peer_account_id(),
+    );
+    let mut entropy = FailOnThirdEntropy { calls: 0 };
+    let entropy_error = entropy_fixture
+        .app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&entropy_fixture.local.device),
+            entropy_fixture
+                .app
+                .current_manifest_authority(entropy_fixture.local_account_id())
+                .unwrap(),
+            entropy_fixture.peer_account_id(),
+            ContentType::new(MESSAGE_ARCHIVE_CONTENT_TYPE.to_owned()).unwrap(),
+            b"entropy precommit failure",
+            3_600,
+            &mut entropy,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        entropy_error,
+        FriendPacketAuthoringError::Outbox(hub_store::OutboxStoreError::Crypto(
+            CryptoError::EntropyUnavailable
+        ))
+    ));
+    assert_eq!(entropy.calls, 3);
+    assert_eq!(pending_identity_set(&entropy_fixture.app), entropy_pending);
+    assert_eq!(
+        archive_identity_set(
+            &entropy_fixture.app,
+            entropy_fixture.local_account_id(),
+            entropy_fixture.peer_account_id(),
+        ),
+        entropy_archive
+    );
 }
 
 fn proof_bytes(account: &LocalAccount) -> ManifestProofBytes {

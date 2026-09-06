@@ -214,7 +214,7 @@ async fn send_friend_packet_with_route(
 ) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
     let mut entropy = OsEntropy;
     let local_authority = app.current_manifest_authority(route.local_account)?;
-    let authored = app.friend_packet_authoring().enqueue_with_payload_class(
+    let delivery = app.friend_packet_authoring().enqueue_with_payload_class(
         device,
         local_authority,
         route.peer_account,
@@ -224,8 +224,8 @@ async fn send_friend_packet_with_route(
         now_ms,
         &mut entropy,
     )?;
-    let delivery_id = authored.delivery.envelope.delivery_id;
-    let packet_id = authored.delivery.envelope.packet_id;
+    let delivery_id = delivery.envelope.delivery_id;
+    let packet_id = delivery.envelope.packet_id;
     let flush_failed = route.flush(app, endpoint, now_ms, false).await.is_err();
     let (path, state_degraded) = delivery_path(app, delivery_id);
     Ok(FriendPacketDelivery {
