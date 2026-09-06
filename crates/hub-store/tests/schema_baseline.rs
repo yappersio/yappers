@@ -172,7 +172,7 @@ const EXPECTED_TABLES: [&str; 152] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 41);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 42);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -886,6 +886,32 @@ fn stale_prerelease_schema_is_rejected() {
             found,
             supported
         }) if found == 999 && supported == CURRENT_SCHEMA_VERSION
+    ));
+}
+
+#[test]
+fn baseline_forty_one_without_governance_evidence_is_rejected() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 41)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 41,
+            supported: 42,
+        })
     ));
 }
 
