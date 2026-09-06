@@ -46,6 +46,7 @@ use crate::{ApplyReceiptError, HubApp, RelationshipDeliveryClosed, RelationshipD
 const MAILBOX_MAINTENANCE_INTERVAL_MS: u64 = 21_600_000;
 const DIRECT_FAILOVER_CANDIDATES_PER_QUANTUM: usize = 2;
 const DIRECT_FAILOVER_CANDIDATE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+const FAILOVER_MAILBOX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
@@ -1537,9 +1538,14 @@ impl<'app> DeliveryRetry<'app> {
                 }
                 Err(error) => return Err(error),
             }
-            let mailbox_result = self
-                .maintain_after_failed_direct(endpoint, mailbox, &delivery, now_ms)
-                .await;
+            let mailbox_result = match run_bounded_mailbox_work(
+                self.maintain_after_failed_direct(endpoint, mailbox, &delivery, now_ms),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(()) => Ok(MailboxMaintenance::Failed),
+            };
             let mailbox_result = match mailbox_result {
                 Err(DeliveryRetryError::RelationshipClosed(_)) => {
                     report.exact_outcome = exact_failure.map_or_else(
@@ -3277,6 +3283,14 @@ fn ensure_room_join_grant_sender_authorized(
     Ok(())
 }
 
+async fn run_bounded_mailbox_work<Output>(
+    work: impl Future<Output = Output>,
+) -> Result<Output, ()> {
+    tokio::time::timeout(FAILOVER_MAILBOX_TIMEOUT, work)
+        .await
+        .map_err(|_| ())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum RoomJoinGrantSenderManifestPolicy {
     CurrentForSend,
@@ -3771,10 +3785,11 @@ mod tests {
         DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DeliveryRetryBatch, DeliveryRetryError,
         DeliveryRetryTarget, DirectSendFailure, DirectSendHook, ExactDeliveryDeadlineBucket,
         ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryOwner,
-        ExactDeliveryRetryOutcome, ManifestRefreshExit, PeerDeliveryCandidate, PeerFailoverCursor,
-        RetryPolicy, RoomJoinRequestSenderManifestPolicy,
-        ensure_room_join_request_sender_authorized, exact_attempt_failure,
-        exact_manifest_refresh_outcome, replace_exact_attempt_failure, select_failover_quantum,
+        ExactDeliveryRetryOutcome, FAILOVER_MAILBOX_TIMEOUT, ManifestRefreshExit,
+        PeerDeliveryCandidate, PeerFailoverCursor, RetryPolicy,
+        RoomJoinRequestSenderManifestPolicy, ensure_room_join_request_sender_authorized,
+        exact_attempt_failure, exact_manifest_refresh_outcome, replace_exact_attempt_failure,
+        run_bounded_mailbox_work, select_failover_quantum,
     };
     use crate::HubApp;
     use hub_core::{
@@ -4432,6 +4447,24 @@ mod tests {
             "timed-out transport must drop"
         );
         endpoint.close().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mailbox_reserve_timeout_drops_parked_work() {
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        let work = tokio::spawn(run_bounded_mailbox_work(async move {
+            let _ = release_rx.await;
+            7_u8
+        }));
+
+        tokio::task::yield_now().await;
+        tokio::time::advance(FAILOVER_MAILBOX_TIMEOUT).await;
+
+        assert_eq!(work.await.unwrap(), Err(()));
+        assert!(
+            release_tx.send(()).is_err(),
+            "timed-out mailbox work must drop"
+        );
     }
 
     #[tokio::test]
