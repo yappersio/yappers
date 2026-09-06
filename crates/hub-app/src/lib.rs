@@ -346,7 +346,8 @@ pub use mailbox_inbox::{
     MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollRequestIds,
 };
 pub use mailbox_poll_runtime::{
-    MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,
+    MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_ROUND,
+    MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,
     MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };

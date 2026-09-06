@@ -15,9 +15,13 @@ use crate::{MailboxInbox, MailboxInboxError, MailboxPollReport, MailboxPollReque
 
 const COMMAND_CAPACITY: usize = 32;
 const COMPLETION_EVENT_CAPACITY: usize = 32;
+const MAX_CONTINUATION_ROUNDS: u8 = 10;
+const POLL_ROUND_TIMEOUT: Duration = Duration::from_secs(75);
 pub const MAX_MAILBOX_POLL_DESTINATIONS: usize = 2;
-pub const MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER: usize =
+pub const MAX_MAILBOX_POLL_ITEMS_PER_ROUND: usize =
     MAX_MAILBOX_FETCH_ITEMS * MAX_MAILBOX_POLL_DESTINATIONS;
+pub const MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER: usize =
+    MAX_MAILBOX_POLL_ITEMS_PER_ROUND * MAX_CONTINUATION_ROUNDS as usize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MailboxPollDestinations(Vec<IrohEndpointAddr>);
@@ -51,7 +55,8 @@ impl MailboxPollDestinations {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxPollRuntimeConfig {
     pub interval: Duration,
-    /// Maximum fetched items per destination; one trigger is capped at 32 total.
+    /// Maximum fetched items per destination; one round is capped at 32 and
+    /// one ten-round trigger quantum at 320 total.
     pub max_items: u16,
 }
 
@@ -84,6 +89,7 @@ pub enum MailboxPollTrigger {
     EndpointAddressChanged,
     DestinationsChanged,
     Manual,
+    Continuation,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -238,6 +244,7 @@ enum RuntimeCommand {
 
 struct ActivePoll {
     trigger: MailboxPollTrigger,
+    round: u8,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     join: JoinHandle<Result<MailboxPollReport, MailboxPollBatchError>>,
 }
@@ -269,6 +276,7 @@ async fn run_runtime(
         destinations.clone(),
         config.max_items,
         MailboxPollTrigger::Startup,
+        1,
         Some(startup_reply),
         &snapshots,
         &completions,
@@ -287,6 +295,7 @@ async fn run_runtime(
                             destinations.clone(),
                             config.max_items,
                             MailboxPollTrigger::Manual,
+                            1,
                             Some(reply),
                             &snapshots,
                             &completions,
@@ -386,6 +395,8 @@ async fn run_runtime(
                     .await
             }, if active.is_some() => {
                 let completed = active.take().expect("completed poll was active");
+                let continue_quantum = pending_trigger.is_none()
+                    && should_continue_quantum(&result, config.max_items, completed.round);
                 finish_poll(
                     completed.trigger,
                     result,
@@ -402,6 +413,22 @@ async fn run_runtime(
                         destinations.clone(),
                         config.max_items,
                         trigger,
+                        1,
+                        None,
+                        &snapshots,
+                        &completions,
+                    );
+                } else if continue_quantum {
+                    tokio::task::yield_now().await;
+                    start_poll(
+                        &mut active,
+                        &mut entropy,
+                        Arc::clone(&inbox),
+                        endpoint.clone(),
+                        destinations.clone(),
+                        config.max_items,
+                        MailboxPollTrigger::Continuation,
+                        completed.round + 1,
                         None,
                         &snapshots,
                         &completions,
@@ -453,6 +480,7 @@ fn start_automatic_poll(
             destinations,
             max_items,
             trigger,
+            1,
             None,
             snapshots,
             completions,
@@ -471,6 +499,7 @@ fn start_poll(
     destinations: MailboxPollDestinations,
     max_items: u16,
     trigger: MailboxPollTrigger,
+    round: u8,
     reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
     snapshots: &watch::Sender<Option<MailboxPollRuntimeSnapshot>>,
     completions: &broadcast::Sender<MailboxPollRuntimeSnapshot>,
@@ -500,21 +529,45 @@ fn start_poll(
         outcome: MailboxPollRuntimeOutcome::Running,
     }));
     let join = tokio::spawn(async move {
-        poll_destinations(
-            inbox,
-            endpoint,
-            &destinations,
-            request_ids,
-            unix_time_ms(),
-            max_items,
+        match tokio::time::timeout(
+            POLL_ROUND_TIMEOUT,
+            poll_destinations(
+                inbox,
+                endpoint,
+                &destinations,
+                request_ids,
+                unix_time_ms(),
+                max_items,
+            ),
         )
         .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(MailboxPollBatchError {
+                report: MailboxPollReport::default(),
+                source: Box::new(MailboxInboxError::PollRoundTimeout),
+            }),
+        }
     });
     *active = Some(ActivePoll {
         trigger,
+        round,
         reply,
         join,
     });
+}
+
+fn should_continue_quantum(
+    result: &Result<Result<MailboxPollReport, MailboxPollBatchError>, tokio::task::JoinError>,
+    max_items: u16,
+    completed_round: u8,
+) -> bool {
+    completed_round < MAX_CONTINUATION_ROUNDS
+        && matches!(
+            result,
+            Ok(Ok(report))
+                if report.fetched >= max_items && report.lease_items_acknowledged > 0
+        )
 }
 
 async fn poll_destinations(
@@ -684,8 +737,9 @@ pub enum MailboxPollRuntimeError {
 #[cfg(test)]
 mod tests {
     use super::{
-        MailboxPollDestinations, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
-        combine_attempts, next_request_ids,
+        MAX_CONTINUATION_ROUNDS, MailboxPollBatchError, MailboxPollDestinations,
+        MailboxPollRuntimeConfig, MailboxPollRuntimeError, combine_attempts, next_request_ids,
+        should_continue_quantum,
     };
     use crate::{MailboxInboxError, MailboxPollReport, mailbox_inbox::MailboxPollAttempt};
     use hub_crypto::{EntropyError, EntropySource};
@@ -793,5 +847,40 @@ mod tests {
         assert_eq!(failed.report.destinations_failed, 1);
         assert_eq!(failed.report.fetched, 1);
         assert_eq!(failed.report.rejected, 1);
+    }
+
+    #[test]
+    fn continuation_requires_full_acknowledged_page_and_stops_at_round_cap() {
+        let result =
+            |report| Ok::<_, tokio::task::JoinError>(Ok::<_, MailboxPollBatchError>(report));
+        let progressing = result(MailboxPollReport {
+            fetched: 16,
+            lease_items_acknowledged: 1,
+            ..MailboxPollReport::default()
+        });
+        assert!(should_continue_quantum(&progressing, 16, 1));
+        assert!(!should_continue_quantum(
+            &progressing,
+            16,
+            MAX_CONTINUATION_ROUNDS,
+        ));
+        assert!(!should_continue_quantum(
+            &result(MailboxPollReport {
+                fetched: 16,
+                lease_items_acknowledged: 0,
+                ..MailboxPollReport::default()
+            }),
+            16,
+            1,
+        ));
+        assert!(!should_continue_quantum(
+            &result(MailboxPollReport {
+                fetched: 15,
+                lease_items_acknowledged: 15,
+                ..MailboxPollReport::default()
+            }),
+            16,
+            1,
+        ));
     }
 }

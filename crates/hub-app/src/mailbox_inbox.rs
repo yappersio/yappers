@@ -655,6 +655,8 @@ pub enum MailboxInboxError {
     InvalidFetchLimit,
     #[error("mailbox fetch result is inconsistent")]
     InvalidFetchResult,
+    #[error("mailbox poll round deadline elapsed")]
+    PollRoundTimeout,
     #[error("mailbox packet kind is unsupported")]
     UnsupportedPacketKind,
     #[error("mailbox terminal tombstone fingerprint mismatches fetched item")]
