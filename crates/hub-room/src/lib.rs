@@ -85,9 +85,10 @@ pub use admission::{
     RoomMetadataRecoveryAuthority, VerifiedRoomApprovalJoinAdmission,
     VerifiedRoomApprovalJoinDenial, admit_room_core_candidate,
     admit_room_core_checkpoint_update_candidate, admit_room_core_update_candidate,
-    audit_authority_admitted_room_governance_evidence, rebind_room_authority, recover_room_core,
-    recover_room_core_from_retention, reduce_authority_admitted_room_governance,
-    verify_current_room_approval_join_admission, verify_current_room_approval_join_denial,
+    audit_authority_admitted_room_governance_evidence, rebind_room_authority,
+    recover_checkpointed_room_core, recover_room_core, recover_room_core_from_retention,
+    reduce_authority_admitted_room_governance, verify_current_room_approval_join_admission,
+    verify_current_room_approval_join_denial,
 };
 pub use author_lane::{
     AccountAuthorizedRoomLaneReduction, BufferedRoomOperation, RejectedRoomOperation,
