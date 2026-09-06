@@ -79,77 +79,89 @@ fn initial_route_map(
 }
 
 #[derive(Default)]
-struct PendingTriggers {
-    recovery_queue: VecDeque<RetryRouteKey>,
-    recovery_membership: BTreeSet<RetryRouteKey>,
-    interval: bool,
-    last_selected: Option<PendingTriggerKind>,
+struct PeerOwnerQueue {
+    queue: VecDeque<RetryRouteKey>,
+    pending: BTreeMap<RetryRouteKey, DeliveryRetryTrigger>,
+    active: BTreeSet<RetryRouteKey>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PendingTriggerKind {
-    Recovery,
-    Interval,
-}
-
-enum PendingTriggerSelection<T> {
-    Recovery(Vec<T>),
-    Interval,
-    None,
-}
-
-impl PendingTriggers {
-    fn queue_recovery(&mut self, keys: impl IntoIterator<Item = RetryRouteKey>) {
+impl PeerOwnerQueue {
+    fn queue(
+        &mut self,
+        keys: impl IntoIterator<Item = RetryRouteKey>,
+        trigger: DeliveryRetryTrigger,
+    ) {
         for key in keys {
-            if self.recovery_membership.len() >= MAX_DELIVERY_RETRY_ROUTES {
+            if self.pending.len() >= MAX_DELIVERY_RETRY_ROUTES && !self.pending.contains_key(&key) {
                 break;
             }
-            if self.recovery_membership.insert(key) {
-                self.recovery_queue.push_back(key);
+            match self.pending.entry(key) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(trigger);
+                    self.queue.push_back(key);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    if entry.get().resets_backoff() || !trigger.resets_backoff() {
+                        continue;
+                    }
+                    entry.insert(trigger);
+                }
             }
         }
     }
 
-    fn remove_recovery(&mut self, key: &RetryRouteKey) {
-        if self.recovery_membership.remove(key) {
-            self.recovery_queue.retain(|queued| queued != key);
-        }
+    fn remove(&mut self, key: &RetryRouteKey) {
+        self.pending.remove(key);
+        self.queue.retain(|queued| queued != key);
     }
 
-    fn queue_interval(&mut self) {
-        self.interval = true;
+    fn complete(&mut self, key: RetryRouteKey) {
+        self.active.remove(&key);
     }
 
-    fn take_next<T>(
+    fn take_available<T>(
         &mut self,
-        limit: usize,
+        max_active: usize,
         mut resolve: impl FnMut(&RetryRouteKey) -> Option<T>,
-    ) -> PendingTriggerSelection<T> {
-        if self.interval && self.last_selected == Some(PendingTriggerKind::Recovery) {
-            self.interval = false;
-            self.last_selected = Some(PendingTriggerKind::Interval);
-            return PendingTriggerSelection::Interval;
-        }
-        let mut selected = Vec::with_capacity(limit);
-        while selected.len() < limit {
-            let Some(key) = self.recovery_queue.pop_front() else {
+    ) -> Vec<(RetryRouteKey, DeliveryRetryTrigger, T)> {
+        let available = max_active.saturating_sub(self.active.len());
+        let mut selected = Vec::with_capacity(available);
+        let mut remaining_scans = self.queue.len();
+        while selected.len() < available && remaining_scans > 0 {
+            remaining_scans -= 1;
+            let Some(key) = self.queue.pop_front() else {
                 break;
             };
-            self.recovery_membership.remove(&key);
+            if self.active.contains(&key) {
+                self.queue.push_back(key);
+                continue;
+            }
+            let Some(trigger) = self.pending.remove(&key) else {
+                continue;
+            };
             if let Some(value) = resolve(&key) {
-                selected.push(value);
+                self.active.insert(key);
+                selected.push((key, trigger, value));
             }
         }
-        if !selected.is_empty() {
-            self.last_selected = Some(PendingTriggerKind::Recovery);
-            PendingTriggerSelection::Recovery(selected)
-        } else if std::mem::take(&mut self.interval) {
-            self.last_selected = Some(PendingTriggerKind::Interval);
-            PendingTriggerSelection::Interval
-        } else {
-            PendingTriggerSelection::None
-        }
+        selected
     }
+
+    fn is_idle(&self) -> bool {
+        self.pending.is_empty() && self.active.is_empty()
+    }
+}
+
+struct ActiveBatch {
+    remaining: BTreeSet<RetryRouteKey>,
+    report: DeliveryRetryRuntimeReport,
+    reply: oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>,
+}
+
+struct PeerFlushCompletion {
+    key: RetryRouteKey,
+    trigger: DeliveryRetryTrigger,
+    report: DeliveryRetryRuntimeReport,
 }
 
 struct RuntimeInputs {
@@ -186,23 +198,32 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         )),
     };
     let mut flushes = tokio::task::JoinSet::new();
-    let mut pending = PendingTriggers::default();
+    let mut owners = PeerOwnerQueue::default();
+    let startup_keys = routes.keys().copied().collect::<BTreeSet<_>>();
+    let mut active_batch = if startup_keys.is_empty() {
+        let _ = startup_reply.send(Ok(DeliveryRetryRuntimeReport::default()));
+        None
+    } else {
+        Some(ActiveBatch {
+            remaining: startup_keys.clone(),
+            report: DeliveryRetryRuntimeReport::default(),
+            reply: startup_reply,
+        })
+    };
     let mut observed_addr = endpoint.addr();
     let mut interval = tokio::time::interval_at(
         tokio::time::Instant::now() + config.interval,
         config.interval,
     );
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    spawn_batched_flush(
+    owners.queue(startup_keys, DeliveryRetryTrigger::Startup);
+    spawn_available_peer_owners(
         &mut flushes,
-        Arc::clone(&app),
-        endpoint.clone(),
-        routes.values().cloned().collect(),
-        unix_time_ms(),
+        &mut owners,
+        &app,
+        &endpoint,
+        &routes,
         config,
-        snapshots.clone(),
-        DeliveryRetryTrigger::Startup,
-        Some(startup_reply),
         room_control.clone(),
     );
     loop {
@@ -240,7 +261,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     let removed = routes.remove(&key).is_some();
                     if removed {
-                        pending.remove_recovery(&key);
+                        owners.remove(&key);
+                        finish_batch_key(&mut active_batch, key, None);
                         {
                             let mut invite_cursors = room_control.invite_cursors.lock().await;
                             remove_cursor(&mut *invite_cursors, &key);
@@ -259,19 +281,28 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     let _ = reply.send(removed);
                 }
                 Some(RuntimeCommand::FlushAll { now_ms, reply }) => {
-                    if flushes.is_empty() {
-                        spawn_batched_flush(
-                            &mut flushes,
-                            Arc::clone(&app),
-                            endpoint.clone(),
-                            routes.values().cloned().collect(),
-                            now_ms,
-                            config,
-                            snapshots.clone(),
-                            DeliveryRetryTrigger::Manual,
-                            Some(reply),
-                            room_control.clone(),
-                        );
+                    if owners.is_idle() && active_batch.is_none() {
+                        let keys = routes.keys().copied().collect::<BTreeSet<_>>();
+                        if keys.is_empty() {
+                            let _ = reply.send(Ok(DeliveryRetryRuntimeReport::default()));
+                        } else {
+                            active_batch = Some(ActiveBatch {
+                                remaining: keys.clone(),
+                                report: DeliveryRetryRuntimeReport::default(),
+                                reply,
+                            });
+                            owners.queue(keys, DeliveryRetryTrigger::Manual);
+                            spawn_available_peer_owners_at(
+                                &mut flushes,
+                                &mut owners,
+                                &app,
+                                &endpoint,
+                                &routes,
+                                now_ms,
+                                config,
+                                room_control.clone(),
+                            );
+                        }
                     } else {
                         let _ = reply.send(Err(DeliveryRetryRuntimeError::RuntimeBusy));
                     }
@@ -302,33 +333,30 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 room_control.join_grant_cursors.lock().await;
                             reset_cursor(&mut *join_grant_cursors, &key);
                         }
-                        pending.queue_recovery([key]);
+                        owners.queue([key], DeliveryRetryTrigger::RecoveryCoalesced);
                     }
-                    spawn_pending_if_idle(
+                    spawn_available_peer_owners(
                         &mut flushes,
+                        &mut owners,
                         &app,
                         &endpoint,
                         &routes,
-                        &mut route_cursor,
-                        &mut pending,
                         config,
-                        &snapshots,
-                        DeliveryRetryTrigger::RecoveryCoalesced,
                         room_control.clone(),
                     );
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                    pending.queue_recovery(routes.keys().copied());
-                    spawn_pending_if_idle(
+                    owners.queue(
+                        routes.keys().copied(),
+                        DeliveryRetryTrigger::RecoveryCoalesced,
+                    );
+                    spawn_available_peer_owners(
                         &mut flushes,
+                        &mut owners,
                         &app,
                         &endpoint,
                         &routes,
-                        &mut route_cursor,
-                        &mut pending,
                         config,
-                        &snapshots,
-                        DeliveryRetryTrigger::RecoveryCoalesced,
                         room_control.clone(),
                     );
                 }
@@ -337,46 +365,61 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
                 let Some(changed) = changed else { return; };
                 observed_addr = changed;
-                pending.queue_recovery(routes.keys().copied());
-                spawn_pending_if_idle(
+                owners.queue(
+                    routes.keys().copied(),
+                    DeliveryRetryTrigger::EndpointAddressChanged,
+                );
+                spawn_available_peer_owners(
                     &mut flushes,
+                    &mut owners,
                     &app,
                     &endpoint,
                     &routes,
-                    &mut route_cursor,
-                    &mut pending,
                     config,
-                    &snapshots,
-                    DeliveryRetryTrigger::EndpointAddressChanged,
                     room_control.clone(),
                 );
             },
             _ = interval.tick() => {
-                pending.queue_interval();
-                spawn_pending_if_idle(
-                    &mut flushes,
-                    &app,
-                    &endpoint,
-                    &routes,
-                    &mut route_cursor,
-                    &mut pending,
-                    config,
-                    &snapshots,
-                    DeliveryRetryTrigger::RecoveryCoalesced,
-                    room_control.clone(),
-                );
+                let selected = select_interval_routes(&routes, &mut route_cursor)
+                    .into_iter()
+                    .map(|route| route.key())
+                    .collect::<Vec<_>>();
+                if selected.is_empty() {
+                    publish_snapshot(
+                        &snapshots,
+                        DeliveryRetryTrigger::Interval,
+                        DeliveryRetryRuntimeReport::default(),
+                    );
+                } else {
+                    owners.queue(selected, DeliveryRetryTrigger::Interval);
+                    spawn_available_peer_owners(
+                        &mut flushes,
+                        &mut owners,
+                        &app,
+                        &endpoint,
+                        &routes,
+                        config,
+                        room_control.clone(),
+                    );
+                }
             },
-            Some(_) = flushes.join_next(), if !flushes.is_empty() => {
-                spawn_pending_if_idle(
+            Some(completed) = flushes.join_next(), if !flushes.is_empty() => {
+                if let Ok(completed) = completed {
+                    owners.complete(completed.key);
+                    finish_batch_key(
+                        &mut active_batch,
+                        completed.key,
+                        Some(completed.report),
+                    );
+                    publish_snapshot(&snapshots, completed.trigger, completed.report);
+                }
+                spawn_available_peer_owners(
                     &mut flushes,
+                    &mut owners,
                     &app,
                     &endpoint,
                     &routes,
-                    &mut route_cursor,
-                    &mut pending,
                     config,
-                    &snapshots,
-                    DeliveryRetryTrigger::RecoveryCoalesced,
                     room_control.clone(),
                 );
             },
@@ -421,115 +464,82 @@ fn select_interval_routes(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_pending_if_idle(
-    flushes: &mut tokio::task::JoinSet<()>,
+fn spawn_available_peer_owners(
+    flushes: &mut tokio::task::JoinSet<PeerFlushCompletion>,
+    owners: &mut PeerOwnerQueue,
     app: &Arc<HubApp>,
     endpoint: &IrohEndpoint,
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
-    route_cursor: &mut usize,
-    pending: &mut PendingTriggers,
     config: DeliveryRetryRuntimeConfig,
-    snapshots: &watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
-    recovery_trigger: DeliveryRetryTrigger,
     room_control: RoomControlRetryState,
 ) {
-    if !flushes.is_empty() {
-        return;
-    }
-    match pending.take_next(MAX_ROUTES_PER_TRIGGER, |key| routes.get(key).cloned()) {
-        PendingTriggerSelection::Recovery(recovery_routes) => spawn_flush(
-            flushes,
-            Arc::clone(app),
-            endpoint.clone(),
-            recovery_routes,
-            unix_time_ms(),
-            config,
-            snapshots.clone(),
-            recovery_trigger,
-            None,
-            room_control,
-        ),
-        PendingTriggerSelection::Interval => spawn_flush(
-            flushes,
-            Arc::clone(app),
-            endpoint.clone(),
-            select_interval_routes(routes, route_cursor),
-            unix_time_ms(),
-            config,
-            snapshots.clone(),
-            DeliveryRetryTrigger::Interval,
-            None,
-            room_control,
-        ),
-        PendingTriggerSelection::None => {}
-    }
+    spawn_available_peer_owners_at(
+        flushes,
+        owners,
+        app,
+        endpoint,
+        routes,
+        unix_time_ms(),
+        config,
+        room_control,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_batched_flush(
-    flushes: &mut tokio::task::JoinSet<()>,
-    app: Arc<HubApp>,
-    endpoint: IrohEndpoint,
-    routes: Vec<DeliveryRetryRoute>,
+fn spawn_available_peer_owners_at(
+    flushes: &mut tokio::task::JoinSet<PeerFlushCompletion>,
+    owners: &mut PeerOwnerQueue,
+    app: &Arc<HubApp>,
+    endpoint: &IrohEndpoint,
+    routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
-    snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
-    trigger: DeliveryRetryTrigger,
-    reply: Option<oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
     room_control: RoomControlRetryState,
 ) {
-    flushes.spawn(async move {
-        let mut report = DeliveryRetryRuntimeReport::default();
-        for batch in routes.chunks(MAX_ROUTES_PER_TRIGGER) {
-            let batch_report = flush_routes(
-                Arc::clone(&app),
-                endpoint.clone(),
-                batch.to_vec(),
+    for (key, trigger, route) in
+        owners.take_available(MAX_ROUTES_PER_TRIGGER, |key| routes.get(key).cloned())
+    {
+        let app = Arc::clone(app);
+        let endpoint = endpoint.clone();
+        let room_control = room_control.clone();
+        flushes.spawn(async move {
+            let report = flush_routes(
+                app,
+                endpoint,
+                vec![route],
                 now_ms,
                 config,
                 trigger.resets_backoff(),
-                room_control.clone(),
+                room_control,
             )
             .await;
-            merge_report(&mut report, batch_report);
-        }
-        publish_snapshot(&snapshots, trigger, report);
-        if let Some(reply) = reply {
-            let _ = reply.send(Ok(report));
-        }
-    });
+            PeerFlushCompletion {
+                key,
+                trigger,
+                report,
+            }
+        });
+    }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn spawn_flush(
-    flushes: &mut tokio::task::JoinSet<()>,
-    app: Arc<HubApp>,
-    endpoint: IrohEndpoint,
-    routes: Vec<DeliveryRetryRoute>,
-    now_ms: u64,
-    config: DeliveryRetryRuntimeConfig,
-    snapshots: watch::Sender<Option<DeliveryRetryRuntimeSnapshot>>,
-    trigger: DeliveryRetryTrigger,
-    reply: Option<oneshot::Sender<Result<DeliveryRetryRuntimeReport, DeliveryRetryRuntimeError>>>,
-    room_control: RoomControlRetryState,
+fn finish_batch_key(
+    active_batch: &mut Option<ActiveBatch>,
+    key: RetryRouteKey,
+    report: Option<DeliveryRetryRuntimeReport>,
 ) {
-    debug_assert!(routes.len() <= MAX_ROUTES_PER_TRIGGER);
-    flushes.spawn(async move {
-        let report = flush_routes(
-            app,
-            endpoint,
-            routes,
-            now_ms,
-            config,
-            trigger.resets_backoff(),
-            room_control,
-        )
-        .await;
-        publish_snapshot(&snapshots, trigger, report);
-        if let Some(reply) = reply {
-            let _ = reply.send(Ok(report));
-        }
-    });
+    let Some(batch) = active_batch.as_mut() else {
+        return;
+    };
+    if !batch.remaining.remove(&key) {
+        return;
+    }
+    if let Some(report) = report {
+        merge_report(&mut batch.report, report);
+    }
+    if batch.remaining.is_empty() {
+        let batch = active_batch.take().expect("completed batch is present");
+        let _ = batch.reply.send(Ok(batch.report));
+    }
 }
 
 fn merge_report(total: &mut DeliveryRetryRuntimeReport, report: DeliveryRetryRuntimeReport) {

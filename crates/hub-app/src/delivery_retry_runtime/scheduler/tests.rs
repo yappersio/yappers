@@ -6,9 +6,9 @@ use super::super::{
     ExactDeliveryRetryDiagnostics,
 };
 use super::{
-    PendingTriggerSelection, PendingTriggers, RetryRouteKey, ensure_cursor,
-    join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
-    merge_room_join_request_report, publish_snapshot, remove_cursor, reset_cursor,
+    PeerOwnerQueue, ensure_cursor, join_grant_cursor_should_reset, merge_report,
+    merge_room_join_grant_report, merge_room_join_request_report, publish_snapshot, remove_cursor,
+    reset_cursor,
 };
 
 use crate::{
@@ -64,7 +64,7 @@ fn exact_wake_resets_only_the_target_route_cursor() {
 }
 
 #[test]
-fn pending_triggers_preserve_target_routes_and_interval_semantics() {
+fn peer_owner_queue_deduplicates_pending_and_active_follow_up() {
     let first = (
         AccountId::from_bytes([1; 32]),
         AccountId::from_bytes([2; 32]),
@@ -73,28 +73,29 @@ fn pending_triggers_preserve_target_routes_and_interval_semantics() {
         AccountId::from_bytes([3; 32]),
         AccountId::from_bytes([4; 32]),
     );
-    let mut pending = PendingTriggers::default();
-    pending.queue_recovery([first, second, first]);
-    pending.queue_interval();
-    pending.queue_interval();
-
-    assert_eq!(pending.recovery_membership.len(), 2);
-    let PendingTriggerSelection::Recovery(selected) = pending.take_next(8, |key| Some(*key)) else {
-        panic!("recovery must be selected first");
-    };
-    assert_eq!(selected, vec![first, second]);
-    assert!(matches!(
-        pending.take_next::<RetryRouteKey>(8, |_| None),
-        PendingTriggerSelection::Interval
-    ));
-    assert!(matches!(
-        pending.take_next::<RetryRouteKey>(8, |_| None),
-        PendingTriggerSelection::None
-    ));
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue(
+        [first, second, first],
+        DeliveryRetryTrigger::RecoveryCoalesced,
+    );
+    let selected = owners.take_available(8, |key| Some(*key));
+    assert_eq!(
+        selected.iter().map(|(key, _, _)| *key).collect::<Vec<_>>(),
+        vec![first, second]
+    );
+    owners.queue([first, first], DeliveryRetryTrigger::Interval);
+    assert_eq!(owners.pending.len(), 1);
+    assert_eq!(owners.queue, std::collections::VecDeque::from([first]));
+    assert!(owners.take_available(8, |key| Some(*key)).is_empty());
+    owners.complete(first);
+    let follow_up = owners.take_available(8, |key| Some(*key));
+    assert_eq!(follow_up.len(), 1);
+    assert_eq!(follow_up[0].0, first);
+    assert_eq!(follow_up[0].1, DeliveryRetryTrigger::Interval);
 }
 
 #[test]
-fn continuously_requeued_recovery_cannot_starve_interval() {
+fn completing_one_owner_refills_its_slot_without_waiting_for_others() {
     let keys = (0_u8..10)
         .map(|index| {
             (
@@ -103,28 +104,21 @@ fn continuously_requeued_recovery_cannot_starve_interval() {
             )
         })
         .collect::<Vec<_>>();
-    let mut pending = PendingTriggers::default();
-    pending.queue_recovery(keys.iter().copied());
-    pending.queue_interval();
-
-    let PendingTriggerSelection::Recovery(first) = pending.take_next(8, |key| Some(*key)) else {
-        panic!("recovery must be selected first");
-    };
-    assert_eq!(first, keys[..8]);
-    pending.queue_recovery([keys[0]]);
-    assert!(matches!(
-        pending.take_next::<RetryRouteKey>(8, |_| None),
-        PendingTriggerSelection::Interval
-    ));
-    let PendingTriggerSelection::Recovery(second) = pending.take_next(8, |key| Some(*key)) else {
-        panic!("recovery must resume after interval");
-    };
-    assert_eq!(second, vec![keys[8], keys[9], keys[0]]);
-    assert!(pending.recovery_queue.is_empty());
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue(keys.iter().copied(), DeliveryRetryTrigger::Startup);
+    let first = owners.take_available(8, |key| Some(*key));
+    assert_eq!(first.len(), 8);
+    assert_eq!(owners.active.len(), 8);
+    owners.complete(keys[3]);
+    let refill = owners.take_available(8, |key| Some(*key));
+    assert_eq!(refill.len(), 1);
+    assert_eq!(refill[0].0, keys[8]);
+    assert_eq!(owners.active.len(), 8);
+    assert!(owners.active.contains(&keys[0]));
 }
 
 #[test]
-fn stale_recovery_prefix_cannot_hide_valid_tail() {
+fn stale_pending_prefix_cannot_hide_valid_tail() {
     let keys = (0_u8..10)
         .map(|index| {
             (
@@ -136,21 +130,19 @@ fn stale_recovery_prefix_cannot_hide_valid_tail() {
     let valid = [keys[8], keys[9]]
         .into_iter()
         .collect::<std::collections::BTreeSet<_>>();
-    let mut pending = PendingTriggers::default();
-    pending.queue_recovery(keys);
-
-    let PendingTriggerSelection::Recovery(selected) =
-        pending.take_next(8, |key| valid.contains(key).then_some(*key))
-    else {
-        panic!("valid recovery tail must be selected");
-    };
-    assert_eq!(selected, valid.into_iter().collect::<Vec<_>>());
-    assert!(pending.recovery_queue.is_empty());
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue(keys, DeliveryRetryTrigger::RecoveryCoalesced);
+    let selected = owners.take_available(8, |key| valid.contains(key).then_some(*key));
+    assert_eq!(
+        selected.iter().map(|(key, _, _)| *key).collect::<Vec<_>>(),
+        valid.into_iter().collect::<Vec<_>>()
+    );
+    assert!(owners.queue.is_empty());
 }
 
 #[test]
-fn recovery_queue_is_bounded_and_removed_routes_are_purged() {
-    let mut pending = PendingTriggers::default();
+fn peer_owner_queue_is_bounded_and_removed_routes_are_purged() {
+    let mut owners = PeerOwnerQueue::default();
     let keys = (0..super::super::MAX_DELIVERY_RETRY_ROUTES + 32).map(|index| {
         let bytes = (index as u64).to_le_bytes();
         let mut local = [0_u8; 32];
@@ -159,15 +151,15 @@ fn recovery_queue_is_bounded_and_removed_routes_are_purged() {
         peer[..8].copy_from_slice(&bytes);
         (AccountId::from_bytes(local), AccountId::from_bytes(peer))
     });
-    pending.queue_recovery(keys);
+    owners.queue(keys, DeliveryRetryTrigger::RecoveryCoalesced);
     assert_eq!(
-        pending.recovery_membership.len(),
+        owners.pending.len(),
         super::super::MAX_DELIVERY_RETRY_ROUTES
     );
-    let removed = *pending.recovery_membership.iter().next().unwrap();
-    pending.remove_recovery(&removed);
-    assert!(!pending.recovery_membership.contains(&removed));
-    assert!(!pending.recovery_queue.contains(&removed));
+    let removed = *owners.pending.keys().next().unwrap();
+    owners.remove(&removed);
+    assert!(!owners.pending.contains_key(&removed));
+    assert!(!owners.queue.contains(&removed));
 }
 
 #[test]
