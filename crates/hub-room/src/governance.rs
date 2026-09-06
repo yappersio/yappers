@@ -60,6 +60,99 @@ pub struct RejectedSemanticRoomGovernance {
     pub reason: RoomGovernanceRejectionReason,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RoomGovernanceEvidenceDisposition {
+    AcceptedEffect,
+    PermissionNoEffect(RoomGovernanceRejectionReason),
+    ConcurrentNoEffect(RoomGovernanceRejectionReason),
+}
+
+impl RoomGovernanceEvidenceDisposition {
+    pub(crate) const fn from_rejection(
+        reason: RoomGovernanceRejectionReason,
+    ) -> Result<Self, RoomGovernanceEvidenceError> {
+        match reason {
+            RoomGovernanceRejectionReason::ConcurrentOwnershipTransfer
+            | RoomGovernanceRejectionReason::ConcurrentRevocation
+            | RoomGovernanceRejectionReason::ConcurrentTargetDenial => {
+                Ok(Self::ConcurrentNoEffect(reason))
+            }
+            RoomGovernanceRejectionReason::AuthorBanned => {
+                Err(RoomGovernanceEvidenceError::InvalidRoomSafety)
+            }
+            RoomGovernanceRejectionReason::OwnerRequired
+            | RoomGovernanceRejectionReason::AdminRequired
+            | RoomGovernanceRejectionReason::CannotTargetOwner
+            | RoomGovernanceRejectionReason::AdminCannotTargetAdmin
+            | RoomGovernanceRejectionReason::TargetMustBeMember
+            | RoomGovernanceRejectionReason::TargetAlreadyMember
+            | RoomGovernanceRejectionReason::TargetBanned
+            | RoomGovernanceRejectionReason::OpenMemberJoinPolicyNotOpen
+            | RoomGovernanceRejectionReason::OpenMemberJoinTargetMustBeAuthor
+            | RoomGovernanceRejectionReason::ApprovalPolicyRequired
+            | RoomGovernanceRejectionReason::InvalidLinkGeneration
+            | RoomGovernanceRejectionReason::IncompleteLinkFrontier
+            | RoomGovernanceRejectionReason::InvalidPriorLinkOperation
+            | RoomGovernanceRejectionReason::LinkGenerationOverflow
+            | RoomGovernanceRejectionReason::LinkCreateNotWinning
+            | RoomGovernanceRejectionReason::LinkGenerationClosed
+            | RoomGovernanceRejectionReason::ApprovalRequestAlreadyGranted
+            | RoomGovernanceRejectionReason::ApprovalRequestLinkMismatch
+            | RoomGovernanceRejectionReason::ApprovalGrantPrecededByLinkClosure => {
+                Ok(Self::PermissionNoEffect(reason))
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomGovernanceEvidence {
+    operation_id: RoomOperationId,
+    disposition: RoomGovernanceEvidenceDisposition,
+}
+
+impl RoomGovernanceEvidence {
+    #[must_use]
+    pub const fn operation_id(&self) -> RoomOperationId {
+        self.operation_id
+    }
+
+    #[must_use]
+    pub const fn disposition(&self) -> RoomGovernanceEvidenceDisposition {
+        self.disposition
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RoomGovernanceEvidenceSet {
+    records: Vec<RoomGovernanceEvidence>,
+}
+
+impl RoomGovernanceEvidenceSet {
+    #[must_use]
+    pub fn records(&self) -> &[RoomGovernanceEvidence] {
+        &self.records
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.records.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RoomGovernanceEvidenceError {
+    #[error("banned-author governance cannot enter installed room evidence")]
+    InvalidRoomSafety,
+    #[error("one governance operation has conflicting evidence dispositions")]
+    ConflictingDisposition,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AcceptedRoomInviteState {
     Active,
@@ -190,6 +283,32 @@ impl RoomGovernanceReduction {
     #[must_use]
     pub fn rejected(&self) -> &[RejectedSemanticRoomGovernance] {
         &self.rejected
+    }
+
+    /// Returns the exact sorted governance evidence eligible for the S13
+    /// persistence boundary. This does not change admission or grant authority.
+    pub fn installable_evidence(
+        &self,
+    ) -> Result<RoomGovernanceEvidenceSet, RoomGovernanceEvidenceError> {
+        let mut evidence = Vec::with_capacity(self.accepted.len() + self.rejected.len());
+        evidence.extend(self.accepted.iter().map(|accepted| RoomGovernanceEvidence {
+            operation_id: accepted.operation_id,
+            disposition: RoomGovernanceEvidenceDisposition::AcceptedEffect,
+        }));
+        for rejected in &self.rejected {
+            evidence.push(RoomGovernanceEvidence {
+                operation_id: rejected.operation_id,
+                disposition: RoomGovernanceEvidenceDisposition::from_rejection(rejected.reason)?,
+            });
+        }
+        evidence.sort_by_key(|item| item.operation_id);
+        if evidence
+            .windows(2)
+            .any(|pair| pair[0].operation_id == pair[1].operation_id)
+        {
+            return Err(RoomGovernanceEvidenceError::ConflictingDisposition);
+        }
+        Ok(RoomGovernanceEvidenceSet { records: evidence })
     }
 
     #[must_use]

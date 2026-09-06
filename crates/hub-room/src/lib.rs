@@ -134,10 +134,11 @@ pub use generated_channel_index::{
 pub use governance::{
     AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,
     AcceptedRoomJoinLinkCreate, AcceptedRoomJoinLinkCreateState, RejectedSemanticRoomGovernance,
-    RoomGovernanceInput, RoomGovernanceReduceError, RoomGovernanceReduction,
-    RoomGovernanceRejectionReason, RoomGovernanceState, RoomGovernanceStateBan,
-    RoomGovernanceStateInvite, RoomGovernanceStateJoinLink, RoomMembershipWitnessError,
-    reduce_room_governance,
+    RoomGovernanceEvidence, RoomGovernanceEvidenceDisposition, RoomGovernanceEvidenceError,
+    RoomGovernanceEvidenceSet, RoomGovernanceInput, RoomGovernanceReduceError,
+    RoomGovernanceReduction, RoomGovernanceRejectionReason, RoomGovernanceState,
+    RoomGovernanceStateBan, RoomGovernanceStateInvite, RoomGovernanceStateJoinLink,
+    RoomMembershipWitnessError, reduce_room_governance,
 };
 pub use governance_dag::{
     BufferedRoomGovernance, CausallyAdmittedRoomGovernance, RejectedRoomGovernance,
