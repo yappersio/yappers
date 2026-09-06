@@ -160,6 +160,7 @@ struct PeerFlushCompletion {
     key: RetryRouteKey,
     trigger: DeliveryRetryTrigger,
     explicit_delivery: Option<DeliveryId>,
+    cancelled: bool,
     report: DeliveryRetryRuntimeReport,
 }
 
@@ -203,6 +204,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
     };
     let mut flushes = tokio::task::JoinSet::new();
     let mut owners = PeerOwnerQueue::default();
+    let mut active_cancellations = BTreeMap::new();
+    let mut remove_waiters = BTreeMap::<RetryRouteKey, Vec<oneshot::Sender<bool>>>::new();
     let startup_keys = routes.keys().copied().collect::<BTreeSet<_>>();
     let mut active_batches = if startup_keys.is_empty() {
         let _ = startup_reply.send(Ok(DeliveryRetryRuntimeReport::default()));
@@ -229,6 +232,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
         &endpoint,
         &routes,
         &explicit_retries,
+        &mut active_cancellations,
         config,
         room_control.clone(),
     );
@@ -266,6 +270,8 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     let removed = routes.remove(&key).is_some();
+                    let mut reply = Some(reply);
+                    let mut deferred_reply = None;
                     if removed {
                         owners.remove(&key);
                         finish_batch_key(&mut active_batches, key, None);
@@ -284,8 +290,16 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 room_control.join_grant_cursors.lock().await;
                             remove_cursor(&mut *join_grant_cursors, &key);
                         }
+                        if let Some(cancel) = active_cancellations.remove(&key) {
+                            let _ = cancel.send(());
+                            deferred_reply = reply.take();
+                        }
                     }
-                    let _ = reply.send(removed);
+                    if let Some(reply) = deferred_reply {
+                        remove_waiters.entry(key).or_default().push(reply);
+                    } else if let Some(reply) = reply {
+                        let _ = reply.send(removed);
+                    }
                 }
                 Some(RuntimeCommand::FlushAll { now_ms, reply }) => {
                     let keys = routes.keys().copied().collect::<BTreeSet<_>>();
@@ -315,6 +329,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             &endpoint,
                             &routes,
                             &explicit_retries,
+                            &mut active_cancellations,
                             now_ms,
                             config,
                             room_control.clone(),
@@ -358,6 +373,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                                 &endpoint,
                                 &routes,
                                 &explicit_retries,
+                                &mut active_cancellations,
                                 config,
                                 room_control.clone(),
                             );
@@ -399,6 +415,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &endpoint,
                         &routes,
                         &explicit_retries,
+                        &mut active_cancellations,
                         config,
                         room_control.clone(),
                     );
@@ -415,6 +432,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &endpoint,
                         &routes,
                         &explicit_retries,
+                        &mut active_cancellations,
                         config,
                         room_control.clone(),
                     );
@@ -435,6 +453,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     &endpoint,
                     &routes,
                     &explicit_retries,
+                    &mut active_cancellations,
                     config,
                     room_control.clone(),
                 );
@@ -459,6 +478,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                         &endpoint,
                         &routes,
                         &explicit_retries,
+                        &mut active_cancellations,
                         config,
                         room_control.clone(),
                     );
@@ -466,8 +486,11 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
             },
             Some(completed) = flushes.join_next(), if !flushes.is_empty() => {
                 if let Ok(completed) = completed {
+                    active_cancellations.remove(&completed.key);
                     owners.complete(completed.key);
-                    if let Some(delivery_id) = completed.explicit_delivery {
+                    if completed.cancelled {
+                        finish_batch_key(&mut active_batches, completed.key, None);
+                    } else if let Some(delivery_id) = completed.explicit_delivery {
                         finish_explicit_retry(
                             &mut explicit_retries,
                             completed.key,
@@ -481,7 +504,14 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                             Some(completed.report),
                         );
                     }
-                    publish_snapshot(&snapshots, completed.trigger, completed.report);
+                    if !completed.cancelled {
+                        publish_snapshot(&snapshots, completed.trigger, completed.report);
+                    }
+                    if let Some(waiters) = remove_waiters.remove(&completed.key) {
+                        for waiter in waiters {
+                            let _ = waiter.send(true);
+                        }
+                    }
                 }
                 spawn_available_peer_owners(
                     &mut flushes,
@@ -490,6 +520,7 @@ async fn run_runtime(app: Arc<HubApp>, endpoint: IrohEndpoint, inputs: RuntimeIn
                     &endpoint,
                     &routes,
                     &explicit_retries,
+                    &mut active_cancellations,
                     config,
                     room_control.clone(),
                 );
@@ -542,6 +573,7 @@ fn spawn_available_peer_owners(
     endpoint: &IrohEndpoint,
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
     explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
+    active_cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
     config: DeliveryRetryRuntimeConfig,
     room_control: RoomControlRetryState,
 ) {
@@ -552,6 +584,7 @@ fn spawn_available_peer_owners(
         endpoint,
         routes,
         explicit_retries,
+        active_cancellations,
         unix_time_ms(),
         config,
         room_control,
@@ -566,6 +599,7 @@ fn spawn_available_peer_owners_at(
     endpoint: &IrohEndpoint,
     routes: &BTreeMap<RetryRouteKey, DeliveryRetryRoute>,
     explicit_retries: &BTreeMap<(RetryRouteKey, DeliveryId), ExplicitRetryRequest>,
+    active_cancellations: &mut BTreeMap<RetryRouteKey, oneshot::Sender<()>>,
     now_ms: u64,
     config: DeliveryRetryRuntimeConfig,
     room_control: RoomControlRetryState,
@@ -584,39 +618,59 @@ fn spawn_available_peer_owners_at(
         let app = Arc::clone(app);
         let endpoint = endpoint.clone();
         let room_control = room_control.clone();
+        let (cancel, cancelled) = oneshot::channel();
+        let previous = active_cancellations.insert(key, cancel);
+        debug_assert!(previous.is_none());
         flushes.spawn(async move {
-            let report = match explicit {
-                Some((delivery_id, explicit_now_ms)) => {
-                    flush_explicit_delivery(
-                        app,
-                        endpoint,
-                        route,
-                        delivery_id,
-                        explicit_now_ms,
-                        config,
-                    )
-                    .await
-                }
-                None => {
-                    flush_routes(
-                        app,
-                        endpoint,
-                        vec![route],
-                        now_ms,
-                        config,
-                        trigger.resets_backoff(),
-                        room_control,
-                    )
-                    .await
+            let work = async move {
+                match explicit {
+                    Some((delivery_id, explicit_now_ms)) => {
+                        flush_explicit_delivery(
+                            app,
+                            endpoint,
+                            route,
+                            delivery_id,
+                            explicit_now_ms,
+                            config,
+                        )
+                        .await
+                    }
+                    None => {
+                        flush_routes(
+                            app,
+                            endpoint,
+                            vec![route],
+                            now_ms,
+                            config,
+                            trigger.resets_backoff(),
+                            room_control,
+                        )
+                        .await
+                    }
                 }
             };
+            let (report, was_cancelled) = run_cancellable_peer_work(work, cancelled).await;
             PeerFlushCompletion {
                 key,
                 trigger,
                 explicit_delivery: explicit.map(|(delivery_id, _)| delivery_id),
+                cancelled: was_cancelled,
                 report,
             }
         });
+    }
+}
+
+async fn run_cancellable_peer_work<F>(
+    work: F,
+    mut cancelled: oneshot::Receiver<()>,
+) -> (DeliveryRetryRuntimeReport, bool)
+where
+    F: std::future::Future<Output = DeliveryRetryRuntimeReport>,
+{
+    tokio::select! {
+        report = work => (report, false),
+        _ = &mut cancelled => (DeliveryRetryRuntimeReport::default(), true),
     }
 }
 

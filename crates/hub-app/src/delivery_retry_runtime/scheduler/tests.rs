@@ -9,6 +9,7 @@ use super::{
     MAX_CANDIDATES_PER_CLASS_QUANTUM, PeerOwnerQueue, ensure_cursor,
     join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
     merge_room_join_request_report, publish_snapshot, remove_cursor, reset_cursor,
+    run_cancellable_peer_work,
 };
 
 use crate::{
@@ -120,6 +121,53 @@ fn completing_one_owner_refills_its_slot_without_waiting_for_others() {
     assert_eq!(refill[0].0, keys[8]);
     assert_eq!(owners.active.len(), 8);
     assert!(owners.active.contains(&keys[0]));
+}
+
+#[tokio::test]
+async fn cancelling_owned_peer_work_drops_parked_operation() {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let (cancel_tx, cancel_rx) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(run_cancellable_peer_work(
+        async move {
+            let _ = entered_tx.send(());
+            let _ = release_rx.await;
+            DeliveryRetryRuntimeReport {
+                attempted: 1,
+                ..DeliveryRetryRuntimeReport::default()
+            }
+        },
+        cancel_rx,
+    ));
+
+    entered_rx.await.expect("parked work must start");
+    cancel_tx.send(()).expect("owner must still receive cancel");
+    let (report, cancelled) = task.await.expect("owned work must join cleanly");
+
+    assert!(cancelled);
+    assert_eq!(report, DeliveryRetryRuntimeReport::default());
+    assert!(release_tx.send(()).is_err(), "parked work must be dropped");
+}
+
+#[test]
+fn removed_active_owner_holds_slot_until_completion() {
+    let first = (
+        AccountId::from_bytes([1; 32]),
+        AccountId::from_bytes([2; 32]),
+    );
+    let second = (
+        AccountId::from_bytes([3; 32]),
+        AccountId::from_bytes([4; 32]),
+    );
+    let mut owners = PeerOwnerQueue::default();
+    owners.queue([first, second], DeliveryRetryTrigger::Startup);
+    assert_eq!(owners.take_available(1, |key| Some(*key))[0].0, first);
+
+    owners.remove(&first);
+    assert!(owners.take_available(1, |key| Some(*key)).is_empty());
+    owners.complete(first);
+
+    assert_eq!(owners.take_available(1, |key| Some(*key))[0].0, second);
 }
 
 #[test]
