@@ -1,4 +1,8 @@
-use std::{future::Future, num::NonZeroU16, sync::Arc};
+use std::{
+    future::Future,
+    num::NonZeroU16,
+    sync::{Arc, Mutex},
+};
 
 use hub_core::{
     codec::encode_canonical_body,
@@ -604,6 +608,13 @@ pub(crate) struct DeliveryManifestRefreshContext {
     local_device: Arc<DeviceKeyBundle>,
     responder_device_id: DeviceId,
     responder_device_generation: u32,
+    failover_cursor: Arc<Mutex<PeerFailoverCursor>>,
+}
+
+#[derive(Default)]
+struct PeerFailoverCursor {
+    identity: Option<(ManifestId, Vec<([u8; 32], Option<u64>)>)>,
+    next: usize,
 }
 
 impl std::fmt::Debug for DeliveryManifestRefreshContext {
@@ -670,7 +681,36 @@ impl DeliveryManifestRefreshContext {
             local_device,
             responder_device_id,
             responder_device_generation,
+            failover_cursor: Arc::new(Mutex::new(PeerFailoverCursor::default())),
         })
+    }
+
+    fn current_peer_candidate_quantum(
+        &self,
+        local_account: AccountId,
+        peer_account: AccountId,
+        now_ms: u64,
+        configured_destination: &IrohEndpointAddr,
+    ) -> Result<Vec<IrohEndpointAddr>, DeliveryRetryError> {
+        let (manifest_id, mut candidates) =
+            current_peer_delivery_candidates(&self.app, local_account, peer_account, now_ms)?;
+        for candidate in &mut candidates {
+            if candidate.destination.id == configured_destination.id {
+                candidate
+                    .destination
+                    .addrs
+                    .extend(configured_destination.addrs.iter().cloned());
+            }
+        }
+        let mut cursor = self
+            .failover_cursor
+            .lock()
+            .map_err(|_| DeliveryRetryError::CoordinationUnavailable)?;
+        Ok(select_failover_quantum(
+            &mut cursor,
+            manifest_id,
+            candidates,
+        ))
     }
 
     fn current_peer_destination(
@@ -1217,19 +1257,16 @@ impl<'app> DeliveryRetry<'app> {
                 }
                 Err(error) => return Err(error),
             }
-            let mut direct_candidates = if refresh.is_some() {
-                current_peer_delivery_candidates(self.app, local_account, peer_account, now_ms)?
+            let direct_candidates = if let Some(refresh) = refresh {
+                refresh.current_peer_candidate_quantum(
+                    local_account,
+                    peer_account,
+                    now_ms,
+                    &direct_destination,
+                )?
             } else {
                 vec![direct_destination.clone()]
             };
-            for candidate in &mut direct_candidates {
-                if candidate.id == direct_destination.id {
-                    candidate
-                        .addrs
-                        .extend(direct_destination.addrs.iter().cloned());
-                }
-            }
-            direct_candidates.truncate(DIRECT_FAILOVER_CANDIDATES_PER_QUANTUM);
 
             let mut delivered = false;
             let mut _receipt_applied = false;
@@ -3264,11 +3301,13 @@ pub(crate) fn current_peer_destination(
     now_ms: u64,
     configured_destination: Option<&IrohEndpointAddr>,
 ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
-    let candidates = current_peer_delivery_candidates(app, local_account, peer_account, now_ms)?;
+    let (_, candidates) =
+        current_peer_delivery_candidates(app, local_account, peer_account, now_ms)?;
     let mut destination = candidates
         .into_iter()
         .next()
-        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?
+        .destination;
     if let Some(configured_destination) = configured_destination
         && destination.id == configured_destination.id
     {
@@ -3279,12 +3318,12 @@ pub(crate) fn current_peer_destination(
     Ok(destination)
 }
 
-pub(crate) fn current_peer_delivery_candidates(
+fn current_peer_delivery_candidates(
     app: &HubApp,
     local_account: AccountId,
     peer_account: AccountId,
     now_ms: u64,
-) -> Result<Vec<IrohEndpointAddr>, DeliveryRetryError> {
+) -> Result<(ManifestId, Vec<PeerDeliveryCandidate>), DeliveryRetryError> {
     let current = app
         .store()
         .hub_cards()
@@ -3310,10 +3349,60 @@ pub(crate) fn current_peer_delivery_candidates(
             )) => continue,
             Err(error) => return Err(error.into()),
         };
+        let route_generation = selected
+            .route()
+            .map(|route| route.unsigned.route_generation);
         let destination = endpoint_addr_from_device_route(selected.endpoint(), selected.route())?;
-        candidates.push(destination);
+        candidates.push(PeerDeliveryCandidate {
+            destination,
+            route_generation,
+        });
     }
-    Ok(candidates)
+    Ok((current.manifest_id(), candidates))
+}
+
+fn select_failover_quantum(
+    cursor: &mut PeerFailoverCursor,
+    manifest_id: ManifestId,
+    candidates: Vec<PeerDeliveryCandidate>,
+) -> Vec<IrohEndpointAddr> {
+    let identity = (
+        manifest_id,
+        candidates
+            .iter()
+            .map(|candidate| {
+                (
+                    *candidate.destination.id.as_bytes(),
+                    candidate.route_generation,
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    if cursor.identity.as_ref() != Some(&identity) {
+        cursor.identity = Some(identity);
+        cursor.next = 0;
+    }
+    if candidates.is_empty() {
+        cursor.next = 0;
+        return Vec::new();
+    }
+    let selected_count =
+        (candidates.len() - cursor.next).min(DIRECT_FAILOVER_CANDIDATES_PER_QUANTUM);
+    let selected = candidates[cursor.next..cursor.next + selected_count]
+        .iter()
+        .map(|candidate| candidate.destination.clone())
+        .collect();
+    cursor.next += selected_count;
+    if cursor.next == candidates.len() {
+        cursor.next = 0;
+    }
+    selected
+}
+
+#[derive(Clone)]
+struct PeerDeliveryCandidate {
+    destination: IrohEndpointAddr,
+    route_generation: Option<u64>,
 }
 
 fn ordered_current_cards(cards: &[HubCard]) -> Vec<&HubCard> {
@@ -3682,9 +3771,10 @@ mod tests {
         DIRECT_FAILOVER_CANDIDATE_TIMEOUT, DeliveryRetryBatch, DeliveryRetryError,
         DeliveryRetryTarget, DirectSendFailure, DirectSendHook, ExactDeliveryDeadlineBucket,
         ExactDeliveryFailure, ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryOwner,
-        ExactDeliveryRetryOutcome, ManifestRefreshExit, RetryPolicy,
-        RoomJoinRequestSenderManifestPolicy, ensure_room_join_request_sender_authorized,
-        exact_attempt_failure, exact_manifest_refresh_outcome, replace_exact_attempt_failure,
+        ExactDeliveryRetryOutcome, ManifestRefreshExit, PeerDeliveryCandidate, PeerFailoverCursor,
+        RetryPolicy, RoomJoinRequestSenderManifestPolicy,
+        ensure_room_join_request_sender_authorized, exact_attempt_failure,
+        exact_manifest_refresh_outcome, replace_exact_attempt_failure, select_failover_quantum,
     };
     use crate::HubApp;
     use hub_core::{
@@ -4021,6 +4111,84 @@ mod tests {
             cards
                 .windows(2)
                 .all(|pair| pair[0].unsigned.signer_device_id < pair[1].unsigned.signer_device_id)
+        );
+    }
+
+    #[test]
+    fn failover_cursor_finishes_sweep_and_resets_for_new_manifest() {
+        let candidates = |markers: &[u8], route_generation: u64| {
+            markers
+                .iter()
+                .map(|marker| PeerDeliveryCandidate {
+                    destination: hub_net::IrohEndpointAddr::new(
+                        IrohSecretKey::from_bytes(&[*marker; 32]).public(),
+                    ),
+                    route_generation: Some(route_generation),
+                })
+                .collect::<Vec<_>>()
+        };
+        let ids = |selected: Vec<hub_net::IrohEndpointAddr>| {
+            selected
+                .into_iter()
+                .map(|candidate| *candidate.id.as_bytes())
+                .collect::<Vec<_>>()
+        };
+        let expected = |markers: &[u8]| {
+            candidates(markers, 1)
+                .into_iter()
+                .map(|candidate| *candidate.destination.id.as_bytes())
+                .collect::<Vec<_>>()
+        };
+        let mut cursor = PeerFailoverCursor::default();
+        let manifest = ManifestId::from_bytes([1; 32]);
+
+        assert_eq!(
+            ids(select_failover_quantum(
+                &mut cursor,
+                manifest,
+                candidates(&[1, 2, 3, 4, 5], 1),
+            )),
+            expected(&[1, 2])
+        );
+        assert_eq!(
+            ids(select_failover_quantum(
+                &mut cursor,
+                manifest,
+                candidates(&[1, 2, 3, 4, 5], 1),
+            )),
+            expected(&[3, 4])
+        );
+        assert_eq!(
+            ids(select_failover_quantum(
+                &mut cursor,
+                manifest,
+                candidates(&[1, 2, 3, 4, 5], 1),
+            )),
+            expected(&[5])
+        );
+        assert_eq!(
+            ids(select_failover_quantum(
+                &mut cursor,
+                manifest,
+                candidates(&[1, 2, 3, 4, 5], 1),
+            )),
+            expected(&[1, 2])
+        );
+        assert_eq!(
+            ids(select_failover_quantum(
+                &mut cursor,
+                manifest,
+                candidates(&[1, 2, 3, 4, 5], 2),
+            )),
+            expected(&[1, 2])
+        );
+        assert_eq!(
+            ids(select_failover_quantum(
+                &mut cursor,
+                ManifestId::from_bytes([2; 32]),
+                candidates(&[9, 10], 1),
+            )),
+            expected(&[9, 10])
         );
     }
 
