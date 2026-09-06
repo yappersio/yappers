@@ -134,10 +134,10 @@ pub use generated_channel_index::{
     project_retained_room_segments_after_retention,
 };
 pub use generation_staging::{
-    RoomCoreGenerationApply, RoomCoreGenerationBaseline, RoomCoreGenerationMetrics,
-    RoomCoreGenerationSnapshot, RoomCoreGenerationStagingDocument, RoomCoreGenerationStagingError,
-    ValidatedRoomCoreGeneration, validate_room_core_generation_changes,
-    validate_room_core_generation_snapshot,
+    RoomCoreGenerationApply, RoomCoreGenerationBaseline, RoomCoreGenerationChangeRole,
+    RoomCoreGenerationMetrics, RoomCoreGenerationOperationChange, RoomCoreGenerationSnapshot,
+    RoomCoreGenerationStagingDocument, RoomCoreGenerationStagingError, ValidatedRoomCoreGeneration,
+    validate_room_core_generation_changes, validate_room_core_generation_snapshot,
 };
 pub use governance::{
     AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,
