@@ -13,11 +13,14 @@ import {
   MESSAGE_TEXT_CONTENT_TYPE,
   MESSAGE_TEXT_MAX_BYTES,
 } from "./messagesModel";
+import { ownsMessageSendResponse } from "./messageComposerSession";
 
 export function MessageComposer({
+  accountId,
   peerAccountId,
   onSent,
 }: {
+  accountId: string;
   peerAccountId: string;
   onSent(response: PacketDeliveryResponse): void;
 }) {
@@ -36,13 +39,14 @@ export function MessageComposer({
     return () => {
       generation.current += 1;
     };
-  }, [peerAccountId]);
+  }, [accountId, peerAccountId]);
 
   async function submit() {
     const payload = encodeMessageDraft(draft);
     if (pending || payload.kind === "invalid") return;
     generation.current += 1;
     const requestGeneration = generation.current;
+    const targetAccount = accountId;
     const targetPeer = peerAccountId;
     setPending(true);
     setErrorCode(null);
@@ -52,10 +56,11 @@ export function MessageComposer({
         MESSAGE_TEXT_CONTENT_TYPE,
         payload.payload,
       );
-      if (
-        generation.current !== requestGeneration ||
-        targetPeer !== peerAccountId
-      ) {
+      if (!ownsMessageSendResponse(
+        { accountId: targetAccount, peerAccountId: targetPeer, generation: requestGeneration },
+        { accountId, peerAccountId, generation: generation.current },
+        response,
+      )) {
         return;
       }
       setDraft("");
@@ -63,6 +68,7 @@ export function MessageComposer({
     } catch (error) {
       if (
         generation.current === requestGeneration &&
+        targetAccount === accountId &&
         targetPeer === peerAccountId
       ) {
         setErrorCode(commandErrorCode(error));
@@ -70,6 +76,7 @@ export function MessageComposer({
     } finally {
       if (
         generation.current === requestGeneration &&
+        targetAccount === accountId &&
         targetPeer === peerAccountId
       ) {
         setPending(false);

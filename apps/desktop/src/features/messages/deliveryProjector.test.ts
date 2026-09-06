@@ -147,6 +147,8 @@ function response(
   return {
     revision: 1,
     snapshot: null,
+    accountId: "account",
+    peerAccountId: "peer",
     deliveryId: "delivery",
     packetId: "packet",
     deliveryPath: "deferred",

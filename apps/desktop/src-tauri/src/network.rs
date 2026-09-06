@@ -8,20 +8,18 @@ use hub_app::{
     AccountFriendInviteReport, AccountNetworkRefresh, AccountNetworkSupervisor,
     AccountNetworkSupervisorError, AccountPacketError, AccountPairingApprovalError,
     AccountPairingApprovalReport, AccountSpaceAttachmentError, AccountSyncRuntimeSnapshot,
-    CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport,
-    FriendPacketDelivery, HubApp, RelationshipPublicationRuntime,
-    RelationshipPublicationRuntimeConfig, RelationshipPublicationRuntimeError,
-    RelationshipPublicationRuntimeSnapshot, RoomApprovalJoinProgress, RoomJoinLink,
-    RoomJoinOutcome, RoomLifecycleRecoveryCommandError, RoomLifecycleRecoveryDiagnostic,
-    RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome, RoomShareLinkWriteOutcome,
-    SpaceAttachmentFetchOutcome,
+    CleanupDisposition, DefaultMailboxRoute, DeliveryCancelReport, DeliveryRetryReport, HubApp,
+    RelationshipPublicationRuntime, RelationshipPublicationRuntimeConfig,
+    RelationshipPublicationRuntimeError, RelationshipPublicationRuntimeSnapshot,
+    RoomApprovalJoinProgress, RoomJoinLink, RoomJoinOutcome, RoomLifecycleRecoveryCommandError,
+    RoomLifecycleRecoveryDiagnostic, RoomLifecycleRecoveryOutcome, RoomShareLinkRevokeOutcome,
+    RoomShareLinkWriteOutcome, SpaceAttachmentFetchOutcome,
 };
 use hub_core::{
     friend::FriendDisplayName,
     friend_invite::FriendInvite,
     ids::{AccountId, DeliveryId, FriendRequestId, RoomAttachmentId, RoomId},
     pairing::PairingQrPayload,
-    wire::ContentType,
 };
 use hub_net::{EndpointMode, FilesystemBlobStore};
 use hub_store::LocalIdentity;
@@ -919,24 +917,6 @@ impl DesktopNetwork {
             .await;
         guard.complete(friend_control_result_disposition(&result));
         result.map_err(Into::into)
-    }
-
-    pub async fn send_packet(
-        &mut self,
-        app: Arc<HubApp>,
-        peer_account: AccountId,
-        content_type: ContentType,
-        payload: &[u8],
-        now_ms: u64,
-    ) -> Result<FriendPacketDelivery, DesktopPacketNetworkError> {
-        if !self.ensure_running(app).await? {
-            return Err(DesktopPacketNetworkError::Unconfigured);
-        }
-        self.full_supervisor()
-            .ok_or(DesktopPacketNetworkError::Unconfigured)?
-            .send_packet(peer_account, content_type, payload, now_ms)
-            .await
-            .map_err(Into::into)
     }
 
     pub async fn retry_delivery(

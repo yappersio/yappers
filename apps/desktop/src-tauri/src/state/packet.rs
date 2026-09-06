@@ -3,6 +3,7 @@ use std::sync::{Arc, atomic::Ordering};
 use hub_app::{
     ActivityQueryCursor, DeliveryCancelReport, DeliveryRetryReport, FriendPacketDelivery,
     MailboxDeleteResult, NetworkActivityItem, NetworkActivityState,
+    enqueue_friend_packet_for_retry,
 };
 use hub_core::{
     limits::INLINE_PLAINTEXT_PAYLOAD_BYTES,
@@ -25,6 +26,8 @@ const ACTIVITY_PAGE_ITEMS: usize = 100;
 pub struct PacketDeliveryResponse {
     pub(super) revision: u64,
     pub(super) snapshot: Option<AppSnapshot>,
+    pub(super) account_id: String,
+    pub(super) peer_account_id: String,
     pub(super) delivery_id: String,
     pub(super) packet_id: String,
     pub(super) delivery_path: FriendDeliveryPathSnapshot,
@@ -32,6 +35,30 @@ pub struct PacketDeliveryResponse {
     pub(super) outbox_pending: bool,
     pub(super) delivery_state_degraded: bool,
     pub(super) snapshot_refresh_failed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PacketAuthoringBinding {
+    session_id: u64,
+    account_id: hub_core::ids::AccountId,
+    device_id: hub_core::ids::DeviceId,
+    device_generation: u32,
+    peer_account: hub_core::ids::AccountId,
+}
+
+impl PacketAuthoringBinding {
+    fn matches(
+        self,
+        session_id: u64,
+        account_id: hub_core::ids::AccountId,
+        device_id: hub_core::ids::DeviceId,
+        device_generation: u32,
+    ) -> bool {
+        self.session_id == session_id
+            && self.account_id == account_id
+            && self.device_id == device_id
+            && self.device_generation == device_generation
+    }
 }
 
 impl PacketDeliveryResponse {
@@ -171,31 +198,63 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
+        let authored_at_ms = now_ms()?;
+        let binding = {
+            let _operation = self.operations.lock().await;
+            let StartupAccount::Ready(identity) = self.ready_account()? else {
+                unreachable!("ready_account returned a non-ready account")
+            };
+            PacketAuthoringBinding {
+                session_id: self.session_id,
+                account_id: identity.account_id(),
+                device_id: identity.device_id(),
+                device_generation: identity.device_generation(),
+                peer_account,
+            }
+        };
+        let device = self
+            .app
+            .unlock_local_device_platform_user()
+            .await
+            .map_err(super::map_device_unlock_error)?;
         let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
+        if self.shutting_down.load(Ordering::Acquire)
+            || !binding.matches(
+                self.session_id,
+                device.identity().account_id(),
+                device.identity().device_id(),
+                device.identity().device_generation(),
+            )
+        {
+            device.lock();
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
         let account = self.ready_account()?;
-        let result = {
-            let mut network = self.network.lock().await;
-            let result = network
-                .send_packet(
-                    Arc::clone(&self.app),
-                    peer_account,
-                    content_type,
-                    &payload,
-                    now_ms()?,
+        if !matches!(
+            account,
+            StartupAccount::Ready(identity)
+                if binding.matches(
+                    self.session_id,
+                    identity.account_id(),
+                    identity.device_id(),
+                    identity.device_generation(),
                 )
-                .await;
-            self.set_runtime_network_status(
-                network.is_configured(),
-                network.is_running(),
-                packet_network_failure(result.as_ref().err()),
-            );
-            result
-        };
-        let delivery = result.map_err(|error| self.map_packet_network_error(error))?;
-        Ok(self.packet_delivery_response(account, delivery))
+        ) {
+            device.lock();
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        let delivery = enqueue_friend_packet_for_retry(
+            &self.app,
+            device.signing_device(),
+            binding.account_id,
+            binding.peer_account,
+            content_type,
+            &payload,
+            authored_at_ms,
+        );
+        device.lock();
+        let delivery = delivery.map_err(|_| DesktopStateError::PacketDelivery)?;
+        Ok(self.packet_delivery_response(binding.account_id, account, delivery))
     }
 
     pub async fn recent_activity(&self) -> Result<RecentActivityResponse, DesktopStateError> {
@@ -322,20 +381,17 @@ impl DesktopState {
 
     fn packet_delivery_response(
         &self,
+        account_id: hub_core::ids::AccountId,
         account: StartupAccount,
         delivery: FriendPacketDelivery,
     ) -> PacketDeliveryResponse {
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        packet_delivery_response_from(revision, delivery, self.build_snapshot(account, revision))
-    }
-
-    fn map_packet_network_error(&self, error: DesktopPacketNetworkError) -> DesktopStateError {
-        self.revision.fetch_add(1, Ordering::AcqRel);
-        if matches!(error, DesktopPacketNetworkError::Unconfigured) {
-            DesktopStateError::PacketNetworkUnavailable
-        } else {
-            DesktopStateError::PacketDelivery
-        }
+        packet_delivery_response_from(
+            revision,
+            account_id,
+            delivery,
+            self.build_snapshot(account, revision),
+        )
     }
 
     fn map_delivery_action_error(&self, error: DesktopPacketNetworkError) -> DesktopStateError {
@@ -399,6 +455,7 @@ impl DeliveryActionResponse {
 
 fn packet_delivery_response_from(
     revision: u64,
+    account_id: hub_core::ids::AccountId,
     delivery: FriendPacketDelivery,
     snapshot: Result<AppSnapshot, DesktopStateError>,
 ) -> PacketDeliveryResponse {
@@ -406,6 +463,8 @@ fn packet_delivery_response_from(
     PacketDeliveryResponse {
         revision,
         snapshot: snapshot.ok(),
+        account_id: encode_id(account_id.as_bytes()),
+        peer_account_id: encode_id(delivery.peer_account.as_bytes()),
         delivery_id: encode_id(delivery.delivery_id.as_bytes()),
         packet_id: encode_id(delivery.packet_id.as_bytes()),
         delivery_path: delivery.path.into(),
@@ -495,13 +554,49 @@ mod tests {
             path: FriendDeliveryPath::Deferred,
             delivery_state_degraded: false,
         };
-        let response =
-            packet_delivery_response_from(9, delivery, Err(DesktopStateError::ActivityProjection));
+        let response = packet_delivery_response_from(
+            9,
+            AccountId::from_bytes([4; 32]),
+            delivery,
+            Err(DesktopStateError::ActivityProjection),
+        );
 
         assert_eq!(response.revision, 9);
         assert_eq!(response.delivery_id, encode_id(&[2; 16]));
         assert_eq!(response.packet_id, encode_id(&[3; 32]));
+        assert_eq!(response.account_id, encode_id(&[4; 32]));
+        assert_eq!(response.peer_account_id, encode_id(&[1; 32]));
         assert!(response.snapshot.is_none());
         assert!(response.snapshot_refresh_failed);
+    }
+
+    #[test]
+    fn packet_authoring_binding_rejects_every_identity_retarget() {
+        let binding = PacketAuthoringBinding {
+            session_id: 7,
+            account_id: AccountId::from_bytes([1; 32]),
+            device_id: hub_core::ids::DeviceId::from_bytes([2; 32]),
+            device_generation: 3,
+            peer_account: AccountId::from_bytes([4; 32]),
+        };
+        assert!(binding.matches(
+            7,
+            AccountId::from_bytes([1; 32]),
+            hub_core::ids::DeviceId::from_bytes([2; 32]),
+            3,
+        ));
+        for candidate in [
+            (8, [1; 32], [2; 32], 3),
+            (7, [5; 32], [2; 32], 3),
+            (7, [1; 32], [6; 32], 3),
+            (7, [1; 32], [2; 32], 4),
+        ] {
+            assert!(!binding.matches(
+                candidate.0,
+                AccountId::from_bytes(candidate.1),
+                hub_core::ids::DeviceId::from_bytes(candidate.2),
+                candidate.3,
+            ));
+        }
     }
 }

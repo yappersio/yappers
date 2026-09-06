@@ -3994,21 +3994,62 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
             NetworkSnapshot::Ready
         ));
 
-        let packet = state_a
-            .send_packet(
+        let mut delivery_invalidations = state_a.subscribe_state_invalidations();
+        let parked_network = state_a.network.lock().await;
+        let packet = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            state_a.send_packet(
                 account_b_id.clone(),
                 "text/plain; charset=utf-8".to_owned(),
                 b"hello from desktop A".to_vec(),
-            )
-            .await
-            .unwrap();
+            ),
+        )
+        .await
+        .expect("durable packet enqueue must not wait for desktop network custody")
+        .unwrap();
         assert!(matches!(
             packet.delivery_path,
-            FriendDeliveryPathSnapshot::DirectReceipt
+            FriendDeliveryPathSnapshot::Deferred
         ));
-        assert!(packet.receipt_verified);
-        assert!(!packet.outbox_pending);
+        assert_eq!(packet.account_id, account_a_id);
+        assert_eq!(packet.peer_account_id, account_b_id);
+        assert!(!packet.receipt_verified);
+        assert!(packet.outbox_pending);
         assert!(!packet.delivery_state_degraded);
+        let sender_page_while_network_is_parked = serde_json::to_value(
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                state_a.conversation_page(account_b_id.clone(), None),
+            )
+            .await
+            .expect("conversation query must progress while desktop network is parked")
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            sender_page_while_network_is_parked["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        drop(parked_network);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let invalidation = delivery_invalidations.recv().await.unwrap();
+                if invalidation.scopes.as_slice().iter().any(|scope| {
+                    matches!(
+                        scope,
+                        hub_app::StateInvalidationScope::Delivery { delivery_id, .. }
+                            if encode_id(delivery_id.as_bytes()) == packet.delivery_id
+                    )
+                }) {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("background delivery runtime must settle the queued packet");
         let recent = serde_json::to_value(state_a.recent_activity().await.unwrap()).unwrap();
         let sent = recent["items"]
             .as_array()
@@ -4022,13 +4063,7 @@ async fn desktop_friend_invite_request_and_accept_use_real_account_networks() {
         assert!(sent.get("payload").is_none());
         assert!(sent.get("ciphertext").is_none());
 
-        let sender_page = serde_json::to_value(
-            state_a
-                .conversation_page(account_b_id.clone(), None)
-                .await
-                .unwrap(),
-        )
-        .unwrap();
+        let sender_page = sender_page_while_network_is_parked;
         assert_eq!(sender_page["messages"].as_array().unwrap().len(), 1);
         assert_eq!(sender_page["messages"][0]["direction"], "outgoing");
         assert_eq!(sender_page["messages"][0]["peerAccountId"], account_b_id);

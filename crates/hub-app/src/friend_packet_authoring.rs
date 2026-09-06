@@ -47,7 +47,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         entropy: &mut E,
     ) -> Result<OutboxDelivery, FriendPacketAuthoringError> {
         self.enqueue_with_payload_class(
-            device,
+            device.as_ref(),
             local_manifest_authority,
             peer_account,
             content_type,
@@ -230,7 +230,7 @@ impl<'app> FriendPacketAuthoring<'app> {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn enqueue_with_payload_class<E: EntropySource>(
         &self,
-        device: Arc<DeviceKeyBundle>,
+        device: &DeviceKeyBundle,
         local_manifest_authority: impl Into<LocalManifestAuthority>,
         peer_account: AccountId,
         content_type: ContentType,
@@ -246,7 +246,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         )?;
         let local = validate_local_manifest_authority(local_manifest_authority.into())?;
         let local_account = local.manifest.id_body.account_id;
-        validate_local_device(self.app, &local.manifest, &device)?;
+        validate_local_device(self.app, &local.manifest, device)?;
         require_accepted_contact(self.app, local_account, peer_account)?;
         let peer_route = self
             .app
@@ -263,7 +263,7 @@ impl<'app> FriendPacketAuthoring<'app> {
             && content_type.as_str() == MESSAGE_ARCHIVE_CONTENT_TYPE;
         let build = |allocation: hub_store::OutboxAllocation, entropy: &mut E| {
             let envelope = encrypt_packet_with_nonce(
-                &device,
+                device,
                 &local.manifest,
                 peer_route.manifest(),
                 PacketMetadata {
@@ -282,7 +282,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                 entropy,
             )?;
             let source = seal_outbox_payload(
-                &device,
+                device,
                 local_account,
                 allocation.delivery_id,
                 payload,
@@ -297,7 +297,7 @@ impl<'app> FriendPacketAuthoring<'app> {
                 sender,
                 peer_account,
                 local.manifest.id_body.governance_heads.as_slice(),
-                &device,
+                device,
                 payload,
                 created_at_ms,
                 entropy,
@@ -316,7 +316,7 @@ impl<'app> FriendPacketAuthoring<'app> {
         let _ = self
             .app
             .activity()
-            .publish_sent(&device, &local.manifest, &delivery.envelope);
+            .publish_sent(device, &local.manifest, &delivery.envelope);
         Ok(delivery)
     }
 

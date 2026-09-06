@@ -149,6 +149,8 @@ export interface FriendControlResponse {
 export interface PacketDeliveryResponse {
   revision: number;
   snapshot: AppSnapshot | null;
+  accountId: string;
+  peerAccountId: string;
   deliveryId: string;
   packetId: string;
   deliveryPath: "direct_receipt" | "mailbox_submitted" | "deferred";

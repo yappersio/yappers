@@ -187,6 +187,7 @@ export const ConversationPanel = memo(function ConversationPanel({
         }
       />
       <MessageComposer
+        accountId={accountId}
         peerAccountId={contact.accountId}
         onSent={handleSent}
       />

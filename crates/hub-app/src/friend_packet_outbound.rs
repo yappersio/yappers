@@ -65,6 +65,37 @@ pub(crate) async fn send_friend_content_reference(
     .await
 }
 
+pub fn enqueue_friend_packet_for_retry(
+    app: &HubApp,
+    device: &DeviceKeyBundle,
+    local_account: AccountId,
+    peer_account: AccountId,
+    content_type: ContentType,
+    payload: &[u8],
+    now_ms: u64,
+) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
+    let mut entropy = OsEntropy;
+    let local_authority = app.current_manifest_authority(local_account)?;
+    let delivery = app.friend_packet_authoring().enqueue_with_payload_class(
+        device,
+        local_authority,
+        peer_account,
+        content_type,
+        PayloadClass::INLINE,
+        payload,
+        now_ms,
+        &mut entropy,
+    )?;
+    app.signal_delivery_retry(local_account, peer_account);
+    Ok(FriendPacketDelivery {
+        peer_account,
+        delivery_id: delivery.envelope.delivery_id,
+        packet_id: delivery.envelope.packet_id,
+        path: FriendDeliveryPath::Deferred,
+        delivery_state_degraded: false,
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn send_friend_packet_with_payload_class(
     app: &HubApp,
@@ -84,44 +115,6 @@ async fn send_friend_packet_with_payload_class(
         FriendPacketPayload {
             content_type,
             payload_class,
-            bytes: payload,
-        },
-        now_ms,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn send_friend_packet_on_endpoint(
-    app: &std::sync::Arc<HubApp>,
-    identity: LocalIdentity,
-    endpoint: &IrohEndpoint,
-    device: std::sync::Arc<DeviceKeyBundle>,
-    mailbox: &DefaultMailboxRoute,
-    peer_account: AccountId,
-    content_type: ContentType,
-    payload: &[u8],
-    now_ms: u64,
-) -> Result<FriendPacketDelivery, FriendPacketOutboundError> {
-    let mut entropy = OsEntropy;
-    let route = FriendPacketRoute::prepare_for_active_device(
-        app,
-        identity,
-        endpoint,
-        &device,
-        mailbox,
-        peer_account,
-        now_ms,
-        &mut entropy,
-    )?;
-    send_friend_packet_with_route(
-        app,
-        endpoint,
-        device,
-        route,
-        FriendPacketPayload {
-            content_type,
-            payload_class: PayloadClass::INLINE,
             bytes: payload,
         },
         now_ms,
@@ -215,7 +208,7 @@ async fn send_friend_packet_with_route(
     let mut entropy = OsEntropy;
     let local_authority = app.current_manifest_authority(route.local_account)?;
     let delivery = app.friend_packet_authoring().enqueue_with_payload_class(
-        device,
+        device.as_ref(),
         local_authority,
         route.peer_account,
         payload.content_type,
