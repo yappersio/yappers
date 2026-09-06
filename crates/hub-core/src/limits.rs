@@ -241,8 +241,17 @@ pub const ROOM_BRANDING_PROVIDER_CANDIDATES: usize = 8;
 pub const ROOM_DURABILITY_CHECKPOINT_BODY_BYTES: usize = ROOM_SEGMENT_INDEX_ACTION_BYTES;
 pub const ROOM_DURABILITY_CLAIM_BYTES: usize = 2_048;
 pub const ROOM_DURABILITY_CLAIM_TTL_MS: u64 = 30 * 24 * 60 * 60_000;
-pub const ROOM_SYNC_PAYLOAD_BYTES: usize = 262_000;
+/// Allows one maximum canonical room-core catalog page plus its room/checkpoint binding.
+pub const ROOM_SYNC_PAYLOAD_BYTES: usize = ROOM_CORE_CHECKPOINT_PAGE_BYTES + 70;
+const _: () = assert!(
+    ROOM_SYNC_PAYLOAD_BYTES >= ROOM_CORE_CHECKPOINT_PAGE_BYTES + 70,
+    "room-sync payload must fit one catalog page plus version/room/generation/checkpoint fields"
+);
 pub const ROOM_SYNC_BODY_BYTES: usize = DEVICE_SYNC_CONTROL_BODY_BYTES;
+const _: () = assert!(
+    ROOM_SYNC_BODY_BYTES >= ROOM_SYNC_PAYLOAD_BYTES + 17,
+    "room-sync body must fit max payload plus record version/sequence/kind/length fields"
+);
 pub const ROOM_BOOTSTRAP_PAYLOAD_BYTES: usize = ROOM_SYNC_PAYLOAD_BYTES;
 pub const ROOM_BOOTSTRAP_BODY_BYTES: usize = ROOM_SYNC_BODY_BYTES;
 pub const ROOM_BOOTSTRAP_METADATA_LANE_HEADS: usize = 128;
