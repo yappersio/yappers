@@ -15,7 +15,7 @@ use hub_store::{
 };
 use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
 
-const EXPECTED_TABLES: [&str; 152] = [
+const EXPECTED_TABLES: [&str; 153] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -88,6 +88,7 @@ const EXPECTED_TABLES: [&str; 152] = [
     "peer_governance_directory_usage",
     "hub_card_current",
     "room_core",
+    "room_core_generations",
     "room_sibling_bootstrap_completions",
     "room_joined_bootstrap_provider_completions",
     "room_branding_records",
@@ -172,7 +173,7 @@ const EXPECTED_TABLES: [&str; 152] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 42);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 43);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -910,9 +911,57 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 41,
-            supported: 42,
+            supported: 43,
         })
     ));
+}
+
+#[test]
+fn baseline_forty_two_is_archived_before_generation_storage_baseline() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 42)
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_core_generations",
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    std::fs::write(temp.path().join("generation-baseline.marker"), b"preserve").unwrap();
+
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    let (store, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
+    let archive = archive.expect("stale baseline should be archived");
+    assert_eq!(store.schema_version().unwrap(), 43);
+    assert_eq!(
+        std::fs::read(archive.join("generation-baseline.marker")).unwrap(),
+        b"preserve"
+    );
+    assert!(!temp.path().join("generation-baseline.marker").exists());
+    let current_path = store.database_path();
+    drop(store);
+    let current = redb::Database::open(current_path).unwrap();
+    let read = current.begin_read().unwrap();
+    assert!(
+        read.list_tables()
+            .unwrap()
+            .any(|table| table.name() == "room_core_generations")
+    );
 }
 
 #[test]
