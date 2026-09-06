@@ -249,6 +249,11 @@ struct ActivePoll {
     join: JoinHandle<Result<MailboxPollReport, MailboxPollBatchError>>,
 }
 
+struct PendingPoll {
+    trigger: MailboxPollTrigger,
+    reply: Option<oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_runtime(
     inbox: Arc<MailboxInbox>,
@@ -261,7 +266,7 @@ async fn run_runtime(
     completions: broadcast::Sender<MailboxPollRuntimeSnapshot>,
 ) {
     let mut active = None;
-    let mut pending_trigger = None;
+    let mut pending = None;
     let mut entropy = OsEntropy;
     let mut observed_addr = endpoint.addr();
     let mut interval = tokio::time::interval_at(
@@ -301,7 +306,9 @@ async fn run_runtime(
                             &completions,
                         );
                     } else {
-                        let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
+                        if let Err(reply) = queue_manual_poll(&mut pending, reply) {
+                            let _ = reply.send(Err(MailboxPollRuntimeError::RuntimeBusy));
+                        }
                     }
                 }
                 Some(RuntimeCommand::ReplaceDestinations { destinations: next, reply }) => {
@@ -310,7 +317,7 @@ async fn run_runtime(
                         destinations = next;
                         start_automatic_poll(
                             &mut active,
-                            &mut pending_trigger,
+                            &mut pending,
                             &mut entropy,
                             Arc::clone(&inbox),
                             endpoint.clone(),
@@ -359,7 +366,7 @@ async fn run_runtime(
                 observed_addr = changed;
                 start_automatic_poll(
                     &mut active,
-                    &mut pending_trigger,
+                    &mut pending,
                     &mut entropy,
                     Arc::clone(&inbox),
                     endpoint.clone(),
@@ -376,7 +383,7 @@ async fn run_runtime(
                 }
                 start_automatic_poll(
                     &mut active,
-                    &mut pending_trigger,
+                    &mut pending,
                     &mut entropy,
                     Arc::clone(&inbox),
                     endpoint.clone(),
@@ -395,7 +402,7 @@ async fn run_runtime(
                     .await
             }, if active.is_some() => {
                 let completed = active.take().expect("completed poll was active");
-                let continue_quantum = pending_trigger.is_none()
+                let continue_quantum = pending.is_none()
                     && should_continue_quantum(&result, config.max_items, completed.round);
                 finish_poll(
                     completed.trigger,
@@ -404,7 +411,7 @@ async fn run_runtime(
                     &snapshots,
                     &completions,
                 );
-                if let Some(trigger) = pending_trigger.take() {
+                if let Some(queued) = pending.take() {
                     start_poll(
                         &mut active,
                         &mut entropy,
@@ -412,9 +419,9 @@ async fn run_runtime(
                         endpoint.clone(),
                         destinations.clone(),
                         config.max_items,
-                        trigger,
+                        queued.trigger,
                         1,
-                        None,
+                        queued.reply,
                         &snapshots,
                         &completions,
                     );
@@ -461,7 +468,7 @@ fn spawn_receipt_retry(inbox: Arc<MailboxInbox>, endpoint: IrohEndpoint) -> Join
 #[allow(clippy::too_many_arguments)]
 fn start_automatic_poll(
     active: &mut Option<ActivePoll>,
-    pending_trigger: &mut Option<MailboxPollTrigger>,
+    pending: &mut Option<PendingPoll>,
     entropy: &mut OsEntropy,
     inbox: Arc<MailboxInbox>,
     endpoint: IrohEndpoint,
@@ -485,8 +492,54 @@ fn start_automatic_poll(
             snapshots,
             completions,
         );
-    } else if pending_trigger.is_none() {
-        *pending_trigger = Some(trigger);
+    } else {
+        match pending {
+            None => {
+                *pending = Some(PendingPoll {
+                    trigger,
+                    reply: None,
+                });
+            }
+            Some(queued) if queued.reply.is_none() => {
+                if automatic_trigger_priority(trigger) > automatic_trigger_priority(queued.trigger)
+                {
+                    queued.trigger = trigger;
+                }
+            }
+            Some(_) => {}
+        }
+    }
+}
+
+const fn automatic_trigger_priority(trigger: MailboxPollTrigger) -> u8 {
+    match trigger {
+        MailboxPollTrigger::DestinationsChanged => 3,
+        MailboxPollTrigger::EndpointAddressChanged => 2,
+        MailboxPollTrigger::Interval => 1,
+        MailboxPollTrigger::Startup
+        | MailboxPollTrigger::Manual
+        | MailboxPollTrigger::Continuation => 0,
+    }
+}
+
+fn queue_manual_poll(
+    pending: &mut Option<PendingPoll>,
+    reply: oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>,
+) -> Result<(), oneshot::Sender<Result<MailboxPollReport, MailboxPollRuntimeError>>> {
+    match pending {
+        None => {
+            *pending = Some(PendingPoll {
+                trigger: MailboxPollTrigger::Manual,
+                reply: Some(reply),
+            });
+            Ok(())
+        }
+        Some(queued) if queued.reply.is_none() => {
+            queued.trigger = MailboxPollTrigger::Manual;
+            queued.reply = Some(reply);
+            Ok(())
+        }
+        Some(_) => Err(reply),
     }
 }
 
@@ -738,7 +791,8 @@ pub enum MailboxPollRuntimeError {
 mod tests {
     use super::{
         MAX_CONTINUATION_ROUNDS, MailboxPollBatchError, MailboxPollDestinations,
-        MailboxPollRuntimeConfig, MailboxPollRuntimeError, combine_attempts, next_request_ids,
+        MailboxPollRuntimeConfig, MailboxPollRuntimeError, MailboxPollTrigger, PendingPoll,
+        automatic_trigger_priority, combine_attempts, next_request_ids, queue_manual_poll,
         should_continue_quantum,
     };
     use crate::{MailboxInboxError, MailboxPollReport, mailbox_inbox::MailboxPollAttempt};
@@ -882,5 +936,31 @@ mod tests {
             16,
             1,
         ));
+    }
+
+    #[test]
+    fn pending_triggers_coalesce_and_one_manual_waiter_upgrades_them() {
+        assert!(
+            automatic_trigger_priority(MailboxPollTrigger::DestinationsChanged)
+                > automatic_trigger_priority(MailboxPollTrigger::EndpointAddressChanged)
+        );
+        assert!(
+            automatic_trigger_priority(MailboxPollTrigger::EndpointAddressChanged)
+                > automatic_trigger_priority(MailboxPollTrigger::Interval)
+        );
+        let mut pending = Some(PendingPoll {
+            trigger: MailboxPollTrigger::Interval,
+            reply: None,
+        });
+        let (first_reply, _first_response) = tokio::sync::oneshot::channel();
+        queue_manual_poll(&mut pending, first_reply).unwrap();
+        assert_eq!(
+            pending.as_ref().unwrap().trigger,
+            MailboxPollTrigger::Manual
+        );
+        assert!(pending.as_ref().unwrap().reply.is_some());
+
+        let (second_reply, _second_response) = tokio::sync::oneshot::channel();
+        assert!(queue_manual_poll(&mut pending, second_reply).is_err());
     }
 }
