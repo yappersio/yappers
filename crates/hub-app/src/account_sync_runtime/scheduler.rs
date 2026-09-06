@@ -9,7 +9,7 @@ use hub_crypto::{DeviceKeyBundle, OsEntropy};
 use hub_net::IrohEndpoint;
 use hub_store::LocalIdentity;
 use tokio::{
-    sync::{broadcast, mpsc, watch},
+    sync::{broadcast, mpsc, oneshot, watch},
     task::{JoinHandle, JoinSet},
     time::Instant,
 };
@@ -138,6 +138,11 @@ async fn run_runtime(
     } = inputs;
     let mut syncs = JoinSet::<SyncCompletion>::new();
     let mut task_owners = BTreeMap::new();
+    let mut cancellations = BTreeMap::new();
+    let mut cancelled_routes = BTreeSet::new();
+    let mut remove_waiters = BTreeMap::<RouteKey, Vec<oneshot::Sender<bool>>>::new();
+    let mut upsert_waiters =
+        BTreeMap::<RouteKey, Vec<oneshot::Sender<Result<(), AccountSyncRuntimeError>>>>::new();
     let mut pending = PendingRoutes::default();
     let mut active_routes = BTreeSet::new();
     let mut interval = tokio::time::interval_at(Instant::now() + config.interval, config.interval);
@@ -146,6 +151,7 @@ async fn run_runtime(
     spawn_available_routes(
         &mut syncs,
         &mut task_owners,
+        &mut cancellations,
         &app,
         &endpoint,
         identity,
@@ -162,16 +168,26 @@ async fn run_runtime(
             command = command_rx.recv() => match command {
                 Some(RuntimeCommand::Upsert { route, reply }) => {
                     let key = route.key();
-                    let result = if !routes.contains_key(&key) && routes.len() >= MAX_ACCOUNT_SYNC_ROUTES {
-                        Err(AccountSyncRuntimeError::RouteCapacityExceeded)
+                    if !routes.contains_key(&key) && routes.len() >= MAX_ACCOUNT_SYNC_ROUTES {
+                        let _ = reply.send(Err(AccountSyncRuntimeError::RouteCapacityExceeded));
                     } else {
+                        let changed = routes.get(&key) != Some(route.as_ref());
                         routes.insert(key, *route);
                         // Reconcile doubles as the local-mutation nudge. A no-op sync emits no
                         // account-state notification, so the reciprocal reconciliation stops.
                         pending.queue([key]);
+                        if changed && active_routes.contains(&key) {
+                            cancelled_routes.insert(key);
+                            if let Some(cancel) = cancellations.get(&key) {
+                                cancel.abort();
+                            }
+                            upsert_waiters.entry(key).or_default().push(reply);
+                            continue;
+                        }
                         spawn_available_routes(
                             &mut syncs,
                             &mut task_owners,
+                            &mut cancellations,
                             &app,
                             &endpoint,
                             identity,
@@ -182,21 +198,31 @@ async fn run_runtime(
                             config.attempt_timeout,
                             AccountSyncTrigger::RouteUpsert,
                         );
-                        Ok(())
-                    };
-                    let _ = reply.send(result);
+                        let _ = reply.send(Ok(()));
+                    }
                 }
                 Some(RuntimeCommand::Remove { key, reply }) => {
                     pending.remove(key);
-                    let _ = reply.send(routes.remove(&key).is_some());
+                    let removed = routes.remove(&key).is_some();
+                    if removed && active_routes.contains(&key) {
+                        cancelled_routes.insert(key);
+                        if let Some(cancel) = cancellations.get(&key) {
+                            cancel.abort();
+                        }
+                        remove_waiters.entry(key).or_default().push(reply);
+                    } else {
+                        let _ = reply.send(removed);
+                    }
                 }
                 Some(RuntimeCommand::Shutdown { reply }) => {
-                    syncs.abort_all();
-                    while syncs.join_next().await.is_some() {}
+                    abort_all_and_join(&mut syncs).await;
                     let _ = reply.send(());
                     return;
                 }
-                None => return,
+                None => {
+                    abort_all_and_join(&mut syncs).await;
+                    return;
+                },
             },
             invalidation = state_rx.recv() => match invalidation {
                 Ok(invalidation)
@@ -212,6 +238,7 @@ async fn run_runtime(
                     spawn_available_routes(
                         &mut syncs,
                         &mut task_owners,
+                        &mut cancellations,
                         &app,
                         &endpoint,
                         identity,
@@ -229,6 +256,7 @@ async fn run_runtime(
                     spawn_available_routes(
                         &mut syncs,
                         &mut task_owners,
+                        &mut cancellations,
                         &app,
                         &endpoint,
                         identity,
@@ -240,13 +268,17 @@ async fn run_runtime(
                         AccountSyncTrigger::AccountMutation,
                     );
                 }
-                Err(broadcast::error::RecvError::Closed) => return,
+                Err(broadcast::error::RecvError::Closed) => {
+                    abort_all_and_join(&mut syncs).await;
+                    return;
+                },
             },
             _ = interval.tick() => {
                 pending.queue(routes.keys().copied());
                 spawn_available_routes(
                     &mut syncs,
                     &mut task_owners,
+                    &mut cancellations,
                     &app,
                     &endpoint,
                     identity,
@@ -263,25 +295,55 @@ async fn run_runtime(
                     Some(Ok((task_id, completion))) => {
                         let owner = task_owners.remove(&task_id);
                         debug_assert_eq!(owner, Some((completion.key, completion.trigger)));
+                        cancellations.remove(&completion.key);
                         active_routes.remove(&completion.key);
-                        snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
-                            trigger: completion.trigger,
-                            report: completion.report,
-                        }));
+                        let cancelled = cancelled_routes.remove(&completion.key);
+                        if !cancelled {
+                            snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
+                                trigger: completion.trigger,
+                                report: completion.report,
+                            }));
+                        }
+                        resolve_route_waiters(
+                            completion.key,
+                            &mut remove_waiters,
+                            &mut upsert_waiters,
+                        );
                     }
                     Some(Err(error)) => {
                         if let Some((key, trigger)) = task_owners.remove(&error.id()) {
+                            cancellations.remove(&key);
                             active_routes.remove(&key);
-                            snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
-                                trigger,
-                                report: runtime_task_failure_report(1),
-                            }));
+                            let cancelled = cancelled_routes.remove(&key);
+                            if !cancelled {
+                                snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
+                                    trigger,
+                                    report: runtime_task_failure_report(1),
+                                }));
+                            }
+                            resolve_route_waiters(
+                                key,
+                                &mut remove_waiters,
+                                &mut upsert_waiters,
+                            );
                         } else {
                             let report = runtime_task_failure_report(active_routes.len());
                             syncs.abort_all();
                             while syncs.join_next().await.is_some() {}
                             task_owners.clear();
+                            cancellations.clear();
+                            cancelled_routes.clear();
                             active_routes.clear();
+                            for waiters in std::mem::take(&mut upsert_waiters).into_values() {
+                                for waiter in waiters {
+                                    let _ = waiter.send(Err(AccountSyncRuntimeError::RuntimeClosed));
+                                }
+                            }
+                            for waiters in std::mem::take(&mut remove_waiters).into_values() {
+                                for waiter in waiters {
+                                    let _ = waiter.send(false);
+                                }
+                            }
                             snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                                 trigger: AccountSyncTrigger::RecoveryCoalesced,
                                 report,
@@ -293,6 +355,7 @@ async fn run_runtime(
                 spawn_available_routes(
                     &mut syncs,
                     &mut task_owners,
+                    &mut cancellations,
                     &app,
                     &endpoint,
                     identity,
@@ -308,10 +371,16 @@ async fn run_runtime(
     }
 }
 
+async fn abort_all_and_join(syncs: &mut JoinSet<SyncCompletion>) {
+    syncs.abort_all();
+    while syncs.join_next().await.is_some() {}
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_available_routes(
     syncs: &mut JoinSet<SyncCompletion>,
     task_owners: &mut BTreeMap<tokio::task::Id, (RouteKey, AccountSyncTrigger)>,
+    cancellations: &mut BTreeMap<RouteKey, tokio::task::AbortHandle>,
     app: &Weak<HubApp>,
     endpoint: &IrohEndpoint,
     identity: LocalIdentity,
@@ -351,6 +420,28 @@ fn spawn_available_routes(
         });
         let previous = task_owners.insert(abort.id(), (key, trigger));
         debug_assert!(previous.is_none());
+        let previous = cancellations.insert(key, abort);
+        debug_assert!(previous.is_none());
+    }
+}
+
+fn resolve_route_waiters(
+    key: RouteKey,
+    remove_waiters: &mut BTreeMap<RouteKey, Vec<oneshot::Sender<bool>>>,
+    upsert_waiters: &mut BTreeMap<
+        RouteKey,
+        Vec<oneshot::Sender<Result<(), AccountSyncRuntimeError>>>,
+    >,
+) {
+    if let Some(waiters) = remove_waiters.remove(&key) {
+        for waiter in waiters {
+            let _ = waiter.send(true);
+        }
+    }
+    if let Some(waiters) = upsert_waiters.remove(&key) {
+        for waiter in waiters {
+            let _ = waiter.send(Ok(()));
+        }
     }
 }
 
