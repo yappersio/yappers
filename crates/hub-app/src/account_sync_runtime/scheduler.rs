@@ -86,12 +86,23 @@ impl PendingRoutes {
         self.membership.remove(&key);
     }
 
-    fn take(&mut self, routes: &BTreeMap<RouteKey, AccountSyncRoute>) -> Vec<AccountSyncRoute> {
-        let mut selected = Vec::with_capacity(MAX_ROUTES_PER_BATCH);
-        while selected.len() < MAX_ROUTES_PER_BATCH {
+    fn take_available(
+        &mut self,
+        routes: &BTreeMap<RouteKey, AccountSyncRoute>,
+        active: &BTreeSet<RouteKey>,
+    ) -> Vec<AccountSyncRoute> {
+        let available = MAX_ROUTES_PER_BATCH.saturating_sub(active.len());
+        let mut selected = Vec::with_capacity(available);
+        let mut remaining_scans = self.queue.len();
+        while selected.len() < available && remaining_scans > 0 {
+            remaining_scans -= 1;
             let Some(key) = self.queue.pop_front() else {
                 break;
             };
+            if active.contains(&key) {
+                self.queue.push_back(key);
+                continue;
+            }
             if !self.membership.remove(&key) {
                 continue;
             }
@@ -126,14 +137,15 @@ async fn run_runtime(
         snapshots,
     } = inputs;
     let mut syncs = JoinSet::<SyncCompletion>::new();
+    let mut task_owners = BTreeMap::new();
     let mut pending = PendingRoutes::default();
     let mut active_routes = BTreeSet::new();
-    let mut active_trigger = AccountSyncTrigger::Startup;
     let mut interval = tokio::time::interval_at(Instant::now() + config.interval, config.interval);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     pending.queue(routes.keys().copied());
-    spawn_pending_if_idle(
+    spawn_available_routes(
         &mut syncs,
+        &mut task_owners,
         &app,
         &endpoint,
         identity,
@@ -141,7 +153,6 @@ async fn run_runtime(
         &routes,
         &mut pending,
         &mut active_routes,
-        &mut active_trigger,
         config.attempt_timeout,
         AccountSyncTrigger::Startup,
     );
@@ -158,8 +169,9 @@ async fn run_runtime(
                         // Reconcile doubles as the local-mutation nudge. A no-op sync emits no
                         // account-state notification, so the reciprocal reconciliation stops.
                         pending.queue([key]);
-                        spawn_pending_if_idle(
+                        spawn_available_routes(
                             &mut syncs,
+                            &mut task_owners,
                             &app,
                             &endpoint,
                             identity,
@@ -167,7 +179,6 @@ async fn run_runtime(
                             &routes,
                             &mut pending,
                             &mut active_routes,
-                            &mut active_trigger,
                             config.attempt_timeout,
                             AccountSyncTrigger::RouteUpsert,
                         );
@@ -198,8 +209,9 @@ async fn run_runtime(
                     // syncing. Otherwise an account mutation that lands in-flight is lost
                     // when the active attempt completes from its older snapshot.
                     pending.queue(routes.keys().copied());
-                    spawn_pending_if_idle(
+                    spawn_available_routes(
                         &mut syncs,
+                        &mut task_owners,
                         &app,
                         &endpoint,
                         identity,
@@ -207,7 +219,6 @@ async fn run_runtime(
                         &routes,
                         &mut pending,
                         &mut active_routes,
-                        &mut active_trigger,
                         config.attempt_timeout,
                         AccountSyncTrigger::AccountMutation,
                     );
@@ -215,8 +226,9 @@ async fn run_runtime(
                 Ok(_) => {}
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     pending.queue(routes.keys().copied());
-                    spawn_pending_if_idle(
+                    spawn_available_routes(
                         &mut syncs,
+                        &mut task_owners,
                         &app,
                         &endpoint,
                         identity,
@@ -224,7 +236,6 @@ async fn run_runtime(
                         &routes,
                         &mut pending,
                         &mut active_routes,
-                        &mut active_trigger,
                         config.attempt_timeout,
                         AccountSyncTrigger::AccountMutation,
                     );
@@ -233,8 +244,9 @@ async fn run_runtime(
             },
             _ = interval.tick() => {
                 pending.queue(routes.keys().copied());
-                spawn_pending_if_idle(
+                spawn_available_routes(
                     &mut syncs,
+                    &mut task_owners,
                     &app,
                     &endpoint,
                     identity,
@@ -242,34 +254,45 @@ async fn run_runtime(
                     &routes,
                     &mut pending,
                     &mut active_routes,
-                    &mut active_trigger,
                     config.attempt_timeout,
                     AccountSyncTrigger::Interval,
                 );
             },
-            completion = syncs.join_next(), if !syncs.is_empty() => {
+            completion = syncs.join_next_with_id(), if !syncs.is_empty() => {
                 match completion {
-                    Some(Ok(completion)) => {
-                        for key in completion.route_keys {
-                            active_routes.remove(&key);
-                        }
+                    Some(Ok((task_id, completion))) => {
+                        let owner = task_owners.remove(&task_id);
+                        debug_assert_eq!(owner, Some((completion.key, completion.trigger)));
+                        active_routes.remove(&completion.key);
                         snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
                             trigger: completion.trigger,
                             report: completion.report,
                         }));
                     }
-                    Some(Err(_)) => {
-                        let report = runtime_task_failure_report(active_routes.len());
-                        active_routes.clear();
-                        snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
-                            trigger: active_trigger,
-                            report,
-                        }));
+                    Some(Err(error)) => {
+                        if let Some((key, trigger)) = task_owners.remove(&error.id()) {
+                            active_routes.remove(&key);
+                            snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
+                                trigger,
+                                report: runtime_task_failure_report(1),
+                            }));
+                        } else {
+                            let report = runtime_task_failure_report(active_routes.len());
+                            syncs.abort_all();
+                            while syncs.join_next().await.is_some() {}
+                            task_owners.clear();
+                            active_routes.clear();
+                            snapshots.send_replace(Some(AccountSyncRuntimeSnapshot {
+                                trigger: AccountSyncTrigger::RecoveryCoalesced,
+                                report,
+                            }));
+                        }
                     }
                     None => {}
                 }
-                spawn_pending_if_idle(
+                spawn_available_routes(
                     &mut syncs,
+                    &mut task_owners,
                     &app,
                     &endpoint,
                     identity,
@@ -277,7 +300,6 @@ async fn run_runtime(
                     &routes,
                     &mut pending,
                     &mut active_routes,
-                    &mut active_trigger,
                     config.attempt_timeout,
                     AccountSyncTrigger::RecoveryCoalesced,
                 );
@@ -287,8 +309,9 @@ async fn run_runtime(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn spawn_pending_if_idle(
+fn spawn_available_routes(
     syncs: &mut JoinSet<SyncCompletion>,
+    task_owners: &mut BTreeMap<tokio::task::Id, (RouteKey, AccountSyncTrigger)>,
     app: &Weak<HubApp>,
     endpoint: &IrohEndpoint,
     identity: LocalIdentity,
@@ -296,51 +319,45 @@ fn spawn_pending_if_idle(
     routes: &BTreeMap<RouteKey, AccountSyncRoute>,
     pending: &mut PendingRoutes,
     active_routes: &mut BTreeSet<RouteKey>,
-    active_trigger: &mut AccountSyncTrigger,
     attempt_timeout: Duration,
     trigger: AccountSyncTrigger,
 ) {
-    if !syncs.is_empty() {
-        return;
-    }
-    let selected = pending.take(routes);
+    let selected = pending.take_available(routes, active_routes);
     if selected.is_empty() {
         return;
     }
-    let route_keys = selected
-        .iter()
-        .map(AccountSyncRoute::key)
-        .collect::<Vec<_>>();
-    for route in &selected {
+    for route in selected {
         let key = route.key();
-        active_routes.insert(key);
+        let inserted = active_routes.insert(key);
+        debug_assert!(inserted);
+        let app = app.clone();
+        let endpoint = endpoint.clone();
+        let local_device = Arc::clone(local_device);
+        let abort = syncs.spawn(async move {
+            let report = sync_routes(
+                app,
+                endpoint,
+                identity,
+                local_device,
+                vec![route],
+                attempt_timeout,
+            )
+            .await;
+            SyncCompletion {
+                trigger,
+                report,
+                key,
+            }
+        });
+        let previous = task_owners.insert(abort.id(), (key, trigger));
+        debug_assert!(previous.is_none());
     }
-    *active_trigger = trigger;
-    let app = app.clone();
-    let endpoint = endpoint.clone();
-    let local_device = Arc::clone(local_device);
-    syncs.spawn(async move {
-        let report = sync_routes(
-            app,
-            endpoint,
-            identity,
-            local_device,
-            selected,
-            attempt_timeout,
-        )
-        .await;
-        SyncCompletion {
-            trigger,
-            report,
-            route_keys,
-        }
-    });
 }
 
 struct SyncCompletion {
     trigger: AccountSyncTrigger,
     report: AccountSyncRuntimeReport,
-    route_keys: Vec<RouteKey>,
+    key: RouteKey,
 }
 
 async fn sync_routes(

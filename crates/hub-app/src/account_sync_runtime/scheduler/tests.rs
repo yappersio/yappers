@@ -42,11 +42,11 @@ fn route_bounds_duplicates_and_batches_are_deterministic() {
     let mut pending = PendingRoutes::default();
     pending.queue(routes.keys().copied());
     assert_eq!(
-        pending.take(&routes),
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
         (1..=4).map(route).collect::<Vec<_>>()
     );
     assert_eq!(
-        pending.take(&routes),
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
         (5..=6).map(route).collect::<Vec<_>>()
     );
 }
@@ -61,7 +61,10 @@ fn pending_routes_coalesce_and_skip_removed_routes() {
     pending.queue([first, first, missing, second]);
     pending.remove(first);
 
-    assert_eq!(pending.take(&routes), vec![route(2)]);
+    assert_eq!(
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        vec![route(2)]
+    );
     assert!(pending.membership.is_empty());
 }
 
@@ -72,11 +75,41 @@ fn pending_routes_retain_one_rerun_queued_during_an_active_attempt() {
     let mut pending = PendingRoutes::default();
     pending.queue([key]);
 
-    assert_eq!(pending.take(&routes), vec![route(1)]);
+    assert_eq!(
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        vec![route(1)]
+    );
+    let active = std::collections::BTreeSet::from([key]);
     pending.queue([key, key]);
+    assert!(pending.take_available(&routes, &active).is_empty());
+    assert_eq!(
+        pending.take_available(&routes, &std::collections::BTreeSet::new()),
+        vec![route(1)]
+    );
+    assert!(
+        pending
+            .take_available(&routes, &std::collections::BTreeSet::new())
+            .is_empty()
+    );
+}
 
-    assert_eq!(pending.take(&routes), vec![route(1)]);
-    assert!(pending.take(&routes).is_empty());
+#[test]
+fn one_completed_owner_refills_one_slot_without_waiting_for_others() {
+    let routes = initial_route_map((1..=6).map(route).collect()).unwrap();
+    let mut pending = PendingRoutes::default();
+    pending.queue(routes.keys().copied());
+    let first = pending.take_available(&routes, &std::collections::BTreeSet::new());
+    let mut active = first
+        .iter()
+        .map(AccountSyncRoute::key)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(active.len(), 4);
+
+    active.remove(&route(2).key());
+    let refill = pending.take_available(&routes, &active);
+
+    assert_eq!(refill, vec![route(5)]);
+    assert!(active.contains(&route(1).key()));
 }
 
 #[test]
