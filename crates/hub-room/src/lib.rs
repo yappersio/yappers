@@ -141,7 +141,10 @@ pub use generation_staging::{
     RoomCoreGenerationStagingDocument, RoomCoreGenerationStagingError, ValidatedRoomCoreGeneration,
     validate_room_core_generation_changes, validate_room_core_generation_snapshot,
 };
-pub use generation_sync::{RoomCoreGenerationSyncApply, RoomCoreGenerationSyncStaging};
+pub use generation_sync::{
+    RoomCoreGenerationPreparedReceive, RoomCoreGenerationPreparedSend, RoomCoreGenerationSyncApply,
+    RoomCoreGenerationSyncStaging,
+};
 pub use generation_transition::{
     RoomCoreGenerationChainAccumulator, RoomCoreGenerationTransitionError,
 };
