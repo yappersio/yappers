@@ -330,13 +330,14 @@ pub use room_core_branding::{
     RoomCoreBrandingCommit, RoomCoreBrandingPreparation, RoomCoreBrandingReleaseIds,
 };
 pub use room_core_generation::{
-    MAX_ROOM_CORE_GENERATION_HISTORY_ENTRIES, PreparedRoomCoreCheckpointAuthoring,
-    RoomCoreCheckpointAuthorFacts, RoomCoreCheckpointAuthoringContext,
-    RoomCoreCheckpointAuthoringError, RoomCoreCheckpointAuthoringGuard,
-    RoomCoreGenerationDocumentSummary, RoomCoreGenerationHistoryEntryInput,
-    RoomCoreGenerationHistoryIndex, RoomCoreGenerationHistoryInput,
-    RoomCoreGenerationHistoryRepository, RoomCoreGenerationHistoryStoreError,
-    RoomCoreGenerationSyncDocument, StagedRoomCoreCheckpointAuthoring,
+    AdmittedRoomCoreCheckpointAuthoring, MAX_ROOM_CORE_GENERATION_HISTORY_ENTRIES,
+    PreparedRoomCoreCheckpointAuthoring, RoomCoreCheckpointAuthorFacts,
+    RoomCoreCheckpointAuthoringContext, RoomCoreCheckpointAuthoringError,
+    RoomCoreCheckpointAuthoringGuard, RoomCoreGenerationDocumentSummary,
+    RoomCoreGenerationHistoryEntryInput, RoomCoreGenerationHistoryIndex,
+    RoomCoreGenerationHistoryInput, RoomCoreGenerationHistoryRepository,
+    RoomCoreGenerationHistoryStoreError, RoomCoreGenerationSyncDocument,
+    StagedRoomCoreCheckpointAuthoring,
 };
 pub use room_device_route::{
     MAX_ROOM_DEVICE_ROUTE_BYTES_TOTAL, MAX_ROOM_DEVICE_ROUTES_PER_AUTHORITY,
