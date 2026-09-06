@@ -372,13 +372,30 @@ impl MailboxInbox {
                         if disposition == MailboxFailureDisposition::TerminalInvalid {
                             return MailboxItemResult::TerminalInvalid;
                         }
+                        if disposition == MailboxFailureDisposition::AdmittedNeedsReceiptRetry
+                            && self.record_persisted_receipt_obligation(packet.packet_id, now_ms)
+                        {
+                            return MailboxItemResult::AdmittedWithDurableReceiptRetry;
+                        }
                         return disposition.with_error(error);
                     }
                 };
+                if !self.record_receipt_obligation(&receipt.body.receipt, now_ms) {
+                    return MailboxItemResult::AdmittedNeedsReceiptRetry;
+                }
                 match self.submit_receipt(endpoint, &receipt, now_ms).await {
-                    Ok(true) => MailboxItemResult::Success(ItemOutcome::Packet),
-                    Ok(false) => MailboxItemResult::AdmittedNeedsReceiptRetry,
-                    Err(_) => MailboxItemResult::AdmittedNeedsReceiptRetry,
+                    Ok(true) => {
+                        match self
+                            .app
+                            .store()
+                            .mailbox_receipt_obligations()
+                            .retire(receipt.body.receipt.unsigned.packet_id)
+                        {
+                            Ok(_) => MailboxItemResult::Success(ItemOutcome::Packet),
+                            Err(_) => MailboxItemResult::AdmittedWithDurableReceiptRetry,
+                        }
+                    }
+                    Ok(false) | Err(_) => MailboxItemResult::AdmittedWithDurableReceiptRetry,
                 }
             }
             MailboxItemFrame::Receipt(receipt) => {
@@ -470,6 +487,25 @@ impl MailboxInbox {
             )
             .await?;
         Ok(response.outcome == MailboxOutcome::ACCEPTED)
+    }
+
+    fn record_persisted_receipt_obligation(
+        &self,
+        packet_id: hub_core::ids::PacketId,
+        now_ms: u64,
+    ) -> bool {
+        let Ok(Some(receipt)) = self.app.store().inbox().lookup_receipt(packet_id) else {
+            return false;
+        };
+        self.record_receipt_obligation(&receipt, now_ms)
+    }
+
+    fn record_receipt_obligation(&self, receipt: &hub_core::receipt::Receipt, now_ms: u64) -> bool {
+        self.app
+            .store()
+            .mailbox_receipt_obligations()
+            .record_before_ack(receipt, now_ms)
+            .is_ok()
     }
 
     fn authorized_request<T: CanonicalBody>(
@@ -627,6 +663,22 @@ mod tests {
         assert_eq!(report.receipt_returns_failed, 1);
         assert_eq!(report.receipt_returns_acknowledged, 0);
         assert!(acknowledged.is_empty());
+    }
+
+    #[test]
+    fn durable_receipt_retry_allows_packet_lease_ack() {
+        let mut report = MailboxPollReport::default();
+        let mut acknowledged = Vec::new();
+        let item = MailboxItemId::from_bytes([6; 32]);
+        record_item_result(
+            &mut report,
+            &mut acknowledged,
+            item,
+            MailboxItemResult::AdmittedWithDurableReceiptRetry,
+        );
+        assert_eq!(report.packets_admitted, 1);
+        assert_eq!(report.receipt_returns_failed, 1);
+        assert_eq!(acknowledged, vec![item]);
     }
 
     #[test]
