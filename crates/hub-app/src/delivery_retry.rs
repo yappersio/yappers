@@ -3218,14 +3218,67 @@ pub(crate) fn current_peer_destination(
     now_ms: u64,
     configured_destination: Option<&IrohEndpointAddr>,
 ) -> Result<IrohEndpointAddr, DeliveryRetryError> {
-    current_peer_destination_inner(
-        app,
-        local_account,
-        peer_account,
-        now_ms,
-        None,
-        configured_destination,
-    )
+    let candidates = current_peer_delivery_candidates(app, local_account, peer_account, now_ms)?;
+    let mut destination = candidates
+        .into_iter()
+        .next()
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+    if let Some(configured_destination) = configured_destination
+        && destination.id == configured_destination.id
+    {
+        destination
+            .addrs
+            .extend(configured_destination.addrs.iter().cloned());
+    }
+    Ok(destination)
+}
+
+pub(crate) fn current_peer_delivery_candidates(
+    app: &HubApp,
+    local_account: AccountId,
+    peer_account: AccountId,
+    now_ms: u64,
+) -> Result<Vec<IrohEndpointAddr>, DeliveryRetryError> {
+    let current = app
+        .store()
+        .hub_cards()
+        .current(peer_account)?
+        .ok_or(DeliveryRetryError::PeerRouteUnavailable)?;
+    let cards = ordered_current_cards(current.cards());
+    let mut candidates = Vec::with_capacity(cards.len());
+    for card in cards {
+        let prepared = app.store().peer_destinations().prepare_current(
+            local_account,
+            peer_account,
+            Some(card),
+        )?;
+        let selected = match app
+            .store()
+            .device_routes()
+            .resolve_peer_failover_for_dial(&prepared, now_ms)
+        {
+            Ok(selected) => selected,
+            Err(hub_store::PeerDestinationStoreError::DeviceRoute(
+                hub_store::DeviceRouteStoreError::RouteExpired { .. }
+                | hub_store::DeviceRouteStoreError::RouteGenerationConflicted { .. },
+            )) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let destination = endpoint_addr_from_device_route(selected.endpoint(), selected.route())?;
+        candidates.push(destination);
+    }
+    Ok(candidates)
+}
+
+fn ordered_current_cards(cards: &[HubCard]) -> Vec<&HubCard> {
+    let mut ordered = cards.iter().collect::<Vec<_>>();
+    ordered.sort_unstable_by_key(|card| {
+        (
+            card.unsigned.signer_device_id,
+            card.unsigned.signer_device_generation,
+        )
+    });
+    ordered
 }
 
 pub(crate) fn current_peer_destination_for_card(
@@ -3903,6 +3956,25 @@ mod tests {
                 responder.generation()
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn failover_card_order_is_stable_by_device_generation() {
+        let account_id = AccountId::from_bytes([86; 32]);
+        let first = DeviceKeyBundle::generate(1, &mut PatternEntropy(87)).unwrap();
+        let second = DeviceKeyBundle::generate(1, &mut PatternEntropy(88)).unwrap();
+        let manifest_id = ManifestId::from_bytes([89; 32]);
+        let cards = [
+            current_card(account_id, &second, manifest_id, 1, 90),
+            current_card(account_id, &first, manifest_id, 1, 91),
+        ];
+        let cards = super::ordered_current_cards(&cards);
+
+        assert!(
+            cards
+                .windows(2)
+                .all(|pair| pair[0].unsigned.signer_device_id < pair[1].unsigned.signer_device_id)
         );
     }
 
