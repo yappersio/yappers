@@ -58,6 +58,7 @@ pub mod room_bootstrap;
 pub mod room_branding_provider;
 pub mod room_category;
 pub mod room_channel;
+pub mod room_core_generation;
 pub mod room_cutoff;
 pub mod room_document;
 pub mod room_durability;

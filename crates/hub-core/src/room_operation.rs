@@ -30,6 +30,7 @@ impl RoomOperationKind {
     pub const MESSAGE: Self = Self(3);
     pub const MODERATION: Self = Self(4);
     pub const METADATA: Self = Self(5);
+    pub const CORE_CONTROL: Self = Self(6);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -43,6 +44,7 @@ impl RoomOperationKind {
             3 => Ok(Self::MESSAGE),
             4 => Ok(Self::MODERATION),
             5 => Ok(Self::METADATA),
+            6 => Ok(Self::CORE_CONTROL),
             _ => Err(RoomOperationShapeError::UnknownOperationKind),
         }
     }
