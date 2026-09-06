@@ -6,15 +6,20 @@ use super::super::{
     ExactDeliveryRetryDiagnostics,
 };
 use super::{
-    PeerOwnerQueue, ensure_cursor, join_grant_cursor_should_reset, merge_report,
-    merge_room_join_grant_report, merge_room_join_request_report, publish_snapshot, remove_cursor,
-    reset_cursor,
+    MAX_CANDIDATES_PER_CLASS_QUANTUM, PeerOwnerQueue, ensure_cursor,
+    join_grant_cursor_should_reset, merge_report, merge_room_join_grant_report,
+    merge_room_join_request_report, publish_snapshot, remove_cursor, reset_cursor,
 };
 
 use crate::{
     DeliveryRetryReport, ExactDeliveryBackoff, ExactDeliveryDeadlineBucket, ExactDeliveryFailure,
     ExactDeliveryFailureStage, ExactDeliveryLane, ExactDeliveryRetryOutcome,
 };
+
+#[test]
+fn class_quantum_is_exactly_one_candidate() {
+    assert_eq!(MAX_CANDIDATES_PER_CLASS_QUANTUM, 1);
+}
 
 #[test]
 fn cursor_upsert_preserves_existing_cursor_and_initializes_new_route() {

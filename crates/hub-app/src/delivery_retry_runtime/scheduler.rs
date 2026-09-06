@@ -25,6 +25,7 @@ use super::{
 };
 
 const MAX_ROUTES_PER_TRIGGER: usize = 8;
+const MAX_CANDIDATES_PER_CLASS_QUANTUM: usize = 1;
 type RetryRouteKey = (AccountId, AccountId);
 type RetryCursorMap<C> = Arc<Mutex<BTreeMap<RetryRouteKey, Option<C>>>>;
 
@@ -648,6 +649,7 @@ async fn flush_routes(
     reset_backoff: bool,
     room_control: RoomControlRetryState,
 ) -> DeliveryRetryRuntimeReport {
+    let class_limit = config.batch_limit.min(MAX_CANDIDATES_PER_CLASS_QUANTUM);
     let mut report = DeliveryRetryRuntimeReport {
         routes_considered: u32::try_from(routes.len()).unwrap_or(u32::MAX),
         ..DeliveryRetryRuntimeReport::default()
@@ -673,7 +675,7 @@ async fn flush_routes(
             };
             let retry = app.delivery_retry().with_policy(config.policy);
             let generic = route
-                .flush(&retry, &endpoint, now_ms, config.batch_limit, reset_backoff)
+                .flush(&retry, &endpoint, now_ms, class_limit, reset_backoff)
                 .await;
             let room_invites = room_invites::supervise_route(
                 app.as_ref(),
@@ -682,7 +684,7 @@ async fn flush_routes(
                 room_control.drivers.room_invite(),
                 invite_after,
                 now_ms,
-                config.batch_limit,
+                class_limit,
                 reset_backoff,
             )
             .await;
@@ -698,7 +700,7 @@ async fn flush_routes(
                 room_control.drivers.room_join_request(),
                 join_request_after,
                 now_ms,
-                config.batch_limit,
+                class_limit,
                 reset_backoff,
             )
             .await;
@@ -719,7 +721,7 @@ async fn flush_routes(
                 room_control.drivers.room_join_grant(),
                 join_grant_after,
                 now_ms,
-                config.batch_limit,
+                class_limit,
                 reset_backoff,
             )
             .await;
