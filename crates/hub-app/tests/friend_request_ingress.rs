@@ -4237,7 +4237,72 @@ async fn authored_request_accept_runs_over_two_local_iroh_nodes() {
             && record.observation.byte_count == packet_ciphertext_bytes
             && record.friend_packet_failure.is_none()
     }));
+
+    let restart_packet = sender_app
+        .friend_packet_authoring()
+        .enqueue(
+            Arc::clone(&sender_device),
+            sender_proof.clone(),
+            receiver_account,
+            ContentType::new("application/octet-stream".to_owned()).unwrap(),
+            b"restart recovery bytes",
+            ACTIVITY_BASE_MS + 3_300,
+            &mut PatternEntropy(121),
+        )
+        .unwrap()
+        .prepare_for_test(&sender_app, &sender_device);
+    let restart_packet_id = restart_packet.packet.packet.packet_id;
+    sender_app
+        .store()
+        .outbox()
+        .record_attempt(
+            restart_packet.packet.packet.delivery_id,
+            ACTIVITY_BASE_MS + 3_300,
+            ACTIVITY_BASE_MS + 3_300,
+        )
+        .unwrap();
     runtime.shutdown().await.unwrap();
+
+    let mut restarted_runtime = DeliveryRetryRuntime::spawn_generic_only(
+        Arc::clone(&sender_app),
+        sender_router.endpoint().clone(),
+        vec![
+            DeliveryRetryRoute::new(
+                &sender_app,
+                Arc::clone(&sender_device),
+                sender_account,
+                receiver_account,
+                ACTIVITY_BASE_MS + 3_301,
+            )
+            .unwrap(),
+        ],
+        DeliveryRetryRuntimeConfig::new(
+            Duration::from_secs(3_600),
+            10,
+            RetryPolicy::new(60_000, 60_000).unwrap(),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let restart_scan = restarted_runtime.wait_startup().await.unwrap();
+    assert_eq!(restart_scan.attempted, 1);
+    assert_eq!(restart_scan.delivered, 1);
+    assert!(
+        receiver_app
+            .store()
+            .inbox()
+            .lookup_receipt(restart_packet_id)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        sender_app
+            .deliveries()
+            .pending_due(u64::MAX, 10)
+            .unwrap()
+            .is_empty()
+    );
+    restarted_runtime.shutdown().await.unwrap();
     sender_router.shutdown().await.unwrap();
     receiver_router.shutdown().await.unwrap();
 }
