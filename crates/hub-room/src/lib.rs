@@ -24,6 +24,7 @@ mod durability;
 #[cfg(test)]
 mod durability_tests;
 mod generated_channel_index;
+mod generation_checkpoint;
 mod generation_staging;
 mod generation_sync;
 mod generation_transition;
@@ -134,6 +135,10 @@ pub use generated_channel_index::{
     GeneratedRoomChannelIndexError, GeneratedRoomChannelIndexProjection,
     project_accepted_generated_room_channel_index, project_generated_room_channel_index,
     project_retained_room_segments_after_retention,
+};
+pub use generation_checkpoint::{
+    PreparedRoomCoreGenerationCheckpoint, RoomCoreGenerationCheckpointBuildError,
+    StagedRoomCoreGenerationCheckpoint,
 };
 pub use generation_staging::{
     RoomCoreGenerationApply, RoomCoreGenerationBaseline, RoomCoreGenerationChangeRole,
