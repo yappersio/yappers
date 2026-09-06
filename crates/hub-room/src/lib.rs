@@ -26,6 +26,7 @@ mod durability_tests;
 mod generated_channel_index;
 mod generation_staging;
 mod generation_sync;
+mod generation_transition;
 mod governance;
 mod governance_dag;
 #[cfg(test)]
@@ -141,6 +142,9 @@ pub use generation_staging::{
     validate_room_core_generation_changes, validate_room_core_generation_snapshot,
 };
 pub use generation_sync::{RoomCoreGenerationSyncApply, RoomCoreGenerationSyncStaging};
+pub use generation_transition::{
+    RoomCoreGenerationChainAccumulator, RoomCoreGenerationTransitionError,
+};
 pub use governance::{
     AcceptedRoomGovernance, AcceptedRoomInvite, AcceptedRoomInviteState,
     AcceptedRoomJoinLinkCreate, AcceptedRoomJoinLinkCreateState, RejectedSemanticRoomGovernance,
