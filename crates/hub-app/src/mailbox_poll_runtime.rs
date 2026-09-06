@@ -273,6 +273,7 @@ async fn run_runtime(
         &snapshots,
         &completions,
     );
+    let mut receipt_retry = Some(spawn_receipt_retry(Arc::clone(&inbox), endpoint.clone()));
     loop {
         tokio::select! {
             command = command_rx.recv() => match command {
@@ -317,13 +318,35 @@ async fn run_runtime(
                     if let Some(active) = active.take() {
                         active.join.abort();
                     }
+                    if let Some(retry) = receipt_retry.take() {
+                        retry.abort();
+                        let _ = retry.await;
+                    }
                     let _ = reply.send(());
                     return;
                 }
-                None => return,
+                None => {
+                    if let Some(active) = active.take() {
+                        active.join.abort();
+                    }
+                    if let Some(retry) = receipt_retry.take() {
+                        retry.abort();
+                        let _ = retry.await;
+                    }
+                    return;
+                },
             },
             changed = wait_for_endpoint_addr_change(&endpoint, observed_addr.clone()) => {
-                let Some(changed) = changed else { return; };
+                let Some(changed) = changed else {
+                    if let Some(active) = active.take() {
+                        active.join.abort();
+                    }
+                    if let Some(retry) = receipt_retry.take() {
+                        retry.abort();
+                        let _ = retry.await;
+                    }
+                    return;
+                };
                 observed_addr = changed;
                 start_automatic_poll(
                     &mut active,
@@ -339,6 +362,9 @@ async fn run_runtime(
                 );
             },
             _ = interval.tick() => {
+                if receipt_retry.is_none() {
+                    receipt_retry = Some(spawn_receipt_retry(Arc::clone(&inbox), endpoint.clone()));
+                }
                 start_automatic_poll(
                     &mut active,
                     &mut pending_trigger,
@@ -381,9 +407,28 @@ async fn run_runtime(
                         &completions,
                     );
                 }
+                if receipt_retry.is_none() {
+                    receipt_retry = Some(spawn_receipt_retry(Arc::clone(&inbox), endpoint.clone()));
+                }
+            },
+            _ = async {
+                receipt_retry
+                    .as_mut()
+                    .expect("receipt retry task is guarded")
+                    .await
+            }, if receipt_retry.is_some() => {
+                receipt_retry = None;
             },
         }
     }
+}
+
+fn spawn_receipt_retry(inbox: Arc<MailboxInbox>, endpoint: IrohEndpoint) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        inbox
+            .retry_receipt_obligations(&endpoint, unix_time_ms())
+            .await;
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use hub_core::{
     codec::{CanonicalBody, encode_canonical_body},
-    friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody},
+    friend::{FriendDecisionBody, FriendPacketBody, FriendRequestBody, ReceiptBody},
     ids::{AccountId, IrohEndpointId, MailboxRequestId, ManifestId},
     limits::{ALLOWED_CLOCK_SKEW_MS, DEFAULT_MAILBOX_COPY_TTL_MS},
     mailbox::{
@@ -34,9 +34,11 @@ use terminal::{
 };
 
 use crate::{
-    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp,
+    FriendPacketIngress, FriendPacketIngressError, FriendRequestIngress, HubApp, RetryPolicy,
     friend_ingress::validate_manifest_proof,
 };
+
+const RECEIPT_RETURN_ATTEMPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MailboxPollRequestIds {
@@ -247,7 +249,7 @@ impl MailboxInbox {
                 &mut report,
                 &mut acknowledged,
                 frame.header.item_id,
-                self.process_item(endpoint, frame, now_ms).await,
+                self.process_item(frame, now_ms).await,
             );
             if terminal_obsolete {
                 obsolete_receipts = obsolete_receipts.saturating_add(1);
@@ -293,7 +295,6 @@ impl MailboxInbox {
 
     async fn process_item(
         &self,
-        endpoint: &IrohEndpoint,
         frame: &UnverifiedMailboxFetchFrame,
         now_ms: u64,
     ) -> MailboxItemResult {
@@ -314,14 +315,13 @@ impl MailboxInbox {
             item_id,
             fingerprint,
             now_ms,
-            || self.process_untombstoned_item(endpoint, frame, now_ms),
+            || self.process_untombstoned_item(frame, now_ms),
         )
         .await
     }
 
     async fn process_untombstoned_item(
         &self,
-        endpoint: &IrohEndpoint,
         frame: &UnverifiedMailboxFetchFrame,
         now_ms: u64,
     ) -> MailboxItemResult {
@@ -383,20 +383,7 @@ impl MailboxInbox {
                 if !self.record_receipt_obligation(&receipt.body.receipt, now_ms) {
                     return MailboxItemResult::AdmittedNeedsReceiptRetry;
                 }
-                match self.submit_receipt(endpoint, &receipt, now_ms).await {
-                    Ok(true) => {
-                        match self
-                            .app
-                            .store()
-                            .mailbox_receipt_obligations()
-                            .retire(receipt.body.receipt.unsigned.packet_id)
-                        {
-                            Ok(_) => MailboxItemResult::Success(ItemOutcome::Packet),
-                            Err(_) => MailboxItemResult::AdmittedWithDurableReceiptRetry,
-                        }
-                    }
-                    Ok(false) | Err(_) => MailboxItemResult::AdmittedWithDurableReceiptRetry,
-                }
+                MailboxItemResult::AdmittedWithDurableReceiptRetry
             }
             MailboxItemFrame::Receipt(receipt) => {
                 match self
@@ -506,6 +493,84 @@ impl MailboxInbox {
             .mailbox_receipt_obligations()
             .record_before_ack(receipt, now_ms)
             .is_ok()
+    }
+
+    pub(crate) async fn retry_receipt_obligations(
+        self: &Arc<Self>,
+        endpoint: &IrohEndpoint,
+        now_ms: u64,
+    ) {
+        let Ok(obligations) = self
+            .app
+            .store()
+            .mailbox_receipt_obligations()
+            .due(now_ms, hub_store::MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE)
+        else {
+            return;
+        };
+        for wave in obligations.chunks(4) {
+            let mut attempts = tokio::task::JoinSet::new();
+            for obligation in wave {
+                let inbox = Arc::clone(self);
+                let endpoint = endpoint.clone();
+                let obligation = obligation.clone();
+                attempts.spawn(async move {
+                    inbox
+                        .retry_receipt_obligation(&endpoint, obligation, now_ms)
+                        .await;
+                });
+            }
+            while attempts.join_next().await.is_some() {}
+        }
+    }
+
+    async fn retry_receipt_obligation(
+        &self,
+        endpoint: &IrohEndpoint,
+        obligation: hub_store::MailboxReceiptObligation,
+        now_ms: u64,
+    ) {
+        let packet_id = obligation.receipt.unsigned.packet_id;
+        let prepared = self
+            .app
+            .prepare_receipt_authority(&obligation.receipt, &self.recipient)
+            .map(|authority| hub_net::PreparedFriendReceipt {
+                body: ReceiptBody {
+                    version: WireVersion::new(),
+                    authority: authority.carrier,
+                    receipt: obligation.receipt.clone(),
+                },
+                authority_plan: authority.page_plan,
+            });
+        let delivered = match prepared {
+            Ok(prepared) => tokio::time::timeout(
+                RECEIPT_RETURN_ATTEMPT_TIMEOUT,
+                self.submit_receipt(endpoint, &prepared, now_ms),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(false),
+            Err(_) => false,
+        };
+        if delivered {
+            let _ = self
+                .app
+                .store()
+                .mailbox_receipt_obligations()
+                .retire(packet_id);
+            return;
+        }
+        let next_retry_at_ms = RetryPolicy::default().next_retry_at(
+            now_ms,
+            obligation.attempt_count,
+            obligation.receipt.unsigned.delivery_id,
+        );
+        let _ = self
+            .app
+            .store()
+            .mailbox_receipt_obligations()
+            .record_attempt(packet_id, now_ms, next_retry_at_ms);
     }
 
     fn authorized_request<T: CanonicalBody>(
