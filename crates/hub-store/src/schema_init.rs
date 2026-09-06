@@ -4,7 +4,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableHandle};
 
 use crate::{StoreError, StoreResult, repository_usage, schema, source_log};
 
-pub const CURRENT_SCHEMA_VERSION: u64 = 40;
+pub const CURRENT_SCHEMA_VERSION: u64 = 41;
 
 pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     let fresh = require_current_table_set(database)?;
@@ -28,6 +28,7 @@ pub(crate) fn initialize(database: &redb::Database) -> StoreResult<()> {
     crate::inbox::replay_usage::initialize_or_repair_usage_in_write(&write)?;
     crate::inbox::processing_index::initialize_or_repair_processing_index_in_write(&write, fresh)?;
     crate::inbox::compaction_index::initialize_or_repair_compaction_index_in_write(&write)?;
+    crate::mailbox_receipt_obligation::initialize_in_write(&write, fresh)?;
     source_log::audit_or_rebuild_local_usage(&write, fresh).map_err(map_source_usage_error)?;
     initialize_or_audit_repository_usage(&write, fresh)?;
     crate::pairing_bootstrap::state::initialize_in_write(&write, fresh)?;
@@ -109,6 +110,8 @@ fn open_current_tables(write: &redb::WriteTransaction) -> StoreResult<()> {
     write.open_table(schema::LOCAL_MAILBOX_ROUTES)?;
     write.open_table(schema::LOCAL_MAILBOX_ROUTE_GRACE)?;
     write.open_table(schema::MAILBOX_TERMINAL)?;
+    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATIONS)?;
+    write.open_table(schema::MAILBOX_RECEIPT_OBLIGATION_USAGE)?;
     for definition in schema::REPOSITORY_TABLES {
         write.open_table(definition)?;
     }

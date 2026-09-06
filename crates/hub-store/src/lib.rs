@@ -28,6 +28,7 @@ mod hub_card;
 mod identity_init;
 mod inbox;
 mod local_diagnostics;
+mod mailbox_receipt_obligation;
 mod mailbox_terminal;
 mod manifest;
 mod manifest_adoption;
@@ -164,6 +165,13 @@ pub use identity_init::{InitialIdentity, LocalIdentity, LocalIdentityKind, Paire
 pub use inbox::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,
     InboxRepository, InboxStoreError, ReplaySnapshot,
+};
+pub use mailbox_receipt_obligation::{
+    MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE, MAX_MAILBOX_RECEIPT_OBLIGATION_STORED_BYTES,
+    MAX_MAILBOX_RECEIPT_OBLIGATION_VALUE_BYTES, MAX_MAILBOX_RECEIPT_OBLIGATIONS,
+    MAX_MAILBOX_RECEIPT_OBLIGATIONS_PER_SENDER, MailboxReceiptObligation,
+    MailboxReceiptObligationRecordOutcome, MailboxReceiptObligationRepository,
+    MailboxReceiptObligationStoreError,
 };
 pub use mailbox_terminal::{
     MAX_MAILBOX_TERMINAL_ROWS, MAX_MAILBOX_TERMINAL_STORED_BYTES, MailboxTerminalFingerprint,

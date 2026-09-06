@@ -84,6 +84,10 @@ pub(crate) const LOCAL_MAILBOX_ROUTE_GRACE: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("local_mailbox_route_grace");
 pub(crate) const MAILBOX_TERMINAL: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mailbox_terminal");
+pub(crate) const MAILBOX_RECEIPT_OBLIGATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mailbox_receipt_obligations");
+pub(crate) const MAILBOX_RECEIPT_OBLIGATION_USAGE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mailbox_receipt_obligation_usage");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");
 pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
@@ -316,7 +320,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 150] = [
+pub(crate) const TABLE_NAMES: [&str; 152] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -365,6 +369,8 @@ pub(crate) const TABLE_NAMES: [&str; 150] = [
     "local_mailbox_routes",
     "local_mailbox_route_grace",
     "mailbox_terminal",
+    "mailbox_receipt_obligations",
+    "mailbox_receipt_obligation_usage",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
