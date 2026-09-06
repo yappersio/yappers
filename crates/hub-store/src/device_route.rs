@@ -277,6 +277,36 @@ impl<'store> DeviceRouteRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(selected)
     }
+
+    /// Resolve one exact current peer device for account-delivery failover.
+    ///
+    /// A verified stable endpoint without any observed route remains eligible
+    /// for Iroh address lookup. Once route state exists, an expired or
+    /// conflicted generation is rejected instead of falling back to the stable
+    /// endpoint.
+    pub fn resolve_peer_failover_for_dial(
+        &self,
+        authority: &PreparedPeerDestinationAuthority,
+        observed_now_ms: u64,
+    ) -> Result<PeerDialSelection, PeerDestinationStoreError> {
+        if observed_now_ms == 0 {
+            return Err(DeviceRouteStoreError::InvalidObservedTime.into());
+        }
+        let mut write = self
+            .store
+            .database()
+            .begin_write()
+            .map_err(StoreError::from)?;
+        configure_durable_write(&mut write)?;
+        authority.assert_in_write(&write)?;
+        let selected = resolve_peer_route_in_write(&write, authority, observed_now_ms)?;
+        let rejection = failover_route_rejection_in_write(&write, authority.selector())?;
+        write.commit().map_err(StoreError::from)?;
+        if let Some(rejection) = rejection {
+            return Err(rejection.into());
+        }
+        Ok(selected)
+    }
 }
 
 /// Admit a canonical route inside a caller-owned transaction.
@@ -531,6 +561,35 @@ fn resolve_peer_route_in_write(
         .map_err(StoreError::from)?;
     state::write_state(&mut table, &expected_table_state, &proposed_table_state)?;
     Ok(selection)
+}
+
+fn failover_route_rejection_in_write(
+    write: &WriteTransaction,
+    selector: DeviceRouteSelector,
+) -> Result<Option<DeviceRouteStoreError>, DeviceRouteStoreError> {
+    let table = write
+        .open_table(schema::DEVICE_ROUTES)
+        .map_err(StoreError::from)?;
+    state::audit_table(&table)?;
+    let Some(current) = table
+        .get(selector_key(selector).as_slice())
+        .map_err(StoreError::from)?
+        .map(|value| decode_record(value.value(), selector))
+        .transpose()?
+    else {
+        return Ok(None);
+    };
+    if !current.conflict_digests().is_empty() {
+        return Ok(Some(DeviceRouteStoreError::RouteGenerationConflicted {
+            generation: current.maximum_generation(),
+        }));
+    }
+    if current.expired() {
+        return Ok(Some(DeviceRouteStoreError::RouteExpired {
+            generation: current.maximum_generation(),
+        }));
+    }
+    Ok(None)
 }
 
 fn persist_expired_route(

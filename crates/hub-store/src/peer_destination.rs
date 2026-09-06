@@ -560,6 +560,14 @@ mod tests {
             .resolve_peer_for_dial(&prepared, 1_000)
             .unwrap();
         assert!(matches!(expired, PeerDialSelection::EndpointOnly { .. }));
+        assert!(matches!(
+            store
+                .device_routes()
+                .resolve_peer_failover_for_dial(&prepared, 1_000),
+            Err(PeerDestinationStoreError::DeviceRoute(
+                crate::DeviceRouteStoreError::RouteExpired { generation: 1 }
+            ))
+        ));
         assert!(
             store
                 .device_routes()
@@ -772,6 +780,14 @@ mod tests {
                 crate::DeviceRouteStoreError::RouteGenerationConflicted { generation: 1 }
             ))
         ));
+        assert!(matches!(
+            store
+                .device_routes()
+                .resolve_peer_failover_for_dial(&prepared, 100),
+            Err(PeerDestinationStoreError::DeviceRoute(
+                crate::DeviceRouteStoreError::RouteGenerationConflicted { generation: 1 }
+            ))
+        ));
         assert_eq!(
             store.device_routes().state(prepared.selector()).unwrap(),
             conflicted
@@ -794,6 +810,15 @@ mod tests {
             store
                 .device_routes()
                 .resolve_peer_for_dial(&prepared, 100)
+                .unwrap(),
+            PeerDialSelection::EndpointOnly {
+                endpoint: fixture.endpoint,
+            }
+        );
+        assert_eq!(
+            store
+                .device_routes()
+                .resolve_peer_failover_for_dial(&prepared, 100)
                 .unwrap(),
             PeerDialSelection::EndpointOnly {
                 endpoint: fixture.endpoint,
