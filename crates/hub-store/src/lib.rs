@@ -55,6 +55,7 @@ mod room_channel_catch_up;
 mod room_channel_index;
 mod room_core;
 mod room_core_branding;
+mod room_core_generation;
 mod room_device_route;
 mod room_durability_store;
 mod room_existing_recovery;
