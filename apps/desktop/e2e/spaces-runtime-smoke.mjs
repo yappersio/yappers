@@ -532,6 +532,7 @@ try {
     spaceId,
     channelId,
     "paired owner initial convergence",
+    [],
   );
   step("setup", "sync", "converged");
 
@@ -547,7 +548,7 @@ try {
     step("online", "approve", "ready");
   }
 
-  await waitForConvergence(memberApps(), spaceId, channelId, "initial joined convergence");
+  await waitForConvergence(memberApps(), spaceId, channelId, "initial joined convergence", []);
   step("online", "sync", "converged");
 
   workflowPhase = "second_channel_metadata";
@@ -683,6 +684,7 @@ try {
     channelId,
     "live-member-b",
   );
+  const liveMessageIds = [ownerMessage.messageId, pairedOwnerMessage.messageId, memberMessage.messageId];
   firstMessageBindings?.bind({
     alias: "M_MEMBER_B",
     authorClient: "B",
@@ -710,7 +712,7 @@ try {
       spaceId,
       channelId,
       "live message convergence",
-      [ownerMessage.messageId, pairedOwnerMessage.messageId, memberMessage.messageId],
+      liveMessageIds,
     );
   } catch (error) {
     firstMessageConvergenceError = error;
@@ -756,12 +758,13 @@ try {
     position: 0,
   });
   assertMutationWrite(offlineChannelUpdate, "inserted", archivedLiveChannel.roomRevision);
-  await sendMessage(
+  const offlineMessage = await sendMessage(
     app("owner-a1"),
     spaceId,
     channelId,
     "offline-member-c",
   );
+  const retainedMessageIds = [...liveMessageIds, offlineMessage.messageId];
   step("offline", "update_channel", "passed");
   step("offline", "archive_channel", "passed");
   step("offline", "send_message", "passed");
@@ -775,6 +778,7 @@ try {
     spaceId,
     channelId,
     "offline catch-up convergence",
+    retainedMessageIds,
   );
   assert.equal(
     caughtUp.channels.some((channel) => channel.channelId === liveChannelId),
@@ -792,7 +796,7 @@ try {
       waitForSpaceReady(app(clientId), spaceId, `${clientId} restart`),
     ),
   );
-  await waitForConvergence(memberApps(), spaceId, channelId, "all-client restart convergence");
+  await waitForConvergence(memberApps(), spaceId, channelId, "all-client restart convergence", retainedMessageIds);
   step("restart", "restart", "converged");
 
   await assertAllowedAction(
@@ -812,6 +816,7 @@ try {
     spaceId,
     channelId,
     "edit convergence",
+    retainedMessageIds,
   );
   const editedMessage = findMessage(editedState, ownerMessage.messageId);
   assert.equal(editedMessage.text, "live-owner-edited", "edited text did not converge");
@@ -835,6 +840,7 @@ try {
     spaceId,
     channelId,
     "reaction convergence",
+    retainedMessageIds,
   );
   assert.deepEqual(
     findMessage(reactedState, ownerMessage.messageId).reactions,
@@ -856,6 +862,7 @@ try {
     spaceId,
     channelId,
     "pin convergence",
+    retainedMessageIds,
   );
   assert.equal(
     findMessage(pinnedState, ownerMessage.messageId).pinned,
@@ -870,7 +877,8 @@ try {
     channelId,
     "delete-candidate",
   );
-  await waitForConvergence(memberApps(), spaceId, channelId, "delete candidate convergence");
+  const allMessageIds = [...retainedMessageIds, deletedMessage.messageId];
+  await waitForConvergence(memberApps(), spaceId, channelId, "delete candidate convergence", allMessageIds);
   await assertAllowedAction(
     app("owner-a1"),
     spaceId,
@@ -886,6 +894,7 @@ try {
     spaceId,
     channelId,
     "delete convergence",
+    allMessageIds,
   );
   const tombstone = findMessage(deletedState, deletedMessage.messageId);
   assert.equal(tombstone.deleted, true, "delete tombstone did not converge");
@@ -1008,6 +1017,7 @@ try {
     spaceId,
     channelId,
     "post-removal convergence",
+    allMessageIds,
   );
   step("online", "remove_member", "denied");
 
@@ -1028,6 +1038,7 @@ try {
     spaceId,
     channelId,
     "paired-owner terminal convergence",
+    allMessageIds,
   );
   step("online", "ban_member", "denied");
   }
@@ -1862,7 +1873,7 @@ async function waitForConvergence(
   spaceId,
   channelId,
   label,
-  expectedMessageIds = [],
+  expectedMessageIds,
   expectedChannels = [],
   { terminalQueryError = null, settledMetadata = null } = {},
 ) {
@@ -1880,6 +1891,7 @@ async function waitForConvergence(
         clientLabel: roomDetailClientLabel(current),
         state,
       })),
+      expectedMessageIds,
       setFailureKind,
     );
     if (convergedRound === null) return null;
