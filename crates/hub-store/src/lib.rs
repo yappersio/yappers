@@ -331,7 +331,8 @@ pub use room_core_branding::{
 };
 pub use room_core_generation::{
     AdmittedRoomCoreCheckpointAuthoring, MAX_ROOM_CORE_GENERATION_HISTORY_ENTRIES,
-    PreparedRoomCoreCheckpointAuthoring, RoomCoreCheckpointAuthorFacts,
+    PreparedRoomCoreCheckpointAuthoring, PreparedRoomCoreGenerationHistory,
+    RoomCoreCheckpointAuthorFacts,
     RoomCoreCheckpointAuthoringContext, RoomCoreCheckpointAuthoringError,
     RoomCoreCheckpointAuthoringGuard, RoomCoreGenerationDocumentSummary,
     RoomCoreGenerationHistoryEntryInput, RoomCoreGenerationHistoryIndex,
