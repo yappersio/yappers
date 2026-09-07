@@ -21,5 +21,6 @@ zune-core.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]
+iroh = { workspace = true, features = ["test-utils"] }
 postcard.workspace = true
 tempfile = "=3.20.0"
