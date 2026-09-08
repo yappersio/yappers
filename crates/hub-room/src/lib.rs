@@ -209,6 +209,11 @@ pub use retained_recovery::{
     recover_persisted_retained_room_closure, recover_retained_room_closure,
     recover_sibling_retained_room_closure, validate_sibling_authority_reference,
 };
+#[doc(hidden)]
+pub use retained_recovery::{
+    RetainedRoomAuthorityAudit, RetainedRoomIndexAudit, RetainedRoomRetentionAudit,
+    RetainedRoomSegmentAudit, recover_checkpointed_persisted_retained_room_closure,
+};
 pub use retention_admission::{
     AcceptedRoomRetentionEvidence, RoomRetentionAdmissionError, RoomRetentionAdmissionInput,
     RoomRetentionRecoveryAdmissionInput, RoomRetentionRecoveryEvidence,
