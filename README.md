@@ -18,10 +18,13 @@ formats are not stable yet.
 - `hub-app`: product use cases and application state.
 - `apps/dev-cli`: development and integration-test harness.
 
-Product and protocol authority lives in
-[docs/foundation](docs/foundation/README.md). Phase execution plans live in
-[docs/implementation](docs/implementation/README.md). The current checkpoint is
-recorded in [STATUS.md](STATUS.md).
+The current execution plan is the [public MVP plan](docs/mvp-plan.md).
+Unchanged product and protocol principles live in the
+[archived foundation](.archive/foundation/README.md); historical implementation
+references live in the [archived phase plans](.archive/implementation/README.md).
+The plan explicitly supersedes selected older product scopes and requires M01
+to update affected ADR contracts before implementation. Current checkpoints are
+[backend/release](STATUS.md) and [desktop frontend](apps/desktop/STATUS.md).
 
 ## Development
 
