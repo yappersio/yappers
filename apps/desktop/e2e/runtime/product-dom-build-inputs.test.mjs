@@ -36,8 +36,11 @@ test("desktop build rerun closure covers local executable inputs without broad r
     "src",
     "icons",
     "tauri.conf.json",
+    "tauri.linux.conf.json",
+    "tauri.macos.conf.json",
     "../src",
     "../dist",
+    "../index.html",
     "../package.json",
     "../package-lock.json",
     "../tsconfig.json",
@@ -50,12 +53,11 @@ test("desktop build rerun closure covers local executable inputs without broad r
   assert.equal(configuredPaths.some((entry) => /(?:^|\/)node_modules(?:\/|$)/u.test(entry)), false);
   assert.doesNotMatch(rerunFunction, /rerun-if-changed=.*repo_root\.display/u);
 
-  const patchSection = cargoSource.split("[patch.crates-io]")[1]?.split(/^\[/mu)[0] ?? "";
-  const vendorPaths = [...patchSection.matchAll(/path\s*=\s*"(vendor\/[^"]+)"/gu)]
+  const localDependencyPaths = [...cargoSource.matchAll(/\bpath\s*=\s*"([^"]+)"/gu)]
     .map((match) => match[1]);
-  assert.ok(vendorPaths.length > 0, "workspace patch section has no local vendor path");
+  assert.ok(localDependencyPaths.length > 0, "workspace has no local dependency paths");
   assert.ok(
-    vendorPaths.every((entry) => repoPaths.some((root) => entry === root || entry.startsWith(`${root}/`))),
-    "a patched vendor path is outside desktop build rerun coverage",
+    localDependencyPaths.every((entry) => repoPaths.some((root) => entry === root || entry.startsWith(`${root}/`))),
+    "a local dependency path is outside desktop build rerun coverage",
   );
 });
