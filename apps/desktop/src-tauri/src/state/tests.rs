@@ -1,6 +1,153 @@
 use super::*;
 
 #[cfg(windows)]
+#[tokio::test]
+async fn missing_attachment_keeps_content_runtime_and_repair_clears_degradation() {
+    use hub_app::{PreparedAttachmentMessage, RoomAttachmentCreate, RoomMessageCreate};
+    use hub_core::{
+        content::ContentFileName,
+        room_attachment::{RoomAttachmentCapabilities, RoomAttachmentMediaClass},
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open(Some(directory.path())).unwrap();
+    state.create_account().await.unwrap();
+    let space = serde_json::to_value(
+        state
+            .create_space(
+                "attachment recovery".to_owned(),
+                SpaceVisibility::Unlisted,
+                SpaceJoinPolicy::Open,
+            )
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let space_id = space["spaceId"].as_str().unwrap().to_owned();
+    let channel = serde_json::to_value(
+        state
+            .create_space_channel(space_id.clone(), "general".to_owned(), None, 0)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let room_id = hub_core::ids::RoomId::from_bytes(decode_test_id(&space_id));
+    let channel_id = hub_core::ids::RoomChannelId::from_bytes(decode_test_id(
+        channel["channel"]["channelId"].as_str().unwrap(),
+    ));
+    let files = tempfile::tempdir().unwrap();
+    let source_path = files.path().join("recover.txt");
+    std::fs::write(&source_path, b"recover attachment bytes").unwrap();
+    let author_blobs = FilesystemBlobStore::load(files.path().join("author-blobs"))
+        .await
+        .unwrap();
+    let content_operation = state.app.begin_content_operation().unwrap();
+    let now = now_ms().unwrap();
+    let staged = state
+        .app
+        .rooms()
+        .stage_attachment_message(
+            &content_operation,
+            &author_blobs,
+            room_id,
+            channel_id,
+            RoomMessageCreate {
+                expected_room_revision: state
+                    .app
+                    .current_room_authority(room_id)
+                    .unwrap()
+                    .revision(),
+                idempotency_key: [0xa7; 32],
+                text: Some("attachment".to_owned()),
+                mentioned_account_ids: Vec::new(),
+            },
+            vec![RoomAttachmentCreate {
+                source_path,
+                temporary_directory: files.path().to_owned(),
+                file_name: ContentFileName::new("recover.txt".to_owned()).unwrap(),
+                media_type: None,
+                capabilities: RoomAttachmentCapabilities {
+                    download: true,
+                    member_regrant: false,
+                    media_class: RoomAttachmentMediaClass::GENERIC,
+                },
+                expires_at_ms: None,
+            }],
+            now,
+            now + 60_000,
+            1,
+        )
+        .await
+        .unwrap();
+    let write = state.app.rooms().write_operation().await;
+    let device = state.app.unlock_local_device_platform_user().await.unwrap();
+    let prepared = write
+        .prepare_attachment_message(device.signing_device(), staged)
+        .map_err(|failure| failure.into_parts().0)
+        .unwrap();
+    device.lock();
+    let PreparedAttachmentMessage::Import(import) = prepared else {
+        panic!("new attachment must import")
+    };
+    let finalize = import
+        .import_attachment_message(&author_blobs)
+        .await
+        .map_err(|failure| failure.into_parts().0)
+        .unwrap();
+    let device = state.app.unlock_local_device_platform_user().await.unwrap();
+    let authored = finalize
+        .finalize_attachment_message(device.signing_device())
+        .map_err(|failure| failure.into_parts().0)
+        .unwrap();
+    device.lock();
+    drop(write);
+    drop(content_operation);
+    let accepted = state
+        .app
+        .store()
+        .space_attachments()
+        .accepted_publication_by_message(room_id, channel_id, authored.message_id)
+        .unwrap()
+        .unwrap();
+    let hub_store::AcceptedSpaceAttachmentPublicationLookup::Active(accepted) = accepted else {
+        panic!("attachment must be active")
+    };
+    let descriptor = &accepted.records[0].accepted.descriptor;
+    let ciphertext = files.path().join("recover.ciphertext");
+    author_blobs
+        .export_ciphertext(descriptor.binding.ciphertext_blob_hash, &ciphertext)
+        .await
+        .unwrap();
+    author_blobs.shutdown().await.unwrap();
+
+    let before = state.revision();
+    let report = state.initialize_content_storage().await.unwrap();
+    assert_eq!(report.attachments.unavailable_pins, 1);
+    assert!(state.content_blobs.lock().await.is_some());
+    assert!(state.network.lock().await.has_content_runtime());
+    let degraded = state.snapshot().unwrap();
+    assert!(degraded.backend.content_storage_degraded);
+    assert!(degraded.revision > before);
+    let blobs = state.content_blobs.lock().await.as_ref().unwrap().clone();
+    blobs
+        .import_pinned_space_attachment_ciphertext(
+            &ciphertext,
+            descriptor.attachment_id,
+            descriptor.binding.ciphertext_blob_hash,
+            descriptor.binding.ciphertext_bytes,
+        )
+        .await
+        .unwrap();
+    state.run_content_gc_maintenance().await.unwrap();
+    let repaired = state.snapshot().unwrap();
+    assert!(!repaired.backend.content_storage_degraded);
+    assert!(repaired.revision > degraded.revision);
+    assert!(state.network.lock().await.has_content_runtime());
+    drop(blobs);
+    state.shutdown_content_storage().await.unwrap();
+}
+
+#[cfg(windows)]
 use super::friendship::{FriendInvitePublicationTestGate, FriendInvitePublicationTestGates};
 
 #[cfg(windows)]
@@ -538,9 +685,9 @@ async fn content_storage_initializes_reconciles_and_shuts_down() {
     let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
 
     let report = state.initialize_content_storage().await.unwrap();
-    assert_eq!(report.scanned_pins, 0);
-    assert_eq!(report.retained_pins, 0);
-    assert_eq!(report.removed_orphans, 0);
+    assert_eq!(report.content_pins.scanned_pins, 0);
+    assert_eq!(report.content_pins.retained_pins, 0);
+    assert_eq!(report.content_pins.removed_orphans, 0);
     assert!(directory.path().join(CONTENT_BLOB_DIRECTORY).is_dir());
     assert!(state.content_blobs.lock().await.is_some());
     assert!(state.network.lock().await.has_content_runtime());
@@ -617,8 +764,8 @@ async fn branding_release_is_drained_before_full_network_start() {
     blobs.shutdown().await.unwrap();
 
     let report = state.initialize_content_storage().await.unwrap();
-    assert_eq!(report.removed_branding_orphans, 1);
-    assert_eq!(report.completed_branding_releases, 1);
+    assert_eq!(report.content_pins.removed_branding_orphans, 1);
+    assert_eq!(report.content_pins.completed_branding_releases, 1);
     assert!(
         state
             .content_blobs

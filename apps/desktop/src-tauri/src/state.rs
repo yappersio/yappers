@@ -16,8 +16,8 @@ use hub_app::{
     ContentPinReconciliationError, ContentPinReconciliationReport, ContentResourceSignals,
     FriendPrivateDecisionError, HubApp, LocalAccountActivationError, LocalDeviceUnlockError,
     ProfileAuthoringError, RelationshipPublicationRuntimeSnapshot, RoomCreationError,
-    StateInvalidation, collect_next_content_gc, reconcile_content_pins,
-    reconcile_space_attachment_storage, recover_content_gc_claims,
+    SpaceAttachmentReconciliationReport, StateInvalidation, collect_next_content_gc,
+    reconcile_content_pins, reconcile_space_attachment_storage, recover_content_gc_claims,
 };
 use hub_core::{
     ids::{AccountId, DeliveryId, FriendRequestId},
@@ -908,6 +908,19 @@ pub enum DesktopContentInitializationError {
     Reconciliation(#[from] ContentPinReconciliationError),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ContentStorageInitializationReport {
+    content_pins: ContentPinReconciliationReport,
+    attachments: SpaceAttachmentReconciliationReport,
+    gc_deferred: bool,
+}
+
+impl ContentStorageInitializationReport {
+    fn degraded(&self) -> bool {
+        self.attachments.unavailable_pins > 0 || self.gc_deferred
+    }
+}
+
 impl DesktopState {
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
@@ -1178,9 +1191,10 @@ impl DesktopState {
         self.build_snapshot(account, self.revision.load(Ordering::Acquire))
     }
 
-    pub async fn initialize_content_storage(
+    pub(crate) async fn initialize_content_storage(
         &self,
-    ) -> Result<ContentPinReconciliationReport, DesktopContentInitializationError> {
+    ) -> Result<ContentStorageInitializationReport, DesktopContentInitializationError> {
+        let generation = self.network_generation_value.load(Ordering::Acquire);
         let _lifecycle = self.lifecycle_serialization.lock().await;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopContentInitializationError::ShuttingDown);
@@ -1189,10 +1203,11 @@ impl DesktopState {
             now_ms().map_err(|_| ContentPinReconciliationError::ClockUnavailable)?;
         let mut content_blobs = self.content_blobs.lock().await;
         if let Some(blobs) = content_blobs.as_ref() {
-            return self
+            let report = self
                 .initialize_open_content_storage(blobs, reconciliation_now_ms)
-                .await
-                .map_err(Into::into);
+                .await?;
+            self.set_content_storage_degraded_for_generation(generation, report.degraded());
+            return Ok(report);
         }
         let root = self.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
         let blobs = FilesystemBlobStore::load(root)
@@ -1219,6 +1234,7 @@ impl DesktopState {
                     *cleanup_runtime =
                         Some(DesktopContentCleanupRuntime::start(Arc::clone(&self.app)));
                 }
+                self.set_content_storage_degraded_for_generation(generation, report.degraded());
                 Ok(report)
             }
             Err(error) => {
@@ -1310,8 +1326,9 @@ impl DesktopState {
         &self,
         blobs: &FilesystemBlobStore,
         now_ms: u64,
-    ) -> Result<ContentPinReconciliationReport, ContentPinReconciliationError> {
+    ) -> Result<ContentStorageInitializationReport, ContentPinReconciliationError> {
         let recovery = recover_content_gc_claims(&self.app, blobs, now_ms).await?;
+        let mut gc_deferred = !recovery.failures.is_empty();
         if let Some(failure) = recovery
             .failures
             .into_iter()
@@ -1319,17 +1336,24 @@ impl DesktopState {
         {
             return Err(failure.error.into());
         }
-        reconcile_space_attachment_storage(&self.app, blobs, now_ms).await?;
+        let attachments = reconcile_space_attachment_storage(&self.app, blobs, now_ms).await?;
         let report = reconcile_content_pins(&self.app, blobs, now_ms).await?;
         for _ in 0..CONTENT_GC_BATCH_LIMIT {
             match collect_next_content_gc(&self.app, blobs, now_ms).await {
                 Ok(Some(_)) => {}
                 Ok(None) => break,
                 Err(error) if error.is_terminal() => return Err(error.into()),
-                Err(_) => break,
+                Err(_) => {
+                    gc_deferred = true;
+                    break;
+                }
             }
         }
-        Ok(report)
+        Ok(ContentStorageInitializationReport {
+            content_pins: report,
+            attachments,
+            gc_deferred,
+        })
     }
 
     pub async fn run_content_gc_maintenance(&self) -> Result<(), ContentPinReconciliationError> {
@@ -1347,12 +1371,11 @@ impl DesktopState {
         let Some(blobs) = content_blobs.as_ref() else {
             return Ok(());
         };
-        let result = self
-            .initialize_open_content_storage(blobs, now_ms)
-            .await
-            .map(|_| ());
-        self.set_content_storage_degraded_if_active(result.is_err());
-        result
+        let result = self.initialize_open_content_storage(blobs, now_ms).await;
+        self.set_content_storage_degraded_if_active(
+            result.as_ref().map_or(true, |report| report.degraded()),
+        );
+        result.map(|_| ())
     }
 
     #[must_use]
@@ -1546,14 +1569,18 @@ impl DesktopState {
         }
         let content_storage_open = self.content_blobs.lock().await.is_some();
         if !content_storage_open {
-            if self.initialize_content_storage().await.is_err() {
-                self.set_content_storage_degraded_for_generation(generation, true);
-                return self.set_network_condition_for_generation(
-                    generation,
-                    NetworkCondition::failed(DesktopNetworkFailure::ContentStorage),
-                );
+            match self.initialize_content_storage().await {
+                Ok(report) => {
+                    self.set_content_storage_degraded_for_generation(generation, report.degraded());
+                }
+                Err(_) => {
+                    self.set_content_storage_degraded_for_generation(generation, true);
+                    return self.set_network_condition_for_generation(
+                        generation,
+                        NetworkCondition::failed(DesktopNetworkFailure::ContentStorage),
+                    );
+                }
             }
-            self.set_content_storage_degraded_for_generation(generation, false);
         }
         let mut generation_changes = self.network_generation.subscribe();
         let mut revision = None;
