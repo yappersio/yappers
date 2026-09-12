@@ -58,16 +58,20 @@ function ErrorState({ code, onRetry }: { code: string; onRetry(): void }) {
       <AlertIcon aria-hidden="true" size={28} />
       <h1>{messages.app.appOpenFailed}</h1>
       <p>
-        {code === "store_unavailable"
+        {code === "store_schema_reset_required"
+          ? messages.app.schemaResetRequired
+          : code === "store_unavailable"
           ? messages.app.localDataUnavailable
           : messages.app.backendUnavailable}
       </p>
       <p className="diagnostic-code">
         {messages.app.diagnosticCode(diagnosticCode)}
       </p>
-      <HubButton type="button" onClick={onRetry}>
-        {messages.common.retry}
-      </HubButton>
+      {code !== "store_schema_reset_required" && (
+        <HubButton type="button" onClick={onRetry}>
+          {messages.common.retry}
+        </HubButton>
+      )}
     </div>
   );
 }
@@ -88,7 +92,6 @@ function ReadyState({
   return (
     <SolidSurface className="workspace">
       {(account.state !== "recovery_required" ||
-        snapshot.backend.prereleaseDataArchived ||
         snapshot.backend.contentStorageDegraded) && (
         <div className="health-row">
           {account.state !== "recovery_required" && (
@@ -99,12 +102,6 @@ function ReadyState({
                 account.state === "uninitialized" ? account.pairing : null
               }
             />
-          )}
-          {snapshot.backend.prereleaseDataArchived && (
-            <span className="health-warning" role="status">
-              <AlertIcon aria-hidden="true" size={15} />
-              {messages.app.prereleaseDataArchived}
-            </span>
           )}
           {snapshot.backend.contentStorageDegraded && (
             <span className="health-warning" role="status">

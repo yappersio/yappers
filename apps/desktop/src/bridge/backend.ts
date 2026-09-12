@@ -86,7 +86,6 @@ export interface AppSnapshot {
     storeOpen: boolean;
     schemaVersion: number;
     supportedSchemaVersion: number;
-    prereleaseDataArchived: boolean;
     contentStorageDegraded: boolean;
     network: {
       state:

@@ -12,17 +12,15 @@ pub fn install(_app: &mut App) -> tauri::Result<()> {
 
 pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
     if matches!(event, RunEvent::Exit) {
+        let Some(state) = app.try_state::<DesktopState>() else {
+            return;
+        };
         let outcome = tauri::async_runtime::block_on(async {
-            tokio::time::timeout(
-                EXIT_SHUTDOWN_TIMEOUT,
-                app.state::<DesktopState>().shutdown_network(),
-            )
-            .await
-            .ok()
+            tokio::time::timeout(EXIT_SHUTDOWN_TIMEOUT, state.shutdown_network())
+                .await
+                .ok()
         });
-        let clean = app
-            .state::<DesktopState>()
-            .consume_shutdown_outcome(outcome);
+        let clean = state.consume_shutdown_outcome(outcome);
         if !clean {
             eprintln!("Hub mobile shutdown completed in a degraded state");
         }

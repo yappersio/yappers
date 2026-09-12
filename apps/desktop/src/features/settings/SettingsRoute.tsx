@@ -153,7 +153,6 @@ export function SettingsRoute({
                 <DiagnosticRow label={messages.settings.schemaVersion} value={snapshot.backend.schemaVersion} />
                 <DiagnosticRow label={messages.settings.supportedSchemaVersion} value={snapshot.backend.supportedSchemaVersion} />
                 <DiagnosticRow label={messages.settings.storeOpen} value={snapshot.backend.storeOpen ? messages.settings.yes : messages.settings.no} />
-                <DiagnosticRow label={messages.settings.prereleaseArchived} value={snapshot.backend.prereleaseDataArchived ? messages.settings.yes : messages.settings.no} />
                 <DiagnosticRow label={messages.settings.contentDegraded} value={snapshot.backend.contentStorageDegraded ? messages.settings.yes : messages.settings.no} />
                 <DiagnosticRow label={messages.settings.coarseNetwork} value={messages.activity.networkState(snapshot.backend.network.state)} />
               </dl>

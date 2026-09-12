@@ -42,15 +42,6 @@ pub enum StoreError {
     MissingSchema,
     #[error("Hub database table set is missing, extra, or incompatible")]
     TableSetMismatch,
-    #[error(
-        "cannot archive incompatible prerelease Hub data during {operation} at {path}: {source}"
-    )]
-    PrereleaseArchiveIo {
-        operation: &'static str,
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
     #[error("Hub durable index is corrupt: {0}")]
     Corrupt(&'static str),
     #[error("vault record does not exist")]

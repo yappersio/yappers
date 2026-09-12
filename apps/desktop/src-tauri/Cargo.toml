@@ -47,6 +47,7 @@ tauri-plugin-wdio-webdriver = { version = "=1.3.0-next.1", optional = true }
 hub-audio-platform.workspace = true
 
 [dev-dependencies]
+redb.workspace = true
 hub-app = { workspace = true, features = ["internal-test-hooks"] }
 hub-room.workspace = true
 hub-viewbase = { path = "../../../crates/hub-viewbase" }

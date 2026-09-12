@@ -238,19 +238,12 @@ function ReadyDesktopShell({
 
           <section className="product-view">
             {(refreshError ||
-              backend.prereleaseDataArchived ||
               backend.contentStorageDegraded) && (
               <div className="product-notices" role="status">
                 {refreshError && (
                   <span className="product-refresh-error" role="alert">
                     <AlertIcon aria-hidden="true" size={15} />
                     {messages.app.refreshFailed}
-                  </span>
-                )}
-                {backend.prereleaseDataArchived && (
-                  <span>
-                    <AlertIcon aria-hidden="true" size={15} />
-                    {messages.app.prereleaseDataArchived}
                   </span>
                 )}
                 {backend.contentStorageDegraded && (

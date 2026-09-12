@@ -20,7 +20,6 @@ function snapshot(
       storeOpen: true,
       schemaVersion: 20,
       supportedSchemaVersion: 20,
-      prereleaseDataArchived: false,
       contentStorageDegraded: false,
       network: { state: "waiting_for_account" },
       mailbox: { state: "ready" },
@@ -74,6 +73,16 @@ async function settle() {
 }
 
 describe("snapshot coordinator", () => {
+  it("keeps schema rejection in startup error without inventing an account", async () => {
+    const test = harness(async () => {
+      throw { code: "store_schema_reset_required" };
+    });
+    await test.coordinator.start();
+    expect(test.store.getState().loadState).toEqual({
+      kind: "error", code: "store_schema_reset_required",
+    });
+    expect(test.store.getState().revision).toBe(-1);
+  });
   it("fetches the initial snapshot", async () => {
     const test = harness(async () => snapshot(1));
 

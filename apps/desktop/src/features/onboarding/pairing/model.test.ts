@@ -61,7 +61,6 @@ function approvedResponse(): ApprovedPairingResponse {
         storeOpen: true,
         schemaVersion: 1,
         supportedSchemaVersion: 1,
-        prereleaseDataArchived: false,
         contentStorageDegraded: false,
         network: { state: "ready" },
         mailbox: { state: "ready" },

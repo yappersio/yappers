@@ -990,13 +990,6 @@ impl HubApp {
         Store::open(data_dir).map(|store| Self::from_shared_store(Arc::new(store)))
     }
 
-    pub fn open_with_prerelease_recovery(
-        data_dir: Option<&Path>,
-    ) -> StoreResult<(Self, Option<std::path::PathBuf>)> {
-        Store::open_with_prerelease_recovery(data_dir)
-            .map(|(store, archive)| (Self::from_shared_store(Arc::new(store)), archive))
-    }
-
     fn from_shared_store(store: Arc<Store>) -> Self {
         let (account_changes, _) = tokio::sync::broadcast::channel(ACCOUNT_STATE_CHANGE_CAPACITY);
         let physical_blob_operations = Arc::new(PhysicalBlobOperationCoordinator::new());

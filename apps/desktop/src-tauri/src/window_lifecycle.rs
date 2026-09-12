@@ -121,16 +121,16 @@ pub fn handle_run_event(app: &AppHandle, event: RunEvent) {
             }
         }
         RunEvent::Exit if app.state::<QuitCoordinator>().phase() != QuitPhase::ReadyToExit => {
+            let Some(state) = app.try_state::<DesktopState>() else {
+                app.state::<QuitCoordinator>().mark_ready_to_exit();
+                return;
+            };
             let outcome = tauri::async_runtime::block_on(async {
-                tokio::time::timeout(
-                    QUIT_SHUTDOWN_TIMEOUT,
-                    app.state::<DesktopState>().shutdown_network(),
-                )
-                .await
-                .ok()
+                tokio::time::timeout(QUIT_SHUTDOWN_TIMEOUT, state.shutdown_network())
+                    .await
+                    .ok()
             });
-            app.state::<DesktopState>()
-                .consume_shutdown_outcome(outcome);
+            state.consume_shutdown_outcome(outcome);
         }
         _ => {}
     }
@@ -157,6 +157,11 @@ pub(crate) fn show_main_window(app: &AppHandle) {
 
 fn request_quit(app: &AppHandle) {
     if !app.state::<QuitCoordinator>().begin_shutdown() {
+        return;
+    }
+    if app.try_state::<DesktopState>().is_none() {
+        app.state::<QuitCoordinator>().mark_ready_to_exit();
+        app.exit(CLEAN_EXIT_CODE);
         return;
     }
     let app = app.clone();

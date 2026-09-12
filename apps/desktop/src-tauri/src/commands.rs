@@ -660,8 +660,16 @@ impl From<DesktopStateError> for CommandError {
 }
 
 #[tauri::command]
-pub fn get_app_snapshot(state: State<'_, DesktopState>) -> Result<AppSnapshot, CommandError> {
-    state.snapshot().map_err(Into::into)
+pub fn get_app_snapshot(app: AppHandle) -> Result<AppSnapshot, CommandError> {
+    match app.try_state::<DesktopState>() {
+        Some(state) => state.snapshot().map_err(Into::into),
+        None => Err(CommandError {
+            code: app
+                .try_state::<crate::state::DesktopStartupFailure>()
+                .map_or("store_unavailable", |failure| failure.code()),
+            diagnostic: None,
+        }),
+    }
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]

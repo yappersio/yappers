@@ -6,9 +6,10 @@ export const appMessages = {
   appOpening: "Opening Hub",
   appOpenFailed: "Hub could not be opened",
   localDataUnavailable: "Local data could not be read.",
+  schemaResetRequired:
+    "This version cannot open your local data format. Your account and files have been kept. Quit Hub and use a compatible version, or back up your data before explicitly resetting development data.",
   backendUnavailable: "Backend is not responding.",
   diagnosticCode: (code: string) => `Diagnostic code: ${code}`,
-  prereleaseDataArchived: "Old development data was archived.",
   contentStorageDegraded: "Content storage needs maintenance.",
   pairingFailed: "Pairing failed",
   syncWaiting: "Sync waiting",

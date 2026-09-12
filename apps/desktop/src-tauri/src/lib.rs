@@ -45,7 +45,19 @@ pub fn run() {
     let builder = avatar_protocol::register(builder);
     let app = builder
         .setup(|app| {
-            let state = tauri::async_runtime::block_on(state::DesktopState::open_embedded(None))?;
+            let state =
+                match tauri::async_runtime::block_on(state::DesktopState::open_embedded(None)) {
+                    Ok(state) => state,
+                    Err(error) => {
+                        if let Some(failure) = state::DesktopStartupFailure::from_open_error(&error)
+                        {
+                            app.manage(failure);
+                            window_lifecycle::install(app)?;
+                            return Ok(());
+                        }
+                        return Err(error.into());
+                    }
+                };
             tauri::async_runtime::block_on(state.initialize_content_storage())?;
             app.manage(state);
             window_lifecycle::install(app)?;

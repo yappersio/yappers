@@ -107,7 +107,6 @@ export const settingsMessages = {
   schemaVersion: "Schema version",
   supportedSchemaVersion: "Supported schema version",
   storeOpen: "Store open",
-  prereleaseArchived: "Prerelease data archived",
   contentDegraded: "Content storage degraded",
   coarseNetwork: "Local network service state",
   yes: "Yes",

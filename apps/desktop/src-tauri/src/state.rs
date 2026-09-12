@@ -104,7 +104,6 @@ pub struct DesktopState {
     session_id: u64,
     revision: AtomicU64,
     schema_version: u64,
-    prerelease_data_archived: bool,
     account: Mutex<StartupAccount>,
     operations: AsyncMutex<()>,
     joiner_pairing: Mutex<JoinerPairingState>,
@@ -321,7 +320,6 @@ struct BackendSnapshot {
     store_open: bool,
     schema_version: u64,
     supported_schema_version: u64,
-    prerelease_data_archived: bool,
     content_storage_degraded: bool,
     network: NetworkSnapshot,
     mailbox: MailboxSnapshot,
@@ -877,6 +875,31 @@ pub enum DesktopOpenError {
     ContentStorage(#[from] DesktopContentInitializationError),
 }
 
+/// Startup can show a schema error without constructing a replacement account.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DesktopStartupFailure {
+    SchemaResetRequired,
+}
+
+impl DesktopStartupFailure {
+    pub(crate) fn from_open_error(error: &DesktopOpenError) -> Option<Self> {
+        match error {
+            DesktopOpenError::Store(
+                StoreError::UnsupportedSchema { .. }
+                | StoreError::MissingSchema
+                | StoreError::TableSetMismatch,
+            ) => Some(Self::SchemaResetRequired),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn code(self) -> &'static str {
+        match self {
+            Self::SchemaResetRequired => "store_schema_reset_required",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum DesktopContentInitializationError {
     #[error("desktop content runtime is shutting down")]
@@ -1082,7 +1105,7 @@ impl DesktopState {
         data_dir: Option<&Path>,
         network_config: Option<DesktopNetworkConfig>,
     ) -> Result<Self, DesktopOpenError> {
-        let (app, archived_data) = HubApp::open_with_prerelease_recovery(data_dir)?;
+        let app = HubApp::open(data_dir)?;
         let app = Arc::new(app);
         let schema_version = app.store().schema_version()?;
         let account = match app.activate_local_account() {
@@ -1110,7 +1133,6 @@ impl DesktopState {
             session_id,
             revision: AtomicU64::new(0),
             schema_version,
-            prerelease_data_archived: archived_data.is_some(),
             account: Mutex::new(account),
             operations: AsyncMutex::new(()),
             joiner_pairing: Mutex::new(joiner_pairing),
@@ -2241,7 +2263,6 @@ impl DesktopState {
                 store_open: true,
                 schema_version: self.schema_version,
                 supported_schema_version: hub_store::Store::supported_schema_version(),
-                prerelease_data_archived: self.prerelease_data_archived,
                 content_storage_degraded: self.content_storage_degraded.load(Ordering::Acquire),
                 network: self.network_condition().status.into(),
                 mailbox: self.mailbox_status().into(),

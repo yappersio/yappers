@@ -13,7 +13,69 @@ use hub_store::{
     PhysicalBlobGcClaimToken, PhysicalBlobKey, PhysicalBlobLeaseToken, PhysicalBlobOwner,
     PhysicalBlobOwnerKind, RoomBrandingBinding, RoomBrandingPreparationId, Store, StoreError,
 };
-use redb::{ReadableDatabase, ReadableTableMetadata, TableDefinition, TableHandle};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
+
+#[derive(Debug, PartialEq, Eq)]
+struct SchemaSnapshot {
+    version: Option<u64>,
+    tables: BTreeSet<String>,
+    records: Vec<(String, Vec<u8>, Vec<u8>)>,
+}
+
+fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
+    let database = redb::Database::open(data_dir.join("hub.redb")).unwrap();
+    let read = database.begin_read().unwrap();
+    let version = read
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .get("schema_version")
+        .unwrap()
+        .map(|value| value.value());
+    let tables: BTreeSet<_> = read
+        .list_tables()
+        .unwrap()
+        .map(|table| table.name().to_owned())
+        .collect();
+    let mut records = Vec::new();
+    for name in [
+        "room_join_grants",
+        "room_branding_records",
+        "content_pins",
+        "physical_blob_records",
+        "physical_blob_owners",
+        "physical_blob_leases",
+        "physical_blob_gc_claims",
+        "content_gc_claims",
+        "local_diagnostics",
+        "local_diagnostic_allocators",
+    ] {
+        if tables.contains(name) {
+            let table = read
+                .open_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap();
+            for entry in table.iter().unwrap() {
+                let (key, value) = entry.unwrap();
+                records.push((
+                    name.to_owned(),
+                    key.value().to_vec(),
+                    value.value().to_vec(),
+                ));
+            }
+        }
+    }
+    assert!(std::fs::read_dir(data_dir).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("incompatible-data-")
+    }));
+    SchemaSnapshot {
+        version,
+        tables,
+        records,
+    }
+}
 
 const EXPECTED_TABLES: [&str; 153] = [
     "meta",
@@ -229,7 +291,7 @@ fn replay_quota_admission_uses_usage_point_load_without_table_scans() {
 }
 
 #[test]
-fn baseline_thirty_two_table_mismatch_is_archived_before_recreation() {
+fn baseline_thirty_two_table_mismatch_is_rejected_before_recreation() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -248,23 +310,17 @@ fn baseline_thirty_two_table_mismatch_is_archived_before_recreation() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
 
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(
-        archive
-            .expect("v32 database should be archived")
-            .join("hub.redb")
-            .exists()
-    );
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_thirty_five_without_inbox_compaction_is_archived_before_recreation() {
+fn baseline_thirty_five_without_inbox_compaction_is_rejected_before_recreation() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -285,23 +341,17 @@ fn baseline_thirty_five_without_inbox_compaction_is_archived_before_recreation()
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
 
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(
-        archive
-            .expect("v35 database should be archived")
-            .join("hub.redb")
-            .exists()
-    );
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_thirty_six_without_replay_usage_is_archived_before_recreation() {
+fn baseline_thirty_six_without_replay_usage_is_rejected_before_recreation() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -322,23 +372,17 @@ fn baseline_thirty_six_without_replay_usage_is_archived_before_recreation() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
 
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(
-        archive
-            .expect("v36 database should be archived")
-            .join("hub.redb")
-            .exists()
-    );
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_thirty_seven_without_mailbox_terminal_is_archived_before_recreation() {
+fn baseline_thirty_seven_without_mailbox_terminal_is_rejected_before_recreation() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -359,22 +403,16 @@ fn baseline_thirty_seven_without_mailbox_terminal_is_archived_before_recreation(
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(
-        archive
-            .expect("v37 database should be archived")
-            .join("hub.redb")
-            .exists()
-    );
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_thirty_eight_same_table_set_is_archived_before_current_decode() {
+fn baseline_thirty_eight_same_table_set_is_rejected_before_current_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -390,6 +428,7 @@ fn baseline_thirty_eight_same_table_set_is_archived_before_current_decode() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -397,18 +436,11 @@ fn baseline_thirty_eight_same_table_set_is_archived_before_current_decode() {
             supported: CURRENT_SCHEMA_VERSION,
         })
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(
-        archive
-            .expect("v38 database should be archived")
-            .join("hub.redb")
-            .exists()
-    );
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_thirty_nine_without_completion_table_is_archived_and_reset() {
+fn baseline_thirty_nine_without_completion_table_is_rejected_without_reset() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -431,22 +463,16 @@ fn baseline_thirty_nine_without_completion_table_is_archived_and_reset() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(
-        archive
-            .expect("v39 database should be archived")
-            .join("hub.redb")
-            .exists()
-    );
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_twenty_six_is_archived_before_approval_intent_decode() {
+fn baseline_twenty_six_is_rejected_before_approval_intent_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -462,6 +488,7 @@ fn baseline_twenty_six_is_archived_before_approval_intent_decode() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -469,26 +496,11 @@ fn baseline_twenty_six_is_archived_before_approval_intent_decode() {
             supported: CURRENT_SCHEMA_VERSION,
         })
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(archive.unwrap().join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    assert!(
-        reopened
-            .room_join_intake()
-            .page_room(
-                hub_core::ids::AccountId::from_bytes([1; 32]),
-                hub_core::ids::RoomId::from_bytes([2; 32]),
-                None,
-                1,
-            )
-            .unwrap()
-            .records
-            .is_empty()
-    );
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
+fn baseline_twenty_four_admin_grants_are_rejected_before_origin_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -509,6 +521,7 @@ fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -517,22 +530,7 @@ fn baseline_twenty_four_admin_grants_are_archived_before_origin_decode() {
         })
     ));
 
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    let archive = archive.expect("v24 database should be archived");
-    assert!(archive.join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let reopened_path = reopened.database_path();
-    drop(reopened);
-
-    let database = redb::Database::open(reopened_path).unwrap();
-    let read = database.begin_read().unwrap();
-    assert_eq!(
-        read.open_table(TableDefinition::<&[u8], &[u8]>::new("room_join_grants"))
-            .unwrap()
-            .len()
-            .unwrap(),
-        0
-    );
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[derive(serde::Serialize)]
@@ -548,7 +546,7 @@ struct BaselineOnePhysicalLease {
 }
 
 #[test]
-fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
+fn baseline_one_physical_lease_is_rejected_before_scoped_lease_recovery() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -586,6 +584,7 @@ fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -593,13 +592,11 @@ fn baseline_one_physical_lease_is_archived_before_scoped_lease_recovery() {
             supported: CURRENT_SCHEMA_VERSION
         })
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(archive.unwrap().join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audit() {
+fn baseline_two_content_pin_without_physical_owner_is_rejected_before_cross_audit() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let content_id = ContentId::from_bytes([61; 32]);
@@ -647,6 +644,7 @@ fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audi
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -654,13 +652,11 @@ fn baseline_two_content_pin_without_physical_owner_is_archived_before_cross_audi
             supported: CURRENT_SCHEMA_VERSION
         })
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(archive.unwrap().join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
-fn baseline_three_branding_preparation_without_physical_owner_is_archived_before_cross_audit() {
+fn baseline_three_branding_preparation_without_physical_owner_is_rejected_before_cross_audit() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let encoded = b"baseline three room avatar";
@@ -709,6 +705,7 @@ fn baseline_three_branding_preparation_without_physical_owner_is_archived_before
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -716,9 +713,7 @@ fn baseline_three_branding_preparation_without_physical_owner_is_archived_before
             supported: CURRENT_SCHEMA_VERSION
         })
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(archive.unwrap().join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[derive(serde::Serialize)]
@@ -732,7 +727,7 @@ struct BaselineFourPhysicalGcClaim {
 }
 
 #[test]
-fn baseline_four_physical_claim_without_tag_snapshot_is_archived_before_decode() {
+fn baseline_four_physical_claim_without_tag_snapshot_is_rejected_before_decode() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let key = PhysicalBlobKey::from_bytes([71; 32]);
@@ -783,6 +778,7 @@ fn baseline_four_physical_claim_without_tag_snapshot_is_archived_before_decode()
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -790,9 +786,7 @@ fn baseline_four_physical_claim_without_tag_snapshot_is_archived_before_decode()
             supported: CURRENT_SCHEMA_VERSION
         })
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(archive.unwrap().join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[derive(serde::Serialize)]
@@ -807,7 +801,7 @@ struct BaselineFiveContentGcClaim {
 }
 
 #[test]
-fn baseline_five_content_gc_claim_is_archived_before_table_removal() {
+fn baseline_five_content_gc_claim_is_rejected_before_table_removal() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -844,24 +838,12 @@ fn baseline_five_content_gc_claim_is_archived_before_table_removal() {
     write.commit().unwrap();
     drop(database);
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
-    let (reopened, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(archive.unwrap().join("hub.redb").exists());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    let reopened_path = reopened.database_path();
-    drop(reopened);
-
-    let database = redb::Database::open(reopened_path).unwrap();
-    let read = database.begin_read().unwrap();
-    assert!(
-        !read
-            .list_tables()
-            .unwrap()
-            .any(|table| table.name() == "content_gc_claims")
-    );
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 #[test]
@@ -917,7 +899,7 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
 }
 
 #[test]
-fn baseline_forty_two_is_archived_before_generation_storage_baseline() {
+fn baseline_forty_two_is_rejected_before_generation_storage_baseline() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -941,26 +923,15 @@ fn baseline_forty_two_is_archived_before_generation_storage_baseline() {
     drop(database);
     std::fs::write(temp.path().join("generation-baseline.marker"), b"preserve").unwrap();
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::TableSetMismatch)
     ));
-    let (store, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    let archive = archive.expect("stale baseline should be archived");
-    assert_eq!(store.schema_version().unwrap(), 43);
+    assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(
-        std::fs::read(archive.join("generation-baseline.marker")).unwrap(),
+        std::fs::read(temp.path().join("generation-baseline.marker")).unwrap(),
         b"preserve"
-    );
-    assert!(!temp.path().join("generation-baseline.marker").exists());
-    let current_path = store.database_path();
-    drop(store);
-    let current = redb::Database::open(current_path).unwrap();
-    let read = current.begin_read().unwrap();
-    assert!(
-        read.list_tables()
-            .unwrap()
-            .any(|table| table.name() == "room_core_generations")
     );
 }
 
@@ -1018,7 +989,7 @@ fn stale_room_member_profile_cache_baseline_is_rejected() {
 }
 
 #[test]
-fn prerelease_recovery_archives_retired_room_sync_diagnostics() {
+fn stale_schema_preserves_retired_room_sync_diagnostics() {
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     let path = store.database_path();
@@ -1066,6 +1037,7 @@ fn prerelease_recovery_archives_retired_room_sync_diagnostics() {
     std::fs::write(temp.path().join("identity.current"), b"old").unwrap();
     std::fs::write(temp.path().join("paired-identity.pending"), b"old").unwrap();
 
+    let before = schema_snapshot(temp.path());
     assert!(matches!(
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
@@ -1074,44 +1046,14 @@ fn prerelease_recovery_archives_retired_room_sync_diagnostics() {
         })
     ));
 
-    let (store, archive) = Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    let archive = archive.expect("stale data should be archived");
-
-    assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
-    assert!(archive.join("hub.redb").exists());
-    assert!(archive.join("vault").join("device.vault").exists());
-    assert!(archive.join("identity.current").exists());
-    assert!(archive.join("paired-identity.pending").exists());
-    assert!(temp.path().join("hub.redb").exists());
-    assert!(!temp.path().join("vault").exists());
-    assert!(!temp.path().join("paired-identity.pending").exists());
-    assert!(temp.path().join(".hub.lock").exists());
-    drop(store);
-
-    let archived = redb::Database::open(archive.join("hub.redb")).unwrap();
-    let read = archived.begin_read().unwrap();
-    assert_eq!(
-        read.open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
-            .unwrap()
-            .len()
-            .unwrap(),
-        1
-    );
-    let diagnostics = read
-        .open_table(TableDefinition::<&[u8], &[u8]>::new("local_diagnostics"))
-        .unwrap();
-    let archived_record = diagnostics
-        .get(diagnostic_key.as_slice())
-        .unwrap()
-        .expect("archived diagnostic record");
-    assert_eq!(&archived_record.value()[14..16], &33_u16.to_be_bytes());
-    drop(read);
-    drop(archived);
-
-    let (reopened, second_archive) =
-        Store::open_with_prerelease_recovery(Some(temp.path())).unwrap();
-    assert!(second_archive.is_none());
-    assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+    assert_eq!(schema_snapshot(temp.path()), before);
+    for relative in [
+        "vault/device.vault",
+        "identity.current",
+        "paired-identity.pending",
+    ] {
+        assert_eq!(std::fs::read(temp.path().join(relative)).unwrap(), b"old");
+    }
 }
 
 #[test]
@@ -1141,5 +1083,56 @@ fn missing_or_extra_table_is_rejected_without_repair() {
             Store::open(Some(temp.path())),
             Err(StoreError::TableSetMismatch)
         ));
+    }
+}
+
+#[test]
+fn missing_schema_repeatedly_rejects_without_moving_identity_or_pairing_data() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    assert!(
+        write
+            .open_table(TableDefinition::<&str, u64>::new("meta"))
+            .unwrap()
+            .remove("schema_version")
+            .unwrap()
+            .is_some()
+    );
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new("room_join_grants"))
+        .unwrap()
+        .insert(&b"retained"[..], &b"legacy record"[..])
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    std::fs::create_dir(temp.path().join("vault")).unwrap();
+    let markers = [
+        "vault/device.vault",
+        "vault/root.vault",
+        "identity.current",
+        "identity-init.pending",
+        "paired-identity.pending",
+    ];
+    for relative in markers {
+        std::fs::write(temp.path().join(relative), relative.as_bytes()).unwrap();
+    }
+    let before = schema_snapshot(temp.path());
+    assert_eq!(before.version, None);
+    for _ in 0..2 {
+        assert!(matches!(
+            Store::open(Some(temp.path())),
+            Err(StoreError::MissingSchema)
+        ));
+        assert_eq!(schema_snapshot(temp.path()), before);
+        for relative in markers {
+            assert_eq!(
+                std::fs::read(temp.path().join(relative)).unwrap(),
+                relative.as_bytes()
+            );
+        }
     }
 }

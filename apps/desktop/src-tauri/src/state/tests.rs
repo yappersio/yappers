@@ -365,6 +365,60 @@ async fn embedded_mailbox_config_failure_is_retained_as_network_diagnostic() {
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
+#[tokio::test]
+async fn incompatible_schema_preserves_vault_files_and_never_opens_embedded_mailbox() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = hub_store::Store::open(Some(directory.path())).unwrap();
+    let database_path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(database_path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(redb::TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", u64::MAX)
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    let vault = directory.path().join("vault");
+    std::fs::create_dir(&vault).unwrap();
+    let identity = vault.join("preserved-fixture");
+    std::fs::write(&identity, b"opaque fixture; not a real secret").unwrap();
+
+    for _ in 0..2 {
+        let error = DesktopState::open_embedded_with_options(
+            Some(directory.path()),
+            false,
+            EndpointMode::LocalOnly,
+        )
+        .await
+        .err()
+        .expect("schema mismatch must not create desktop state");
+        assert_eq!(
+            DesktopStartupFailure::from_open_error(&error),
+            Some(DesktopStartupFailure::SchemaResetRequired)
+        );
+        assert_eq!(
+            std::fs::read(&identity).unwrap(),
+            b"opaque fixture; not a real secret"
+        );
+        assert!(!directory.path().join(EMBEDDED_MAILBOX_DIRECTORY).exists());
+        assert!(!std::fs::read_dir(directory.path()).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with("incompatible-data-")
+        }));
+    }
+    assert_eq!(
+        DesktopStartupFailure::from_open_error(&DesktopOpenError::Store(StoreError::Corrupt(
+            "fixture"
+        ))),
+        None
+    );
+}
+
 #[test]
 fn empty_store_reports_uninitialized_account() {
     let directory = tempfile::tempdir().unwrap();
@@ -377,7 +431,6 @@ fn empty_store_reports_uninitialized_account() {
         snapshot.backend.schema_version,
         snapshot.backend.supported_schema_version
     );
-    assert!(!snapshot.backend.prerelease_data_archived);
     assert!(matches!(
         snapshot.account,
         AccountSnapshot::Uninitialized { pairing: None }

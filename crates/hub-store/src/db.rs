@@ -1,5 +1,4 @@
-﻿use std::{
-    fs,
+use std::{
     path::{Path, PathBuf},
     sync::Mutex,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -8,7 +7,6 @@
 use crate::{DataDir, StoreError, StoreResult, data_dir::InstanceLock, schema_init};
 
 const DATABASE_FILE: &str = "hub.redb";
-const PRERELEASE_ARCHIVE_PREFIX: &str = "incompatible-data-";
 
 pub struct Store {
     data_dir: DataDir,
@@ -183,24 +181,6 @@ impl Store {
             Err(_) => return Err(StoreError::Corrupt("Space attachment audit failed")),
         }
         Ok(store)
-    }
-
-    /// Archives an unreleased incompatible schema before opening a fresh baseline.
-    pub fn open_with_prerelease_recovery(
-        data_dir: Option<&Path>,
-    ) -> StoreResult<(Self, Option<PathBuf>)> {
-        let data_dir = DataDir::resolve(data_dir)?;
-        let instance_lock = data_dir.lock()?;
-        match open_database(&data_dir) {
-            Ok(database) => Ok((Self::finish_open(data_dir, database, instance_lock)?, None)),
-            Err(error) if is_prerelease_schema_incompatible(&error) => {
-                let archive = archive_incompatible_data(&data_dir)?;
-                let database = open_database(&data_dir)?;
-                let store = Self::finish_open(data_dir, database, instance_lock)?;
-                Ok((store, Some(archive)))
-            }
-            Err(error) => Err(error),
-        }
     }
 
     #[must_use]
@@ -567,76 +547,6 @@ fn open_database(data_dir: &DataDir) -> StoreResult<redb::Database> {
     Ok(database)
 }
 
-fn is_prerelease_schema_incompatible(error: &StoreError) -> bool {
-    matches!(
-        error,
-        StoreError::UnsupportedSchema { .. }
-            | StoreError::MissingSchema
-            | StoreError::TableSetMismatch
-    )
-}
-
-fn archive_incompatible_data(data_dir: &DataDir) -> StoreResult<PathBuf> {
-    let archive = create_archive_directory(data_dir.path())?;
-    let entries = fs::read_dir(data_dir.path())
-        .map_err(|source| prerelease_archive_io("read data directory", data_dir.path(), source))?;
-
-    for entry in entries {
-        let entry = entry.map_err(|source| {
-            prerelease_archive_io("read data directory entry", data_dir.path(), source)
-        })?;
-        let name = entry.file_name();
-        let name_text = name.to_string_lossy();
-        if name_text.starts_with(".hub.") || name_text.starts_with(PRERELEASE_ARCHIVE_PREFIX) {
-            continue;
-        }
-        let destination = archive.join(&name);
-        fs::rename(entry.path(), &destination).map_err(|source| {
-            prerelease_archive_io("move incompatible data", &destination, source)
-        })?;
-    }
-
-    Ok(archive)
-}
-
-fn create_archive_directory(data_dir: &Path) -> StoreResult<PathBuf> {
-    let timestamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let stem = format!(
-        "{PRERELEASE_ARCHIVE_PREFIX}{timestamp}-{}",
-        std::process::id()
-    );
-    for suffix in 0..=100_u8 {
-        let name = if suffix == 0 {
-            stem.clone()
-        } else {
-            format!("{stem}-{suffix}")
-        };
-        let path = data_dir.join(name);
-        match fs::create_dir(&path) {
-            Ok(()) => return Ok(path),
-            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(source) => {
-                return Err(prerelease_archive_io(
-                    "create archive directory",
-                    &path,
-                    source,
-                ));
-            }
-        }
-    }
-    Err(prerelease_archive_io(
-        "create archive directory",
-        data_dir,
-        std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "archive name collision limit reached",
-        ),
-    ))
-}
-
 fn unix_now_ms() -> u64 {
     u64::try_from(
         SystemTime::now()
@@ -645,16 +555,4 @@ fn unix_now_ms() -> u64 {
             .as_millis(),
     )
     .unwrap_or(u64::MAX)
-}
-
-fn prerelease_archive_io(
-    operation: &'static str,
-    path: &Path,
-    source: std::io::Error,
-) -> StoreError {
-    StoreError::PrereleaseArchiveIo {
-        operation,
-        path: path.to_path_buf(),
-        source,
-    }
 }

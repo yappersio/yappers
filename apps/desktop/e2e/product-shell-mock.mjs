@@ -979,7 +979,6 @@ export function mockState() {
         storeOpen: true,
         schemaVersion: 20,
         supportedSchemaVersion: 20,
-        prereleaseDataArchived: false,
         contentStorageDegraded: false,
         network: { state: "ready" },
       },
