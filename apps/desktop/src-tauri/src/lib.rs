@@ -181,24 +181,63 @@ fn spawn_content_gc(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        interval.tick().await;
-        loop {
-            interval.tick().await;
-            if app
-                .state::<state::DesktopState>()
-                .run_content_gc_maintenance()
-                .await
-                .is_err()
-            {
-                commands::emit_revision(&app, app.state::<state::DesktopState>().revision());
-                return;
+        content_gc_loop(interval, || async {
+            let state = app.state::<state::DesktopState>();
+            let before = state.revision();
+            let result = state.run_content_gc_maintenance().await;
+            let after = state.revision();
+            if result.is_err() || after != before {
+                commands::emit_revision(&app, after);
             }
-        }
+            result
+        })
+        .await;
     });
+}
+
+async fn content_gc_loop<F, Fut>(mut interval: tokio::time::Interval, mut maintain: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<(), hub_app::ContentPinReconciliationError>>,
+{
+    interval.tick().await;
+    loop {
+        interval.tick().await;
+        let _ = maintain().await;
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn content_gc_continues_after_failed_maintenance() {
+        let (send, mut receive) = tokio::sync::mpsc::channel(2);
+        let mut count = 0;
+        let task = tokio::spawn(super::content_gc_loop(
+            tokio::time::interval(std::time::Duration::from_millis(1)),
+            move || {
+                let send = send.clone();
+                count += 1;
+                let attempt = count;
+                async move {
+                    let _ = send.send(attempt).await;
+                    if attempt == 1 {
+                        Err(hub_app::ContentPinReconciliationError::ClockUnavailable)
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+        ));
+        let observed = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            assert_eq!(receive.recv().await, Some(1));
+            assert_eq!(receive.recv().await, Some(2));
+        })
+        .await;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        observed.expect("GC stopped after the first error");
+    }
     #[test]
     fn run_registers_avatar_protocol() {
         let source = include_str!("lib.rs");
