@@ -549,6 +549,23 @@ mod tests {
                 outbox
                     .insert(delivery_id.as_bytes().as_slice(), encoded.as_slice())
                     .unwrap();
+                if sequence + 1 == MAX_TERMINAL_DELIVERIES - 1 {
+                    prune_terminal_history(
+                        &write,
+                        &mut outbox,
+                        &mut write.open_table(schema::OUTBOX_RECEIPTS).unwrap(),
+                        &mut write.open_table(schema::OUTBOX_ATTEMPTS).unwrap(),
+                        &write.open_table(schema::OUTBOX_REVISIONS).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(outbox.len().unwrap(), (MAX_TERMINAL_DELIVERIES - 1) as u64);
+                    assert!(
+                        outbox
+                            .get(delivered_id.as_bytes().as_slice())
+                            .unwrap()
+                            .is_some()
+                    );
+                }
             }
             let mut receipts = write.open_table(schema::OUTBOX_RECEIPTS).unwrap();
             let receipt = Receipt {
@@ -604,10 +621,7 @@ mod tests {
                     delivered_id,
                 )
                 .unwrap(),
-                Some(crate::room_invite_delivery::generic_delivery_ownership(
-                    AccountId::from_bytes([1; 32]),
-                    delivered_id,
-                ))
+                None
             );
         }
         write.commit().unwrap();

@@ -1,4 +1,5 @@
 use super::*;
+use crate::RoomInviteDeliveryStoreError;
 use hub_core::manifest::DeviceManifest;
 
 enum ReceiptSettlementAuthority<'authority> {
@@ -1747,13 +1748,39 @@ impl<'store> OutboxRepository<'store> {
                 bytes: next_bytes,
             });
             if owner == DeliveryOwner::Generic {
-                crate::room_invite_delivery::claim_delivery_in_write(
-                    &write,
-                    crate::room_invite_delivery::generic_delivery_ownership(
-                        sender.account_id,
-                        allocation.delivery_id,
-                    ),
-                )?;
+                loop {
+                    let claim = crate::room_invite_delivery::claim_delivery_in_write(
+                        &write,
+                        crate::room_invite_delivery::generic_delivery_ownership(
+                            sender.account_id,
+                            allocation.delivery_id,
+                        ),
+                    );
+                    match claim {
+                        Ok(()) => break,
+                        Err(
+                            error @ (RoomInviteDeliveryStoreError::CountQuotaExceeded
+                            | RoomInviteDeliveryStoreError::ByteQuotaExceeded),
+                        ) => {
+                            let mut receipts = write
+                                .open_table(schema::OUTBOX_RECEIPTS)
+                                .map_err(StoreError::from)?;
+                            let mut attempts = write
+                                .open_table(schema::OUTBOX_ATTEMPTS)
+                                .map_err(StoreError::from)?;
+                            if !support::prune_terminal_generic_for_capacity(
+                                &write,
+                                &mut outbox,
+                                &mut receipts,
+                                &mut attempts,
+                                &revisions,
+                            )? {
+                                return Err(error.into());
+                            }
+                        }
+                        Err(error) => return Err(error.into()),
+                    }
+                }
             }
             outbox
                 .insert(

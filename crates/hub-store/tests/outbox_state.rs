@@ -44,6 +44,59 @@ fn mailbox_copy() -> OutboxMailboxCopyState {
     }
 }
 
+#[test]
+fn generic_delivery_owner_pruning_allows_more_than_ten_thousand_enqueues_and_restart() {
+    struct SequenceEntropy(u128);
+    impl hub_crypto::EntropySource for SequenceEntropy {
+        fn fill(&mut self, destination: &mut [u8]) -> Result<(), hub_crypto::EntropyError> {
+            self.0 += 1;
+            destination.fill(0);
+            destination[..16].copy_from_slice(&self.0.to_be_bytes());
+            Ok(())
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let mut entropy = SequenceEntropy(0);
+    // Friend requests use DeliveryOwner::Generic too, without requiring an accepted contact.
+    let pending = store
+        .outbox()
+        .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+        .unwrap();
+    let mut first_terminal = None;
+    for sequence in 0..10_001 {
+        let delivery = store
+            .outbox()
+            .enqueue_new(sender(), recipient(), &mut entropy, build_envelope)
+            .unwrap_or_else(|error| panic!("enqueue {sequence}: {error}"));
+        first_terminal.get_or_insert(delivery.envelope.delivery_id);
+        store
+            .outbox()
+            .cancel(delivery.envelope.delivery_id, 100_000 + sequence)
+            .unwrap();
+    }
+    assert!(
+        store
+            .outbox()
+            .status(first_terminal.unwrap())
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        store.outbox().get(pending.envelope.delivery_id).unwrap(),
+        Some(pending.clone())
+    );
+    store.outbox().audit(sender()).unwrap();
+    drop(store);
+    let store = Store::open(Some(temp.path())).unwrap();
+    assert_eq!(
+        store.outbox().get(pending.envelope.delivery_id).unwrap(),
+        Some(pending)
+    );
+    store.outbox().audit(sender()).unwrap();
+}
+
 fn invalidate_account_checkpoint(store: &Store) {
     let account = sender().account_id;
     let descriptor = DocumentDescriptor::new(

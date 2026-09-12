@@ -1,4 +1,5 @@
 use super::*;
+use redb::ReadableTableMetadata;
 
 pub(super) fn validate_allocator_evidence<S, N>(
     sequences: &S,
@@ -284,6 +285,33 @@ pub(super) fn prune_terminal_history(
     attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
     revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
 ) -> Result<(), OutboxStoreError> {
+    prune_terminal_history_inner(write, outbox, receipts, attempts, revisions, false).map(|_| ())
+}
+
+pub(super) fn prune_terminal_generic_for_capacity(
+    write: &redb::WriteTransaction,
+    outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
+) -> Result<bool, OutboxStoreError> {
+    prune_terminal_history_inner(write, outbox, receipts, attempts, revisions, true)
+}
+
+fn prune_terminal_history_inner(
+    write: &redb::WriteTransaction,
+    outbox: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    receipts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    attempts: &mut redb::Table<'_, &'static [u8], &'static [u8]>,
+    revisions: &redb::Table<'_, &'static [u8], &'static [u8]>,
+    generic_capacity: bool,
+) -> Result<bool, OutboxStoreError> {
+    // Total rows upper-bound terminal rows; below the limit there is no history
+    // to prune. Capacity recovery still scans for eligible generic deliveries.
+    if !generic_capacity && outbox.len().map_err(StoreError::from)? < MAX_TERMINAL_DELIVERIES as u64
+    {
+        return Ok(false);
+    }
     let mut terminal_count = 0_usize;
     let mut oldest = None::<(u64, DeliveryId, DeliveryMeta)>;
     for entry in outbox.iter().map_err(StoreError::from)? {
@@ -300,6 +328,9 @@ pub(super) fn prune_terminal_history(
                 "terminal delivery history exceeds quota",
             ));
         }
+        if generic_capacity && meta.owner != DeliveryOwner::Generic {
+            continue;
+        }
         let delivery_id = DeliveryId::from_bytes(
             key.value()
                 .try_into()
@@ -312,8 +343,10 @@ pub(super) fn prune_terminal_history(
             oldest = Some((terminal_at_ms, delivery_id, meta));
         }
     }
-    if terminal_count < MAX_TERMINAL_DELIVERIES {
-        return Ok(());
+    if (!generic_capacity && terminal_count < MAX_TERMINAL_DELIVERIES)
+        || (generic_capacity && oldest.is_none())
+    {
+        return Ok(false);
     }
     let (_, delivery_id, meta) = oldest.ok_or(OutboxStoreError::Corrupt(
         "terminal history count has no oldest row",
@@ -398,7 +431,7 @@ pub(super) fn prune_terminal_history(
         .ok_or(OutboxStoreError::Corrupt(
             "terminal delivery disappeared during pruning",
         ))?;
-    Ok(())
+    Ok(true)
 }
 
 pub(super) fn remove_revisions(
