@@ -491,6 +491,10 @@ fn aad_domains_are_closed_transcripts() {
 fn identifier_domain_registry_is_exact() {
     let registry = [
         (
+            IdentifierDomain::RoomScopedWriterSegment,
+            "hub.room-scoped-writer-segment-id.v1",
+        ),
+        (
             IdentifierDomain::RoomScopedDocumentActor,
             "hub.room-scoped-document-actor.v1",
         ),

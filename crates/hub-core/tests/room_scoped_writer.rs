@@ -1,0 +1,543 @@
+use std::collections::BTreeMap;
+
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{CanonicalBody, CanonicalWireError, decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomSegmentId},
+    room_document::{RoomSegmentIdBody, derive_room_segment_id},
+    room_operation::RoomOperationKind,
+    room_scope::{
+        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, RoomScopedWriterLaneIdBody,
+        derive_room_scope_id,
+    },
+    room_scoped_operation::{
+        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopedOperationAuthority, RoomScopedOperationIdBody, RoomScopedOperationUnsigned,
+        SignedRoomScopedOperation, derive_room_scoped_operation_id,
+    },
+    room_scoped_writer::*,
+    wire::{Ed25519Signature, WireVersion},
+};
+
+fn writer_scope() -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::WRITER_LANE,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+        subject_account_id: Some(AccountId::from_bytes([3; 32])),
+        authority_grant_id: Some(RoomOperationId::from_bytes([4; 32])),
+    }
+}
+
+fn lane() -> RoomScopedWriterLaneIdBody {
+    RoomScopedWriterLaneIdBody {
+        version: WireVersion::new(),
+        scope: writer_scope(),
+        device_id: DeviceId::from_bytes([6; 32]),
+        device_generation: 7,
+    }
+}
+
+fn segment(sequence: u64, predecessors: Vec<RoomSegmentId>) -> RoomScopedSegmentIdBody {
+    RoomScopedSegmentIdBody {
+        version: WireVersion::new(),
+        writer_lane: lane(),
+        segment_sequence: sequence,
+        predecessor_segment_ids: BoundedVec::new(predecessors).unwrap(),
+        branch_nonce: [8; 32],
+    }
+}
+
+fn opened() -> RoomScopedWriterOpenedAction {
+    RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: segment(1, Vec::new()),
+    }
+}
+
+fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
+    RoomScopeProofReference {
+        scope,
+        generation: RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [5; 32],
+        },
+    }
+}
+
+fn envelope(
+    payload: Vec<u8>,
+    scope: RoomScopeIdBody,
+    account: u8,
+    device: u8,
+    device_generation: u32,
+    kind: RoomOperationKind,
+) -> SignedRoomScopedOperation {
+    let public = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: scope.room_id,
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let channel = RoomScopeIdBody {
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        channel_id: scope.channel_id,
+        ..public
+    };
+    let body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope,
+        author_account_id: AccountId::from_bytes([account; 32]),
+        author_device_id: DeviceId::from_bytes([device; 32]),
+        author_device_generation: device_generation,
+        author_manifest_id: ManifestId::from_bytes([9; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(public),
+            channel_proof: Some(proof(channel)),
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+                operation_id: scope.authority_grant_id,
+            },
+        },
+        created_at_ms: 1,
+        operation_kind: kind,
+        operation_body: BoundedBytes::new(payload).unwrap(),
+    };
+    signed(body)
+}
+
+fn signed(body: RoomScopedOperationIdBody) -> SignedRoomScopedOperation {
+    SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned: RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+            id_body: body,
+        },
+        // The decoder deliberately makes no signature or authority claim.
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    }
+}
+
+fn valid_envelope() -> SignedRoomScopedOperation {
+    envelope(
+        encode_canonical_body(&opened()).unwrap(),
+        writer_scope(),
+        3,
+        6,
+        7,
+        RoomOperationKind::WRITER_LANE_CONTROL,
+    )
+}
+
+fn golden_vectors() -> BTreeMap<&'static str, &'static str> {
+    include_str!("../../../testdata/wire-v1/scoped-writer-open-vectors.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(|line| line.split_once('=').unwrap())
+        .collect()
+}
+
+fn hex(value: &[u8]) -> String {
+    value.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[test]
+fn scoped_segment_identity_binds_lane_sequence_parents_and_nonce() {
+    let base = segment(2, vec![RoomSegmentId::from_bytes([1; 32])]);
+    let base_id = derive_room_scoped_segment_id(&base).unwrap();
+    let mut changed = base.clone();
+    changed.writer_lane.scope.room_id = RoomId::from_bytes([2; 32]);
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.writer_lane.scope.channel_id = Some(RoomChannelId::from_bytes([3; 32]));
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.writer_lane.scope.subject_account_id = Some(AccountId::from_bytes([4; 32]));
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.writer_lane.scope.authority_grant_id = Some(RoomOperationId::from_bytes([5; 32]));
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.writer_lane.device_id = DeviceId::from_bytes([7; 32]);
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.writer_lane.device_generation = 8;
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.segment_sequence = 3;
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base.clone();
+    changed.predecessor_segment_ids =
+        BoundedVec::new(vec![RoomSegmentId::from_bytes([2; 32])]).unwrap();
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+    changed = base;
+    changed.branch_nonce = [9; 32];
+    assert_ne!(derive_room_scoped_segment_id(&changed).unwrap(), base_id);
+}
+
+#[test]
+fn scoped_segment_rejects_invalid_sequence_parent_and_nonce_shapes() {
+    for invalid in [
+        segment(0, Vec::new()),
+        segment(1, vec![RoomSegmentId::from_bytes([1; 32])]),
+        segment(2, Vec::new()),
+        segment(2, vec![RoomSegmentId::from_bytes([0; 32])]),
+        segment(
+            2,
+            vec![
+                RoomSegmentId::from_bytes([2; 32]),
+                RoomSegmentId::from_bytes([1; 32]),
+            ],
+        ),
+        segment(
+            2,
+            vec![
+                RoomSegmentId::from_bytes([1; 32]),
+                RoomSegmentId::from_bytes([1; 32]),
+            ],
+        ),
+    ] {
+        assert!(derive_room_scoped_segment_id(&invalid).is_err());
+    }
+    let mut zero_nonce = segment(1, Vec::new());
+    zero_nonce.branch_nonce = [0; 32];
+    assert!(derive_room_scoped_segment_id(&zero_nonce).is_err());
+    let mut invalid_lane = segment(1, Vec::new());
+    invalid_lane.writer_lane.device_id = DeviceId::from_bytes([0; 32]);
+    assert!(derive_room_scoped_segment_id(&invalid_lane).is_err());
+    invalid_lane = segment(1, Vec::new());
+    invalid_lane.writer_lane.device_generation = 0;
+    assert!(derive_room_scoped_segment_id(&invalid_lane).is_err());
+    assert!(
+        BoundedVec::<RoomSegmentId, ROOM_SCOPED_SEGMENT_PREDECESSORS>::new(vec![
+            RoomSegmentId::from_bytes([1; 32]);
+            9
+        ])
+        .is_err()
+    );
+}
+
+#[test]
+fn scoped_segment_identity_uses_a_distinct_domain_from_legacy_segments() {
+    let scoped = segment(1, Vec::new());
+    let legacy = RoomSegmentIdBody {
+        version: WireVersion::new(),
+        room_id: scoped.writer_lane.scope.room_id,
+        channel_id: scoped.writer_lane.scope.channel_id.unwrap(),
+        segment_sequence: 1,
+        previous_segment_id: None,
+    };
+    assert_ne!(
+        derive_room_scoped_segment_id(&scoped).unwrap(),
+        derive_room_segment_id(&legacy).unwrap()
+    );
+}
+
+#[test]
+fn opened_decoder_binds_kind_scope_and_writer_device_but_not_author_sequence_one() {
+    let valid = valid_envelope();
+    assert_eq!(decode_room_scoped_writer_opened(&valid).unwrap(), opened());
+
+    let mut later_body = valid.unsigned.id_body.clone();
+    later_body.author_seq = 2;
+    later_body.previous_operation_id = Some(valid.unsigned.operation_id);
+    assert!(decode_room_scoped_writer_opened(&signed(later_body)).is_ok());
+
+    for action_kind in [
+        RoomScopedWriterActionKind::ROLLED,
+        RoomScopedWriterActionKind::REPAIRED,
+    ] {
+        let mut invalid = opened();
+        invalid.kind = action_kind;
+        let operation = envelope(
+            postcard::to_allocvec(&invalid).unwrap(),
+            writer_scope(),
+            3,
+            6,
+            7,
+            RoomOperationKind::WRITER_LANE_CONTROL,
+        );
+        assert!(decode_room_scoped_writer_opened(&operation).is_err());
+    }
+    let invalid_next = RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: segment(2, vec![RoomSegmentId::from_bytes([1; 32])]),
+    };
+    let invalid_next = envelope(
+        postcard::to_allocvec(&invalid_next).unwrap(),
+        writer_scope(),
+        3,
+        6,
+        7,
+        RoomOperationKind::WRITER_LANE_CONTROL,
+    );
+    assert!(decode_room_scoped_writer_opened(&invalid_next).is_err());
+
+    let wrong_kind = envelope(
+        encode_canonical_body(&opened()).unwrap(),
+        writer_scope(),
+        3,
+        6,
+        7,
+        RoomOperationKind::MESSAGE,
+    );
+    assert!(decode_room_scoped_writer_opened(&wrong_kind).is_err());
+
+    let mut wrong_scope = writer_scope();
+    wrong_scope.authority_grant_id = Some(RoomOperationId::from_bytes([10; 32]));
+    let mismatches = [
+        envelope(
+            encode_canonical_body(&opened()).unwrap(),
+            wrong_scope,
+            3,
+            6,
+            7,
+            RoomOperationKind::WRITER_LANE_CONTROL,
+        ),
+        envelope(
+            encode_canonical_body(&opened()).unwrap(),
+            writer_scope(),
+            3,
+            7,
+            7,
+            RoomOperationKind::WRITER_LANE_CONTROL,
+        ),
+        envelope(
+            encode_canonical_body(&opened()).unwrap(),
+            writer_scope(),
+            3,
+            6,
+            8,
+            RoomOperationKind::WRITER_LANE_CONTROL,
+        ),
+    ];
+    for mismatch in mismatches {
+        assert!(decode_room_scoped_writer_opened(&mismatch).is_err());
+    }
+}
+
+#[test]
+fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_overbound() {
+    let segment_body = segment(1, Vec::new());
+    let encoded = encode_canonical_body(&segment_body).unwrap();
+    let mut bad = encoded.clone();
+    bad[0] = 2;
+    assert!(decode_canonical_body::<RoomScopedSegmentIdBody>(&bad).is_err());
+    bad = encoded.clone();
+    bad.push(0);
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedSegmentIdBody>(&bad),
+        Err(CanonicalWireError::TrailingBytes { .. })
+    ));
+    let mut overlong = vec![0x81, 0];
+    overlong.extend_from_slice(&encoded[1..]);
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedSegmentIdBody>(&overlong),
+        Err(CanonicalWireError::NonCanonical)
+    ));
+
+    let mut action_bytes = encode_canonical_body(&opened()).unwrap();
+    action_bytes[0] = 2;
+    assert!(decode_canonical_body::<RoomScopedWriterOpenedAction>(&action_bytes).is_err());
+    #[derive(serde::Serialize)]
+    struct UnknownAction {
+        version: WireVersion,
+        kind: u16,
+        next_segment: RoomScopedSegmentIdBody,
+    }
+    let unknown = postcard::to_allocvec(&UnknownAction {
+        version: WireVersion::new(),
+        kind: 4,
+        next_segment: segment(1, Vec::new()),
+    })
+    .unwrap();
+    assert!(decode_canonical_body::<RoomScopedWriterOpenedAction>(&unknown).is_err());
+    assert!(RoomScopedWriterActionKind::from_code(0).is_err());
+    assert!(RoomScopedWriterActionKind::from_code(4).is_err());
+    assert_eq!(
+        RoomOperationKind::from_code(7).unwrap(),
+        RoomOperationKind::WRITER_LANE_CONTROL
+    );
+    assert!(RoomOperationKind::from_code(8).is_err());
+    #[derive(serde::Serialize)]
+    struct UnboundedSegment {
+        version: WireVersion,
+        writer_lane: RoomScopedWriterLaneIdBody,
+        segment_sequence: u64,
+        predecessor_segment_ids: Vec<RoomSegmentId>,
+        branch_nonce: [u8; 32],
+    }
+    let nine_predecessors = postcard::to_allocvec(&UnboundedSegment {
+        version: WireVersion::new(),
+        writer_lane: lane(),
+        segment_sequence: 2,
+        predecessor_segment_ids: (1..=9)
+            .map(|byte| RoomSegmentId::from_bytes([byte; 32]))
+            .collect(),
+        branch_nonce: [8; 32],
+    })
+    .unwrap();
+    assert!(decode_canonical_body::<RoomScopedSegmentIdBody>(&nine_predecessors).is_err());
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedSegmentIdBody>(&vec![
+            0;
+            ROOM_SCOPED_SEGMENT_ID_BODY_BYTES
+                + 1
+        ]),
+        Err(CanonicalWireError::BodyTooLarge { .. })
+    ));
+    assert!(matches!(
+        decode_canonical_body::<RoomScopedWriterOpenedAction>(&vec![
+            0;
+            ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES
+                + 1
+        ]),
+        Err(CanonicalWireError::BodyTooLarge { .. })
+    ));
+}
+
+#[test]
+fn scoped_writer_maximum_bodies_fit_frozen_bounds() {
+    let mut maximum = segment(
+        u64::MAX,
+        (1..=ROOM_SCOPED_SEGMENT_PREDECESSORS)
+            .map(|byte| RoomSegmentId::from_bytes([byte as u8; 32]))
+            .collect(),
+    );
+    maximum.writer_lane.device_generation = u32::MAX;
+    let encoded = encode_canonical_body(&maximum).unwrap();
+    assert_eq!(encoded.len(), 471);
+    assert_eq!(
+        RoomScopedSegmentIdBody::MAX_BODY_BYTES,
+        ROOM_SCOPED_SEGMENT_ID_BODY_BYTES
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomScopedSegmentIdBody>(&encoded).unwrap(),
+        maximum
+    );
+
+    let mut maximum_opened = opened();
+    maximum_opened.next_segment.writer_lane.device_generation = u32::MAX;
+    let encoded = encode_canonical_body(&maximum_opened).unwrap();
+    assert_eq!(encoded.len(), 208);
+    assert_eq!(
+        RoomScopedWriterOpenedAction::MAX_BODY_BYTES,
+        ROOM_SCOPED_WRITER_OPENED_ACTION_BYTES
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomScopedWriterOpenedAction>(&encoded).unwrap(),
+        maximum_opened
+    );
+}
+
+#[test]
+fn scoped_writer_open_matches_independent_golden_vectors() {
+    let vectors = golden_vectors();
+    let mut opened_segment = segment(1, Vec::new());
+    opened_segment.writer_lane.device_generation = u32::MAX;
+    opened_segment.branch_nonce = [9; 32];
+    let segment_bytes = encode_canonical_body(&opened_segment).unwrap();
+    assert_eq!(hex(&segment_bytes), vectors["opened.segment_body"]);
+    assert_eq!(segment_bytes.len(), 206);
+    assert_eq!(
+        hex(derive_room_scoped_segment_id(&opened_segment)
+            .unwrap()
+            .as_bytes()),
+        vectors["opened.segment_id"]
+    );
+    assert_eq!(
+        decode_canonical_body::<RoomScopedSegmentIdBody>(&segment_bytes).unwrap(),
+        opened_segment
+    );
+
+    let action = RoomScopedWriterOpenedAction {
+        version: WireVersion::new(),
+        kind: RoomScopedWriterActionKind::OPENED,
+        next_segment: opened_segment.clone(),
+    };
+    let action_bytes = encode_canonical_body(&action).unwrap();
+    assert_eq!(hex(&action_bytes), vectors["opened.action"]);
+    assert_eq!(action_bytes.len(), 208);
+
+    let mut maximum = opened_segment.clone();
+    maximum.segment_sequence = u64::MAX;
+    maximum.predecessor_segment_ids = BoundedVec::new(
+        (11..=18)
+            .map(|byte| RoomSegmentId::from_bytes([byte; 32]))
+            .collect(),
+    )
+    .unwrap();
+    let maximum_bytes = encode_canonical_body(&maximum).unwrap();
+    assert_eq!(hex(&maximum_bytes), vectors["maximum.segment_body"]);
+    assert_eq!(maximum_bytes.len(), 471);
+    assert_eq!(
+        hex(derive_room_scoped_segment_id(&maximum).unwrap().as_bytes()),
+        vectors["maximum.segment_id"]
+    );
+
+    let selected_scope = writer_scope();
+    let public = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: selected_scope.room_id,
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let channel = RoomScopeIdBody {
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        channel_id: selected_scope.channel_id,
+        ..public
+    };
+    let operation_body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: selected_scope,
+        author_account_id: AccountId::from_bytes([3; 32]),
+        author_device_id: DeviceId::from_bytes([6; 32]),
+        author_device_generation: u32::MAX,
+        author_manifest_id: ManifestId::from_bytes([8; 32]),
+        author_seq: 2,
+        previous_operation_id: Some(RoomOperationId::from_bytes([10; 32])),
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(public),
+            channel_proof: Some(proof(channel)),
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+                operation_id: selected_scope.authority_grant_id,
+            },
+        },
+        created_at_ms: 1_000,
+        operation_kind: RoomOperationKind::WRITER_LANE_CONTROL,
+        operation_body: BoundedBytes::new(action_bytes.clone()).unwrap(),
+    };
+    let operation_body_bytes = encode_canonical_body(&operation_body).unwrap();
+    assert_eq!(hex(&operation_body_bytes), vectors["opened.operation_body"]);
+    let operation_id = derive_room_scoped_operation_id(&operation_body).unwrap();
+    assert_eq!(hex(operation_id.as_bytes()), vectors["opened.operation_id"]);
+    let unsigned = RoomScopedOperationUnsigned {
+        version: WireVersion::new(),
+        operation_id,
+        id_body: operation_body,
+    };
+    assert_eq!(
+        hex(&encode_canonical_body(&unsigned).unwrap()),
+        vectors["opened.unsigned"]
+    );
+    let signed = SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    };
+    assert_eq!(decode_room_scoped_writer_opened(&signed).unwrap(), action);
+}
