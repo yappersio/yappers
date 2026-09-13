@@ -139,12 +139,33 @@ pub(crate) fn prepare_route_admission_in_read(
     route: &DeviceRouteEnvelope,
     observed_now_ms: u64,
 ) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
-    let selector = validate_route_candidate(authority, route, observed_now_ms)?;
-    let route_digest = derive_device_route_envelope_digest(route)?;
     let table = read
         .open_table(crate::schema::DEVICE_ROUTES)
         .map_err(crate::StoreError::from)?;
-    let (expected_state, usage) = state::audit_table(&table)?;
+    prepare_route_admission_in_table(&table, authority, route, observed_now_ms)
+}
+
+pub(crate) fn prepare_route_admission_in_write(
+    write: &WriteTransaction,
+    authority: &GovernanceAuthoritySnapshot,
+    route: &DeviceRouteEnvelope,
+    observed_now_ms: u64,
+) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
+    let table = write
+        .open_table(crate::schema::DEVICE_ROUTES)
+        .map_err(crate::StoreError::from)?;
+    prepare_route_admission_in_table(&table, authority, route, observed_now_ms)
+}
+
+fn prepare_route_admission_in_table<T: ReadableTable<&'static [u8], &'static [u8]>>(
+    table: &T,
+    authority: &GovernanceAuthoritySnapshot,
+    route: &DeviceRouteEnvelope,
+    observed_now_ms: u64,
+) -> Result<PreparedRouteAdmission, DeviceRouteStoreError> {
+    let selector = validate_route_candidate(authority, route, observed_now_ms)?;
+    let route_digest = derive_device_route_envelope_digest(route)?;
+    let (expected_state, usage) = state::audit_table(table)?;
     let key = selector_key(selector);
     let expected_record = table
         .get(key.as_slice())
