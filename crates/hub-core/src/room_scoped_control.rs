@@ -1,4 +1,4 @@
-//! Selected denial/unban/cutoff payloads carried by scoped signed operations.
+//! Selected access/denial/unban/cutoff payloads carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -12,6 +12,7 @@ use crate::{
     ids::{AccountId, RoomOperationId},
     limits::{ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS},
     room_operation::RoomOperationKind,
+    room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeKind,
     room_scoped_operation::SignedRoomScopedOperation,
     wire::{SparseMerkleRoot, WireVersion},
@@ -43,7 +44,8 @@ closed_kind!(
     RoomScopedControlKind,
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
-    PUBLIC_DENIAL_CUTOFF = 3
+    PUBLIC_DENIAL_CUTOFF = 3,
+    CHANNEL_ACCESS_GRANTED = 4
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 
@@ -80,6 +82,17 @@ pub struct RoomPublicDenialCutoffAction {
     pub cutoff: RoomScopedCutoffCommitment,
 }
 
+/// Immutable access/history incarnation, conditional on full authority replay.
+/// This payload does not assign role permissions or exempt its subject from bans.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelAccessGrantedAction {
+    pub version: WireVersion,
+    pub subject_account_id: AccountId,
+    /// Exact public membership incarnation for this subject in this Space.
+    pub subject_membership_operation_id: RoomOperationId,
+    pub history: RoomHistoryEntitlement,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -92,6 +105,18 @@ pub enum DecodedRoomScopedControlAction {
     Denial(RoomScopedDenialAction),
     ObservedUnban(RoomObservedUnbanAction),
     PublicDenialCutoff(RoomPublicDenialCutoffAction),
+    ChannelAccessGranted(RoomChannelAccessGrantedAction),
+}
+
+impl RoomChannelAccessGrantedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.subject_account_id.as_bytes() == &[0; 32]
+            || self.subject_membership_operation_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
 }
 
 impl RoomScopedCutoffCommitment {
@@ -155,6 +180,11 @@ impl RoomPublicDenialCutoffAction {
 }
 
 impl RoomScopedControlAction {
+    pub fn channel_access_granted(
+        body: &RoomChannelAccessGrantedAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_ACCESS_GRANTED, body)
+    }
     pub fn denial(body: &RoomScopedDenialAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::DENIAL, body)
     }
@@ -194,13 +224,18 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::PublicDenialCutoff)
             }
+            RoomScopedControlKind::CHANNEL_ACCESS_GRANTED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::ChannelAccessGranted)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
 }
 
 /// Does not verify the device signature, issuer permission, referenced grant,
-/// observed-ban causality, witness completeness, or current effective denial.
+/// observed-ban causality, witness completeness, current effective denial,
+/// subject membership, permission-source dependencies, or history eligibility.
 pub fn decode_room_scoped_control_action(
     operation: &SignedRoomScopedOperation,
 ) -> Result<DecodedRoomScopedControlAction, RoomScopedControlDecodeError> {
@@ -223,6 +258,7 @@ pub fn decode_room_scoped_control_action(
         }
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
         DecodedRoomScopedControlAction::PublicDenialCutoff(_) => channel,
+        DecodedRoomScopedControlAction::ChannelAccessGranted(_) => channel,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -245,6 +281,15 @@ macro_rules! canonical {
 }
 canonical!(RoomScopedDenialAction, "room-scoped-denial-action-v1");
 canonical!(RoomObservedUnbanAction, "room-observed-unban-action-v1");
+impl private::Sealed for RoomChannelAccessGrantedAction {}
+impl CanonicalBody for RoomChannelAccessGrantedAction {
+    const BODY_NAME: &'static str = "room-channel-access-granted-action-v1";
+    const MAX_BODY_BYTES: usize = 66; // V1 and both closed history tags encode in one byte.
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel access grant"))
+    }
+}
 canonical!(
     RoomPublicDenialCutoffAction,
     "room-public-denial-cutoff-action-v1"

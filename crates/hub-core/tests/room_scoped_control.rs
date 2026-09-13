@@ -4,6 +4,7 @@ use hub_core::{
     ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
     limits::{ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS},
     room_operation::RoomOperationKind,
+    room_permissions::RoomHistoryEntitlement,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_control::*,
     room_scoped_operation::*,
@@ -309,7 +310,7 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
 
 #[test]
 fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
-    for code in [0, 4, u16::MAX] {
+    for code in [0, 5, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {
@@ -333,7 +334,7 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     nested.push(0);
     nested_trailing.body = BoundedBytes::new(nested).unwrap();
     assert!(encode_canonical_body(&nested_trailing).is_err());
-    for replacement in [0, 4] {
+    for replacement in [0, 5] {
         let mut invalid = bytes.clone();
         invalid[1] = replacement;
         assert!(decode_canonical_body::<RoomScopedControlAction>(&invalid).is_err());
@@ -349,4 +350,91 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
         decode_room_scoped_control_action(&invalid),
         Err(RoomScopedControlDecodeError::InvalidEnvelope)
     ));
+}
+
+#[test]
+fn channel_access_grants_match_independent_canonical_vectors() {
+    for (name, history) in [
+        ("access_all", RoomHistoryEntitlement::ALL_RETAINED),
+        ("access_from", RoomHistoryEntitlement::FROM_GRANT),
+    ] {
+        let grant = RoomChannelAccessGrantedAction {
+            version: WireVersion::new(),
+            subject_account_id: AccountId::from_bytes([8; 32]),
+            subject_membership_operation_id: RoomOperationId::from_bytes([11; 32]),
+            history,
+        };
+        let bytes = encode_canonical_body(&grant).unwrap();
+        assert_eq!(bytes.len(), 66);
+        assert_eq!(bytes, vector(&format!("{name}.payload")));
+        assert_eq!(
+            decode_canonical_body::<RoomChannelAccessGrantedAction>(&bytes).unwrap(),
+            grant
+        );
+        let action = RoomScopedControlAction::channel_access_granted(&grant).unwrap();
+        let operation = envelope(&action, true);
+        assert_eq!(
+            encode_canonical_body(&action).unwrap(),
+            vector(&format!("{name}.wrapper"))
+        );
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned.id_body).unwrap(),
+            vector(&format!("{name}.body"))
+        );
+        assert_eq!(
+            operation.unsigned.operation_id.as_bytes().as_slice(),
+            vector(&format!("{name}.operation_id"))
+        );
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned).unwrap(),
+            vector(&format!("{name}.unsigned"))
+        );
+        assert_eq!(
+            decode_room_scoped_control_action(&operation).unwrap(),
+            DecodedRoomScopedControlAction::ChannelAccessGranted(grant)
+        );
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(&action, false)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+        let mut no_proof = operation;
+        no_proof.unsigned.id_body.authority.channel_proof = None;
+        no_proof.unsigned.operation_id =
+            derive_room_scoped_operation_id(&no_proof.unsigned.id_body).unwrap();
+        assert!(matches!(
+            decode_room_scoped_control_action(&no_proof),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+}
+
+#[test]
+fn channel_access_grants_reject_zero_selectors_and_noncanonical_payloads() {
+    let bytes = vector("access_all.payload");
+    for range in [1..33, 33..65] {
+        let mut invalid = bytes.clone();
+        invalid[range].fill(0);
+        assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&invalid).is_err());
+    }
+    for (index, value) in [(0, 0), (0, 2), (65, 0), (65, 3), (65, 127)] {
+        let mut invalid = bytes.clone();
+        invalid[index] = value;
+        assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&invalid).is_err());
+    }
+    for index in [0, 65] {
+        let mut overlong = bytes.clone();
+        overlong[index] |= 0x80;
+        overlong.insert(index + 1, 0);
+        assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&overlong).is_err());
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&trailing).is_err());
+    assert!(decode_canonical_body::<RoomChannelAccessGrantedAction>(&bytes[..65]).is_err());
+    let wrapper = RoomScopedControlAction {
+        version: WireVersion::new(),
+        kind: RoomScopedControlKind::CHANNEL_ACCESS_GRANTED,
+        body: BoundedBytes::new(trailing).unwrap(),
+    };
+    assert!(encode_canonical_body(&wrapper).is_err());
 }

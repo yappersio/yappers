@@ -47,7 +47,14 @@ fn signed(name: &str) -> (DeviceKeyBundle, SignedRoomScopedOperation) {
 
 #[test]
 fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors() {
-    for name in ["ban", "revoke", "unban", "cutoff"] {
+    for name in [
+        "ban",
+        "revoke",
+        "unban",
+        "cutoff",
+        "access_all",
+        "access_from",
+    ] {
         let (device, signed) = signed(name);
         assert_eq!(
             device.signing_key().public_key().as_bytes().as_slice(),
@@ -67,6 +74,64 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
         );
         verify_room_scoped_operation_signature(device.signing_key().public_key(), &signed).unwrap();
         decode_room_scoped_control_action(&signed).unwrap();
+    }
+}
+
+#[test]
+fn channel_access_signatures_bind_subject_membership_history_and_scope() {
+    for name in ["access_all", "access_from"] {
+        let (device, signed) = signed(name);
+        for mutation in 0..4 {
+            let mut changed = signed.clone();
+            let DecodedRoomScopedControlAction::ChannelAccessGranted(mut grant) =
+                decode_room_scoped_control_action(&changed).unwrap()
+            else {
+                panic!("access vector");
+            };
+            match mutation {
+                0 => grant.subject_account_id = AccountId::from_bytes([20; 32]),
+                1 => grant.subject_membership_operation_id = RoomOperationId::from_bytes([21; 32]),
+                2 => {
+                    grant.history = if grant.history
+                        == hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
+                    {
+                        hub_core::room_permissions::RoomHistoryEntitlement::FROM_GRANT
+                    } else {
+                        hub_core::room_permissions::RoomHistoryEntitlement::ALL_RETAINED
+                    }
+                }
+                3 => {
+                    changed.unsigned.id_body.scope.channel_id =
+                        Some(hub_core::ids::RoomChannelId::from_bytes([22; 32]));
+                    let proof = changed
+                        .unsigned
+                        .id_body
+                        .authority
+                        .channel_proof
+                        .as_mut()
+                        .unwrap();
+                    proof.scope = changed.unsigned.id_body.scope;
+                    proof.generation.scope_id =
+                        hub_core::room_scope::derive_room_scope_id(&proof.scope).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            changed.unsigned.id_body.operation_body = BoundedBytes::new(
+                encode_canonical_body(
+                    &RoomScopedControlAction::channel_access_granted(&grant).unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            changed.unsigned.operation_id =
+                derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
+            decode_room_scoped_control_action(&changed).unwrap();
+            assert_eq!(
+                verify_room_scoped_operation_signature(device.signing_key().public_key(), &changed)
+                    .unwrap_err(),
+                CryptoError::InvalidSignature
+            );
+        }
     }
 }
 
@@ -105,6 +170,9 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                         body.public_denial_id = RoomOperationId::from_bytes([20; 32]);
                     }
                     RoomScopedControlAction::public_denial_cutoff(&body).unwrap()
+                }
+                DecodedRoomScopedControlAction::ChannelAccessGranted(_) => {
+                    unreachable!("this regression selects only denial vectors")
                 }
             };
             let mut rebound = signed.clone();
