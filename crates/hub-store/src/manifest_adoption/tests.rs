@@ -627,9 +627,10 @@ fn install_ready_writer(store: &Store, fixture: &Fixture) {
             bundle: bundle.clone(),
         },
     );
+    store.begin_pairing_attempt(bundle.session_id).unwrap();
     store
         .pairing_catch_up()
-        .record(&fixture.catch_up_evidence(&bundle))
+        .record(bundle.session_id, &fixture.catch_up_evidence(&bundle))
         .unwrap();
 
     let ready = PairingReadyState {

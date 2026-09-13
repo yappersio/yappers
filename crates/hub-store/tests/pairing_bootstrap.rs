@@ -1,4 +1,4 @@
-﻿#![cfg(windows)]
+#![cfg(windows)]
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedString},
@@ -228,9 +228,12 @@ impl Fixture {
     }
 
     fn stage(&self, store: &Store) {
+        let paired = self.paired_identity();
         store
-            .stage_paired_identity(&self.paired_identity())
+            .begin_pairing_attempt(paired.transcript().offer.session_id)
             .unwrap();
+        store.bind_pairing_attempt(&paired).unwrap();
+        store.stage_paired_identity(&paired).unwrap();
     }
 
     fn install(&self, store: &Store) {
@@ -287,9 +290,9 @@ fn atomic_install_survives_restart_and_exact_replay() {
                 device_generation: device.generation(),
             })
             .unwrap();
-        assert_eq!(
-            state.is_some(),
-            device.device_id() == fixture.first.device_id()
+        assert!(
+            state.is_none(),
+            "bootstrap installation does not promote route hints"
         );
     }
 
@@ -297,6 +300,45 @@ fn atomic_install_survives_restart_and_exact_replay() {
         .unwrap()
         .authority_snapshot()
         .unwrap();
+    store
+        .device_routes()
+        .admit(
+            &authority,
+            fixture
+                .bundle
+                .source_route
+                .as_ref()
+                .expect("source route fixture"),
+            2,
+        )
+        .unwrap();
+    for device in [&fixture.first, &fixture.second] {
+        let state = store
+            .device_routes()
+            .state(DeviceRouteSelector {
+                account_id: fixture.account_id(),
+                device_id: device.device_id(),
+                device_generation: device.generation(),
+            })
+            .unwrap();
+        assert_eq!(
+            state.is_some(),
+            device.device_id() == fixture.first.device_id()
+        );
+    }
+    let initial = binding(
+        &fixture.root,
+        &fixture.second,
+        IrohEndpointId::from_bytes([41; 32]),
+        1,
+    );
+    assert_eq!(
+        store
+            .device_routes()
+            .admit(&authority, &initial, 2)
+            .unwrap(),
+        DeviceRouteInstallOutcome::Inserted
+    );
     let updated = binding(
         &fixture.root,
         &fixture.second,
@@ -370,7 +412,7 @@ fn history_unavailable_requires_durable_catch_up_evidence() {
     assert!(matches!(
         store
             .pairing_bootstraps()
-            .mark_history_unavailable(fixture.account_id()),
+            .mark_history_unavailable(fixture.transcript.offer.session_id, fixture.account_id()),
         Err(PairingBootstrapStoreError::HistoryEvidenceMissing)
     ));
     assert_eq!(
@@ -588,7 +630,7 @@ fn conflict_and_invalid_closure_leave_no_partial_install() {
 }
 
 #[test]
-fn preexisting_account_governance_rejects_pairing_install() {
+fn preexisting_account_governance_is_preserved_when_pairing_merges_compatible_closure() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
@@ -597,22 +639,37 @@ fn preexisting_account_governance_rejects_pairing_install() {
         .append(&fixture.governance[0], &[])
         .unwrap();
     fixture.stage(&store);
-    assert!(matches!(
+    assert_eq!(
         store
             .pairing_bootstraps()
             .install_opened_for_pending_identity(
                 &fixture.opened(&fixture.bundle),
                 &fixture.governance
-            ),
-        Err(PairingBootstrapStoreError::ExistingAccountState)
-    ));
-    assert!(
-        store
-            .pairing_bootstraps()
-            .get(fixture.account_id())
-            .unwrap()
-            .is_none()
+            )
+            .unwrap(),
+        PairingBootstrapInstallOutcome::Installed,
     );
+    for operation in &fixture.governance {
+        assert_eq!(
+            store
+                .governance()
+                .get(fixture.account_id(), operation.unsigned.governance_op_id)
+                .unwrap(),
+            Some(operation.clone()),
+        );
+    }
+    assert_eq!(
+        store.governance().frontier(fixture.account_id()).unwrap(),
+        fixture.bundle.manifest.id_body.governance_heads.as_slice(),
+    );
+    let installed = store
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(installed.bundle, fixture.bundle);
+    assert_eq!(installed.stage, PairingBootstrapStage::CatchingUp);
+    assert!(installed.ready.is_none());
 }
 
 #[test]

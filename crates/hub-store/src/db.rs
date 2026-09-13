@@ -13,6 +13,8 @@ pub struct Store {
     database: redb::Database,
     pub(crate) vault_guard: Mutex<()>,
     pub(crate) account_backup_guard: Mutex<()>,
+    pub(crate) pairing_publications:
+        Mutex<std::collections::BTreeSet<hub_core::ids::PairingSessionId>>,
     content_lease_clock: Instant,
     _lock: InstanceLock,
 }
@@ -35,6 +37,7 @@ impl Store {
             database,
             vault_guard: Mutex::new(()),
             account_backup_guard: Mutex::new(()),
+            pairing_publications: Mutex::new(std::collections::BTreeSet::new()),
             content_lease_clock: Instant::now(),
             _lock: instance_lock,
         };

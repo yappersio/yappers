@@ -508,6 +508,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
     /// Persists the exact signed catalog snapshot used by pairing readiness.
     pub fn record_pairing_catch_up(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         fetched: &FetchedDeviceCatalog,
         local_authority: &crate::CurrentManifestAuthority,
     ) -> Result<(), DeviceCatalogError> {
@@ -550,7 +551,7 @@ impl<'app> DeviceCatalogUseCases<'app> {
         self.app
             .store()
             .pairing_catch_up()
-            .record(&fetched.evidence)?;
+            .record(session_id, &fetched.evidence)?;
         Ok(())
     }
 

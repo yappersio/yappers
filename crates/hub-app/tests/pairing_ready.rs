@@ -78,7 +78,8 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let evidence = fixture.empty_evidence();
     fixture.install_and_record(&app, &evidence);
-    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+        .unwrap();
     app.rebuild_current_account_authority(fixture.account_id())
         .unwrap();
     let current_manifest_authority = app
@@ -231,13 +232,100 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
 }
 
 #[test]
+fn discard_intent_blocks_ready_publication_without_removing_imported_account_evidence() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    fixture.install_and_record(&app, &fixture.empty_evidence());
+    let session = fixture.transcript.offer.session_id;
+    let before = app
+        .store()
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap();
+    let frontier = app
+        .store()
+        .governance()
+        .frontier(fixture.account_id())
+        .unwrap();
+    assert!(
+        app.complete_pairing_catch_up(
+            PairingSessionId::from_bytes([250; 16]),
+            fixture.account_id()
+        )
+        .is_err()
+    );
+    app.store().request_pairing_discard(session).unwrap();
+    assert!(
+        app.complete_pairing_catch_up(session, fixture.account_id())
+            .is_err()
+    );
+    assert!(app.store().finalize_paired_identity(session).is_err());
+    assert_eq!(
+        app.store()
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        app.store()
+            .governance()
+            .frontier(fixture.account_id())
+            .unwrap(),
+        frontier
+    );
+    assert!(app.store().local_identity().unwrap().is_none());
+}
+
+#[test]
+fn active_pairing_restart_completes_fence_cleanup_without_discarding_identity() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let session = fixture.transcript.offer.session_id;
+    let (identity, vault) = {
+        let app = HubApp::open(Some(directory.path())).unwrap();
+        fixture.install_and_record(&app, &fixture.empty_evidence());
+        let vault = app
+            .store()
+            .bound_pairing_identity(session)
+            .unwrap()
+            .unwrap()
+            .device_vault()
+            .clone();
+        let fence = std::fs::read(directory.path().join("pairing-attempt.current")).unwrap();
+        app.complete_pairing_catch_up(session, fixture.account_id())
+            .unwrap();
+        let identity = app.store().finalize_paired_identity(session).unwrap();
+        // Simulate a crash after identity.current publication but before fence removal.
+        std::fs::write(directory.path().join("pairing-attempt.current"), fence).unwrap();
+        (identity, vault)
+    };
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    assert_eq!(app.store().local_identity().unwrap(), Some(identity));
+    assert!(app.store().current_pairing_attempt().unwrap().is_none());
+    assert!(app.store().vault().contains_exact(&vault).unwrap());
+    assert!(
+        app.store()
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap()
+            .unwrap()
+            .ready
+            .is_some()
+    );
+    assert!(app.store().request_pairing_discard(session).is_err());
+}
+
+#[test]
 fn invalid_manifest_refresh_commitment_leaves_ready_state_unchanged() {
     let fixture = Fixture::new();
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();
     let evidence = fixture.empty_evidence();
     fixture.install_and_record(&app, &evidence);
-    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+        .unwrap();
 
     let third = DeviceKeyBundle::generate(1, &mut PatternEntropy(61)).unwrap();
     let authorization = fixture
@@ -550,6 +638,10 @@ impl Fixture {
         .unwrap();
         let paired =
             PairedIdentity::new(vault, self.transcript.clone(), self.proposal.clone()).unwrap();
+        app.store()
+            .begin_pairing_attempt(paired.transcript().offer.session_id)
+            .unwrap();
+        app.store().bind_pairing_attempt(&paired).unwrap();
         app.store().stage_paired_identity(&paired).unwrap();
         let session = PairingSessionSecret::from_bytes([36; 32]);
         let exporter = PairingExporterSecret::try_from_bytes([37; 32]).unwrap();
@@ -573,7 +665,10 @@ impl Fixture {
             .pairing_bootstraps()
             .install_opened_for_pending_identity(&opened, &self.governance)
             .unwrap();
-        app.store().pairing_catch_up().record(evidence).unwrap();
+        app.store()
+            .pairing_catch_up()
+            .record(self.transcript.offer.session_id, evidence)
+            .unwrap();
     }
 
     fn operation(
@@ -693,9 +788,12 @@ fn exact_catalog_publishes_ready_and_only_enables_paired_writer() {
     let evidence = fixture.empty_evidence();
     fixture.install_and_record(&app, &evidence);
 
-    let checkpoint = app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    let checkpoint = app
+        .complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+        .unwrap();
     assert_eq!(
-        app.complete_pairing_catch_up(fixture.account_id()).unwrap(),
+        app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+            .unwrap(),
         checkpoint
     );
     let snapshot = app
@@ -822,7 +920,10 @@ fn missing_document_head_keeps_writer_catching_up_without_checkpoint() {
     }]);
     fixture.install_and_record(&app, &evidence);
 
-    assert!(app.complete_pairing_catch_up(fixture.account_id()).is_err());
+    assert!(
+        app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+            .is_err()
+    );
     assert_eq!(
         app.store()
             .pairing_bootstraps()

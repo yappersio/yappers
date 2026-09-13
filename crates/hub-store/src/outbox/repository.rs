@@ -1367,6 +1367,14 @@ impl<'store> OutboxRepository<'store> {
                 .database()
                 .begin_read()
                 .map_err(StoreError::from)?;
+            crate::pairing_bootstrap::enforce_writer_selector_in_read(
+                &read,
+                crate::pairing_bootstrap::PairingWriterSelector {
+                    account_id: sender.account_id,
+                    device_id: sender.device_id,
+                    device_generation: sender.device_generation,
+                },
+            )?;
             let outbox = read.open_table(schema::OUTBOX).map_err(StoreError::from)?;
             let ownerships = read
                 .open_table(schema::ROOM_INVITE_DELIVERIES)

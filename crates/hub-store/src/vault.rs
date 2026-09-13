@@ -333,6 +333,56 @@ impl<'store> VaultRepository<'store> {
             .map_err(VaultAccessError::Vault)
     }
 
+    pub(crate) fn check_exact_pairing_device(&self, expected: &VaultRecord) -> StoreResult<()> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_pairing_device_unlocked(expected)
+    }
+
+    fn check_pairing_device_unlocked(&self, expected: &VaultRecord) -> StoreResult<()> {
+        if expected.kind() != VaultRecordKind::Device {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        let key = VaultKey::new(expected.account_id(), VaultRecordKind::Device);
+        let path = self.path(key);
+        for target in [&path, &path.with_extension("vault.tmp")] {
+            match load_bundle(target, key) {
+                Ok(current)
+                    if current.record.encode().map_err(StoreError::VaultCodec)?
+                        == expected.encode().map_err(StoreError::VaultCodec)? => {}
+                Err(StoreError::VaultNotFound) => {}
+                Ok(_) => return Err(StoreError::IdentityInitConflict),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_exact_pairing_device(&self, expected: &VaultRecord) -> StoreResult<()> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.check_pairing_device_unlocked(expected)?;
+        let path = self.path(VaultKey::new(
+            expected.account_id(),
+            VaultRecordKind::Device,
+        ));
+        for target in [&path, &path.with_extension("vault.tmp")] {
+            match fs::remove_file(target) {
+                Ok(()) => sync_parent(target.parent().expect("vault parent"))
+                    .map_err(|error| vault_io("sync discarded vault", target, error))?,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(vault_io("discard pairing vault", target, error)),
+            }
+        }
+        Ok(())
+    }
+
     fn path(&self, key: VaultKey) -> PathBuf {
         let kind = match key.kind {
             VaultRecordKind::Root => "root",

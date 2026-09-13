@@ -53,6 +53,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
 
     pub async fn complete<E: EntropySource>(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
@@ -69,6 +70,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
         let account_id = fetched.account_id();
         let result = self
             .complete_once(
+                session_id,
                 endpoint,
                 destination,
                 local_device,
@@ -84,13 +86,14 @@ impl<'app> PairingCatchUpUseCases<'app> {
             self.app
                 .store()
                 .pairing_bootstraps()
-                .mark_history_unavailable(account_id)?;
+                .mark_history_unavailable(session_id, account_id)?;
         }
         result
     }
 
     pub async fn complete_with_authority<E: EntropySource>(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
@@ -101,6 +104,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
         let account_id = fetched.account_id();
         let result = self
             .complete_once(
+                session_id,
                 endpoint,
                 destination,
                 local_device,
@@ -116,13 +120,14 @@ impl<'app> PairingCatchUpUseCases<'app> {
             self.app
                 .store()
                 .pairing_bootstraps()
-                .mark_history_unavailable(account_id)?;
+                .mark_history_unavailable(session_id, account_id)?;
         }
         result
     }
 
     async fn complete_once<E: EntropySource>(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         endpoint: &IrohEndpoint,
         destination: IrohEndpointAddr,
         local_device: &DeviceKeyBundle,
@@ -130,6 +135,19 @@ impl<'app> PairingCatchUpUseCases<'app> {
         fetched: &FetchedDeviceCatalog,
         entropy: &mut E,
     ) -> Result<PairingCatchUpReport, PairingCatchUpError> {
+        let attempt = self
+            .app
+            .store()
+            .current_pairing_attempt()
+            .map_err(PairingBootstrapStoreError::from)?;
+        if attempt.is_none_or(|attempt| {
+            attempt.session_id != session_id || attempt.discarding || !attempt.authorization_bound
+        }) {
+            return Err(PairingBootstrapStoreError::from(
+                hub_store::StoreError::IdentityInitConflict,
+            )
+            .into());
+        }
         if let Some(ready) = self.existing_ready(fetched)? {
             let PairingWriterAuthority::Enabled(writer_manifest_id) = ready.writer_authority else {
                 return Err(PairingCatchUpError::RequesterAuthorityMismatch);
@@ -162,11 +180,11 @@ impl<'app> PairingCatchUpUseCases<'app> {
         )?;
         self.app
             .device_catalog()
-            .record_pairing_catch_up(fetched, local_authority)?;
+            .record_pairing_catch_up(session_id, fetched, local_authority)?;
         self.app
             .store()
             .pairing_bootstraps()
-            .mark_catching_up(fetched.account_id())?;
+            .mark_catching_up(session_id, fetched.account_id())?;
         self.install_sync_authority(local_authority)?;
 
         let mut refreshed_peer_governance = 0_u32;
@@ -252,7 +270,7 @@ impl<'app> PairingCatchUpUseCases<'app> {
             .await?;
         self.verify_exact_targets(fetched, &prepared)?;
         self.app
-            .complete_prepared_pairing_catch_up(prepared)
+            .complete_prepared_pairing_catch_up(session_id, prepared)
             .map_err(PairingCatchUpError::account_view)?;
         let restored_peer_routes = u32::try_from(fetched.hub_cards().len())
             .map_err(|_| PairingCatchUpError::ReportOverflow)?;

@@ -63,7 +63,8 @@ impl PendingPairingRecovery {
                 observed_now_ms,
             )
             .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
-            app.store().finalize_paired_identity()?;
+            app.store()
+                .finalize_paired_identity(paired.transcript().offer.session_id)?;
             return Err(PairingRecoveryError::AlreadyReady);
         }
         let vault = app
@@ -109,12 +110,19 @@ impl PendingPairingRecovery {
         F: FnMut(DevicePairingProgress) + Send,
     {
         tokio::pin!(cancel);
+        let session_id = self.transcript.offer.session_id;
         let result = tokio::select! {
             biased;
             result = self.complete_inner(&mut on_progress) => result,
-            () = &mut cancel => Err(PairingRecoveryError::Cancelled),
+            () = &mut cancel => match self.app.store().request_pairing_discard(session_id) {
+                Ok(()) => Err(PairingRecoveryError::Cancelled),
+                Err(error) => Err(error.into()),
+            },
         };
         self.endpoint.close().await;
+        if matches!(&result, Err(PairingRecoveryError::Cancelled)) {
+            self.app.store().finish_pairing_discard(session_id).await?;
+        }
         result
     }
 
@@ -194,6 +202,7 @@ impl PendingPairingRecovery {
                 .app
                 .pairing_catch_up()
                 .complete_with_authority(
+                    self.transcript.offer.session_id,
                     &self.endpoint,
                     destination,
                     &self.device,
@@ -214,7 +223,10 @@ impl PendingPairingRecovery {
                         observed_now_ms,
                     )
                     .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
-                    let identity = self.app.store().finalize_paired_identity()?;
+                    let identity = self
+                        .app
+                        .store()
+                        .finalize_paired_identity(self.transcript.offer.session_id)?;
                     return Ok(DevicePairingReport { identity, catch_up });
                 }
                 Err(error) if error.history_is_unavailable() => {

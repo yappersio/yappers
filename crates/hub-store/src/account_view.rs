@@ -1189,9 +1189,16 @@ impl<'store> AccountViewRepository<'store> {
 
     pub fn publish_pairing_ready_checkpoint(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         candidate: &UntrustedAccountViewEvidence,
         validated: &ValidatedAccountViewCheckpoint,
     ) -> Result<(), AccountViewCheckpointStoreError> {
+        let _identity = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::identity_init::pairing_attempt::require_active(self.store, session_id)?;
         if candidate.publication.is_some() {
             return Err(AccountViewCheckpointStoreError::InvalidPublication);
         }
@@ -1221,6 +1228,12 @@ impl<'store> AccountViewRepository<'store> {
             checkpoint,
             checkpoint_bytes,
         )?;
+        if crate::pairing_bootstrap::bootstrap_snapshot_in_read(&read, candidate.account_id)
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing ready attempt"))?
+            .is_none_or(|bootstrap| bootstrap.bundle.session_id != session_id)
+        {
+            return Err(AccountViewCheckpointStoreError::CandidateMismatch);
+        }
         drop(read);
         crate::pairing_catch_up::verify_prepared_ready_transition(&prepared)?;
         let mut write = self

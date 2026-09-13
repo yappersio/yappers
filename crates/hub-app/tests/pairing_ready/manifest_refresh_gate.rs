@@ -211,7 +211,8 @@ async fn same_account_refresh_serves_exact_committed_current_route() {
     let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
     let evidence = fixture.empty_evidence();
     fixture.install_and_record(&app, &evidence);
-    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+        .unwrap();
     app.rebuild_current_account_authority(fixture.account_id())
         .unwrap();
     let current_authority = app
@@ -396,7 +397,8 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     let app = HubApp::open(Some(directory.path())).unwrap();
     let evidence = fixture.empty_evidence();
     fixture.install_and_record(&app, &evidence);
-    app.complete_pairing_catch_up(fixture.account_id()).unwrap();
+    app.complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
+        .unwrap();
     app.rebuild_current_account_authority(fixture.account_id())
         .unwrap();
     let initial_current_authority = app
@@ -589,7 +591,7 @@ async fn same_account_manifest_refresh_replay_is_silent_and_idempotent() {
     let revoked_app = HubApp::open(Some(revoked_directory.path())).unwrap();
     fixture.install_and_record(&revoked_app, &evidence);
     revoked_app
-        .complete_pairing_catch_up(fixture.account_id())
+        .complete_pairing_catch_up(fixture.transcript.offer.session_id, fixture.account_id())
         .unwrap();
     revoked_app
         .rebuild_current_account_authority(fixture.account_id())

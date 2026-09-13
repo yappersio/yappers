@@ -1,4 +1,4 @@
-﻿#![cfg(windows)]
+#![cfg(windows)]
 
 use hub_core::{
     bounded::{BoundedString, BoundedVec},
@@ -322,6 +322,10 @@ impl Fixture {
         .unwrap();
         let paired =
             PairedIdentity::new(vault, self.transcript.clone(), self.proposal.clone()).unwrap();
+        store
+            .begin_pairing_attempt(paired.transcript().offer.session_id)
+            .unwrap();
+        store.bind_pairing_attempt(&paired).unwrap();
         store.stage_paired_identity(&paired).unwrap();
         store
             .pairing_bootstraps()
@@ -337,15 +341,21 @@ fn signed_complete_catalog_survives_restart_and_replay() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
     let evidence = fixture.evidence();
-    store.pairing_catch_up().record(&evidence).unwrap();
-    store.pairing_catch_up().record(&evidence).unwrap();
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
     assert_eq!(
         store.pairing_catch_up().get(fixture.account_id()).unwrap(),
         Some(evidence.clone())
     );
     store
         .pairing_bootstraps()
-        .mark_history_unavailable(fixture.account_id())
+        .mark_history_unavailable(fixture.transcript.offer.session_id, fixture.account_id())
         .unwrap();
     drop(store);
 
@@ -368,7 +378,7 @@ fn signed_complete_catalog_survives_restart_and_replay() {
     );
     reopened
         .pairing_bootstraps()
-        .mark_catching_up(fixture.account_id())
+        .mark_catching_up(fixture.transcript.offer.session_id, fixture.account_id())
         .unwrap();
     assert_eq!(
         reopened
@@ -402,8 +412,14 @@ fn relationship_catalog_reservation_is_atomic_idempotent_and_survives_restart() 
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
 
-    store.pairing_catch_up().record(&evidence).unwrap();
-    store.pairing_catch_up().record(&evidence).unwrap();
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
     let candidate = store
         .account_views()
         .load_checkpoint_candidate(fixture.account_id())
@@ -456,10 +472,15 @@ fn replacement_catalog_cannot_remove_reserved_relationship() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
-    store.pairing_catch_up().record(&evidence).unwrap();
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
 
     assert!(matches!(
-        store.pairing_catch_up().record(&fixture.evidence()),
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &fixture.evidence()),
         Err(PairingCatchUpStoreError::Relationship(
             RelationshipStoreError::PairingCatalogMismatch
         ))
@@ -505,7 +526,9 @@ fn relationship_catalog_quota_failure_rolls_back_every_row() {
     fixture.install(&store);
 
     assert!(matches!(
-        store.pairing_catch_up().record(&evidence),
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &evidence),
         Err(PairingCatchUpStoreError::Relationship(
             RelationshipStoreError::PeerQuotaExceeded
         ))
@@ -548,7 +571,9 @@ fn catalog_head_tamper_leaves_no_partial_row() {
     entries[0].heads = SyncHeads::new(vec![[99; 32]]).unwrap();
     evidence.pages[0].unsigned.entries = BoundedVec::new(entries).unwrap();
     assert!(matches!(
-        store.pairing_catch_up().record(&evidence),
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &evidence),
         Err(PairingCatchUpStoreError::Crypto(_))
     ));
     assert!(
@@ -583,7 +608,9 @@ fn catalog_cannot_omit_bootstrap_document_hint() {
     fixture.install(&store);
     let evidence = fixture.evidence();
     assert!(matches!(
-        store.pairing_catch_up().record(&evidence),
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &evidence),
         Err(PairingCatchUpStoreError::IncompleteDocumentCatalog)
     ));
     assert!(
@@ -604,7 +631,9 @@ fn invalid_catalog_evidence_leaves_no_partial_row() {
     let mut evidence = fixture.evidence();
     evidence.pages.clear();
     assert!(matches!(
-        store.pairing_catch_up().record(&evidence),
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &evidence),
         Err(PairingCatchUpStoreError::InvalidEvidence)
     ));
     assert!(
@@ -651,7 +680,9 @@ fn historical_manifest_cannot_record_catalog_after_revoke() {
         )
         .unwrap();
     assert!(matches!(
-        store.pairing_catch_up().record(&evidence),
+        store
+            .pairing_catch_up()
+            .record(fixture.transcript.offer.session_id, &evidence),
         Err(PairingCatchUpStoreError::AuthorityMismatch)
     ));
     assert!(
@@ -670,7 +701,10 @@ fn corrupt_catalog_evidence_fails_startup_audit() {
     let store = Store::open(Some(directory.path())).unwrap();
     fixture.install(&store);
     let evidence = fixture.evidence();
-    store.pairing_catch_up().record(&evidence).unwrap();
+    store
+        .pairing_catch_up()
+        .record(fixture.transcript.offer.session_id, &evidence)
+        .unwrap();
     let path = store.database_path();
     drop(store);
 

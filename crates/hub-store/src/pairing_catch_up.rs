@@ -1,4 +1,4 @@
-﻿//! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
+//! Durable authenticated catalog and terminal document-head evidence for pairing catch-up.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -89,8 +89,15 @@ impl<'store> PairingCatchUpRepository<'store> {
 
     pub fn record(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         evidence: &PairingCatchUpEvidence,
     ) -> Result<(), PairingCatchUpStoreError> {
+        let _identity = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::identity_init::pairing_attempt::require_active(self.store, session_id)?;
         let account_id = evidence.request.unsigned.account_id;
         let mut write = self
             .store
@@ -101,6 +108,9 @@ impl<'store> PairingCatchUpRepository<'store> {
 
         let bootstrap = bootstrap_snapshot_in_write(&write, account_id)?
             .ok_or(PairingCatchUpStoreError::BootstrapMissing)?;
+        if bootstrap.bundle.session_id != session_id {
+            return Err(PairingCatchUpStoreError::AuthorityMismatch);
+        }
         if !bootstrap.stage.is_catching_up() {
             return Err(PairingCatchUpStoreError::WriterAlreadyReady);
         }
@@ -144,6 +154,25 @@ impl<'store> PairingCatchUpRepository<'store> {
         write.commit().map_err(StoreError::from)?;
         Ok(())
     }
+}
+
+pub(crate) fn discard_pending_in_write(
+    write: &redb::WriteTransaction,
+    paired: &crate::PairedIdentity,
+) -> Result<(), StoreError> {
+    let mut table = write.open_table(schema::PAIRING_CATCH_UP)?;
+    let key = paired.account_id();
+    if let Some(value) = table.get(key.as_bytes().as_slice())? {
+        let evidence = decode_value(value.value())
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing catch-up disposal"))?;
+        if evidence.request.unsigned.requester_device_id != paired.device_id()
+            || evidence.request.unsigned.requester_device_generation != paired.device_generation()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+    }
+    table.remove(key.as_bytes().as_slice())?;
+    Ok(())
 }
 
 struct PreparedEvidence {

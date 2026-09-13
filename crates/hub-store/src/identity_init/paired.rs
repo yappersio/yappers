@@ -1,4 +1,4 @@
-﻿use std::{
+use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::Path,
@@ -23,17 +23,21 @@ use crate::{
     durable_fs::{MoveFileMode, move_file, sync_parent},
 };
 
-use super::{marker, read_optional};
+use super::marker;
 
 const JOURNAL_FILE: &str = "paired-identity.pending";
 const JOURNAL_TEMP_FILE: &str = "paired-identity.pending.tmp";
 const JOURNAL_MAGIC: &[u8; 8] = b"HUBPAIR\0";
 const MAX_VAULT_RECORD_BYTES: usize = 16 * 1024;
-const MAX_JOURNAL_BYTES: usize = MAX_VAULT_RECORD_BYTES
+pub(super) const MAX_JOURNAL_BYTES: usize = MAX_VAULT_RECORD_BYTES
     + PAIRING_PRE_AUTHORIZATION_TRANSCRIPT_BYTES
     + PAIRING_AUTHORIZATION_PROPOSAL_BYTES
     + DEVICE_MANIFEST_BODY_BYTES
     + 64;
+
+fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
+    super::read_optional_with_limit(path, MAX_JOURNAL_BYTES)
+}
 
 pub(super) fn has_pending(store: &Store) -> StoreResult<bool> {
     Ok(read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some())
@@ -185,6 +189,7 @@ impl Store {
                 Err(StoreError::IdentityInitConflict)
             };
         }
+        super::pairing_attempt::require_bound(self, paired)?;
         let journal_path = self.data_dir().join(JOURNAL_FILE);
         let encoded = encode(paired)?;
         if let Some(existing) = read_optional(&journal_path)? {
@@ -202,7 +207,28 @@ impl Store {
         recover_pending(self)
     }
 
-    pub fn finalize_paired_identity(&self) -> StoreResult<super::LocalIdentity> {
+    pub fn finalize_paired_identity(
+        &self,
+        session_id: hub_core::ids::PairingSessionId,
+    ) -> StoreResult<super::LocalIdentity> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(identity) = marker::load(self)? {
+            if self
+                .pairing_bootstraps()
+                .get(identity.account_id())
+                .map_err(|_| StoreError::IdentityInitCorrupt("invalid active pairing bootstrap"))?
+                .is_some_and(|bootstrap| {
+                    bootstrap.bundle.session_id == session_id && bootstrap.ready.is_some()
+                })
+            {
+                return Ok(identity);
+            }
+            return Err(StoreError::IdentityInitConflict);
+        }
+        super::pairing_attempt::require_active(self, session_id)?;
         recover_pending(self)?;
         self.local_identity()?
             .ok_or(StoreError::IdentityInitCorrupt(
@@ -215,7 +241,7 @@ impl Store {
         paired: &PairedIdentity,
     ) -> StoreResult<super::LocalIdentity> {
         self.stage_paired_identity(paired)?;
-        self.finalize_paired_identity()
+        self.finalize_paired_identity(paired.transcript().offer.session_id)
     }
 }
 
@@ -229,12 +255,17 @@ pub(super) fn recover_pending(store: &Store) -> StoreResult<()> {
         return Err(StoreError::IdentityInitConflict);
     }
     let paired = decode(&encoded)?;
+    if super::pairing_attempt::is_discarding(store)? {
+        return Ok(());
+    }
+    super::pairing_attempt::require_bound(store, &paired)?;
     super::ensure_vault(store, &paired.device_vault)?;
     let Some(identity) = prepare_ready(store, &paired)? else {
         return Ok(());
     };
     marker::ensure(store, &identity)?;
-    remove_journal(store.data_dir())
+    remove_journal(store.data_dir())?;
+    super::pairing_attempt::clear_activated(store, &paired)
 }
 
 fn prepare_ready(
@@ -252,6 +283,11 @@ fn prepare_ready(
     let Some(ready) = bootstrap.ready else {
         return Ok(None);
     };
+    if bootstrap.bundle.session_id != paired.transcript().offer.session_id
+        || bootstrap.bundle.transcript_digest != paired.transcript_digest()
+    {
+        return Err(StoreError::IdentityInitConflict);
+    }
     let manifest_id = ready.ready_manifest_id;
     let manifest = store
         .manifests()
@@ -303,7 +339,7 @@ fn stage(data_dir: &Path, encoded: &[u8]) -> StoreResult<()> {
         .map_err(|source| super::identity_io("sync paired identity directory", data_dir, source))
 }
 
-fn encode(paired: &PairedIdentity) -> StoreResult<Vec<u8>> {
+pub(super) fn encode(paired: &PairedIdentity) -> StoreResult<Vec<u8>> {
     let device_vault = paired
         .device_vault
         .encode()
@@ -349,7 +385,7 @@ fn encode(paired: &PairedIdentity) -> StoreResult<Vec<u8>> {
     Ok(encoded)
 }
 
-fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
+pub(super) fn decode(encoded: &[u8]) -> StoreResult<PairedIdentity> {
     if encoded.len() > MAX_JOURNAL_BYTES || !encoded.starts_with(JOURNAL_MAGIC) {
         return Err(StoreError::IdentityInitCorrupt(
             "paired identity journal header is invalid",

@@ -46,6 +46,33 @@ pub use recovery::{PairingRecoveryError, PairingRecoveryStatus, PendingPairingRe
 
 const PUBLIC_ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
 
+#[cfg(test)]
+#[tokio::test]
+async fn discard_intent_failure_still_shuts_down_pairing_router() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    let pending = PendingDevicePairing::start(Arc::clone(&app), EndpointMode::LocalOnly)
+        .await
+        .unwrap();
+    let endpoint = pending.router.endpoint().clone();
+    std::fs::create_dir(directory.path().join("pairing-attempt.current.tmp")).unwrap();
+    let result = tokio::time::timeout(
+        Duration::from_secs(5),
+        pending.complete_until(std::future::ready(()), |_| {}),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(DevicePairingError::Store(_))));
+    assert!(endpoint.is_closed());
+    assert!(
+        !app.store()
+            .current_pairing_attempt()
+            .unwrap()
+            .unwrap()
+            .discarding
+    );
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevicePairingReport {
     pub identity: LocalIdentity,
@@ -75,7 +102,9 @@ impl PendingDevicePairing {
         if app.store().local_identity()?.is_some() {
             return Err(DevicePairingError::IdentityAlreadyInitialized);
         }
-        if app.store().pending_paired_identity()?.is_some() {
+        if app.store().pending_paired_identity()?.is_some()
+            || app.store().current_pairing_attempt()?.is_some()
+        {
             return Err(DevicePairingError::RecoveryRequired);
         }
 
@@ -147,16 +176,24 @@ impl PendingDevicePairing {
     {
         self.pairing_code.zeroize();
         tokio::pin!(cancel);
+        let store = self.app.shared_store();
+        let session_id = self.session_id;
         let result = tokio::select! {
             biased;
             result = self.complete_inner(&mut on_progress) => result,
-            () = &mut cancel => Err(DevicePairingError::Cancelled),
+            () = &mut cancel => match store.request_pairing_discard(session_id) {
+                Ok(()) => Err(DevicePairingError::Cancelled),
+                Err(error) => Err(error.into()),
+            },
         };
         if self.router.shutdown().await.is_err()
             && (result.is_ok() || matches!(&result, Err(DevicePairingError::Cancelled)))
         {
             Err(DevicePairingError::RouterShutdown)
         } else {
+            if matches!(&result, Err(DevicePairingError::Cancelled)) {
+                store.finish_pairing_discard(session_id).await?;
+            }
             result
         }
     }
@@ -217,6 +254,7 @@ impl PendingDevicePairing {
             .app
             .pairing_catch_up()
             .complete_with_authority(
+                self.session_id,
                 self.router.endpoint(),
                 destination,
                 &self.device,
@@ -232,7 +270,7 @@ impl PendingDevicePairing {
             &installed.transcript,
             wall_time_ms()?,
         )?;
-        let identity = self.app.store().finalize_paired_identity()?;
+        let identity = self.app.store().finalize_paired_identity(self.session_id)?;
         Ok(DevicePairingReport { identity, catch_up })
     }
 

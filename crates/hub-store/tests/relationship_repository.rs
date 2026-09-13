@@ -334,6 +334,10 @@ fn pairing_catch_up_blocks_authored_relationship_before_mutation() {
     )
     .unwrap();
     let paired = PairedIdentity::new(vault, transcript.clone(), proposal).unwrap();
+    store
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
+        .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
     store.stage_paired_identity(&paired).unwrap();
     let session = PairingSessionSecret::from_bytes([94; 32]);
     let exporter = PairingExporterSecret::try_from_bytes([95; 32]).unwrap();

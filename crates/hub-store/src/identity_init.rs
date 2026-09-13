@@ -22,9 +22,11 @@ use crate::{
 
 pub(crate) mod marker;
 mod paired;
+pub(crate) mod pairing_attempt;
 
 pub use marker::{LocalIdentity, LocalIdentityKind};
 pub use paired::PairedIdentity;
+pub use pairing_attempt::{PairingAttemptSnapshot, PairingPublicationPermit};
 
 const JOURNAL_FILE: &str = "identity-init.pending";
 const JOURNAL_TEMP_FILE: &str = "identity-init.pending.tmp";
@@ -82,6 +84,9 @@ impl Store {
             .account_backup_guard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pairing_attempt::load(self)?.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
         if backup_pending {
             crate::account_backup::ensure_bound(self, account_id)?;
         } else {
@@ -129,6 +134,7 @@ fn same_initial_vaults(left: &InitialIdentity, right: &InitialIdentity) -> bool 
 }
 
 pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
+    pairing_attempt::recover_startup(store)?;
     remove_stale_temp(store.data_dir())?;
     let path = store.data_dir().join(JOURNAL_FILE);
     let encoded = match read_optional(&path)? {
@@ -154,7 +160,8 @@ pub(crate) fn recover_pending(store: &Store) -> StoreResult<()> {
 pub(crate) fn has_pending_install(store: &Store) -> StoreResult<bool> {
     Ok(
         read_optional(&store.data_dir().join(JOURNAL_FILE))?.is_some()
-            || paired::has_pending(store)?,
+            || paired::has_pending(store)?
+            || pairing_attempt::load(store)?.is_some(),
     )
 }
 
@@ -426,7 +433,11 @@ fn validate_wire(wire: &JournalWire) -> StoreResult<()> {
 }
 
 fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
-    let mut file = match File::open(path) {
+    read_optional_with_limit(path, MAX_JOURNAL_BYTES)
+}
+
+fn read_optional_with_limit(path: &Path, maximum: usize) -> StoreResult<Option<Vec<u8>>> {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(source) => return Err(identity_io("open", path, source)),
@@ -435,12 +446,16 @@ fn read_optional(path: &Path) -> StoreResult<Option<Vec<u8>>> {
         .metadata()
         .map_err(|source| identity_io("metadata", path, source))?
         .len();
-    if length > MAX_JOURNAL_BYTES as u64 {
+    if length > maximum as u64 {
         return Err(StoreError::IdentityInitCorrupt("journal exceeds its limit"));
     }
     let mut encoded = Vec::with_capacity(length as usize);
-    file.read_to_end(&mut encoded)
+    file.take(maximum as u64 + 1)
+        .read_to_end(&mut encoded)
         .map_err(|source| identity_io("read", path, source))?;
+    if encoded.len() > maximum {
+        return Err(StoreError::IdentityInitCorrupt("journal exceeds its limit"));
+    }
     Ok(Some(encoded))
 }
 

@@ -127,19 +127,35 @@ pub(crate) fn enforce_writer_selector_in_write(
     enforce_writer(write, writer, None)
 }
 
+pub(crate) fn enforce_writer_selector_in_read(
+    read: &redb::ReadTransaction,
+    writer: PairingWriterSelector,
+) -> Result<(), PairingBootstrapStoreError> {
+    let bootstrap = super::bootstrap_snapshot_in_read(read, writer.account_id)?;
+    enforce_writer_state(bootstrap.as_ref(), writer, None, || {
+        let governance = crate::governance::snapshot_in_read(read, writer.account_id)?;
+        current_manifest_id(writer.account_id, &governance.operations)
+    })
+}
+
 fn enforce_writer(
     write: &redb::WriteTransaction,
     writer: PairingWriterSelector,
     manifest_id: Option<ManifestId>,
 ) -> Result<(), PairingBootstrapStoreError> {
-    let table = write
-        .open_table(schema::PAIRING_BOOTSTRAPS)
-        .map_err(StoreError::from)?;
-    if let Some(value) = table
-        .get(writer.account_id.as_bytes().as_slice())
-        .map_err(StoreError::from)?
-    {
-        let bootstrap = decode_value(value.value(), writer.account_id)?;
+    let bootstrap = super::bootstrap_snapshot_in_write(write, writer.account_id)?;
+    enforce_writer_state(bootstrap.as_ref(), writer, manifest_id, || {
+        current_manifest_id_in_write(write, writer.account_id)
+    })
+}
+
+fn enforce_writer_state(
+    bootstrap: Option<&PairingBootstrapSnapshot>,
+    writer: PairingWriterSelector,
+    manifest_id: Option<ManifestId>,
+    current_manifest: impl FnOnce() -> Result<ManifestId, PairingBootstrapStoreError>,
+) -> Result<(), PairingBootstrapStoreError> {
+    if let Some(bootstrap) = bootstrap {
         match bootstrap.stage {
             PairingBootstrapStage::CatchingUp | PairingBootstrapStage::HistoryUnavailable => {
                 return Err(PairingBootstrapStoreError::WriterCatchingUp);
@@ -157,7 +173,7 @@ fn enforce_writer(
                         ready.writer_authority,
                         PairingWriterAuthority::Enabled(expected)
                             if manifest_id.is_none_or(|manifest_id| manifest_id == expected)
-                                && current_manifest_id_in_write(write, writer.account_id)? == expected
+                                && current_manifest()? == expected
                     )
                 {
                     return Err(PairingBootstrapStoreError::WriterUnauthorized);
@@ -523,12 +539,17 @@ fn current_manifest_id_in_write(
     account_id: AccountId,
 ) -> Result<ManifestId, PairingBootstrapStoreError> {
     let governance = crate::governance::snapshot_in_write(write, account_id)?;
-    Ok(
-        validate_complete_governance(account_id, &governance.operations)?
-            .authority_snapshot()?
-            .manifest()
-            .manifest_id,
-    )
+    current_manifest_id(account_id, &governance.operations)
+}
+
+fn current_manifest_id(
+    account_id: AccountId,
+    operations: &[hub_core::governance::RootGovernanceEnvelope],
+) -> Result<ManifestId, PairingBootstrapStoreError> {
+    Ok(validate_complete_governance(account_id, operations)?
+        .authority_snapshot()?
+        .manifest()
+        .manifest_id)
 }
 
 fn all_zero(bytes: &[u8]) -> bool {

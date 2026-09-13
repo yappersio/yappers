@@ -479,28 +479,6 @@ fn reject_unpublished_room_freeze(
     Ok(())
 }
 
-pub(crate) fn install_closure_in_empty_account_in_write(
-    write: &redb::WriteTransaction,
-    operations: &[RootGovernanceEnvelope],
-    expected_final_frontier: &[GovernanceOpId],
-) -> Result<(), GovernanceStoreError> {
-    let account_id = operations
-        .first()
-        .ok_or(GovernanceStoreError::InvalidOperation)?
-        .unsigned
-        .id_body
-        .account_id;
-    let current = snapshot_in_write(write, account_id)?;
-    if !current.frontier.is_empty() || !current.operations.is_empty() {
-        return Err(GovernanceStoreError::FrontierConflict {
-            expected: Vec::new(),
-            actual: current.frontier,
-        });
-    }
-
-    merge_closure_in_write(write, operations, expected_final_frontier)
-}
-
 pub(crate) fn merge_closure_in_write(
     write: &redb::WriteTransaction,
     incoming: &[RootGovernanceEnvelope],

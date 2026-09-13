@@ -308,6 +308,9 @@ impl<E, C> PairingConfirmationService<E, C> {
         }
         let now = self.clock.now();
         let mut state = self.lock_state()?;
+        if let Some(store) = &self.bootstrap_store {
+            store.begin_pairing_attempt(payload.offer.session_id)?;
+        }
         prune_authenticated(&mut state.authenticated, now.monotonic_ms());
         prune_authenticated(&mut state.installed_bootstraps, now.monotonic_ms());
         state
@@ -419,56 +422,38 @@ impl<E, C> PairingConfirmationService<E, C> {
             return Err(PairingConfirmationServiceError::IdentityStagingConflict);
         }
 
-        if let Some(pending) = store.pending_paired_identity()? {
-            if !pending.matches_authorization(transcript, proposal)
-                || pending.verified_approver_manifest() != Some(verified_approver_manifest)
+        if let Some(bound) = store.bound_pairing_identity(transcript.offer.session_id)? {
+            if !bound.matches_authorization(transcript, proposal)
+                || bound.verified_approver_manifest() != Some(verified_approver_manifest)
+                || store.pending_paired_identity()?.is_none()
             {
                 return Err(PairingConfirmationServiceError::IdentityStagingConflict);
             }
         } else {
-            let device_vault = VaultRecord::seal_device_platform_user(
+            let prepared = VaultRecord::prepare_device_platform_user(
                 proposal.requested_account_id,
                 &self.initiator,
                 endpoint_secret,
                 &mut OsEntropy,
-            )
-            .await?;
-            let pending_identity = PairedIdentity::new_with_verified_approver_manifest(
-                device_vault.record().clone(),
+            )?;
+            let identity = PairedIdentity::new_with_verified_approver_manifest(
+                prepared.record().clone(),
                 transcript.clone(),
                 proposal.clone(),
                 verified_approver_manifest.clone(),
-            );
-            let pending_identity = match pending_identity {
-                Ok(identity) => identity,
-                Err(error) => {
-                    let _ = device_vault.discard().await;
-                    return Err(error.into());
-                }
-            };
-            if let Err(error) = store.stage_paired_identity(&pending_identity) {
-                let retained =
-                    store
-                        .pending_paired_identity()
-                        .ok()
-                        .flatten()
-                        .is_some_and(|staged| {
-                            matches!(
-                                (
-                                    staged.device_vault().encode(),
-                                    device_vault.record().encode()
-                                ),
-                                (Ok(staged), Ok(pending)) if staged == pending
-                            )
-                        });
-                if retained {
-                    let _record = device_vault.commit();
-                } else {
-                    let _ = device_vault.discard().await;
-                }
-                return Err(error.into());
-            }
-            let _record = device_vault.commit();
+            )?;
+            store.bind_pairing_attempt(&identity)?;
+            let permit = store.begin_pairing_publication(transcript.offer.session_id)?;
+            let publication = tokio::spawn(async move {
+                let _permit = permit;
+                prepared.publish().await
+            });
+            let published = publication
+                .await
+                .map_err(|_| PairingConfirmationServiceError::IdentityStagingConflict)??;
+            // The durable binding owns cleanup even if staging or this caller fails.
+            let _record = published.commit();
+            store.stage_paired_identity(&identity)?;
         }
 
         let pending = store

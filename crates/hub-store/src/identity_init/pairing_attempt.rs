@@ -1,0 +1,490 @@
+//! Durable ownership of one local pairing attempt; accepted account evidence is not reset.
+use std::{
+    fs::{self, OpenOptions},
+    io::Write,
+    sync::Arc,
+};
+
+use hub_core::{bounded::BoundedBytes, ids::PairingSessionId};
+use serde::{Deserialize, Serialize};
+
+use super::{PairedIdentity, marker, paired};
+use crate::{
+    Store, StoreError, StoreResult,
+    durable_fs::{MoveFileMode, move_file, sync_parent},
+};
+
+const FILE: &str = "pairing-attempt.current";
+const TEMP: &str = "pairing-attempt.current.tmp";
+pub(super) const MAX_BYTES: usize = paired::MAX_JOURNAL_BYTES + 64;
+
+fn read_optional(path: &std::path::Path) -> StoreResult<Option<Vec<u8>>> {
+    super::read_optional_with_limit(path, MAX_BYTES)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairingAttemptSnapshot {
+    pub session_id: PairingSessionId,
+    pub authorization_bound: bool,
+    pub discarding: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Attempt {
+    version: u16,
+    session_id: PairingSessionId,
+    discarding: bool,
+    identity: Option<BoundedBytes<{ paired::MAX_JOURNAL_BYTES }>>,
+}
+
+/// Held by the actual credential-publication task, not its cancellable caller.
+pub struct PairingPublicationPermit {
+    store: Arc<Store>,
+    session_id: PairingSessionId,
+}
+
+impl Drop for PairingPublicationPermit {
+    fn drop(&mut self) {
+        let _identity = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.store
+            .pairing_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.session_id);
+    }
+}
+
+impl Store {
+    pub fn begin_pairing_attempt(&self, session_id: PairingSessionId) -> StoreResult<()> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if session_id.as_bytes().iter().all(|byte| *byte == 0)
+            || marker::load(self)?.is_some()
+            || self.data_dir().join(super::JOURNAL_FILE).exists()
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        crate::account_backup::ensure_absent(self)?;
+        if let Some(current) = load(self)? {
+            return if current.session_id == session_id && !current.discarding {
+                Ok(())
+            } else {
+                Err(StoreError::IdentityInitConflict)
+            };
+        }
+        if paired::has_pending(self)? || self.vault().has_any_records()? {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        save(
+            self,
+            &Attempt {
+                version: 1,
+                session_id,
+                discarding: false,
+                identity: None,
+            },
+            true,
+        )
+    }
+
+    pub fn current_pairing_attempt(&self) -> StoreResult<Option<PairingAttemptSnapshot>> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(load(self)?.map(|value| PairingAttemptSnapshot {
+            session_id: value.session_id,
+            authorization_bound: value.identity.is_some(),
+            discarding: value.discarding,
+        }))
+    }
+
+    pub fn bind_pairing_attempt(&self, identity: &PairedIdentity) -> StoreResult<()> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current = require_active(self, identity.transcript().offer.session_id)?;
+        let encoded = paired::encode(identity)?;
+        if let Some(bound) = &current.identity {
+            return if bound.as_slice() == encoded {
+                Ok(())
+            } else {
+                Err(StoreError::IdentityInitConflict)
+            };
+        }
+        if marker::load(self)?.is_some()
+            || paired::has_pending(self)?
+            || self.vault().has_any_records()?
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        current.identity = Some(
+            BoundedBytes::new(encoded)
+                .map_err(|_| StoreError::IdentityInitCorrupt("pairing binding exceeds limit"))?,
+        );
+        save(self, &current, false)
+    }
+
+    pub fn bound_pairing_identity(
+        &self,
+        session_id: PairingSessionId,
+    ) -> StoreResult<Option<PairedIdentity>> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = require_active(self, session_id)?;
+        current
+            .identity
+            .as_ref()
+            .map(|bytes| paired::decode(bytes.as_slice()))
+            .transpose()
+    }
+
+    pub fn begin_pairing_publication(
+        self: &Arc<Self>,
+        session_id: PairingSessionId,
+    ) -> StoreResult<PairingPublicationPermit> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if require_active(self, session_id)?.identity.is_none() {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        if !self
+            .pairing_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(session_id)
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        Ok(PairingPublicationPermit {
+            store: Arc::clone(self),
+            session_id,
+        })
+    }
+
+    pub fn request_pairing_discard(&self, session_id: PairingSessionId) -> StoreResult<()> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut current = load(self)?.ok_or(StoreError::IdentityInitConflict)?;
+        if current.session_id != session_id || marker::load(self)?.is_some() {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        current.discarding = true;
+        save(self, &current, false)
+    }
+
+    pub async fn finish_pairing_discard(&self, session_id: PairingSessionId) -> StoreResult<()> {
+        let identity = {
+            let _guard = self
+                .account_backup_guard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            discard_identity(self, session_id)?
+        };
+        if let Some(identity) = &identity {
+            identity
+                .device_vault()
+                .discard_device_platform_user_credential(
+                    identity.account_id(),
+                    identity.device_id(),
+                    identity.device_generation(),
+                )
+                .await
+                .map_err(StoreError::VaultCodec)?;
+        }
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current = discard_identity(self, session_id)?;
+        if let Some(identity) = &current {
+            self.pairing_bootstraps()
+                .discard_pending_attempt(identity)?;
+            self.vault()
+                .remove_exact_pairing_device(identity.device_vault())?;
+            remove_optional(self, "paired-identity.pending")?;
+            remove_optional(self, "paired-identity.pending.tmp")?;
+        }
+        clear_attempt_files(self, session_id)
+    }
+}
+
+fn discard_identity(
+    store: &Store,
+    session_id: PairingSessionId,
+) -> StoreResult<Option<PairedIdentity>> {
+    let current = load(store)?.ok_or(StoreError::IdentityInitConflict)?;
+    if current.session_id != session_id
+        || !current.discarding
+        || marker::load(store)?.is_some()
+        || store
+            .pairing_publications
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&session_id)
+    {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    check_attempt_temp(store, &current)?;
+    let identity = current
+        .identity
+        .as_ref()
+        .map(|bytes| paired::decode(bytes.as_slice()))
+        .transpose()?;
+    if let Some(identity) = &identity {
+        for file in ["paired-identity.pending", "paired-identity.pending.tmp"] {
+            if let Some(journal) = read_optional(&store.data_dir().join(file))? {
+                if journal != paired::encode(identity)? {
+                    return Err(StoreError::IdentityInitConflict);
+                }
+            }
+        }
+        store
+            .vault()
+            .check_exact_pairing_device(identity.device_vault())?;
+        store.pairing_bootstraps().check_pending_discard(identity)?;
+    } else if paired::has_pending(store)? || store.vault().has_any_records()? {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    Ok(identity)
+}
+
+pub(crate) fn require_active(store: &Store, session_id: PairingSessionId) -> StoreResult<Attempt> {
+    let current = load(store)?.ok_or(StoreError::IdentityInitConflict)?;
+    if current.session_id != session_id || current.discarding {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    Ok(current)
+}
+
+pub(crate) fn require_bound(store: &Store, identity: &PairedIdentity) -> StoreResult<()> {
+    let current = require_active(store, identity.transcript().offer.session_id)?;
+    if current.identity.as_ref().map(|bytes| bytes.as_slice())
+        != Some(paired::encode(identity)?.as_slice())
+    {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    Ok(())
+}
+
+pub(super) fn is_discarding(store: &Store) -> StoreResult<bool> {
+    Ok(load(store)?.is_some_and(|current| current.discarding))
+}
+
+pub(super) fn clear_activated(store: &Store, identity: &PairedIdentity) -> StoreResult<()> {
+    require_bound(store, identity)?;
+    clear_attempt_files(store, identity.transcript().offer.session_id)
+}
+
+pub(super) fn recover_startup(store: &Store) -> StoreResult<()> {
+    recover_attempt_temp(store)?;
+    let Some(current) = load(store)? else {
+        return Ok(());
+    };
+    if let Some(active) = marker::load(store)? {
+        marker::audit(store)?;
+        let Some(bound) = current.identity else {
+            return Err(StoreError::IdentityInitConflict);
+        };
+        let paired = paired::decode(bound.as_slice())?;
+        if active.account_id() == paired.account_id()
+            && active.device_id() == paired.device_id()
+            && active.device_generation() == paired.device_generation()
+        {
+            if let Some(journal) = read_optional(&store.data_dir().join("paired-identity.pending"))?
+            {
+                if journal != paired::encode(&paired)? {
+                    return Err(StoreError::IdentityInitConflict);
+                }
+            }
+            remove_optional(store, "paired-identity.pending")?;
+            return clear_attempt_files(store, current.session_id);
+        }
+        return Err(StoreError::IdentityInitConflict);
+    }
+    if current.identity.is_none()
+        && !paired::has_pending(store)?
+        && !store.vault().has_any_records()?
+    {
+        return clear_attempt_files(store, current.session_id);
+    }
+    // Bound missing-journal and Discarding records remain explicitly recoverable/discardable.
+    Ok(())
+}
+
+pub(crate) fn load(store: &Store) -> StoreResult<Option<Attempt>> {
+    let Some(bytes) = read_optional(&store.data_dir().join(FILE))? else {
+        return Ok(None);
+    };
+    decode_attempt(&bytes).map(Some)
+}
+
+fn decode_attempt(bytes: &[u8]) -> StoreResult<Attempt> {
+    if bytes.len() > MAX_BYTES {
+        return Err(StoreError::IdentityInitCorrupt(
+            "pairing attempt exceeds limit",
+        ));
+    }
+    let value: Attempt = postcard::from_bytes(bytes)
+        .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing attempt"))?;
+    if value.version != 1
+        || value.session_id.as_bytes().iter().all(|byte| *byte == 0)
+        || postcard::to_allocvec(&value)
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing attempt"))?
+            != bytes
+    {
+        return Err(StoreError::IdentityInitCorrupt(
+            "noncanonical pairing attempt",
+        ));
+    }
+    if let Some(bound) = &value.identity {
+        if paired::decode(bound.as_slice())?
+            .transcript()
+            .offer
+            .session_id
+            != value.session_id
+        {
+            return Err(StoreError::IdentityInitCorrupt(
+                "pairing attempt binding mismatch",
+            ));
+        }
+    }
+    Ok(value)
+}
+
+fn clear_attempt_files(store: &Store, session_id: PairingSessionId) -> StoreResult<()> {
+    let current = load(store)?.ok_or(StoreError::IdentityInitConflict)?;
+    if current.session_id != session_id {
+        return Err(StoreError::IdentityInitConflict);
+    }
+    check_attempt_temp(store, &current)?;
+    // A failed TEMP cleanup must leave the published fence in place.
+    remove_optional(store, TEMP)?;
+    remove_optional(store, FILE)
+}
+
+fn check_attempt_temp(store: &Store, expected: &Attempt) -> StoreResult<()> {
+    if let Some(bytes) = read_optional(&store.data_dir().join(TEMP))? {
+        let temp = decode_attempt(&bytes)?;
+        if temp.session_id != expected.session_id
+            || (temp.identity.is_some() && temp.identity != expected.identity)
+        {
+            return Err(StoreError::IdentityInitConflict);
+        }
+    }
+    Ok(())
+}
+
+fn recover_attempt_temp(store: &Store) -> StoreResult<()> {
+    let temp_path = store.data_dir().join(TEMP);
+    let Some(bytes) = read_optional(&temp_path)? else {
+        return Ok(());
+    };
+    let temp = decode_attempt(&bytes)?;
+    let current = load(store)?;
+    let promote = match &current {
+        None => {
+            if temp.identity.is_none()
+                && (paired::has_pending(store)? || store.vault().has_any_records()?)
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            temp.identity.is_some()
+        }
+        Some(current) => {
+            if current.session_id != temp.session_id
+                || (current.identity.is_some() && temp.identity.is_none() && temp.discarding)
+                || (current.identity.is_some()
+                    && temp.identity.is_some()
+                    && current.identity != temp.identity)
+                || (current.discarding
+                    && current.identity.is_none()
+                    && temp.identity.is_some()
+                    && !temp.discarding)
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            (current.identity.is_none() && temp.identity.is_some())
+                || (!current.discarding && temp.discarding)
+        }
+    };
+    if promote {
+        move_file(
+            &temp_path,
+            &store.data_dir().join(FILE),
+            if current.is_some() {
+                MoveFileMode::ReplaceExisting
+            } else {
+                MoveFileMode::PublishNew
+            },
+        )
+        .map_err(|error| super::identity_io("recover pairing attempt temp", &temp_path, error))?;
+        sync_parent(store.data_dir()).map_err(|error| {
+            super::identity_io("sync recovered pairing attempt", store.data_dir(), error)
+        })
+    } else {
+        remove_optional(store, TEMP)
+    }
+}
+
+fn save(store: &Store, value: &Attempt, new: bool) -> StoreResult<()> {
+    let bytes = postcard::to_allocvec(value)
+        .map_err(|_| StoreError::IdentityInitCorrupt("pairing attempt encoding failed"))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(StoreError::IdentityInitCorrupt(
+            "pairing attempt exceeds limit",
+        ));
+    }
+    let temp = store.data_dir().join(TEMP);
+    check_attempt_temp(store, value)?;
+    remove_optional(store, TEMP)?;
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options
+        .open(&temp)
+        .map_err(|error| super::identity_io("create pairing attempt", &temp, error))?;
+    file.write_all(&bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| super::identity_io("write pairing attempt", &temp, error))?;
+    drop(file);
+    move_file(
+        &temp,
+        &store.data_dir().join(FILE),
+        if new {
+            MoveFileMode::PublishNew
+        } else {
+            MoveFileMode::ReplaceExisting
+        },
+    )
+    .map_err(|error| super::identity_io("publish pairing attempt", &temp, error))?;
+    sync_parent(store.data_dir())
+        .map_err(|error| super::identity_io("sync pairing attempt", store.data_dir(), error))
+}
+
+fn remove_optional(store: &Store, name: &str) -> StoreResult<()> {
+    let path = store.data_dir().join(name);
+    match fs::remove_file(&path) {
+        Ok(()) => sync_parent(store.data_dir())
+            .map_err(|error| super::identity_io("sync pairing removal", store.data_dir(), error)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(super::identity_io("remove pairing attempt", &path, error)),
+    }
+}

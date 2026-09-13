@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     bounded::BoundedString,
     codec::encode_canonical_body,
     governance::GovernanceRefs,
@@ -230,6 +230,10 @@ fn paired_identity_staging_without_bootstrap_survives_restart_exactly() {
 
     {
         let store = Store::open(Some(directory.path())).unwrap();
+        store
+            .begin_pairing_attempt(paired.transcript().offer.session_id)
+            .unwrap();
+        store.bind_pairing_attempt(&paired).unwrap();
         store.stage_paired_identity(&paired).unwrap();
         store.stage_paired_identity(&paired).unwrap();
         assert!(
@@ -300,6 +304,10 @@ fn conflicting_paired_identity_staging_preserves_first_pending_identity() {
     let paired_b = PairedIdentity::new(vault_b, transcript_b, proposal_b).unwrap();
 
     let store = Store::open(Some(directory.path())).unwrap();
+    store
+        .begin_pairing_attempt(paired_a.transcript().offer.session_id)
+        .unwrap();
+    store.bind_pairing_attempt(&paired_a).unwrap();
     store.stage_paired_identity(&paired_a).unwrap();
     let journal = directory.path().join("paired-identity.pending");
     let before = std::fs::read(&journal).unwrap();
@@ -322,7 +330,248 @@ fn identity(seed: u8) -> (InitialIdentity, AccountId) {
     identity_with_mnemonic(seed, MNEMONIC)
 }
 
+#[cfg(windows)]
+fn paired_attempt(marker: u8) -> PairedIdentity {
+    let device = DeviceKeyBundle::generate(2, &mut PatternEntropy(marker)).unwrap();
+    let endpoint = IrohEndpointSecret::from_bytes([41; 32]);
+    let transcript =
+        pairing_transcript_for_session(&device, PairingSessionId::from_bytes([marker; 16]));
+    let proposal = create_pairing_authorization_proposal(&device, &transcript, None).unwrap();
+    let record = VaultRecord::prepare_device_platform_user(
+        proposal.requested_account_id,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(marker.wrapping_add(1)),
+    )
+    .unwrap();
+    PairedIdentity::new(record.record().clone(), transcript, proposal).unwrap()
+}
+
+#[cfg(windows)]
+fn finish_discard(store: &Store, session: PairingSessionId) -> StoreResult<()> {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    let mut future = std::pin::pin!(store.finish_pairing_discard(session));
+    match future
+        .as_mut()
+        .poll(&mut Context::from_waker(Waker::noop()))
+    {
+        Poll::Ready(result) => result,
+        Poll::Pending => panic!("Windows DPAPI discard must not require an async executor"),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn bound_attempt_without_journal_survives_restart_and_requires_explicit_discard() {
+    let directory = tempfile::tempdir().unwrap();
+    let paired = paired_attempt(151);
+    let session = paired.transcript().offer.session_id;
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.begin_pairing_attempt(session).unwrap();
+        store.bind_pairing_attempt(&paired).unwrap();
+        assert!(!directory.path().join("paired-identity.pending").exists());
+    }
+    let store = Store::open(Some(directory.path())).unwrap();
+    let bound = store.bound_pairing_identity(session).unwrap().unwrap();
+    assert_eq!(
+        bound.device_vault().encode().unwrap(),
+        paired.device_vault().encode().unwrap()
+    );
+    assert!(
+        store
+            .begin_pairing_attempt(PairingSessionId::from_bytes([152; 16]))
+            .is_err()
+    );
+    store.request_pairing_discard(session).unwrap();
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.current_pairing_attempt().unwrap().unwrap().discarding);
+    finish_discard(&store, session).unwrap();
+    assert!(store.current_pairing_attempt().unwrap().is_none());
+    assert!(store.stage_paired_identity(&paired).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn publication_must_settle_before_discard_and_old_attempt_cannot_stage_into_new_attempt() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = std::sync::Arc::new(Store::open(Some(directory.path())).unwrap());
+    let paired = paired_attempt(153);
+    let session = paired.transcript().offer.session_id;
+    store.begin_pairing_attempt(session).unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    let publication = store.begin_pairing_publication(session).unwrap();
+    assert!(store.begin_pairing_publication(session).is_err());
+    store.request_pairing_discard(session).unwrap();
+    assert!(finish_discard(&store, session).is_err());
+    assert!(store.stage_paired_identity(&paired).is_err());
+    assert!(store.finalize_paired_identity(session).is_err());
+    drop(publication);
+    finish_discard(&store, session).unwrap();
+    let next = paired_attempt(154);
+    store
+        .begin_pairing_attempt(next.transcript().offer.session_id)
+        .unwrap();
+    store.bind_pairing_attempt(&next).unwrap();
+    assert!(store.stage_paired_identity(&paired).is_err());
+    assert!(store.finalize_paired_identity(session).is_err());
+    assert!(store.request_pairing_discard(session).is_err());
+    store.stage_paired_identity(&next).unwrap();
+    assert_eq!(
+        store
+            .pending_paired_identity()
+            .unwrap()
+            .unwrap()
+            .device_id(),
+        next.device_id()
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn discard_keeps_unrelated_vault_and_active_identity_is_never_discardable() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let paired = paired_attempt(155);
+    let session = paired.transcript().offer.session_id;
+    store.begin_pairing_attempt(session).unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
+    let (other, _) = identity_with_mnemonic(156, OTHER_MNEMONIC);
+    ensure_vault(&store, &other.root_vault).unwrap();
+    store.request_pairing_discard(session).unwrap();
+    finish_discard(&store, session).unwrap();
+    assert!(store.vault().contains_exact(&other.root_vault).unwrap());
+    assert!(!store.vault().contains_exact(paired.device_vault()).unwrap());
+
+    let active_directory = tempfile::tempdir().unwrap();
+    let active = Store::open(Some(active_directory.path())).unwrap();
+    let (identity, _) = identity(157);
+    active.install_initial_identity(&identity).unwrap();
+    let before = active.local_identity().unwrap();
+    assert!(active.begin_pairing_attempt(session).is_err());
+    assert!(active.request_pairing_discard(session).is_err());
+    assert!(finish_discard(&active, session).is_err());
+    assert_eq!(active.local_identity().unwrap(), before);
+    assert!(
+        active
+            .vault()
+            .contains_exact(&identity.device_vault)
+            .unwrap()
+    );
+    assert!(active.vault().contains_exact(&identity.root_vault).unwrap());
+}
+
+#[test]
+fn unbound_no_secret_attempt_is_cleared_on_restart() {
+    let directory = tempfile::tempdir().unwrap();
+    let session = PairingSessionId::from_bytes([158; 16]);
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.begin_pairing_attempt(session).unwrap();
+    }
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(store.current_pairing_attempt().unwrap().is_none());
+    assert!(
+        std::sync::Arc::new(store)
+            .begin_pairing_publication(session)
+            .is_err()
+    );
+}
+
+#[test]
+fn pairing_read_limits_cover_full_binding_and_reject_limit_plus_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("large-pairing-journal");
+    for maximum in [paired::MAX_JOURNAL_BYTES, pairing_attempt::MAX_BYTES] {
+        assert!(maximum > MAX_JOURNAL_BYTES);
+        std::fs::write(&path, vec![0; maximum]).unwrap();
+        assert_eq!(
+            read_optional_with_limit(&path, maximum)
+                .unwrap()
+                .unwrap()
+                .len(),
+            maximum
+        );
+        assert!(read_optional(&path).is_err());
+        std::fs::write(&path, vec![0; maximum + 1]).unwrap();
+        assert!(read_optional_with_limit(&path, maximum).is_err());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn bound_temp_is_recovered_and_terminal_temp_failure_preserves_published_fence() {
+    let directory = tempfile::tempdir().unwrap();
+    let paired = paired_attempt(159);
+    let session = paired.transcript().offer.session_id;
+    let file = directory.path().join("pairing-attempt.current");
+    let temp = directory.path().join("pairing-attempt.current.tmp");
+    {
+        let store = Store::open(Some(directory.path())).unwrap();
+        store.begin_pairing_attempt(session).unwrap();
+        let unbound = std::fs::read(&file).unwrap();
+        store.bind_pairing_attempt(&paired).unwrap();
+        let bound = std::fs::read(&file).unwrap();
+        // Binding was synced to TEMP, but publication of the replacement was interrupted.
+        std::fs::write(&file, unbound).unwrap();
+        std::fs::write(&temp, bound).unwrap();
+    }
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(
+        store
+            .current_pairing_attempt()
+            .unwrap()
+            .unwrap()
+            .authorization_bound
+    );
+    assert!(!temp.exists());
+    store.request_pairing_discard(session).unwrap();
+    let before = std::fs::read(&file).unwrap();
+    std::fs::create_dir(&temp).unwrap();
+    assert!(finish_discard(&store, session).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    std::fs::remove_dir(&temp).unwrap();
+    std::fs::write(&temp, &before).unwrap();
+    finish_discard(&store, session).unwrap();
+    assert!(!file.exists());
+    assert!(!temp.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn attempt_owns_identity_workflow_until_successful_discard() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let paired = paired_attempt(160);
+    let session = paired.transcript().offer.session_id;
+    store.begin_pairing_attempt(session).unwrap();
+    assert!(matches!(
+        store.account_backup().begin(paired.account_id()),
+        Err(StoreError::AccountBackupConflict)
+    ));
+    store.bind_pairing_attempt(&paired).unwrap();
+    assert!(matches!(
+        store.account_backup().begin(paired.account_id()),
+        Err(StoreError::AccountBackupConflict)
+    ));
+    store.request_pairing_discard(session).unwrap();
+    finish_discard(&store, session).unwrap();
+    store.account_backup().begin(paired.account_id()).unwrap();
+}
+
 fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTranscript {
+    pairing_transcript_for_session(initiator, PairingSessionId::from_bytes([40; 16]))
+}
+
+fn pairing_transcript_for_session(
+    initiator: &DeviceKeyBundle,
+    session_id: PairingSessionId,
+) -> PairingPreAuthorizationTranscript {
     let root = AccountMnemonic::import(MNEMONIC)
         .unwrap()
         .derive_root_signing_key()
@@ -352,7 +601,6 @@ fn pairing_transcript(initiator: &DeviceKeyBundle) -> PairingPreAuthorizationTra
         governance_operations: GovernanceProofOperations::new(governance_operations).unwrap(),
         checkpoint: None,
     };
-    let session_id = PairingSessionId::from_bytes([40; 16]);
     let proof_bytes = ManifestProofBytes::new(encode_canonical_body(&proof).unwrap()).unwrap();
     let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
         &proof.manifest,

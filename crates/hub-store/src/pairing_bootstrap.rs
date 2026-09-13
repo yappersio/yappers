@@ -1,4 +1,4 @@
-﻿//! Atomic root-free pairing bootstrap installation and catch-up state.
+//! Atomic root-free pairing bootstrap installation and catch-up state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,8 +19,8 @@ use hub_viewbase::{
 use redb::{ReadableDatabase, ReadableTable};
 
 use crate::{
-    GovernanceStoreError, ManifestPutOutcome, ManifestStoreError, Store, StoreError,
-    governance::{install_closure_in_empty_account_in_write, snapshot_in_read, snapshot_in_write},
+    GovernanceStoreError, ManifestStoreError, Store, StoreError,
+    governance::{merge_closure_in_write, snapshot_in_read, snapshot_in_write},
     manifest::{
         apply_prepared_trusted_in_write, prepare_trusted_in_read, trusted_snapshot_in_read,
         trusted_snapshot_in_write,
@@ -38,7 +38,8 @@ pub(crate) use ready::{
     PairingWriterSelector, PreparedWriterManifestTransition,
     apply_checked_writer_manifest_transition_in_write,
     check_prepared_writer_manifest_transition_in_write, enforce_writer_in_write,
-    enforce_writer_selector_in_write, prepare_writer_manifest_transition_in_read, target_device,
+    enforce_writer_selector_in_read, enforce_writer_selector_in_write,
+    prepare_writer_manifest_transition_in_read, target_device,
 };
 pub(crate) use value::encode_value as encode_bootstrap_value;
 use value::{decode_value, encode_value};
@@ -143,23 +144,35 @@ impl<'store> PairingBootstrapRepository<'store> {
 
     pub fn mark_history_unavailable(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         account_id: AccountId,
     ) -> Result<(), PairingBootstrapStoreError> {
-        self.update_catch_up_stage(account_id, PairingBootstrapStage::HistoryUnavailable)
+        self.update_catch_up_stage(
+            session_id,
+            account_id,
+            PairingBootstrapStage::HistoryUnavailable,
+        )
     }
 
     pub fn mark_catching_up(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         account_id: AccountId,
     ) -> Result<(), PairingBootstrapStoreError> {
-        self.update_catch_up_stage(account_id, PairingBootstrapStage::CatchingUp)
+        self.update_catch_up_stage(session_id, account_id, PairingBootstrapStage::CatchingUp)
     }
 
     fn update_catch_up_stage(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         account_id: AccountId,
         stage: PairingBootstrapStage,
     ) -> Result<(), PairingBootstrapStoreError> {
+        let _identity = self
+            .store
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         debug_assert!(stage.is_catching_up());
         let read = self
             .store
@@ -168,6 +181,10 @@ impl<'store> PairingBootstrapRepository<'store> {
             .map_err(StoreError::from)?;
         let mut snapshot = bootstrap_snapshot_in_read(&read, account_id)?
             .ok_or(PairingBootstrapStoreError::InvalidBootstrap)?;
+        crate::identity_init::pairing_attempt::require_active(self.store, session_id)?;
+        if snapshot.bundle.session_id != session_id {
+            return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
+        }
         if snapshot.stage == PairingBootstrapStage::Ready {
             return Ok(());
         }
@@ -296,6 +313,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             .store
             .pending_paired_identity()?
             .ok_or(PairingBootstrapStoreError::PendingIdentityMissing)?;
+        crate::identity_init::pairing_attempt::require_bound(self.store, &current)?;
         if !same_pending_identity(&current, &pending) {
             vault.lock();
             return Err(PairingBootstrapStoreError::PendingIdentityMismatch);
@@ -320,6 +338,7 @@ impl<'store> PairingBootstrapRepository<'store> {
             .store
             .pending_paired_identity()?
             .ok_or(PairingBootstrapStoreError::PendingIdentityMissing)?;
+        crate::identity_init::pairing_attempt::require_bound(self.store, &pending)?;
         validate_pending_bundle(&pending, bundle)?;
         let key = crate::VaultKey::new(pending.account_id(), hub_crypto::VaultRecordKind::Device);
         let vault = match self
@@ -381,21 +400,81 @@ impl<'store> PairingBootstrapRepository<'store> {
             return Ok(PairingBootstrapInstallOutcome::AlreadyInstalled);
         }
 
-        let current = snapshot_in_write(&write, account_id)?;
-        if !current.operations.is_empty() || !current.frontier.is_empty() {
-            return Err(PairingBootstrapStoreError::ExistingAccountState);
-        }
-
-        install_closure_in_empty_account_in_write(
+        merge_closure_in_write(
             &write,
             &prepared.topological_operations,
             bundle.manifest.id_body.governance_heads.as_slice(),
         )?;
-        let manifest = apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
-        debug_assert!(matches!(manifest, ManifestPutOutcome::Inserted));
+        apply_prepared_trusted_in_write(&write, &prepared_manifest)?;
         state::apply_checked_in_write(checked_bootstrap)?;
         write.commit().map_err(StoreError::from)?;
         Ok(PairingBootstrapInstallOutcome::Installed)
+    }
+
+    pub(crate) fn discard_pending_attempt(
+        &self,
+        paired: &crate::PairedIdentity,
+    ) -> crate::StoreResult<()> {
+        self.check_pending_discard(paired)?;
+        let account_id = paired.account_id();
+        let read = self.store.database().begin_read()?;
+        let existing = bootstrap_snapshot_in_read(&read, account_id)
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid pending bootstrap"))?;
+        if let Some(existing) = &existing {
+            if existing.bundle.session_id != paired.transcript().offer.session_id
+                || existing.bundle.transcript_digest != paired.transcript_digest()
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            validate_pending_bundle(paired, &existing.bundle)
+                .map_err(|_| StoreError::IdentityInitConflict)?;
+        }
+        let prepared = state::prepare_mutation_in_read(&read, account_id, None)
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid bootstrap disposal"))?;
+        drop(read);
+        let mut write = self.store.database().begin_write()?;
+        write.set_durability(redb::Durability::Immediate)?;
+        write.set_two_phase_commit(true);
+        write.set_quick_repair(true);
+        let checked = state::check_prepared_in_write(&write, &prepared)
+            .map_err(|_| StoreError::IdentityInitConflict)?;
+        crate::pairing_catch_up::discard_pending_in_write(&write, paired)?;
+        state::apply_checked_in_write(checked)
+            .map_err(|_| StoreError::IdentityInitCorrupt("bootstrap disposal failed"))?;
+        write.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn check_pending_discard(
+        &self,
+        paired: &crate::PairedIdentity,
+    ) -> crate::StoreResult<()> {
+        if let Some(existing) = self
+            .get(paired.account_id())
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid pending bootstrap"))?
+        {
+            if existing.bundle.session_id != paired.transcript().offer.session_id
+                || existing.bundle.transcript_digest != paired.transcript_digest()
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            validate_pending_bundle(paired, &existing.bundle)
+                .map_err(|_| StoreError::IdentityInitConflict)?;
+        }
+        if let Some(evidence) = self
+            .store
+            .pairing_catch_up()
+            .get(paired.account_id())
+            .map_err(|_| StoreError::IdentityInitCorrupt("invalid pending catch-up"))?
+        {
+            if evidence.request.unsigned.requester_device_id != paired.device_id()
+                || evidence.request.unsigned.requester_device_generation
+                    != paired.device_generation()
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+        }
+        Ok(())
     }
 }
 

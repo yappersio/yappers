@@ -520,6 +520,8 @@ mod tests {
         let pending = PairedIdentity::new(vault, transcript, proposal).unwrap();
         let directory = tempfile::tempdir().unwrap();
         let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        app.store().begin_pairing_attempt(pending.transcript().offer.session_id).unwrap();
+        app.store().bind_pairing_attempt(&pending).unwrap();
         app.store().stage_paired_identity(&pending).unwrap();
         assert!(
             app.store()

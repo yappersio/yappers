@@ -169,10 +169,11 @@ impl HubApp {
 
     pub fn complete_pairing_catch_up(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         account_id: AccountId,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         let prepared = self.prepare_rebuilt_account_view(account_id)?;
-        self.complete_prepared_pairing_catch_up(prepared)
+        self.complete_prepared_pairing_catch_up(session_id, prepared)
     }
 
     fn prepare_rebuilt_account_view(
@@ -189,12 +190,17 @@ impl HubApp {
 
     pub(crate) fn complete_prepared_pairing_catch_up(
         &self,
+        session_id: hub_core::ids::PairingSessionId,
         prepared: PreparedAccountViewPublication,
     ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
         let checkpoint = prepared.checkpoint.checkpoint().clone();
         self.store()
             .account_views()
-            .publish_pairing_ready_checkpoint(&prepared.evidence, &prepared.checkpoint)?;
+            .publish_pairing_ready_checkpoint(
+                session_id,
+                &prepared.evidence,
+                &prepared.checkpoint,
+            )?;
         Ok(checkpoint)
     }
 }

@@ -1,4 +1,4 @@
-﻿#![cfg(windows)]
+#![cfg(windows)]
 
 use hub_core::{
     bounded::BoundedString,
@@ -57,6 +57,14 @@ struct Fixture {
 
 impl Fixture {
     fn new(target_seed: u8, endpoint_seed: u8) -> Self {
+        Self::new_with_session(
+            target_seed,
+            endpoint_seed,
+            PairingSessionId::from_bytes([40; 16]),
+        )
+    }
+
+    fn new_with_session(target_seed: u8, endpoint_seed: u8, session_id: PairingSessionId) -> Self {
         let root = AccountMnemonic::import(MNEMONIC)
             .unwrap()
             .derive_root_signing_key()
@@ -90,7 +98,6 @@ impl Fixture {
             governance_operations: GovernanceProofOperations::new(approver_governance).unwrap(),
             checkpoint: None,
         };
-        let session_id = PairingSessionId::from_bytes([40; 16]);
         let transcript = PairingPreAuthorizationTranscript {
             version: WireVersion::new(),
             offer: PairingSessionOffer {
@@ -285,9 +292,12 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
     let fixture = Fixture::new(50, 60);
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
+    let paired = fixture.paired_identity();
     store
-        .stage_paired_identity(&fixture.paired_identity())
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
         .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
     let reversed = fixture.governance.iter().cloned().rev().collect::<Vec<_>>();
     assert_eq!(
         store
@@ -346,13 +356,153 @@ fn pending_identity_install_survives_restart_and_replays_exactly() {
 }
 
 #[test]
+fn discarded_bootstrap_preserves_imports_and_new_attempt_merges_same_account_evidence() {
+    use std::{
+        future::Future,
+        task::{Context, Poll, Waker},
+    };
+    let fixture = Fixture::new(151, 152);
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let paired = fixture.paired_identity();
+    store
+        .begin_pairing_attempt(fixture.bundle.session_id)
+        .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
+    store
+        .pairing_bootstraps()
+        .install_opened_for_pending_identity(
+            &fixture.opened_initial(&fixture.bundle),
+            &fixture.governance,
+        )
+        .unwrap();
+    store
+        .request_pairing_discard(fixture.bundle.session_id)
+        .unwrap();
+    {
+        let mut discard = std::pin::pin!(store.finish_pairing_discard(fixture.bundle.session_id));
+        assert!(matches!(
+            discard
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Ready(Ok(()))
+        ));
+    }
+    assert!(
+        store
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap()
+            .is_none()
+    );
+    assert!(!store.vault().contains_exact(paired.device_vault()).unwrap());
+    drop(store);
+    let store = Store::open(Some(directory.path())).unwrap();
+    assert!(
+        store
+            .manifests()
+            .get_trusted(fixture.account_id(), fixture.bundle.manifest.manifest_id)
+            .unwrap()
+            .is_some()
+    );
+    for operation in &fixture.governance {
+        assert!(
+            store
+                .governance()
+                .get(fixture.account_id(), operation.unsigned.governance_op_id)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    let mut next = Fixture::new_with_session(153, 154, PairingSessionId::from_bytes([155; 16]));
+    let next_paired = next.paired_identity();
+    store.begin_pairing_attempt(next.bundle.session_id).unwrap();
+    store.bind_pairing_attempt(&next_paired).unwrap();
+    store.stage_paired_identity(&next_paired).unwrap();
+    assert!(
+        store
+            .finalize_paired_identity(fixture.bundle.session_id)
+            .is_err()
+    );
+    assert!(
+        store
+            .pairing_bootstraps()
+            .install_opened_for_pending_identity(
+                &fixture.opened_initial(&fixture.bundle),
+                &fixture.governance,
+            )
+            .is_err()
+    );
+    // Omitting a previously accepted operation must fail, not replace retained evidence.
+    assert!(
+        store
+            .pairing_bootstraps()
+            .install_opened_for_pending_identity(
+                &next.opened_initial(&next.bundle),
+                &next.governance,
+            )
+            .is_err()
+    );
+    for operation in &fixture.governance {
+        if !next
+            .governance
+            .iter()
+            .any(|current| current.unsigned.governance_op_id == operation.unsigned.governance_op_id)
+        {
+            next.governance.push(operation.clone());
+        }
+    }
+    let manifest = validate_complete_governance(next.account_id(), &next.governance)
+        .unwrap()
+        .authority_snapshot()
+        .unwrap()
+        .manifest()
+        .clone();
+    next.bundle.catch_up.governance_heads = manifest.id_body.governance_heads.clone();
+    next.bundle.manifest = manifest;
+    store
+        .pairing_bootstraps()
+        .install_opened_for_pending_identity(&next.opened_initial(&next.bundle), &next.governance)
+        .unwrap();
+    let installed = store
+        .pairing_bootstraps()
+        .get(next.account_id())
+        .unwrap()
+        .unwrap();
+    assert_eq!(installed.bundle.session_id, next.bundle.session_id);
+    assert!(installed.ready.is_none());
+    assert!(store.local_identity().unwrap().is_none());
+    assert!(
+        store
+            .manifests()
+            .get_trusted(fixture.account_id(), fixture.bundle.manifest.manifest_id)
+            .unwrap()
+            .is_some()
+    );
+    for operation in &fixture.governance {
+        assert!(
+            store
+                .governance()
+                .get(fixture.account_id(), operation.unsigned.governance_op_id)
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[test]
 fn recovery_opened_token_installs_only_its_exact_bundle() {
     let fixture = Fixture::new(50, 60);
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
+    let paired = fixture.paired_identity();
     store
-        .stage_paired_identity(&fixture.paired_identity())
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
         .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
 
     assert_eq!(
         store
@@ -424,6 +574,10 @@ fn mismatched_vault_or_proposal_writes_nothing_and_preserves_journal() {
         fixture.proposal.clone(),
     )
     .unwrap();
+    store
+        .begin_pairing_attempt(wrong_pending.transcript().offer.session_id)
+        .unwrap();
+    store.bind_pairing_attempt(&wrong_pending).unwrap();
     store.stage_paired_identity(&wrong_pending).unwrap();
     let journal = directory.path().join("paired-identity.pending");
     let before = std::fs::read(&journal).unwrap();
@@ -438,9 +592,12 @@ fn mismatched_vault_or_proposal_writes_nothing_and_preserves_journal() {
     drop(store);
     let other_directory = tempfile::tempdir().unwrap();
     let other_store = Store::open(Some(other_directory.path())).unwrap();
+    let paired = fixture.paired_identity();
     other_store
-        .stage_paired_identity(&fixture.paired_identity())
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
         .unwrap();
+    other_store.bind_pairing_attempt(&paired).unwrap();
+    other_store.stage_paired_identity(&paired).unwrap();
     let other = Fixture::new(53, 63);
     assert_pending_mismatch(
         &other_store,
@@ -455,9 +612,12 @@ fn mismatched_authorization_or_source_identity_writes_nothing() {
     let fixture = Fixture::new(54, 64);
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
+    let paired = fixture.paired_identity();
     store
-        .stage_paired_identity(&fixture.paired_identity())
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
         .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
 
     let source_authorization = fixture
         .governance
@@ -533,9 +693,12 @@ fn non_selected_matching_authorization_fails_closed_without_partial_rows() {
 
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
+    let paired = fixture.paired_identity();
     store
-        .stage_paired_identity(&fixture.paired_identity())
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
         .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
     assert!(matches!(
         store
             .pairing_bootstraps()

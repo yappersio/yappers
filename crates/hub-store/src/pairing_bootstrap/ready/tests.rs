@@ -1,4 +1,4 @@
-﻿use hub_core::{
+use hub_core::{
     bounded::BoundedVec,
     device_catalog::{
         CatalogIdBody, CatalogPageUnsigned, CatalogRequestUnsigned, derive_catalog_id,
@@ -308,6 +308,8 @@ fn device(seed: u8) -> DeviceKeyBundle {
 fn store_with_ready(fixture: &Fixture) -> (tempfile::TempDir, Store) {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(Some(directory.path())).unwrap();
+    let session_id = fixture.snapshot.bundle.session_id;
+    store.begin_pairing_attempt(session_id).unwrap();
     let opened = super::super::OpenedBootstrapRef::durable(&fixture.snapshot.bundle).unwrap();
     let prepared = super::super::PreparedBootstrap::new(&opened, &fixture.governance).unwrap();
     store
@@ -316,7 +318,7 @@ fn store_with_ready(fixture: &Fixture) -> (tempfile::TempDir, Store) {
         .unwrap();
     store
         .pairing_catch_up()
-        .record(&fixture.catch_up_evidence())
+        .record(session_id, &fixture.catch_up_evidence())
         .unwrap();
     let encoded = encode_value(&fixture.snapshot).unwrap();
     let read = store.database().begin_read().unwrap();
@@ -497,6 +499,89 @@ fn prepared_writer_manifest_disable_and_exact_replay() {
     );
     assert_eq!(raw_row(&store, fixture.account_id()), before_row);
     assert_eq!(raw_state(&store), before_state);
+}
+
+#[test]
+fn outbox_rechecks_writer_disable_after_packet_preparation_without_durable_allocation() {
+    use redb::ReadableTableMetadata;
+    use std::cell::Cell;
+    let fixture = Fixture::new();
+    let (_directory, store) = store_with_ready(&fixture);
+    let sender = crate::SenderSelector {
+        account_id: fixture.account_id(),
+        device_id: fixture.writer.device_id(),
+        device_generation: fixture.writer.generation(),
+    };
+    let recipient = foreign_account_manifest();
+    let sender_manifest = fixture.current_manifest();
+    let counts = || {
+        let read = store.database().begin_read().unwrap();
+        [
+            read.open_table(schema::OUTBOX).unwrap().len().unwrap(),
+            read.open_table(schema::OUTBOX_REVISIONS)
+                .unwrap()
+                .len()
+                .unwrap(),
+            read.open_table(schema::PACKET_ALLOCATORS)
+                .unwrap()
+                .len()
+                .unwrap(),
+            read.open_table(schema::PACKET_NONCES)
+                .unwrap()
+                .len()
+                .unwrap(),
+            read.open_table(schema::PACKET_SEQUENCES)
+                .unwrap()
+                .len()
+                .unwrap(),
+        ]
+    };
+    let before = counts();
+    let built = Cell::new(false);
+    let result = store.outbox().enqueue_new(
+        sender,
+        recipient.id_body.account_id,
+        &mut hub_crypto::OsEntropy,
+        |allocation, entropy| {
+            let envelope = hub_crypto::encrypt_packet_with_nonce(
+                &fixture.writer,
+                &sender_manifest,
+                &recipient,
+                hub_crypto::PacketMetadata {
+                    delivery_id: allocation.delivery_id,
+                    delivery_revision: allocation.delivery_revision,
+                    packet_seq: allocation.packet_seq,
+                    created_at_ms: 1_000,
+                    expires_at_ms: None,
+                    kind: hub_core::wire::PacketKind::GENERIC,
+                    content_type: hub_core::wire::ContentType::new(
+                        "application/octet-stream".to_owned(),
+                    )
+                    .unwrap(),
+                    schema_version: 1,
+                    payload_class: hub_core::wire::PayloadClass::INLINE,
+                },
+                allocation.nonce,
+                b"writer race",
+                entropy,
+            )?;
+            install_revoked_writer_authority(&store, &fixture);
+            built.set(true);
+            Ok::<_, hub_crypto::CryptoError>(envelope)
+        },
+    );
+    assert!(built.get());
+    assert!(matches!(
+        result,
+        Err(crate::OutboxStoreError::PairingBootstrap(
+            PairingBootstrapStoreError::WriterUnauthorized
+        ))
+    ));
+    assert_eq!(counts(), before);
+    assert_eq!(
+        authority(&store, fixture.account_id()),
+        PairingWriterAuthority::Disabled
+    );
 }
 
 #[test]
