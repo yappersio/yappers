@@ -78,6 +78,7 @@ pub mod room_open_join;
 pub mod room_operation;
 pub mod room_retention;
 pub mod room_retention_evidence;
+pub mod room_permissions;
 pub mod room_scope;
 pub mod room_session;
 pub mod room_sibling_bootstrap;
