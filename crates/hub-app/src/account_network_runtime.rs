@@ -937,6 +937,12 @@ impl AccountNetworkRuntime {
         self.joined_space_lifecycle.inspect_room(room_id).await
     }
 
+    pub(crate) fn joined_space_lifecycle_commands(
+        &self,
+    ) -> crate::joined_space_lifecycle_runtime::RoomLifecycleCommandHandle {
+        self.joined_space_lifecycle.command_handle()
+    }
+
     #[must_use]
     pub fn joined_space_lifecycle_sync_diagnostic_snapshot(
         &self,

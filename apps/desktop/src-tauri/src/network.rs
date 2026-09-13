@@ -115,6 +115,34 @@ pub struct DesktopNetwork {
     full_owner_generation: u64,
 }
 
+pub(crate) struct DesktopSpaceFreshnessCommand {
+    identity: LocalIdentity,
+    room_id: RoomId,
+    lifecycle_generation: u64,
+    full_owner_generation: u64,
+    commands: hub_app::RoomLifecycleCommandHandle,
+}
+
+impl DesktopSpaceFreshnessCommand {
+    pub(crate) async fn inspect(
+        &self,
+    ) -> Result<RoomLifecycleRecoveryDiagnostic, DesktopSpaceFreshnessNetworkError> {
+        self.commands
+            .inspect_room(self.room_id)
+            .await
+            .map_err(Into::into)
+    }
+
+    pub(crate) async fn retry(
+        &self,
+    ) -> Result<RoomLifecycleRecoveryOutcome, DesktopSpaceFreshnessNetworkError> {
+        self.commands
+            .retry_room(self.room_id)
+            .await
+            .map_err(Into::into)
+    }
+}
+
 enum DesktopNetworkOwner {
     Full(Box<AccountNetworkSupervisor>),
     Recovery {
@@ -605,40 +633,42 @@ impl DesktopNetwork {
         }
     }
 
-    /// Sends a read-only command to the already-owned account runtime.  This
-    /// deliberately never starts, recovers, replaces, or shuts down transport.
-    pub async fn inspect_space_freshness(
+    /// Captures commands for the already-owned runtime without changing transport.
+    pub(crate) fn capture_space_freshness(
         &self,
         account_id: AccountId,
         room_id: RoomId,
-    ) -> Result<RoomLifecycleRecoveryDiagnostic, DesktopSpaceFreshnessNetworkError> {
+    ) -> Result<DesktopSpaceFreshnessCommand, DesktopSpaceFreshnessNetworkError> {
         let supervisor = self.full_supervisor_for_account(account_id)?;
         let identity = supervisor
             .identity()
             .ok_or(DesktopSpaceFreshnessNetworkError::Unavailable)?;
-        let diagnostic = supervisor.inspect_joined_space_lifecycle(room_id).await?;
-        if supervisor.identity() != Some(identity) {
-            return Err(DesktopSpaceFreshnessNetworkError::AccountMismatch);
-        }
-        Ok(diagnostic)
+        Ok(DesktopSpaceFreshnessCommand {
+            identity,
+            room_id,
+            lifecycle_generation: self.lifecycle_generation,
+            full_owner_generation: self.full_owner_generation,
+            commands: supervisor.joined_space_lifecycle_commands()?,
+        })
     }
 
-    /// Sends a bounded retry command to the already-owned account runtime.
-    /// The lifecycle runtime owns all route and transport work after acceptance.
-    pub async fn retry_space_freshness(
+    pub(crate) fn recheck_space_freshness(
         &self,
-        account_id: AccountId,
-        room_id: RoomId,
-    ) -> Result<RoomLifecycleRecoveryOutcome, DesktopSpaceFreshnessNetworkError> {
-        let supervisor = self.full_supervisor_for_account(account_id)?;
-        let identity = supervisor
-            .identity()
-            .ok_or(DesktopSpaceFreshnessNetworkError::Unavailable)?;
-        let outcome = supervisor.retry_joined_space_lifecycle(room_id).await?;
-        if supervisor.identity() != Some(identity) {
+        command: &DesktopSpaceFreshnessCommand,
+    ) -> Result<(), DesktopSpaceFreshnessNetworkError> {
+        let supervisor = self.full_supervisor_for_account(command.identity.account_id())?;
+        if supervisor.identity() != Some(command.identity) {
             return Err(DesktopSpaceFreshnessNetworkError::AccountMismatch);
         }
-        Ok(outcome)
+        if self.lifecycle_generation != command.lifecycle_generation
+            || self.full_owner_generation != command.full_owner_generation
+            || !supervisor
+                .joined_space_lifecycle_commands()?
+                .same_runtime(&command.commands)
+        {
+            return Err(DesktopSpaceFreshnessNetworkError::Unavailable);
+        }
+        Ok(())
     }
 
     pub async fn ensure_running(
@@ -1951,17 +1981,13 @@ mod tests {
         assert!(scope.contains("let result = approval.await;"));
     }
 
-    #[tokio::test]
-    async fn freshness_commands_require_existing_full_owner() {
+    #[test]
+    fn freshness_commands_require_existing_full_owner() {
         let account_id = AccountId::from_bytes([1; 32]);
         let room_id = RoomId::from_bytes([2; 32]);
         let network = DesktopNetwork::new(None, 0);
         assert!(matches!(
-            network.inspect_space_freshness(account_id, room_id).await,
-            Err(DesktopSpaceFreshnessNetworkError::Unavailable)
-        ));
-        assert!(matches!(
-            network.retry_space_freshness(account_id, room_id).await,
+            network.capture_space_freshness(account_id, room_id),
             Err(DesktopSpaceFreshnessNetworkError::Unavailable)
         ));
     }
@@ -1970,7 +1996,7 @@ mod tests {
     fn freshness_owner_fence_uses_only_full_supervisor_without_lifecycle_mutation() {
         let source = include_str!("network.rs");
         let scope = source
-            .split_once("pub async fn inspect_space_freshness(")
+            .split_once("pub(crate) fn capture_space_freshness(")
             .and_then(|(_, rest)| rest.split_once("pub async fn ensure_running("))
             .map(|(scope, _)| scope)
             .expect("freshness command scope is present");

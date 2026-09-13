@@ -358,6 +358,17 @@ impl AccountNetworkSupervisor {
         runtime.inspect_joined_space_lifecycle(room_id).await
     }
 
+    pub fn joined_space_lifecycle_commands(
+        &self,
+    ) -> Result<
+        crate::joined_space_lifecycle_runtime::RoomLifecycleCommandHandle,
+        crate::RoomLifecycleRecoveryCommandError,
+    > {
+        self.active_runtime()
+            .map(|runtime| runtime.joined_space_lifecycle_commands())
+            .map_err(|_| crate::RoomLifecycleRecoveryCommandError::RuntimeClosed)
+    }
+
     pub async fn retry_joined_space_lifecycle(
         &self,
         room_id: hub_core::ids::RoomId,
