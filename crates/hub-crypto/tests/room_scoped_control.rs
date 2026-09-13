@@ -55,6 +55,8 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
         "access_all",
         "access_from",
         "invite",
+        "invite_accept",
+        "invite_cancel",
     ] {
         let (device, signed) = signed(name);
         assert_eq!(
@@ -75,6 +77,71 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
         );
         verify_room_scoped_operation_signature(device.signing_key().public_key(), &signed).unwrap();
         decode_room_scoped_control_action(&signed).unwrap();
+    }
+}
+
+#[test]
+fn target_invite_decision_signatures_and_linked_request_bind_exact_context() {
+    let (key, invite) = signed("invite");
+    let (_, acceptance) = signed("invite_accept");
+    let (_, cancellation) = signed("invite_cancel");
+    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
+        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+    let request_key = hub_core::wire::Ed25519PublicKey::from_bytes(
+        ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+            .verifying_key()
+            .to_bytes(),
+    );
+    hub_crypto::verify_room_target_join_request_signature(request_key, &request).unwrap();
+    hub_core::room_scoped_control::validate_target_invite_acceptance_context(
+        &invite,
+        &request,
+        &acceptance,
+    )
+    .unwrap();
+    hub_core::room_scoped_control::validate_target_invite_cancellation_context(
+        &invite,
+        &cancellation,
+    )
+    .unwrap();
+    for original in [acceptance, cancellation] {
+        for field in 0..4 {
+            let mut changed = original.clone();
+            let action = match decode_room_scoped_control_action(&changed).unwrap() {
+                DecodedRoomScopedControlAction::TargetInviteAccepted(mut body) => {
+                    match field {
+                        0 => body.invite_operation_id = RoomOperationId::from_bytes([22; 32]),
+                        1 => {
+                            body.request_digest =
+                                hub_core::ids::RoomTargetJoinRequestDigest::from_bytes([22; 32])
+                        }
+                        2 => body.target_account_id = AccountId::from_bytes([22; 32]),
+                        _ => changed.unsigned.id_body.created_at_ms += 1,
+                    }
+                    RoomScopedControlAction::target_invite_accepted(&body).unwrap()
+                }
+                DecodedRoomScopedControlAction::TargetInviteCancelled(mut body) => {
+                    match field {
+                        0=>body.invite_operation_id=RoomOperationId::from_bytes([22;32]),
+                        1=>changed.unsigned.id_body.author_account_id=AccountId::from_bytes([22;32]),
+                        2=>changed.unsigned.id_body.authority.authorizing_grant=hub_core::room_scoped_operation::RoomScopedGrantReference {kind:hub_core::room_scoped_operation::RoomScopedGrantKind::PUBLIC_OPERATION,operation_id:Some(RoomOperationId::from_bytes([22;32]))},
+                        _=>changed.unsigned.id_body.created_at_ms+=1,
+                    }
+                    RoomScopedControlAction::target_invite_cancelled(&body).unwrap()
+                }
+                _ => panic!("decision vector"),
+            };
+            changed.unsigned.id_body.operation_body =
+                BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap();
+            changed.unsigned.operation_id =
+                derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
+            decode_room_scoped_control_action(&changed).unwrap();
+            assert_eq!(
+                verify_room_scoped_operation_signature(key.signing_key().public_key(), &changed)
+                    .unwrap_err(),
+                CryptoError::InvalidSignature
+            );
+        }
     }
 }
 
@@ -243,6 +310,10 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                     unreachable!("this regression selects only denial vectors")
                 }
                 DecodedRoomScopedControlAction::TargetInviteCreated(_) => {
+                    unreachable!("this regression selects only denial vectors")
+                }
+                DecodedRoomScopedControlAction::TargetInviteAccepted(_)
+                | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };

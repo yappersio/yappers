@@ -9,15 +9,20 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
     },
-    ids::{AccountId, RoomOperationId},
+    ids::{AccountId, RoomOperationId, RoomTargetJoinRequestDigest},
     limits::{
         ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room_operation::RoomOperationKind,
     room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeKind,
     room_scoped_operation::SignedRoomScopedOperation,
+    room_target_join::{
+        RoomTargetJoinRequestError, SignedRoomTargetJoinRequest,
+        derive_room_target_join_request_digest,
+    },
     wire::{SparseMerkleRoot, WireVersion},
 };
 
@@ -49,7 +54,9 @@ closed_kind!(
     OBSERVED_UNBAN = 2,
     PUBLIC_DENIAL_CUTOFF = 3,
     CHANNEL_ACCESS_GRANTED = 4,
-    TARGET_INVITE_CREATED = 5
+    TARGET_INVITE_CREATED = 5,
+    TARGET_INVITE_ACCEPTED = 6,
+    TARGET_INVITE_CANCELLED = 7
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 
@@ -125,6 +132,43 @@ pub fn default_room_target_invite_expiry(issued_at_ms: u64) -> Option<u64> {
     issued_at_ms.checked_add(ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS)
 }
 
+/// Signed accepted_at_ms is the enclosing public operation's created_at_ms.
+/// This carrier does not resolve competing consumes or grant membership itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomTargetInviteAcceptanceAction {
+    pub version: WireVersion,
+    pub invite_operation_id: RoomOperationId,
+    pub request_digest: RoomTargetJoinRequestDigest,
+    pub target_account_id: AccountId,
+}
+
+impl RoomTargetInviteAcceptanceAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.invite_operation_id.as_bytes() == &[0; 32]
+            || self.request_digest.as_bytes() == &[0; 32]
+            || self.target_account_id.as_bytes() == &[0; 32]
+        {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomTargetInviteCancellationAction {
+    pub version: WireVersion,
+    pub invite_operation_id: RoomOperationId,
+}
+
+impl RoomTargetInviteCancellationAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.invite_operation_id.as_bytes() == &[0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -139,6 +183,8 @@ pub enum DecodedRoomScopedControlAction {
     PublicDenialCutoff(RoomPublicDenialCutoffAction),
     ChannelAccessGranted(RoomChannelAccessGrantedAction),
     TargetInviteCreated(RoomTargetInviteAction),
+    TargetInviteAccepted(RoomTargetInviteAcceptanceAction),
+    TargetInviteCancelled(RoomTargetInviteCancellationAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -213,6 +259,16 @@ impl RoomPublicDenialCutoffAction {
 }
 
 impl RoomScopedControlAction {
+    pub fn target_invite_accepted(
+        body: &RoomTargetInviteAcceptanceAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::TARGET_INVITE_ACCEPTED, body)
+    }
+    pub fn target_invite_cancelled(
+        body: &RoomTargetInviteCancellationAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::TARGET_INVITE_CANCELLED, body)
+    }
     pub fn target_invite_created(
         body: &RoomTargetInviteAction,
     ) -> Result<Self, CanonicalWireError> {
@@ -270,6 +326,14 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::TargetInviteCreated)
             }
+            RoomScopedControlKind::TARGET_INVITE_ACCEPTED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::TargetInviteAccepted)
+            }
+            RoomScopedControlKind::TARGET_INVITE_CANCELLED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::TargetInviteCancelled)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -302,6 +366,8 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::PublicDenialCutoff(_) => channel,
         DecodedRoomScopedControlAction::ChannelAccessGranted(_) => channel,
         DecodedRoomScopedControlAction::TargetInviteCreated(_) => public,
+        DecodedRoomScopedControlAction::TargetInviteAccepted(_)
+        | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -335,6 +401,65 @@ pub fn validate_target_invite_acceptance_time(
     Ok(())
 }
 
+/// Cross-carrier shape, selector and signed acceptance-time consistency only.
+/// Intake skew is checked separately on arrival, not against acceptance time.
+/// Does not verify any signature, authority closure, cancellation or consumption.
+pub fn validate_target_invite_acceptance_context(
+    invitation: &SignedRoomScopedOperation,
+    request: &SignedRoomTargetJoinRequest,
+    acceptance: &SignedRoomScopedOperation,
+) -> Result<(), RoomTargetInviteContextError> {
+    let DecodedRoomScopedControlAction::TargetInviteCreated(invite) =
+        decode_room_scoped_control_action(invitation)?
+    else {
+        return Err(RoomTargetInviteContextError::WrongAction);
+    };
+    let DecodedRoomScopedControlAction::TargetInviteAccepted(accepted) =
+        decode_room_scoped_control_action(acceptance)?
+    else {
+        return Err(RoomTargetInviteContextError::WrongAction);
+    };
+    request.validate_shape()?;
+    if invitation.unsigned.id_body.scope.room_id != request.unsigned.room_id
+        || acceptance.unsigned.id_body.scope.room_id != request.unsigned.room_id
+        || invitation.unsigned.operation_id != request.unsigned.invite_operation_id
+        || accepted.invite_operation_id != invitation.unsigned.operation_id
+        || accepted.target_account_id != invite.target_account_id
+        || accepted.target_account_id != request.unsigned.requester_account_id
+        || accepted.request_digest != derive_room_target_join_request_digest(&request.unsigned)?
+    {
+        return Err(RoomTargetInviteContextError::BindingMismatch);
+    }
+    let accepted_at_ms = acceptance.unsigned.id_body.created_at_ms;
+    validate_target_invite_acceptance_time(invitation, accepted_at_ms)?;
+    Ok(())
+}
+
+/// Binding only; does not authorize cancellation or establish that the invite
+/// is still unconsumed. Those checks require complete authority/causal replay.
+pub fn validate_target_invite_cancellation_context(
+    invitation: &SignedRoomScopedOperation,
+    cancellation: &SignedRoomScopedOperation,
+) -> Result<(), RoomTargetInviteContextError> {
+    if !matches!(
+        decode_room_scoped_control_action(invitation)?,
+        DecodedRoomScopedControlAction::TargetInviteCreated(_)
+    ) {
+        return Err(RoomTargetInviteContextError::WrongAction);
+    }
+    let DecodedRoomScopedControlAction::TargetInviteCancelled(cancelled) =
+        decode_room_scoped_control_action(cancellation)?
+    else {
+        return Err(RoomTargetInviteContextError::WrongAction);
+    };
+    if invitation.unsigned.id_body.scope.room_id != cancellation.unsigned.id_body.scope.room_id
+        || invitation.unsigned.operation_id != cancelled.invite_operation_id
+    {
+        return Err(RoomTargetInviteContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
 macro_rules! canonical {
     ($body:ty, $name:literal) => {
         impl private::Sealed for $body {}
@@ -357,6 +482,24 @@ impl CanonicalBody for RoomTargetInviteAction {
     fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
         self.validate_shape()
             .map_err(|_| CanonicalShapeError::new("invalid target invite"))
+    }
+}
+impl private::Sealed for RoomTargetInviteAcceptanceAction {}
+impl CanonicalBody for RoomTargetInviteAcceptanceAction {
+    const BODY_NAME: &'static str = "room-target-invite-acceptance-v1";
+    const MAX_BODY_BYTES: usize = ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid target invite acceptance"))
+    }
+}
+impl private::Sealed for RoomTargetInviteCancellationAction {}
+impl CanonicalBody for RoomTargetInviteCancellationAction {
+    const BODY_NAME: &'static str = "room-target-invite-cancellation-v1";
+    const MAX_BODY_BYTES: usize = ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid target invite cancellation"))
     }
 }
 impl private::Sealed for RoomChannelAccessGrantedAction {}
@@ -421,4 +564,20 @@ pub enum RoomTargetInviteTimeError {
     Expired,
     #[error(transparent)]
     InvalidInvite(#[from] RoomScopedControlDecodeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomTargetInviteContextError {
+    #[error("target invite context has the wrong control action")]
+    WrongAction,
+    #[error("target invite, request and acceptance bindings do not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+    #[error(transparent)]
+    Request(#[from] RoomTargetJoinRequestError),
+    #[error(transparent)]
+    Time(#[from] RoomTargetInviteTimeError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
 }

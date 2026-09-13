@@ -122,6 +122,250 @@ fn target_invite() -> RoomTargetInviteAction {
     }
 }
 
+fn invite_decision(name: &str) -> SignedRoomScopedOperation {
+    let unsigned = decode_canonical_body(&vector(&format!("{name}.unsigned"))).unwrap();
+    SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature: Ed25519Signature::from_bytes(
+            vector(&format!("{name}.signature")).try_into().unwrap(),
+        ),
+    }
+}
+
+fn replace_control(operation: &mut SignedRoomScopedOperation, action: &RoomScopedControlAction) {
+    operation.unsigned.id_body.operation_body =
+        BoundedBytes::new(encode_canonical_body(action).unwrap()).unwrap();
+    operation.unsigned.operation_id =
+        derive_room_scoped_operation_id(&operation.unsigned.id_body).unwrap();
+}
+
+#[test]
+fn target_invite_decisions_match_linked_vectors_and_exact_payload_bounds() {
+    let invite = invite_decision("invite");
+    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
+        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+    let accepted = RoomTargetInviteAcceptanceAction {
+        version: WireVersion::new(),
+        invite_operation_id: invite.unsigned.operation_id,
+        request_digest: hub_core::room_target_join::derive_room_target_join_request_digest(
+            &request.unsigned,
+        )
+        .unwrap(),
+        target_account_id: AccountId::from_bytes([8; 32]),
+    };
+    let cancelled = RoomTargetInviteCancellationAction {
+        version: WireVersion::new(),
+        invite_operation_id: invite.unsigned.operation_id,
+    };
+    assert_eq!(
+        encode_canonical_body(&accepted).unwrap(),
+        vector("invite_accept.payload")
+    );
+    assert_eq!(
+        encode_canonical_body(&accepted).unwrap().len(),
+        hub_core::limits::ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES
+    );
+    assert_eq!(
+        encode_canonical_body(&cancelled).unwrap(),
+        vector("invite_cancel.payload")
+    );
+    assert_eq!(
+        encode_canonical_body(&cancelled).unwrap().len(),
+        hub_core::limits::ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES
+    );
+    for (name, action, actor, grant, created) in [
+        (
+            "invite_accept",
+            RoomScopedControlAction::target_invite_accepted(&accepted).unwrap(),
+            12,
+            RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: Some(RoomOperationId::from_bytes([14; 32])),
+            },
+            1002,
+        ),
+        (
+            "invite_cancel",
+            RoomScopedControlAction::target_invite_cancelled(&cancelled).unwrap(),
+            2,
+            RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+            1003,
+        ),
+    ] {
+        let mut operation = envelope(&action, false);
+        operation.unsigned.id_body.author_account_id = AccountId::from_bytes([actor; 32]);
+        operation.unsigned.id_body.authority.authorizing_grant = grant;
+        operation.unsigned.id_body.created_at_ms = created;
+        operation.unsigned.id_body.causal_parents =
+            BoundedVec::new(vec![invite.unsigned.operation_id]).unwrap();
+        replace_control(&mut operation, &action);
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned).unwrap(),
+            vector(&format!("{name}.unsigned"))
+        );
+        assert_eq!(
+            encode_canonical_body(&action).unwrap(),
+            vector(&format!("{name}.wrapper"))
+        );
+        decode_room_scoped_control_action(&operation).unwrap();
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(&action, true)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+    validate_target_invite_acceptance_context(&invite, &request, &invite_decision("invite_accept"))
+        .unwrap();
+    validate_target_invite_cancellation_context(&invite, &invite_decision("invite_cancel"))
+        .unwrap();
+}
+
+#[test]
+fn target_invite_decision_context_rejects_substitution_and_signed_time_mismatch() {
+    let invite = invite_decision("invite");
+    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
+        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+    let acceptance = invite_decision("invite_accept");
+    let DecodedRoomScopedControlAction::TargetInviteAccepted(original) =
+        decode_room_scoped_control_action(&acceptance).unwrap()
+    else {
+        panic!("acceptance");
+    };
+    for field in 0..3 {
+        let mut body = original;
+        match field {
+            0 => body.invite_operation_id = RoomOperationId::from_bytes([22; 32]),
+            1 => body.target_account_id = AccountId::from_bytes([22; 32]),
+            _ => {
+                body.request_digest =
+                    hub_core::ids::RoomTargetJoinRequestDigest::from_bytes([22; 32])
+            }
+        }
+        let mut changed = acceptance.clone();
+        replace_control(
+            &mut changed,
+            &RoomScopedControlAction::target_invite_accepted(&body).unwrap(),
+        );
+        assert!(matches!(
+            validate_target_invite_acceptance_context(&invite, &request, &changed),
+            Err(RoomTargetInviteContextError::BindingMismatch)
+        ));
+    }
+    let mut changed_request = request;
+    changed_request.unsigned.request_nonce = [22; 32];
+    assert!(matches!(
+        validate_target_invite_acceptance_context(&invite, &changed_request, &acceptance),
+        Err(RoomTargetInviteContextError::BindingMismatch)
+    ));
+    for accepted_at in [999, 604_801_000, 604_801_001] {
+        let mut changed_request = request;
+        changed_request.unsigned.requested_at_ms = accepted_at;
+        let mut body = original;
+        body.request_digest = hub_core::room_target_join::derive_room_target_join_request_digest(
+            &changed_request.unsigned,
+        )
+        .unwrap();
+        let mut changed = acceptance.clone();
+        changed.unsigned.id_body.created_at_ms = accepted_at;
+        replace_control(
+            &mut changed,
+            &RoomScopedControlAction::target_invite_accepted(&body).unwrap(),
+        );
+        assert!(matches!(
+            validate_target_invite_acceptance_context(&invite, &changed_request, &changed),
+            Err(RoomTargetInviteContextError::Time(_))
+        ));
+    }
+    let mut cancel = invite_decision("invite_cancel");
+    replace_control(
+        &mut cancel,
+        &RoomScopedControlAction::target_invite_cancelled(&RoomTargetInviteCancellationAction {
+            version: WireVersion::new(),
+            invite_operation_id: RoomOperationId::from_bytes([22; 32]),
+        })
+        .unwrap(),
+    );
+    assert!(matches!(
+        validate_target_invite_cancellation_context(&invite, &cancel),
+        Err(RoomTargetInviteContextError::BindingMismatch)
+    ));
+    assert!(matches!(
+        validate_target_invite_cancellation_context(&invite, &acceptance),
+        Err(RoomTargetInviteContextError::WrongAction)
+    ));
+    for mut other in [acceptance.clone(), invite_decision("invite_cancel")] {
+        other.unsigned.id_body.scope.room_id = RoomId::from_bytes([22; 32]);
+        let proof = &mut other.unsigned.id_body.authority.space_proof;
+        proof.scope = other.unsigned.id_body.scope;
+        proof.generation.scope_id = derive_room_scope_id(&proof.scope).unwrap();
+        other.unsigned.operation_id =
+            derive_room_scoped_operation_id(&other.unsigned.id_body).unwrap();
+        match decode_room_scoped_control_action(&other).unwrap() {
+            DecodedRoomScopedControlAction::TargetInviteAccepted(_) => assert!(matches!(
+                validate_target_invite_acceptance_context(&invite, &request, &other),
+                Err(RoomTargetInviteContextError::BindingMismatch)
+            )),
+            _ => assert!(matches!(
+                validate_target_invite_cancellation_context(&invite, &other),
+                Err(RoomTargetInviteContextError::BindingMismatch)
+            )),
+        }
+    }
+}
+
+#[test]
+fn target_invite_decision_payloads_reject_zero_and_noncanonical_bytes() {
+    for name in ["invite_accept", "invite_cancel"] {
+        let bytes = vector(&format!("{name}.payload"));
+        let rejects = |input: &[u8]| {
+            if name == "invite_accept" {
+                decode_canonical_body::<RoomTargetInviteAcceptanceAction>(input).is_err()
+            } else {
+                decode_canonical_body::<RoomTargetInviteCancellationAction>(input).is_err()
+            }
+        };
+        for begin in (1..bytes.len()).step_by(32) {
+            let mut invalid = bytes.clone();
+            invalid[begin..begin + 32].fill(0);
+            assert!(rejects(&invalid));
+        }
+        for version in [0, 2] {
+            let mut invalid = bytes.clone();
+            invalid[0] = version;
+            assert!(rejects(&invalid));
+        }
+        let mut overlong = bytes.clone();
+        overlong[0] = 0x81;
+        overlong.insert(1, 0);
+        assert!(rejects(&overlong));
+        let mut trailing = bytes.clone();
+        trailing.push(0);
+        assert!(rejects(&trailing));
+        assert!(rejects(&bytes[..bytes.len() - 1]));
+    }
+}
+
+#[test]
+fn target_invite_acceptance_allows_validation_delay_after_prompt_intake() {
+    let invite = invite_decision("invite");
+    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
+        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+    request
+        .unsigned
+        .validate_intake_time(request.unsigned.requested_at_ms)
+        .unwrap();
+    let mut acceptance = invite_decision("invite_accept");
+    acceptance.unsigned.id_body.created_at_ms = request.unsigned.requested_at_ms + 120_001;
+    acceptance.unsigned.operation_id =
+        derive_room_scoped_operation_id(&acceptance.unsigned.id_body).unwrap();
+    // The request arrived promptly. Signature verification and actual admission
+    // are separate; elapsed validation must not add an invitation lifetime cap.
+    validate_target_invite_acceptance_context(&invite, &request, &acceptance).unwrap();
+}
+
 #[test]
 fn target_invite_matches_independent_vector_and_public_scope() {
     let payload = target_invite();
@@ -459,7 +703,7 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
 
 #[test]
 fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
-    for code in [0, 6, u16::MAX] {
+    for code in [0, 8, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {
@@ -483,7 +727,7 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     nested.push(0);
     nested_trailing.body = BoundedBytes::new(nested).unwrap();
     assert!(encode_canonical_body(&nested_trailing).is_err());
-    for replacement in [0, 6] {
+    for replacement in [0, 8] {
         let mut invalid = bytes.clone();
         invalid[1] = replacement;
         assert!(decode_canonical_body::<RoomScopedControlAction>(&invalid).is_err());
