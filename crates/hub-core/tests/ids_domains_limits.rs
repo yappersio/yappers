@@ -508,6 +508,14 @@ fn identifier_domain_registry_is_exact() {
             "hub.room-scoped-lane-map-value.v1",
         ),
         (
+            IdentifierDomain::RoomScopedCutoffPage,
+            "hub.room-scoped-cutoff-page.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedCutoffWitness,
+            "hub.room-scoped-cutoff-witness.v1",
+        ),
+        (
             IdentifierDomain::RoomLaneMapValue,
             "hub.room-lane-map-value.v1",
         ),

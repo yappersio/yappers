@@ -77,6 +77,11 @@ pub const ROOM_SCOPE_PROOF_REF_BYTES: usize = 144;
 pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 280;
 pub const ROOM_SCOPED_CONTROL_BODY_BYTES: usize = 8 * 1024;
 pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
+pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
+pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
+    ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);
+pub const ROOM_SCOPED_CUTOFF_PAGE_BYTES: usize = 36 * 1024;
+pub const ROOM_SCOPED_CUTOFF_MANIFEST_BYTES: usize = 4 * 1024;
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.
