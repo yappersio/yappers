@@ -260,6 +260,9 @@ pub enum AadDomain {
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum IdentifierDomain {
+    RoomScopedSupportPage,
+    RoomScopedSupportPageKey,
+    RoomScopedSupportManifest,
     RoomScopedMessage,
     ChannelObject,
     ChannelObjectCommitment,
@@ -326,6 +329,9 @@ impl IdentifierDomain {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::RoomScopedSupportPage => "hub.room-scoped-support-page.v1",
+            Self::RoomScopedSupportPageKey => "hub.room-scoped-support-page-key.v1",
+            Self::RoomScopedSupportManifest => "hub.room-scoped-support-manifest.v1",
             Self::RoomScopedMessage => "hub.room-scoped-message-id.v1",
             Self::ChannelObject => "hub.channel-object-id.v1",
             Self::ChannelObjectCommitment => "hub.channel-object-commitment.v1",

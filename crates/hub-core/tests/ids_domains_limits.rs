@@ -491,6 +491,18 @@ fn aad_domains_are_closed_transcripts() {
 fn identifier_domain_registry_is_exact() {
     let registry = [
         (
+            IdentifierDomain::RoomScopedSupportPage,
+            "hub.room-scoped-support-page.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedSupportPageKey,
+            "hub.room-scoped-support-page-key.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedSupportManifest,
+            "hub.room-scoped-support-manifest.v1",
+        ),
+        (
             IdentifierDomain::RoomScopedMessage,
             "hub.room-scoped-message-id.v1",
         ),
