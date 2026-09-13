@@ -292,6 +292,8 @@ pub enum IdentifierDomain {
     RoomScopedOperation,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
+    RoomScopedLaneMapKey,
+    RoomScopedLaneMapValue,
 }
 
 impl IdentifierDomain {
@@ -357,6 +359,8 @@ impl IdentifierDomain {
             Self::RoomScopedOperation => "hub.room-scoped-operation-id.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
+            Self::RoomScopedLaneMapKey => "hub.room-scoped-lane-map-key.v1",
+            Self::RoomScopedLaneMapValue => "hub.room-scoped-lane-map-value.v1",
         }
     }
 }

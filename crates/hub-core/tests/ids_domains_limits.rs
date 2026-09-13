@@ -500,6 +500,14 @@ fn identifier_domain_registry_is_exact() {
         ),
         (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
         (
+            IdentifierDomain::RoomScopedLaneMapKey,
+            "hub.room-scoped-lane-map-key.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedLaneMapValue,
+            "hub.room-scoped-lane-map-value.v1",
+        ),
+        (
             IdentifierDomain::RoomLaneMapValue,
             "hub.room-lane-map-value.v1",
         ),
