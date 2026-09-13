@@ -468,6 +468,18 @@ fn identifier_domain_registry_is_exact() {
             "hub.relationship-selector-overflow-witness.v1",
         ),
         (IdentifierDomain::Room, "hub.room-id.v1"),
+        (
+            IdentifierDomain::RoomAuthorityScope,
+            "hub.room-authority-scope-id.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopeGeneration,
+            "hub.room-scope-generation-id.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopedWriterLane,
+            "hub.room-scoped-writer-lane-id.v1",
+        ),
         (IdentifierDomain::RoomOperation, "hub.room-operation-id.v1"),
         (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
         (

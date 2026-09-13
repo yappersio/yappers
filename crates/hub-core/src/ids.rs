@@ -494,3 +494,18 @@ fixed_id!(
     HubCardGovernanceBootstrapEnvelopeDigest,
     32
 );
+fixed_id!(
+    /// Domain-separated public-MVP room partition identity (ADR 0055).
+    RoomScopeId,
+    32
+);
+fixed_id!(
+    /// Scope and verified causal-frontier commitment, independent of proposer.
+    RoomScopeGenerationId,
+    32
+);
+fixed_id!(
+    /// Scope, grant incarnation and device-bound writer branch identity.
+    RoomScopedWriterLaneId,
+    32
+);

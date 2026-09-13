@@ -282,6 +282,9 @@ pub enum IdentifierDomain {
     RoomLaneMapValue,
     RoomGenesisMapKey,
     RoomGenesisMapValue,
+    RoomAuthorityScope,
+    RoomScopeGeneration,
+    RoomScopedWriterLane,
 }
 
 impl IdentifierDomain {
@@ -341,6 +344,9 @@ impl IdentifierDomain {
             Self::RoomLaneMapValue => "hub.room-lane-map-value.v1",
             Self::RoomGenesisMapKey => "hub.room-genesis-map-key.v1",
             Self::RoomGenesisMapValue => "hub.room-genesis-map-value.v1",
+            Self::RoomAuthorityScope => "hub.room-authority-scope-id.v1",
+            Self::RoomScopeGeneration => "hub.room-scope-generation-id.v1",
+            Self::RoomScopedWriterLane => "hub.room-scoped-writer-lane-id.v1",
         }
     }
 }
