@@ -384,6 +384,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.space-attachment-key-grant-signature.v1".as_slice(),
             MessageType::RoomSync,
         ),
+        (
+            SignatureDomain::ChannelObjectKeyGrant,
+            b"hub.channel-object-key-grant-signature.v1".as_slice(),
+            MessageType::RoomSync,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {
@@ -422,6 +427,18 @@ fn room_signature_domain_cannot_replay_as_other_device_domains() {
 
 #[test]
 fn aad_domains_are_closed_transcripts() {
+    assert_eq!(
+        AadDomain::ChannelObjectKeyGrant.message_type(),
+        MessageType::RoomSync
+    );
+    assert_eq!(
+        AadDomain::ChannelObjectKeyGrant.as_bytes(),
+        b"hub.channel-object-key-grant-aad.v1"
+    );
+    assert_ne!(
+        aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap(),
+        aad_transcript(AadDomain::SpaceAttachmentKeyGrant, b"same-body").unwrap()
+    );
     let transcript = aad_transcript(AadDomain::PacketPayload, &[]).expect("empty body fits");
 
     assert_eq!(AadDomain::PacketPayload.message_type(), MessageType::Packet);

@@ -21,6 +21,7 @@ pub enum TranscriptError {
 /// Domains for records authenticated by a root or device signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignatureDomain {
+    ChannelObjectKeyGrant,
     MediaAdmissionLease,
     FriendRequest,
     FriendRejection,
@@ -86,6 +87,7 @@ impl SignatureDomain {
     #[must_use]
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
+            Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-signature.v1",
             Self::MediaAdmissionLease => b"hub.media-admission-lease-signature.v1",
             Self::FriendRequest => b"hub.friend-request-signature.v1",
             Self::FriendRejection => b"hub.friend-rejection-signature.v1",
@@ -180,6 +182,7 @@ impl SignatureDomain {
     #[must_use]
     pub const fn message_type(self) -> MessageType {
         match self {
+            Self::ChannelObjectKeyGrant => MessageType::RoomSync,
             Self::MediaAdmissionLease => MessageType::LiveAudio,
             Self::FriendRequest => MessageType::FriendRequest,
             Self::FriendRejection | Self::FriendCancellation => MessageType::FriendDecision,
@@ -244,6 +247,7 @@ impl SignatureDomain {
 /// Packet encryption domains that reuse the signed-transcript framing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AadDomain {
+    ChannelObjectKeyGrant,
     PacketPayload,
     HpkeKeySlot,
     ContentManifest,
@@ -405,6 +409,7 @@ impl AadDomain {
             Self::ContentMetadata => b"hub.content-metadata-aad.v1",
             Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-aad.v1",
+            Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
         }
     }
 
@@ -417,7 +422,7 @@ impl AadDomain {
             | Self::ContentChunk
             | Self::ContentMetadata
             | Self::ContentKeySlot => MessageType::Content,
-            Self::SpaceAttachmentKeyGrant => MessageType::RoomSync,
+            Self::SpaceAttachmentKeyGrant | Self::ChannelObjectKeyGrant => MessageType::RoomSync,
         }
     }
 }
