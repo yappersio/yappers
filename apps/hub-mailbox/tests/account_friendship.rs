@@ -14,10 +14,10 @@ use hub_core::{
     friend::FriendDisplayName,
     wire::{ActivityDirection, ContentType, ReceiptStatus},
 };
-use hub_crypto::verify_receipt_for_manifest;
+use hub_crypto::{OsEntropy, VaultRecordKind, verify_receipt_for_manifest};
 use hub_mailbox::{MailboxService, MailboxServiceConfig};
 use hub_net::EndpointMode;
-use hub_store::OutboxState;
+use hub_store::{OutboxState, VaultKey};
 
 const ACCOUNT_A_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
@@ -123,23 +123,50 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
         assert_eq!(network_a.endpoint_addr().unwrap().id, endpoint_a);
         assert_eq!(network_b.endpoint_addr().unwrap().id, endpoint_b);
 
-        let packet = network_a
-            .send_packet(
+        let vault = app_a
+            .store()
+            .vault()
+            .unlock_device_platform_user(VaultKey::new(account_a, VaultRecordKind::Device))
+            .await
+            .unwrap();
+        let (device, endpoint_secret) = vault.into_parts();
+        drop(endpoint_secret);
+        let packet = app_a
+            .friend_packet_authoring()
+            .enqueue(
+                Arc::new(device),
+                app_a.current_manifest_authority(account_a).unwrap(),
                 account_b,
                 ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap(),
                 b"hello from account A",
                 now_ms + 5,
+                &mut OsEntropy,
             )
+            .unwrap();
+        let delivery_id = packet.envelope.delivery_id;
+        let sent = network_a
+            .retry_delivery(account_b, delivery_id, now_ms + 5)
             .await
             .unwrap();
-        assert_eq!(packet.path, FriendDeliveryPath::DirectReceipt);
-        assert!(!packet.delivery_state_degraded);
+        assert_eq!(sent.delivered, 1);
+        assert_eq!(sent.mailbox_acknowledged, 0);
+        assert_eq!(sent.failed_routes, 0);
+        assert_eq!(
+            app_a
+                .store()
+                .outbox()
+                .status(delivery_id)
+                .unwrap()
+                .unwrap()
+                .state,
+            OutboxState::Delivered
+        );
         let outgoing = app_a
             .activity()
             .recent(account_a, 50)
             .unwrap()
             .into_iter()
-            .find(|item| item.delivery_id == packet.delivery_id)
+            .find(|item| item.delivery_id == delivery_id)
             .unwrap();
         assert_eq!(outgoing.direction, ActivityDirection::SENT);
         assert_eq!(outgoing.state, NetworkActivityState::Received);
@@ -148,7 +175,7 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
             .recent(account_b, 50)
             .unwrap()
             .into_iter()
-            .find(|item| item.delivery_id == packet.delivery_id)
+            .find(|item| item.delivery_id == delivery_id)
             .unwrap();
         assert_eq!(incoming.direction, ActivityDirection::RECEIVED);
         assert_eq!(incoming.state, NetworkActivityState::Received);
@@ -162,7 +189,17 @@ async fn account_supervisors_publish_request_accept_and_packet_over_existing_end
 
 #[tokio::test]
 async fn account_network_runtime_retries_pending_packet_after_restart_and_reconnect() {
-    tokio::time::timeout(Duration::from_secs(60), async {
+    let started = std::time::Instant::now();
+    let stage = |label: &'static str| {
+        eprintln!(
+            "restart_retry stage={label} elapsed_ms={}",
+            started.elapsed().as_millis()
+        );
+    };
+    // Includes an intentional 30-second offline dial plus startup and shutdown
+    // of both runtimes. The tighter observation deadlines below stay separate.
+    tokio::time::timeout(Duration::from_secs(120), async {
+        stage("setup_begin");
         let mailbox_directory = tempfile::tempdir().unwrap();
         let mailbox = MailboxService::start(
             MailboxServiceConfig::load_or_create(
@@ -252,28 +289,56 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         })
         .await
         .expect("sender must durably observe accepted friendship");
+        stage("accepted_friendship_refresh_begin");
         sender_network.refresh_after_mutation().await.unwrap();
+        stage("accepted_friendship_refresh_end");
         assert_eq!(sender_network.route_report().unwrap().delivery_routes, 1);
 
+        stage("mailbox_shutdown_begin");
         mailbox.shutdown().await.unwrap();
+        stage("mailbox_shutdown_end");
+        stage("receiver_shutdown_begin");
         receiver_network.shutdown().await.unwrap();
+        stage("receiver_shutdown_end");
 
-        let pending = sender_network
-            .send_packet(
+        stage("device_unlock_enqueue_begin");
+        let vault = app_a
+            .store()
+            .vault()
+            .unlock_device_platform_user(VaultKey::new(account_a, VaultRecordKind::Device))
+            .await
+            .unwrap();
+        let (device, endpoint_secret) = vault.into_parts();
+        drop(endpoint_secret);
+        let pending = app_a
+            .friend_packet_authoring()
+            .enqueue(
+                Arc::new(device),
+                app_a.current_manifest_authority(account_a).unwrap(),
                 account_b,
                 ContentType::new("text/plain; charset=utf-8".to_owned()).unwrap(),
                 b"retry after production runtime restart",
                 now_ms + 5,
+                &mut OsEntropy,
             )
+            .unwrap();
+        let delivery_id = pending.envelope.delivery_id;
+        let packet_id = pending.envelope.packet_id;
+        stage("device_unlock_enqueue_end");
+        stage("offline_retry_begin");
+        let retried = sender_network
+            .retry_delivery(account_b, delivery_id, now_ms + 5)
             .await
             .unwrap();
-        assert_eq!(pending.path, FriendDeliveryPath::Deferred);
-        assert!(
-            !pending.delivery_state_degraded,
-            "ordinary direct and mailbox unavailability must defer the delivery"
+        stage("offline_retry_end");
+        assert_eq!(
+            retried.delivered, 0,
+            "offline direct/mailbox routes must not claim delivery"
         );
-        let delivery_id = pending.delivery_id;
-        let packet_id = pending.packet_id;
+        assert_eq!(
+            retried.failed_routes, 0,
+            "ordinary route unavailability must defer without a runtime route error"
+        );
         let pending_delivery = app_a.store().outbox().get(delivery_id).unwrap().unwrap();
         let delivery_revision = pending_delivery.envelope.delivery_revision;
         assert_eq!(pending_delivery.state, OutboxState::Pending);
@@ -283,9 +348,12 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         assert!(pending_status.attempt_count >= 1);
         assert!(pending_status.last_attempt_at_ms.is_some());
 
+        stage("sender_shutdown_begin");
         sender_network.shutdown().await.unwrap();
+        stage("sender_shutdown_end");
         drop(app_a);
         drop(app_b);
+        stage("reopen_begin");
 
         let app_a = Arc::new(HubApp::open(Some(directory_a.path())).unwrap());
         let app_b = Arc::new(HubApp::open(Some(directory_b.path())).unwrap());
@@ -305,6 +373,7 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
                 .account_id(),
             account_b
         );
+        stage("reopen_end");
         let runtime_config = AccountNetworkRuntimeConfig {
             delivery_retry: DeliveryRetryRuntimeConfig::new(
                 Duration::from_millis(25),
@@ -314,6 +383,7 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
             .unwrap(),
             ..AccountNetworkRuntimeConfig::default()
         };
+        stage("receiver_restart_begin");
         let receiver_network = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&app_b),
             EndpointMode::LocalOnly,
@@ -322,6 +392,8 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         )
         .await
         .unwrap();
+        stage("receiver_restart_end");
+        stage("sender_restart_begin");
         let sender_network = AccountNetworkSupervisor::start_with_config(
             Arc::clone(&app_a),
             EndpointMode::LocalOnly,
@@ -331,6 +403,8 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         .await
         .unwrap();
 
+        stage("sender_restart_end");
+        stage("automatic_delivery_begin");
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
                 let status = app_a.store().outbox().status(delivery_id).unwrap().unwrap();
@@ -343,6 +417,7 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         .await
         .expect("startup and interval retry must deliver without a manual trigger");
 
+        stage("automatic_delivery_observed");
         let receipt = app_b
             .store()
             .inbox()
@@ -389,8 +464,12 @@ async fn account_network_runtime_retries_pending_packet_after_restart_and_reconn
         assert_eq!(incoming.packet_id, packet_id);
         assert_eq!(incoming.delivery_revision, delivery_revision);
 
+        stage("final_sender_shutdown_begin");
         sender_network.shutdown().await.unwrap();
+        stage("final_sender_shutdown_end");
+        stage("final_receiver_shutdown_begin");
         receiver_network.shutdown().await.unwrap();
+        stage("final_receiver_shutdown_end");
     })
     .await
     .expect("production runtime restart and retry flow must not hang");
