@@ -516,6 +516,10 @@ fn identifier_domain_registry_is_exact() {
             "hub.room-scoped-cutoff-witness.v1",
         ),
         (
+            IdentifierDomain::FriendRequestAttempt,
+            "hub.friend-request-attempt-id.v1",
+        ),
+        (
             IdentifierDomain::RoomLaneMapValue,
             "hub.room-lane-map-value.v1",
         ),

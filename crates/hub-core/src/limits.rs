@@ -6,6 +6,8 @@ pub const HEADER_BYTES: usize = 16;
 pub const ABSOLUTE_FRAME_BODY_BYTES: usize = 1_048_576;
 pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
+/// V1 byte + four fixed 32-byte selectors + maximum u64 varint.
+pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139;
 // Friend request and decision bodies have identical outer constituents.
 pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;

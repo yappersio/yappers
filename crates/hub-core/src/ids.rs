@@ -180,6 +180,16 @@ fixed_id!(
     16
 );
 fixed_id!(
+    /// Authenticated relationship incarnation selector for the public MVP.
+    RelationshipEpochId,
+    32
+);
+fixed_id!(
+    /// Domain-separated public-MVP request attempt identity from ADR 0055.
+    FriendRequestAttemptId,
+    32
+);
+fixed_id!(
     /// Random identity of one pairing session.
     PairingSessionId,
     16
