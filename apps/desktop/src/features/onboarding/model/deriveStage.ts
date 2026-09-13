@@ -19,6 +19,7 @@ export type UninitializedOnboardingStage =
   | PairingStage<"catching_up", "pairing_catching_up">
   | PairingStage<"installing", "pairing_installing">
   | PairingStage<"cancelling", "pairing_cancelling">
+  | PairingStage<"discard_required", "pairing_discard_required">
   | PairingStage<"recovery", "pairing_recovery">
   | PairingStage<"failed", "pairing_failed">;
 
@@ -78,6 +79,7 @@ export function isUninitializedOnboardingStage(
     case "pairing_catching_up":
     case "pairing_installing":
     case "pairing_cancelling":
+    case "pairing_discard_required":
     case "pairing_recovery":
     case "pairing_failed":
       return true;
@@ -110,6 +112,8 @@ function deriveUninitializedStage(
       return { kind: "pairing_installing", pairing };
     case "cancelling":
       return { kind: "pairing_cancelling", pairing };
+    case "discard_required":
+      return { kind: "pairing_discard_required", pairing };
     case "recovery":
       return { kind: "pairing_recovery", pairing };
     case "failed":

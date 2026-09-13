@@ -231,6 +231,142 @@ fn same_account_manifest_refresh_advances_paired_writer_atomically() {
     );
 }
 
+#[tokio::test]
+async fn bound_attempt_without_journal_is_discard_required_with_or_without_main_vault() {
+    for keep_vault in [false, true] {
+        let fixture = Fixture::new();
+        let directory = tempfile::tempdir().unwrap();
+        let app = std::sync::Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        fixture.install_and_record(&app, &fixture.empty_evidence());
+        let status = app.pairing_recovery_status().unwrap().unwrap();
+        assert_eq!(status.kind, hub_app::PairingRecoveryKind::Resumable);
+        std::fs::remove_file(directory.path().join("paired-identity.pending")).unwrap();
+        if !keep_vault {
+            let path = std::fs::read_dir(directory.path().join("vault"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| {
+                    path.file_name()
+                        .unwrap()
+                        .to_string_lossy()
+                        .ends_with(".device.vault")
+                })
+                .unwrap();
+            std::fs::remove_file(path).unwrap();
+        }
+        drop(app);
+        let app = std::sync::Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let status = app.pairing_recovery_status().unwrap().unwrap();
+        assert_eq!(status.session_id, fixture.transcript.offer.session_id);
+        assert_eq!(status.account_id, Some(fixture.account_id()));
+        assert_eq!(status.stage, Some(PairingBootstrapStage::CatchingUp));
+        assert_eq!(status.kind, hub_app::PairingRecoveryKind::DiscardRequired);
+        assert!(matches!(
+            hub_app::PendingPairingRecovery::start(
+                std::sync::Arc::clone(&app),
+                hub_net::EndpointMode::LocalOnly,
+                status.session_id,
+            )
+            .await,
+            Err(hub_app::PairingRecoveryError::Unavailable)
+        ));
+    }
+}
+
+#[tokio::test]
+async fn discarding_restart_never_offers_resume_with_or_without_pending_journal() {
+    for keep_journal in [false, true] {
+        let fixture = Fixture::new();
+        let directory = tempfile::tempdir().unwrap();
+        {
+            let app = HubApp::open(Some(directory.path())).unwrap();
+            fixture.install_and_record(&app, &fixture.empty_evidence());
+            app.store()
+                .request_pairing_discard(fixture.transcript.offer.session_id)
+                .unwrap();
+            if !keep_journal {
+                std::fs::remove_file(directory.path().join("paired-identity.pending")).unwrap();
+            }
+        }
+        let app = std::sync::Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let status = app.pairing_recovery_status().unwrap().unwrap();
+        assert_eq!(status.kind, hub_app::PairingRecoveryKind::Discarding);
+        assert_eq!(status.session_id, fixture.transcript.offer.session_id);
+        assert!(matches!(
+            hub_app::PendingPairingRecovery::start(
+                std::sync::Arc::clone(&app),
+                hub_net::EndpointMode::LocalOnly,
+                status.session_id,
+            )
+            .await,
+            Err(hub_app::PairingRecoveryError::Unavailable)
+        ));
+        assert!(
+            app.store()
+                .pairing_bootstraps()
+                .get(fixture.account_id())
+                .unwrap()
+                .is_some()
+        );
+    }
+}
+
+#[tokio::test]
+async fn stale_resume_session_cannot_finalize_a_different_ready_attempt() {
+    let fixture = Fixture::new();
+    let directory = tempfile::tempdir().unwrap();
+    let app = std::sync::Arc::new(HubApp::open(Some(directory.path())).unwrap());
+    fixture.install_and_record(&app, &fixture.empty_evidence());
+    let session_id = fixture.transcript.offer.session_id;
+    app.complete_pairing_catch_up(session_id, fixture.account_id())
+        .unwrap();
+    let before = app
+        .store()
+        .pairing_bootstraps()
+        .get(fixture.account_id())
+        .unwrap();
+    assert!(matches!(
+        hub_app::PendingPairingRecovery::start(
+            std::sync::Arc::clone(&app),
+            hub_net::EndpointMode::LocalOnly,
+            PairingSessionId::from_bytes([251; 16]),
+        )
+        .await,
+        Err(hub_app::PairingRecoveryError::Unavailable)
+    ));
+    assert!(app.store().local_identity().unwrap().is_none());
+    assert_eq!(
+        app.store()
+            .pairing_bootstraps()
+            .get(fixture.account_id())
+            .unwrap(),
+        before
+    );
+    assert_eq!(
+        app.pairing_recovery_status().unwrap().unwrap().session_id,
+        session_id
+    );
+    assert!(directory.path().join("paired-identity.pending").is_file());
+    assert!(matches!(
+        hub_app::PendingPairingRecovery::start(
+            std::sync::Arc::clone(&app),
+            hub_net::EndpointMode::LocalOnly,
+            session_id,
+        )
+        .await,
+        Err(hub_app::PairingRecoveryError::AlreadyReady)
+    ));
+    let identity = app.store().local_identity().unwrap().unwrap();
+    assert_eq!(identity.account_id(), fixture.account_id());
+    assert_eq!(
+        identity.device_id(),
+        fixture.transcript.offer.initiator_device_id
+    );
+    assert!(app.store().current_pairing_attempt().unwrap().is_none());
+    assert!(app.pairing_recovery_status().unwrap().is_none());
+    assert!(!directory.path().join("paired-identity.pending").exists());
+}
+
 #[test]
 fn discard_intent_blocks_ready_publication_without_removing_imported_account_evidence() {
     let fixture = Fixture::new();
@@ -304,6 +440,7 @@ fn active_pairing_restart_completes_fence_cleanup_without_discarding_identity() 
     let app = HubApp::open(Some(directory.path())).unwrap();
     assert_eq!(app.store().local_identity().unwrap(), Some(identity));
     assert!(app.store().current_pairing_attempt().unwrap().is_none());
+    assert!(app.pairing_recovery_status().unwrap().is_none());
     assert!(app.store().vault().contains_exact(&vault).unwrap());
     assert!(
         app.store()

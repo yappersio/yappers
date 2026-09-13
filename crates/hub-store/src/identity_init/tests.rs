@@ -348,6 +348,119 @@ fn paired_attempt(marker: u8) -> PairedIdentity {
 }
 
 #[cfg(windows)]
+#[test]
+fn attempt_recovery_snapshot_distinguishes_missing_journal_vault_and_discarding() {
+    for journal_present in [false, true] {
+        for vault_present in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let store = Store::open(Some(directory.path())).unwrap();
+            let paired = paired_attempt(170);
+            let session = paired.transcript().offer.session_id;
+            store.begin_pairing_attempt(session).unwrap();
+            store.bind_pairing_attempt(&paired).unwrap();
+            store.stage_paired_identity(&paired).unwrap();
+            if !journal_present {
+                std::fs::remove_file(directory.path().join("paired-identity.pending")).unwrap();
+            }
+            if !vault_present {
+                let vault = std::fs::read_dir(directory.path().join("vault"))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|path| {
+                        path.file_name()
+                            .unwrap()
+                            .to_string_lossy()
+                            .ends_with(".device.vault")
+                    })
+                    .unwrap();
+                std::fs::remove_file(vault).unwrap();
+            }
+            let snapshot = store.pairing_attempt_recovery_snapshot().unwrap().unwrap();
+            assert_eq!(snapshot.session_id, session);
+            assert_eq!(snapshot.account_id, Some(paired.account_id()));
+            assert_eq!(snapshot.stage, None);
+            assert_eq!(snapshot.resumable, journal_present && vault_present);
+            assert!(!snapshot.discarding);
+            store.request_pairing_discard(session).unwrap();
+            let snapshot = store.pairing_attempt_recovery_snapshot().unwrap().unwrap();
+            assert!(snapshot.discarding);
+            assert!(!snapshot.resumable);
+            assert_eq!(snapshot.account_id, Some(paired.account_id()));
+        }
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn attempt_recovery_snapshot_rejects_unrelated_vault_and_mismatched_journal_without_mutation() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let paired = paired_attempt(171);
+    store
+        .begin_pairing_attempt(paired.transcript().offer.session_id)
+        .unwrap();
+    store.bind_pairing_attempt(&paired).unwrap();
+    store.stage_paired_identity(&paired).unwrap();
+    let journal = directory.path().join("paired-identity.pending");
+    let expected = std::fs::read(&journal).unwrap();
+    let other = paired_attempt(172);
+    let substituted = paired::encode(&other).unwrap();
+    std::fs::write(&journal, &substituted).unwrap();
+    assert!(store.pairing_attempt_recovery_snapshot().is_err());
+    assert_eq!(std::fs::read(&journal).unwrap(), substituted);
+    std::fs::write(&journal, &expected).unwrap();
+    store
+        .vault()
+        .remove_exact_pairing_device(paired.device_vault())
+        .unwrap();
+    ensure_vault(&store, other.device_vault()).unwrap();
+    assert!(store.pairing_attempt_recovery_snapshot().is_err());
+    assert!(store.vault().contains_exact(other.device_vault()).unwrap());
+    store
+        .vault()
+        .remove_exact_pairing_device(other.device_vault())
+        .unwrap();
+    ensure_vault(&store, paired.device_vault()).unwrap();
+    let (foreign, _) = identity_with_mnemonic(173, OTHER_MNEMONIC);
+    ensure_vault(&store, &foreign.root_vault).unwrap();
+    assert!(store.pairing_attempt_recovery_snapshot().is_err());
+    assert!(store.vault().contains_exact(&foreign.root_vault).unwrap());
+    assert!(store.vault().contains_exact(paired.device_vault()).unwrap());
+    assert_eq!(std::fs::read(&journal).unwrap(), expected);
+}
+
+#[test]
+fn unbound_recovery_snapshot_is_discard_only_and_active_identity_is_preserved() {
+    let directory = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(directory.path())).unwrap();
+    let session = PairingSessionId::from_bytes([174; 16]);
+    store.begin_pairing_attempt(session).unwrap();
+    let snapshot = store.pairing_attempt_recovery_snapshot().unwrap().unwrap();
+    assert_eq!(snapshot.session_id, session);
+    assert_eq!(snapshot.account_id, None);
+    assert!(!snapshot.resumable);
+    assert!(!snapshot.discarding);
+    let (foreign, _) = identity_with_mnemonic(175, OTHER_MNEMONIC);
+    ensure_vault(&store, &foreign.root_vault).unwrap();
+    assert!(store.pairing_attempt_recovery_snapshot().is_err());
+    assert!(store.vault().contains_exact(&foreign.root_vault).unwrap());
+
+    let active_directory = tempfile::tempdir().unwrap();
+    let active = Store::open(Some(active_directory.path())).unwrap();
+    let (identity, _) = identity(176);
+    active.install_initial_identity(&identity).unwrap();
+    let before = active.local_identity().unwrap();
+    assert_eq!(active.pairing_attempt_recovery_snapshot().unwrap(), None);
+    assert_eq!(active.local_identity().unwrap(), before);
+    assert!(
+        active
+            .vault()
+            .contains_exact(&identity.device_vault)
+            .unwrap()
+    );
+}
+
+#[cfg(windows)]
 fn finish_discard(store: &Store, session: PairingSessionId) -> StoreResult<()> {
     use std::{
         future::Future,

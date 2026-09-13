@@ -88,6 +88,18 @@ export function PairingFlow({
           diagnosticCode={pairingFailureCode(pairing.reason)}
         />
       );
+    case "discard_required":
+      return (
+        <PairingResult
+          title={messages.onboarding.pairingInterrupted}
+          detail={messages.onboarding.pairingDiscardDetail}
+          error={error}
+          actionLabel={pending ? messages.onboarding.cancelling : pairing.discard_started ? messages.onboarding.retryPairingDiscard : messages.onboarding.discardPairing}
+          onAction={onCancel}
+          pending={pending}
+          diagnosticCode={pairingFailureCode(pairing.reason)}
+        />
+      );
     case "failed":
       return (
         <PairingResult
@@ -299,7 +311,7 @@ function PairingResult({
   error: string | null;
   actionLabel: string;
   onAction(): void;
-  onCancel(): void;
+  onCancel?(): void;
   pending: boolean;
   diagnosticCode: string;
 }) {
@@ -327,7 +339,7 @@ function PairingResult({
           />
           {actionLabel}
         </button>
-        <button
+        {onCancel && <button
           className="secondary-button"
           type="button"
           onClick={onCancel}
@@ -335,7 +347,7 @@ function PairingResult({
         >
           <CloseIcon aria-hidden="true" size={18} />
           {messages.common.cancel}
-        </button>
+        </button>}
       </div>
     </div>
   );

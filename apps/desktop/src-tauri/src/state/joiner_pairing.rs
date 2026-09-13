@@ -1,15 +1,30 @@
-use std::{fmt, sync::atomic::Ordering};
+use std::sync::{Arc, atomic::Ordering};
 
 use hub_app::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PairingRecoveryError,
-    PairingRecoveryStatus, PendingDevicePairing, PendingPairingRecovery,
+    PendingDevicePairing, PendingPairingRecovery,
 };
+use hub_core::ids::PairingSessionId;
 use hub_store::PairingBootstrapStage;
-use serde::{Serialize, Serializer};
 use tokio::{sync::oneshot, task::JoinHandle};
 use zeroize::Zeroizing;
 
 use super::{AppSnapshot, DesktopState, DesktopStateError, StartupAccount};
+
+mod completion;
+mod discard;
+mod snapshot;
+#[cfg(test)]
+mod tests;
+pub(super) use snapshot::{JoinerPairingSnapshot, PairingFailureSnapshot};
+
+pub(crate) enum JoinerPairingAction {
+    Snapshot {
+        snapshot: AppSnapshot,
+        account_ready: bool,
+    },
+    Started(StartedJoinerPairing),
+}
 
 pub(crate) struct StartedJoinerPairing {
     pub attempt_id: u64,
@@ -27,9 +42,21 @@ pub(super) enum JoinerPairingTaskSlot {
 pub(crate) enum JoinerPairingAttempt {
     Fresh(PendingDevicePairing),
     Recovery(Box<PendingPairingRecovery>),
+    Discard {
+        app: Arc<hub_app::HubApp>,
+        session_id: PairingSessionId,
+    },
 }
 
 impl JoinerPairingAttempt {
+    fn session_id(&self) -> PairingSessionId {
+        match self {
+            Self::Fresh(pending) => pending.session_id(),
+            Self::Recovery(pending) => pending.session_id(),
+            Self::Discard { session_id, .. } => *session_id,
+        }
+    }
+
     pub async fn complete<F>(
         self,
         cancel: oneshot::Receiver<()>,
@@ -50,6 +77,15 @@ impl JoinerPairingAttempt {
                 .complete_until(cancelled, on_progress)
                 .await
                 .map_err(JoinerPairingAttemptError::Recovery),
+            Self::Discard { app, session_id } => {
+                app.store()
+                    .finish_pairing_discard(session_id)
+                    .await
+                    .map_err(|error| {
+                        JoinerPairingAttemptError::Recovery(PairingRecoveryError::Store(error))
+                    })?;
+                Err(JoinerPairingAttemptError::Discarded)
+            }
         }
     }
 }
@@ -58,54 +94,24 @@ pub(super) enum JoinerPairingState {
     Idle,
     Active(ActivePairing),
     Recovery {
+        session_id: PairingSessionId,
         stage: Option<PairingBootstrapStage>,
         reason: PairingFailureSnapshot,
     },
-    Failed(PairingFailureSnapshot),
-}
-
-impl JoinerPairingState {
-    pub(super) fn from_recovery(status: Option<PairingRecoveryStatus>) -> Self {
-        match status {
-            Some(status) => Self::Recovery {
-                stage: status.stage,
-                reason: if status.stage == Some(PairingBootstrapStage::HistoryUnavailable) {
-                    PairingFailureSnapshot::SourceUnavailable
-                } else {
-                    PairingFailureSnapshot::Interrupted
-                },
-            },
-            None => Self::Idle,
-        }
-    }
-
-    fn snapshot(&self) -> Option<JoinerPairingSnapshot> {
-        match self {
-            Self::Idle => None,
-            Self::Active(active) => Some(match active.stage {
-                ActivePairingStage::Waiting => JoinerPairingSnapshot::Waiting {
-                    pairing_code: active
-                        .pairing_code
-                        .as_ref()
-                        .expect("waiting pairing retains its in-memory code")
-                        .clone(),
-                    expires_at_ms: active.expires_at_ms,
-                },
-                ActivePairingStage::CatchingUp => JoinerPairingSnapshot::CatchingUp,
-                ActivePairingStage::Installing => JoinerPairingSnapshot::Installing,
-                ActivePairingStage::Cancelling => JoinerPairingSnapshot::Cancelling,
-            }),
-            Self::Recovery { stage, reason } => Some(JoinerPairingSnapshot::Recovery {
-                history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),
-                reason: *reason,
-            }),
-            Self::Failed(reason) => Some(JoinerPairingSnapshot::Failed { reason: *reason }),
-        }
-    }
+    DiscardRequired {
+        session_id: PairingSessionId,
+        discard_started: bool,
+        reason: PairingFailureSnapshot,
+    },
+    Failed {
+        session_id: PairingSessionId,
+        reason: PairingFailureSnapshot,
+    },
 }
 
 pub(super) struct ActivePairing {
     attempt_id: u64,
+    session_id: PairingSessionId,
     stage: ActivePairingStage,
     pairing_code: Option<Zeroizing<String>>,
     expires_at_ms: u64,
@@ -118,62 +124,6 @@ enum ActivePairingStage {
     CatchingUp,
     Installing,
     Cancelling,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub(super) enum JoinerPairingSnapshot {
-    Waiting {
-        #[serde(serialize_with = "serialize_pairing_code")]
-        pairing_code: Zeroizing<String>,
-        expires_at_ms: u64,
-    },
-    CatchingUp,
-    Installing,
-    Cancelling,
-    Recovery {
-        history_unavailable: bool,
-        reason: PairingFailureSnapshot,
-    },
-    Failed {
-        reason: PairingFailureSnapshot,
-    },
-}
-
-impl fmt::Debug for JoinerPairingSnapshot {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Waiting { expires_at_ms, .. } => formatter
-                .debug_struct("Waiting")
-                .field("pairing_code", &"[REDACTED]")
-                .field("expires_at_ms", expires_at_ms)
-                .finish(),
-            Self::CatchingUp => formatter.write_str("CatchingUp"),
-            Self::Installing => formatter.write_str("Installing"),
-            Self::Cancelling => formatter.write_str("Cancelling"),
-            Self::Recovery {
-                history_unavailable,
-                reason,
-            } => formatter
-                .debug_struct("Recovery")
-                .field("history_unavailable", history_unavailable)
-                .field("reason", reason)
-                .finish(),
-            Self::Failed { reason } => formatter
-                .debug_struct("Failed")
-                .field("reason", reason)
-                .finish(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum PairingFailureSnapshot {
-    TimedOut,
-    SourceUnavailable,
-    Interrupted,
-    Failed,
 }
 
 pub(crate) struct JoinerPairingCompletion {
@@ -210,7 +160,9 @@ impl DesktopState {
 
     pub async fn prepare_pairing_recovery(
         &self,
-    ) -> Result<StartedJoinerPairing, DesktopStateError> {
+        expected_session_id: &str,
+    ) -> Result<JoinerPairingAction, DesktopStateError> {
+        let expected = discard::parse_session_id(expected_session_id)?;
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingRecovery);
         }
@@ -225,7 +177,7 @@ impl DesktopState {
                 .lock()
                 .map_err(|_| DesktopStateError::StateUnavailable)?;
             match *pairing {
-                JoinerPairingState::Recovery { .. } => {}
+                JoinerPairingState::Recovery { session_id, .. } if session_id == expected => {}
                 JoinerPairingState::Active(_) => {
                     return Err(DesktopStateError::PairingInProgress);
                 }
@@ -234,9 +186,12 @@ impl DesktopState {
         }
         self.reap_pairing_task().await?;
         let mode = self.network.lock().await.endpoint_mode();
-        let pending = PendingPairingRecovery::start(std::sync::Arc::clone(&self.app), mode)
-            .await
-            .map_err(|_| DesktopStateError::PairingRecovery)?;
+        let pending =
+            match PendingPairingRecovery::start(Arc::clone(&self.app), mode, expected).await {
+                Ok(pending) => pending,
+                Err(PairingRecoveryError::AlreadyReady) => return self.finish_ready_pairing(),
+                Err(_) => return Err(DesktopStateError::PairingRecovery),
+            };
         self.activate_pairing(
             account,
             JoinerPairingAttempt::Recovery(Box::new(pending)),
@@ -244,6 +199,7 @@ impl DesktopState {
             0,
             ActivePairingStage::CatchingUp,
         )
+        .map(JoinerPairingAction::Started)
     }
 
     fn activate_pairing(
@@ -255,24 +211,31 @@ impl DesktopState {
         stage: ActivePairingStage,
     ) -> Result<StartedJoinerPairing, DesktopStateError> {
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
+        let session_id = attempt.session_id();
         let (cancel_tx, cancel_rx) = oneshot::channel();
         let (task_tx, task_rx) = oneshot::channel();
-        *self
+        let mut pairing = self
             .joiner_pairing
             .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? =
-            JoinerPairingState::Active(ActivePairing {
-                attempt_id,
-                stage,
-                pairing_code,
-                expires_at_ms,
-                cancel: Some(cancel_tx),
-            });
-        *self
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        let mut task_slot = self
             .joiner_pairing_task
             .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? =
-            Some(JoinerPairingTaskSlot::Pending(task_rx));
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::PairingStart);
+        }
+        *pairing = JoinerPairingState::Active(ActivePairing {
+            attempt_id,
+            session_id,
+            stage,
+            pairing_code,
+            expires_at_ms,
+            cancel: Some(cancel_tx),
+        });
+        *task_slot = Some(JoinerPairingTaskSlot::Pending(task_rx));
+        drop(task_slot);
+        drop(pairing);
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         let snapshot = self.build_snapshot(account, revision)?;
         Ok(StartedJoinerPairing {
@@ -302,88 +265,6 @@ impl DesktopState {
             DevicePairingProgress::Installing => ActivePairingStage::Installing,
         };
         Some(self.revision.fetch_add(1, Ordering::AcqRel) + 1)
-    }
-
-    pub async fn finish_joiner_pairing(
-        &self,
-        attempt_id: u64,
-        result: Result<DevicePairingReport, JoinerPairingAttemptError>,
-    ) -> Option<JoinerPairingCompletion> {
-        let _operation = self.operations.lock().await;
-        let mut account = self.account.lock().ok()?;
-        let mut pairing = self.joiner_pairing.lock().ok()?;
-        let JoinerPairingState::Active(active) = &*pairing else {
-            return None;
-        };
-        if active.attempt_id != attempt_id {
-            return None;
-        }
-
-        let mut account_ready = false;
-        let durable_identity = self.app.store().local_identity().ok().flatten();
-        if let Some(identity) = durable_identity {
-            match self.app.activate_local_account() {
-                Ok(Some(identity)) => {
-                    *account = StartupAccount::Ready(identity);
-                    *pairing = JoinerPairingState::Idle;
-                    account_ready = true;
-                }
-                _ => {
-                    *account = StartupAccount::RecoveryRequired(Some(identity));
-                    *pairing = JoinerPairingState::Idle;
-                }
-            }
-        } else if let Ok(Some(recovery)) = self.app.pairing_recovery_status() {
-            *pairing = JoinerPairingState::Recovery {
-                stage: recovery.stage,
-                reason: result
-                    .as_ref()
-                    .err()
-                    .map_or(PairingFailureSnapshot::Interrupted, |error| error.failure()),
-            };
-        } else if result
-            .as_ref()
-            .is_err_and(JoinerPairingAttemptError::is_cancelled)
-        {
-            *pairing = JoinerPairingState::Idle;
-        } else {
-            *pairing = JoinerPairingState::Failed(
-                result
-                    .as_ref()
-                    .err()
-                    .map_or(PairingFailureSnapshot::Failed, |error| error.failure()),
-            );
-        }
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        Some(JoinerPairingCompletion {
-            revision,
-            account_ready,
-        })
-    }
-
-    pub async fn cancel_joiner_pairing(&self) -> Result<AppSnapshot, DesktopStateError> {
-        let _operation = self.operations.lock().await;
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let mut pairing = self
-            .joiner_pairing
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        let JoinerPairingState::Active(active) = &mut *pairing else {
-            return Err(DesktopStateError::PairingNotActive);
-        };
-        if active.stage != ActivePairingStage::Cancelling {
-            if let Some(cancel) = active.cancel.take() {
-                let _ = cancel.send(());
-            }
-            active.pairing_code = None;
-            active.stage = ActivePairingStage::Cancelling;
-        }
-        drop(pairing);
-        let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        self.build_snapshot(account, revision)
     }
 
     pub async fn shutdown_joiner_pairing(&self) {
@@ -426,9 +307,11 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?
         {
-            JoinerPairingState::Idle | JoinerPairingState::Failed(_) => Ok(()),
+            JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
             JoinerPairingState::Active(_) => Err(DesktopStateError::PairingInProgress),
-            JoinerPairingState::Recovery { .. } => Err(DesktopStateError::PairingRecovery),
+            JoinerPairingState::Recovery { .. } | JoinerPairingState::DiscardRequired { .. } => {
+                Err(DesktopStateError::PairingRecovery)
+            }
         }
     }
 
@@ -450,9 +333,11 @@ impl DesktopState {
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?
         {
-            JoinerPairingState::Idle | JoinerPairingState::Failed(_) => Ok(()),
+            JoinerPairingState::Idle | JoinerPairingState::Failed { .. } => Ok(()),
             JoinerPairingState::Active(_) => Err(DesktopStateError::PairingInProgress),
-            JoinerPairingState::Recovery { .. } => Err(DesktopStateError::PairingRecovery),
+            JoinerPairingState::Recovery { .. } | JoinerPairingState::DiscardRequired { .. } => {
+                Err(DesktopStateError::PairingRecovery)
+            }
         }
     }
 
@@ -487,6 +372,7 @@ pub(crate) enum JoinerPairingAttemptError {
     Fresh(DevicePairingError),
     Recovery(PairingRecoveryError),
     TaskFailed,
+    Discarded,
 }
 
 impl JoinerPairingAttemptError {
@@ -495,6 +381,7 @@ impl JoinerPairingAttemptError {
             self,
             Self::Fresh(DevicePairingError::Cancelled)
                 | Self::Recovery(PairingRecoveryError::Cancelled)
+                | Self::Discarded
         )
     }
 
@@ -515,11 +402,4 @@ impl JoinerPairingAttemptError {
             _ => PairingFailureSnapshot::Failed,
         }
     }
-}
-
-fn serialize_pairing_code<S>(code: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>
-where
-    S: Serializer,
-{
-    serializer.serialize_str(code.as_str())
 }

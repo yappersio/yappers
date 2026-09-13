@@ -56,6 +56,8 @@ import {
   revokeApprovalSpaceLink,
   rotateApprovalSpaceLink,
   resumeAccountBackup,
+  resumeDevicePairing,
+  cancelDevicePairing,
   searchSpaceMessages,
   sendSpaceMessage,
   setSpaceAvatar,
@@ -90,6 +92,14 @@ import {
   type SpaceMessageActionResponse,
   type MarkSpaceChannelReadResponse,
 } from "./backend";
+
+it("targets pairing resume and discard at the captured persistent session", async () => {
+  vi.mocked(invoke).mockResolvedValue({});
+  await resumeDevicePairing("session-a");
+  expect(invoke).toHaveBeenLastCalledWith("resume_device_pairing", { sessionId: "session-a" });
+  await cancelDevicePairing("session-b");
+  expect(invoke).toHaveBeenLastCalledWith("cancel_device_pairing", { sessionId: "session-b" });
+});
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),

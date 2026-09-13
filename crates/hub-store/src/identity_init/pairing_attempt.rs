@@ -6,6 +6,7 @@ use std::{
 };
 
 use hub_core::{bounded::BoundedBytes, ids::PairingSessionId};
+use redb::{ReadableDatabase, ReadableTableMetadata};
 use serde::{Deserialize, Serialize};
 
 use super::{PairedIdentity, marker, paired};
@@ -26,6 +27,16 @@ fn read_optional(path: &std::path::Path) -> StoreResult<Option<Vec<u8>>> {
 pub struct PairingAttemptSnapshot {
     pub session_id: PairingSessionId,
     pub authorization_bound: bool,
+    pub discarding: bool,
+}
+
+/// Validated material for recovery UI; it does not expose vault contents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairingAttemptRecoverySnapshot {
+    pub session_id: PairingSessionId,
+    pub account_id: Option<hub_core::ids::AccountId>,
+    pub stage: Option<crate::PairingBootstrapStage>,
+    pub resumable: bool,
     pub discarding: bool,
 }
 
@@ -103,6 +114,72 @@ impl Store {
             authorization_bound: value.identity.is_some(),
             discarding: value.discarding,
         }))
+    }
+
+    pub fn pairing_attempt_recovery_snapshot(
+        &self,
+    ) -> StoreResult<Option<PairingAttemptRecoverySnapshot>> {
+        let _guard = self
+            .account_backup_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if marker::load(self)?.is_some() {
+            marker::audit(self)?;
+            return Ok(None);
+        }
+        let Some(current) = load(self)? else {
+            return Ok(None);
+        };
+        check_attempt_temp(self, &current)?;
+        if self.data_dir().join(super::JOURNAL_FILE).exists() {
+            return Err(StoreError::IdentityInitConflict);
+        }
+        crate::account_backup::ensure_absent(self)?;
+        let identity = current
+            .identity
+            .as_ref()
+            .map(|bytes| paired::decode(bytes.as_slice()))
+            .transpose()?;
+        let journal = read_optional(&self.data_dir().join("paired-identity.pending"))?;
+        let temp = read_optional(&self.data_dir().join("paired-identity.pending.tmp"))?;
+        let mut snapshot = PairingAttemptRecoverySnapshot {
+            session_id: current.session_id,
+            account_id: None,
+            stage: None,
+            resumable: false,
+            discarding: current.discarding,
+        };
+        if let Some(identity) = identity {
+            let encoded = paired::encode(&identity)?;
+            if journal.as_ref().is_some_and(|bytes| bytes != &encoded)
+                || temp.as_ref().is_some_and(|bytes| bytes != &encoded)
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            let main_vault = self
+                .vault()
+                .pairing_recovery_material(Some(identity.device_vault()))?;
+            self.pairing_bootstraps().check_pending_discard(&identity)?;
+            snapshot.account_id = Some(identity.account_id());
+            snapshot.stage = self
+                .pairing_bootstraps()
+                .get(identity.account_id())
+                .map_err(|_| StoreError::IdentityInitCorrupt("invalid pairing recovery bootstrap"))?
+                .map(|bootstrap| bootstrap.stage);
+            snapshot.resumable = !current.discarding && journal.is_some() && main_vault;
+        } else {
+            if journal.is_some() || temp.is_some() {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            self.vault().pairing_recovery_material(None)?;
+            let read = self.database().begin_read()?;
+            if read.open_table(crate::schema::PAIRING_BOOTSTRAPS)?.len()? != 0
+                || read.open_table(crate::schema::PAIRING_CATCH_UP)?.len()? != 0
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+        }
+        Ok(Some(snapshot))
     }
 
     pub fn bind_pairing_attempt(&self, identity: &PairedIdentity) -> StoreResult<()> {

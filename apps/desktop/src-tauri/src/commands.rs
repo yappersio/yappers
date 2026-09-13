@@ -16,10 +16,10 @@ use crate::state::{
     DeliveryActionResponse, DesktopState, DesktopStateError, DeviceRevokeResponse,
     DiscardSpaceAttachmentSelectionResponse, ExportSpaceAttachmentResponse,
     FetchSpaceAttachmentResponse, FriendControlResponse, IncomingSpaceInvitesPageResponse,
-    JoinerPairingAttemptError, MarkConversationReadResponse, MarkSpaceChannelReadResponse,
-    OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse, PickSpaceAttachmentsResponse,
-    RecentActivityResponse, SendSpaceMessageResponse, SpaceAttachmentSelectionRefInput,
-    SpaceAttachmentStateResponse, SpaceCategoryMutationResponse,
+    JoinerPairingAction, JoinerPairingAttemptError, MarkConversationReadResponse,
+    MarkSpaceChannelReadResponse, OutgoingSpaceInvitesPageResponse, PacketDeliveryResponse,
+    PickSpaceAttachmentsResponse, RecentActivityResponse, SendSpaceMessageResponse,
+    SpaceAttachmentSelectionRefInput, SpaceAttachmentStateResponse, SpaceCategoryMutationResponse,
     SpaceChannelCategoryAssignmentInput, SpaceChannelMutationResponse,
     SpaceChannelTopicChangeInput, SpaceDetailResponse, SpaceGovernanceChangeInput,
     SpaceGovernanceMutationResponse, SpaceJoinLinkResponse, SpaceJoinPolicy,
@@ -2171,27 +2171,44 @@ pub async fn start_device_pairing(
 
 #[tauri::command]
 pub async fn resume_device_pairing(
+    session_id: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let started = state
-        .prepare_pairing_recovery()
+    let action = state
+        .prepare_pairing_recovery(&session_id)
         .await
         .map_err(CommandError::from)?;
-    Ok(spawn_joiner_pairing(app, started))
+    Ok(finish_pairing_action(app, action))
 }
 
 #[tauri::command]
 pub async fn cancel_device_pairing(
+    session_id: String,
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let snapshot = state
-        .cancel_joiner_pairing()
+    let action = state
+        .cancel_joiner_pairing(&session_id)
         .await
         .map_err(CommandError::from)?;
-    emit_revision(&app, snapshot.revision());
-    Ok(snapshot)
+    Ok(finish_pairing_action(app, action))
+}
+
+fn finish_pairing_action(app: AppHandle, action: JoinerPairingAction) -> AppSnapshot {
+    match action {
+        JoinerPairingAction::Started(started) => spawn_joiner_pairing(app, started),
+        JoinerPairingAction::Snapshot {
+            snapshot,
+            account_ready,
+        } => {
+            emit_revision(&app, snapshot.revision());
+            if account_ready {
+                crate::spawn_network_start(app);
+            }
+            snapshot
+        }
+    }
 }
 
 fn spawn_joiner_pairing(app: AppHandle, started: StartedJoinerPairing) -> AppSnapshot {

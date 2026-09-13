@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { KeyRound, Link2, Plus } from "lucide-react";
 
 import {
@@ -33,6 +33,14 @@ export function Onboarding({
   const [error, setError] = useState<string | null>(null);
   const mounted = useRef(true);
   const requestToken = useRef(0);
+  const sessionId = isPairingStage(stage) ? stage.pairing.session_id : null;
+  const currentSession = useRef(sessionId);
+  useLayoutEffect(() => {
+    currentSession.current = sessionId;
+    requestToken.current += 1;
+    setPending(false);
+    setError(null);
+  }, [sessionId]);
 
   useEffect(() => {
     setError(null);
@@ -85,43 +93,47 @@ export function Onboarding({
   }
 
   async function resumePairing() {
+    if (sessionId === null) return;
+    const targetSession = sessionId;
     const token = requestToken.current + 1;
     requestToken.current = token;
     setPending(true);
     setError(null);
     try {
-      const snapshot = await resumeDevicePairing();
-      if (mounted.current && token === requestToken.current) {
+      const snapshot = await resumeDevicePairing(targetSession);
+      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
         onImported(snapshot);
       }
     } catch (cause) {
-      if (mounted.current && token === requestToken.current) {
+      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
         setError(messages.onboarding.error(commandErrorCode(cause)));
       }
     } finally {
-      if (mounted.current && token === requestToken.current) {
+      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
         setPending(false);
       }
     }
   }
 
   async function cancelPairing() {
+    if (sessionId === null) return;
+    const targetSession = sessionId;
     const token = requestToken.current + 1;
     requestToken.current = token;
     setPending(true);
     setError(null);
     try {
-      const snapshot = await cancelDevicePairing();
-      if (mounted.current && token === requestToken.current) {
+      const snapshot = await cancelDevicePairing(targetSession);
+      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
         onImported(snapshot);
         onReturnToEntry();
       }
     } catch (cause) {
-      if (mounted.current && token === requestToken.current) {
+      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
         setError(messages.onboarding.error(commandErrorCode(cause)));
       }
     } finally {
-      if (mounted.current && token === requestToken.current) {
+      if (mounted.current && token === requestToken.current && currentSession.current === targetSession) {
         setPending(false);
       }
     }

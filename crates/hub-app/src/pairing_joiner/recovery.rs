@@ -1,7 +1,7 @@
 use std::{future::Future, sync::Arc};
 
 use hub_core::{
-    ids::{AccountId, IrohEndpointId},
+    ids::{AccountId, IrohEndpointId, PairingSessionId},
     pairing::{PairingAuthorizationProposal, PairingPreAuthorizationTranscript},
     pairing_recovery::PairingRecoveryDeviceSelector,
 };
@@ -27,8 +27,17 @@ use crate::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PairingRecoveryStatus {
-    pub account_id: AccountId,
+    pub session_id: PairingSessionId,
+    pub account_id: Option<AccountId>,
     pub stage: Option<PairingBootstrapStage>,
+    pub kind: PairingRecoveryKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PairingRecoveryKind {
+    Resumable,
+    DiscardRequired,
+    Discarding,
 }
 
 pub struct PendingPairingRecovery {
@@ -42,17 +51,40 @@ pub struct PendingPairingRecovery {
 }
 
 impl PendingPairingRecovery {
-    pub async fn start(app: Arc<HubApp>, mode: EndpointMode) -> Result<Self, PairingRecoveryError> {
+    #[must_use]
+    pub const fn session_id(&self) -> PairingSessionId {
+        self.transcript.offer.session_id
+    }
+
+    pub async fn start(
+        app: Arc<HubApp>,
+        mode: EndpointMode,
+        expected_session_id: PairingSessionId,
+    ) -> Result<Self, PairingRecoveryError> {
+        let status = app
+            .pairing_recovery_status()?
+            .ok_or(PairingRecoveryError::Unavailable)?;
+        if status.session_id != expected_session_id || status.kind != PairingRecoveryKind::Resumable
+        {
+            return Err(PairingRecoveryError::Unavailable);
+        }
+        let session_id = status.session_id;
         let paired = app
             .store()
-            .pending_paired_identity()?
+            .bound_pairing_identity(session_id)?
             .ok_or(PairingRecoveryError::Unavailable)?;
+        if paired.transcript().offer.session_id != session_id
+            || Some(paired.account_id()) != status.account_id
+        {
+            return Err(PairingRecoveryError::IdentityMismatch);
+        }
         let account_id = paired.account_id();
         let bootstrap = app.store().pairing_bootstraps().get(account_id)?;
         if bootstrap
             .as_ref()
             .is_some_and(|bootstrap| bootstrap.ready.is_some())
         {
+            require_resumable_attempt(&app, session_id)?;
             let authority = app.current_manifest_authority(account_id)?;
             let observed_now_ms = super::wall_time_ms()
                 .map_err(|error| PairingRecoveryError::RouteAdmission(Box::new(error)))?;
@@ -70,8 +102,16 @@ impl PendingPairingRecovery {
         let vault = app
             .store()
             .vault()
-            .unlock_device_platform_user(VaultKey::new(account_id, VaultRecordKind::Device))
-            .await?;
+            .unlock_exact_device_platform_user(
+                VaultKey::new(account_id, VaultRecordKind::Device),
+                paired.device_vault(),
+            )
+            .await?
+            .ok_or(PairingRecoveryError::IdentityMismatch)?;
+        if let Err(error) = require_resumable_attempt(&app, session_id) {
+            vault.lock();
+            return Err(error);
+        }
         if vault.device().device_id() != paired.device_id()
             || vault.device().generation() != paired.device_generation()
             || vault.device().signing_key().public_key() != paired.signing_public_key()
@@ -88,6 +128,10 @@ impl PendingPairingRecovery {
         if endpoint_id != paired.iroh_endpoint_id() {
             endpoint.close().await;
             return Err(PairingRecoveryError::IdentityMismatch);
+        }
+        if let Err(error) = require_resumable_attempt(&app, session_id) {
+            endpoint.close().await;
+            return Err(error);
         }
         Ok(Self {
             app,
@@ -343,15 +387,35 @@ impl HubApp {
     pub fn pairing_recovery_status(
         &self,
     ) -> Result<Option<PairingRecoveryStatus>, PairingRecoveryError> {
-        let Some(paired) = self.store().pending_paired_identity()? else {
+        let Some(snapshot) = self.store().pairing_attempt_recovery_snapshot()? else {
             return Ok(None);
         };
-        let account_id = paired.account_id();
-        let bootstrap = self.store().pairing_bootstraps().get(account_id)?;
         Ok(Some(PairingRecoveryStatus {
-            account_id,
-            stage: bootstrap.map(|bootstrap| bootstrap.stage),
+            session_id: snapshot.session_id,
+            account_id: snapshot.account_id,
+            stage: snapshot.stage,
+            kind: if snapshot.discarding {
+                PairingRecoveryKind::Discarding
+            } else if snapshot.resumable {
+                PairingRecoveryKind::Resumable
+            } else {
+                PairingRecoveryKind::DiscardRequired
+            },
         }))
+    }
+}
+
+fn require_resumable_attempt(
+    app: &HubApp,
+    session_id: PairingSessionId,
+) -> Result<(), PairingRecoveryError> {
+    match app.pairing_recovery_status()? {
+        Some(status)
+            if status.session_id == session_id && status.kind == PairingRecoveryKind::Resumable =>
+        {
+            Ok(())
+        }
+        _ => Err(PairingRecoveryError::Unavailable),
     }
 }
 

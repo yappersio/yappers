@@ -26,7 +26,9 @@ pub(crate) mod pairing_attempt;
 
 pub use marker::{LocalIdentity, LocalIdentityKind};
 pub use paired::PairedIdentity;
-pub use pairing_attempt::{PairingAttemptSnapshot, PairingPublicationPermit};
+pub use pairing_attempt::{
+    PairingAttemptRecoverySnapshot, PairingAttemptSnapshot, PairingPublicationPermit,
+};
 
 const JOURNAL_FILE: &str = "identity-init.pending";
 const JOURNAL_TEMP_FILE: &str = "identity-init.pending.tmp";

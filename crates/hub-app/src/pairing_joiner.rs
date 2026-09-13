@@ -42,7 +42,9 @@ use crate::{
 };
 
 mod recovery;
-pub use recovery::{PairingRecoveryError, PairingRecoveryStatus, PendingPairingRecovery};
+pub use recovery::{
+    PairingRecoveryError, PairingRecoveryKind, PairingRecoveryStatus, PendingPairingRecovery,
+};
 
 const PUBLIC_ENDPOINT_ONLINE_WAIT: Duration = Duration::from_secs(10);
 
@@ -159,6 +161,11 @@ impl PendingDevicePairing {
     #[must_use]
     pub const fn expires_at_ms(&self) -> u64 {
         self.expires_at_ms
+    }
+
+    #[must_use]
+    pub const fn session_id(&self) -> PairingSessionId {
+        self.session_id
     }
 
     pub async fn complete(self) -> Result<DevicePairingReport, DevicePairingError> {

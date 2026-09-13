@@ -397,7 +397,7 @@ pub use pairing_confirmation::{
 };
 pub use pairing_joiner::{
     DevicePairingError, DevicePairingProgress, DevicePairingReport, PairingRecoveryError,
-    PairingRecoveryStatus, PendingDevicePairing, PendingPairingRecovery,
+    PairingRecoveryKind, PairingRecoveryStatus, PendingDevicePairing, PendingPairingRecovery,
 };
 pub use pairing_recovery_ingress::{PairingRecoveryIngress, PendingRecoveryIngress};
 pub use pairing_runtime::{PairingRuntimeError, PreparedPairingTranscript};

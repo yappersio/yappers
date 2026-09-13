@@ -1763,6 +1763,12 @@ async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
         .unwrap(),
     );
     let started = state.prepare_joiner_pairing().await.unwrap();
+    let session_id = match &started.snapshot.account {
+        AccountSnapshot::Uninitialized {
+            pairing: Some(JoinerPairingSnapshot::Waiting { session_id, .. }),
+        } => session_id.clone(),
+        _ => panic!("expected waiting pairing"),
+    };
     let attempt_id = started.attempt_id;
     let attempt = started.attempt;
     let cancel = started.cancel;
@@ -1779,7 +1785,14 @@ async fn cancelling_joiner_pairing_clears_waiting_code_and_returns_to_idle() {
     });
     task_registration.send(task).unwrap();
 
-    let cancelling = serde_json::to_value(state.cancel_joiner_pairing().await.unwrap()).unwrap();
+    let JoinerPairingAction::Snapshot {
+        snapshot: cancelling,
+        ..
+    } = state.cancel_joiner_pairing(&session_id).await.unwrap()
+    else {
+        panic!("active cancellation reuses its owned task");
+    };
+    let cancelling = serde_json::to_value(cancelling).unwrap();
     assert_eq!(cancelling["account"]["pairing"]["state"], "cancelling");
     assert!(
         cancelling["account"]["pairing"]
@@ -3155,6 +3168,7 @@ async fn paired_lifecycle_pairing_phase(
             Some(JoinerPairingSnapshot::Waiting {
                 pairing_code,
                 expires_at_ms,
+                ..
             }),
     } = &started.snapshot.account
     else {
@@ -3196,6 +3210,7 @@ async fn paired_lifecycle_pairing_phase(
             Err(super::joiner_pairing::JoinerPairingAttemptError::TaskFailed) => {
                 "task_domain_error"
             }
+            Err(super::joiner_pairing::JoinerPairingAttemptError::Discarded) => "discarded",
         });
         task_joiner.finish_joiner_pairing(attempt_id, result).await;
     });

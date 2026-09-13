@@ -329,7 +329,7 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
             .await
             .unwrap();
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
-        let (cancel, cancelled) = tokio::sync::oneshot::channel();
+        let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
         let joiner_task = tokio::spawn(pending.complete_until(
             async move {
                 let _ = cancelled.await;
@@ -412,13 +412,30 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
                 .is_none()
         );
 
-        cancel.send(()).unwrap();
-        let cancelled = joiner_task.await.unwrap();
-        assert!(matches!(cancelled, Err(DevicePairingError::Cancelled)));
+        // Abrupt interruption preserves recovery material; user cancellation disposes it.
+        joiner_task.abort();
+        let interrupted = tokio::time::timeout(Duration::from_secs(10), joiner_task)
+            .await
+            .expect("interrupted joiner owner must drain")
+            .unwrap_err();
+        assert!(interrupted.is_cancelled());
+        drop(cancel);
         approver_node.shutdown().await;
         drop(joiner);
 
-        let reopened = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+        let reopened = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match HubApp::open(Some(joiner_directory.path())) {
+                    Ok(app) => break Arc::new(app),
+                    Err(hub_store::StoreError::DataDirLocked(_)) => {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    Err(error) => panic!("interrupted pairing reopen failed: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("interrupted transport and store owners must release the directory");
         assert!(reopened.store().local_identity().unwrap().is_none());
         assert!(
             reopened
@@ -451,10 +468,17 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
             approver_direct_addresses
         );
 
-        let recovery =
-            PendingPairingRecovery::start(Arc::clone(&reopened), EndpointMode::LocalOnly)
-                .await
-                .unwrap();
+        let recovery = PendingPairingRecovery::start(
+            Arc::clone(&reopened),
+            EndpointMode::LocalOnly,
+            reopened
+                .pairing_recovery_status()
+                .unwrap()
+                .unwrap()
+                .session_id,
+        )
+        .await
+        .unwrap();
         let report = recovery
             .complete_until(std::future::pending(), |_| {})
             .await
@@ -504,7 +528,7 @@ async fn inline_to_paged_authorization_restart_recovers_and_finalizes_device_onl
 }
 
 #[tokio::test]
-async fn cancellation_after_bootstrap_reopens_as_quarantined_identity() {
+async fn cancellation_after_bootstrap_discards_local_attempt_and_preserves_imports() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let approver_directory = tempfile::tempdir().unwrap();
         let joiner_directory = tempfile::tempdir().unwrap();
@@ -516,6 +540,7 @@ async fn cancellation_after_bootstrap_reopens_as_quarantined_identity() {
         let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
             .await
             .unwrap();
+        let old_session = pending.session_id();
         let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
         let (cancel, cancelled) = tokio::sync::oneshot::channel();
         let mut cancel = Some(cancel);
@@ -541,53 +566,109 @@ async fn cancellation_after_bootstrap_reopens_as_quarantined_identity() {
         let result = joiner_task.await.unwrap();
         assert!(matches!(result, Err(DevicePairingError::Cancelled)));
         assert!(joiner.store().local_identity().unwrap().is_none());
-        let pending_identity = joiner.store().pending_paired_identity().unwrap().unwrap();
-        let account_id = pending_identity.account_id();
-        assert_eq!(
-            joiner
-                .store()
-                .pairing_bootstraps()
-                .get(account_id)
-                .unwrap()
-                .unwrap()
-                .stage,
-            hub_store::PairingBootstrapStage::CatchingUp
-        );
         let server = approver_result.unwrap();
+        let account_id = server.report().account_id;
+        let manifest_id = server.report().manifest_id;
+        let frontier = joiner.store().governance().frontier(account_id).unwrap();
+        assert!(!frontier.is_empty());
+        let manifest = joiner
+            .store()
+            .manifests()
+            .get(account_id, manifest_id)
+            .unwrap()
+            .unwrap();
+        assert!(joiner.store().pending_paired_identity().unwrap().is_none());
+        assert!(joiner.store().current_pairing_attempt().unwrap().is_none());
         drop(joiner);
 
         let reopened = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
         assert!(reopened.store().local_identity().unwrap().is_none());
-        assert_eq!(
+        assert!(
             reopened
                 .store()
                 .pending_paired_identity()
                 .unwrap()
-                .unwrap()
-                .account_id(),
-            account_id
+                .is_none()
         );
-        assert!(matches!(
-            PendingDevicePairing::start(Arc::clone(&reopened), EndpointMode::LocalOnly).await,
-            Err(DevicePairingError::RecoveryRequired)
-        ));
-        let recovery =
-            PendingPairingRecovery::start(Arc::clone(&reopened), EndpointMode::LocalOnly)
-                .await
-                .unwrap();
-        let report = recovery
-            .complete_until(std::future::pending(), |_| {})
+        assert!(
+            reopened
+                .store()
+                .current_pairing_attempt()
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reopened
+                .store()
+                .pairing_bootstraps()
+                .get(account_id)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reopened
+                .store()
+                .pairing_catch_up()
+                .get(account_id)
+                .unwrap()
+                .is_none()
+        );
+        for file in [
+            "paired-identity.pending",
+            "paired-identity.pending.tmp",
+            "pairing-attempt.current",
+            "pairing-attempt.current.tmp",
+        ] {
+            assert!(!joiner_directory.path().join(file).exists());
+        }
+        assert_eq!(
+            std::fs::read_dir(joiner_directory.path().join("vault"))
+                .unwrap()
+                .count(),
+            0
+        );
+        assert_eq!(
+            reopened.store().governance().frontier(account_id).unwrap(),
+            frontier
+        );
+        assert_eq!(
+            reopened
+                .store()
+                .manifests()
+                .get(account_id, manifest_id)
+                .unwrap(),
+            Some(manifest)
+        );
+        for operation in &frontier {
+            assert!(
+                reopened
+                    .store()
+                    .governance()
+                    .get(account_id, *operation)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let retry = PendingDevicePairing::start(Arc::clone(&reopened), EndpointMode::LocalOnly)
             .await
             .unwrap();
-        assert_eq!(report.identity.account_id(), account_id);
-        assert_eq!(
-            reopened.store().local_identity().unwrap(),
-            Some(report.identity)
+        assert_ne!(retry.session_id(), old_session);
+        assert!(matches!(
+            retry.complete_until(async {}, |_| {}).await,
+            Err(DevicePairingError::Cancelled)
+        ));
+        assert!(
+            reopened
+                .store()
+                .current_pairing_attempt()
+                .unwrap()
+                .is_none()
         );
+        assert!(reopened.store().local_identity().unwrap().is_none());
         server.shutdown().await.unwrap();
     })
     .await
-    .expect("cancelled pairing recovery must not hang");
+    .expect("cancelled pairing disposal and retry must not hang");
 }
 
 #[tokio::test]

@@ -281,7 +281,9 @@ impl<'store> VaultRepository<'store> {
             .map_err(VaultAccessError::Vault)
     }
 
-    pub(crate) async fn unlock_exact_device_platform_user(
+    /// Unlocks the expected encrypted record only after matching the stored bytes.
+    /// Callers must recheck their attempt/authority after the asynchronous unlock.
+    pub async fn unlock_exact_device_platform_user(
         &self,
         key: VaultKey,
         expected: &VaultRecord,
@@ -340,6 +342,57 @@ impl<'store> VaultRepository<'store> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.check_pairing_device_unlocked(expected)
+    }
+
+    pub(crate) fn pairing_recovery_material(
+        &self,
+        expected: Option<&VaultRecord>,
+    ) -> StoreResult<bool> {
+        let _guard = self
+            .store
+            .vault_guard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let directory = self.store.data_dir().join(VAULT_DIR);
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(vault_io("read pairing vault directory", &directory, error)),
+        };
+        let expected_path = expected
+            .map(|record| self.path(VaultKey::new(record.account_id(), VaultRecordKind::Device)));
+        let mut main_present = false;
+        for entry in entries {
+            let entry =
+                entry.map_err(|error| vault_io("read pairing vault entry", &directory, error))?;
+            let Some(record) = expected else {
+                return Err(StoreError::IdentityInitConflict);
+            };
+            if record.kind() != VaultRecordKind::Device {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            let main = expected_path.as_ref().expect("expected pairing path");
+            let path = entry.path();
+            if (path != *main && path != main.with_extension("vault.tmp"))
+                || !entry
+                    .file_type()
+                    .map_err(|error| vault_io("read pairing vault type", &path, error))?
+                    .is_file()
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            let stored = load_bundle(
+                &path,
+                VaultKey::new(record.account_id(), VaultRecordKind::Device),
+            )?;
+            if stored.record.encode().map_err(StoreError::VaultCodec)?
+                != record.encode().map_err(StoreError::VaultCodec)?
+            {
+                return Err(StoreError::IdentityInitConflict);
+            }
+            main_present |= path == *main;
+        }
+        Ok(main_present)
     }
 
     fn check_pairing_device_unlocked(&self, expected: &VaultRecord) -> StoreResult<()> {

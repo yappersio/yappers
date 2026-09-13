@@ -15,6 +15,7 @@ export function OnboardingStage({
     role === "startup_error" ||
     role === "account_recovery" ||
     role === "pairing_recovery" ||
+    role === "pairing_discard_required" ||
     role === "pairing_failed";
   const calmsAtmosphere =
     role === "backup_resume" ||

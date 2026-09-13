@@ -51,7 +51,9 @@ pub use friendship::FriendControlResponse;
 #[cfg(test)]
 use friendship::FriendInvitePublicationTestGates;
 mod joiner_pairing;
-pub(crate) use joiner_pairing::{JoinerPairingAttemptError, StartedJoinerPairing};
+pub(crate) use joiner_pairing::{
+    JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing,
+};
 use joiner_pairing::{JoinerPairingSnapshot, JoinerPairingState};
 mod message;
 pub use message::{
@@ -1121,19 +1123,24 @@ impl DesktopState {
         let app = HubApp::open(data_dir)?;
         let app = Arc::new(app);
         let schema_version = app.store().schema_version()?;
-        let account = match app.activate_local_account() {
-            Ok(Some(identity)) => StartupAccount::Ready(identity),
-            Ok(None) => StartupAccount::Uninitialized,
-            Err(error) => match app.store().local_identity()? {
-                Some(identity) if activation_error_is_retryable(&error) => {
-                    StartupAccount::Recovering(identity)
-                }
-                identity => StartupAccount::RecoveryRequired(identity),
-            },
+        let pairing_recovery = app.pairing_recovery_status()?;
+        let account = if pairing_recovery.is_some() {
+            StartupAccount::Uninitialized
+        } else {
+            match app.activate_local_account() {
+                Ok(Some(identity)) => StartupAccount::Ready(identity),
+                Ok(None) => StartupAccount::Uninitialized,
+                Err(error) => match app.store().local_identity()? {
+                    Some(identity) if activation_error_is_retryable(&error) => {
+                        StartupAccount::Recovering(identity)
+                    }
+                    identity => StartupAccount::RecoveryRequired(identity),
+                },
+            }
         };
         let network_status = initial_network_status(account, network_config.is_some());
         let joiner_pairing = if matches!(account, StartupAccount::Uninitialized) {
-            JoinerPairingState::from_recovery(app.pairing_recovery_status()?)
+            JoinerPairingState::from_recovery(pairing_recovery)
         } else {
             JoinerPairingState::Idle
         };

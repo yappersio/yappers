@@ -163,8 +163,8 @@ pub use hub_card::{
     PreparedHubCardContact,
 };
 pub use identity_init::{
-    InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity, PairingAttemptSnapshot,
-    PairingPublicationPermit,
+    InitialIdentity, LocalIdentity, LocalIdentityKind, PairedIdentity,
+    PairingAttemptRecoverySnapshot, PairingAttemptSnapshot, PairingPublicationPermit,
 };
 pub use inbox::{
     InboxProcessingClaim, InboxReceiveContext, InboxReceiveKind, InboxReceiveOutcome,

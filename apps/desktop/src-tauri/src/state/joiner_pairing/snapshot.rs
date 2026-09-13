@@ -1,0 +1,171 @@
+use std::fmt;
+
+use hub_app::{PairingRecoveryKind, PairingRecoveryStatus};
+use hub_core::ids::PairingSessionId;
+use hub_store::PairingBootstrapStage;
+use serde::{Serialize, Serializer};
+use zeroize::Zeroizing;
+
+use super::{ActivePairingStage, JoinerPairingState};
+
+impl JoinerPairingState {
+    pub(in crate::state) fn from_recovery(status: Option<PairingRecoveryStatus>) -> Self {
+        let Some(status) = status else {
+            return Self::Idle;
+        };
+        match status.kind {
+            PairingRecoveryKind::Resumable => Self::Recovery {
+                session_id: status.session_id,
+                stage: status.stage,
+                reason: if status.stage == Some(PairingBootstrapStage::HistoryUnavailable) {
+                    PairingFailureSnapshot::SourceUnavailable
+                } else {
+                    PairingFailureSnapshot::Interrupted
+                },
+            },
+            PairingRecoveryKind::DiscardRequired | PairingRecoveryKind::Discarding => {
+                Self::DiscardRequired {
+                    session_id: status.session_id,
+                    discard_started: status.kind == PairingRecoveryKind::Discarding,
+                    reason: PairingFailureSnapshot::Interrupted,
+                }
+            }
+        }
+    }
+
+    pub(super) fn session_id(&self) -> Option<PairingSessionId> {
+        match self {
+            Self::Idle => None,
+            Self::Active(active) => Some(active.session_id),
+            Self::Recovery { session_id, .. }
+            | Self::DiscardRequired { session_id, .. }
+            | Self::Failed { session_id, .. } => Some(*session_id),
+        }
+    }
+
+    pub(super) fn snapshot(&self) -> Option<JoinerPairingSnapshot> {
+        let session_id = data_encoding::HEXLOWER.encode(self.session_id()?.as_bytes());
+        Some(match self {
+            Self::Idle => return None,
+            Self::Active(active) => match active.stage {
+                ActivePairingStage::Waiting => JoinerPairingSnapshot::Waiting {
+                    session_id,
+                    pairing_code: active
+                        .pairing_code
+                        .as_ref()
+                        .expect("waiting pairing retains its code")
+                        .clone(),
+                    expires_at_ms: active.expires_at_ms,
+                },
+                ActivePairingStage::CatchingUp => JoinerPairingSnapshot::CatchingUp { session_id },
+                ActivePairingStage::Installing => JoinerPairingSnapshot::Installing { session_id },
+                ActivePairingStage::Cancelling => JoinerPairingSnapshot::Cancelling { session_id },
+            },
+            Self::Recovery { stage, reason, .. } => JoinerPairingSnapshot::Recovery {
+                session_id,
+                history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),
+                reason: *reason,
+            },
+            Self::DiscardRequired {
+                discard_started,
+                reason,
+                ..
+            } => JoinerPairingSnapshot::DiscardRequired {
+                session_id,
+                discard_started: *discard_started,
+                reason: *reason,
+            },
+            Self::Failed { reason, .. } => JoinerPairingSnapshot::Failed {
+                session_id,
+                reason: *reason,
+            },
+        })
+    }
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum JoinerPairingSnapshot {
+    Waiting {
+        session_id: String,
+        #[serde(serialize_with = "serialize_pairing_code")]
+        pairing_code: Zeroizing<String>,
+        expires_at_ms: u64,
+    },
+    CatchingUp {
+        session_id: String,
+    },
+    Installing {
+        session_id: String,
+    },
+    Cancelling {
+        session_id: String,
+    },
+    Recovery {
+        session_id: String,
+        history_unavailable: bool,
+        reason: PairingFailureSnapshot,
+    },
+    DiscardRequired {
+        session_id: String,
+        discard_started: bool,
+        reason: PairingFailureSnapshot,
+    },
+    Failed {
+        session_id: String,
+        reason: PairingFailureSnapshot,
+    },
+}
+
+impl fmt::Debug for JoinerPairingSnapshot {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Waiting { expires_at_ms, .. } => formatter
+                .debug_struct("Waiting")
+                .field("pairing_code", &"[REDACTED]")
+                .field("expires_at_ms", expires_at_ms)
+                .finish(),
+            Self::CatchingUp { .. } => formatter.write_str("CatchingUp"),
+            Self::Installing { .. } => formatter.write_str("Installing"),
+            Self::Cancelling { .. } => formatter.write_str("Cancelling"),
+            Self::Recovery {
+                history_unavailable,
+                reason,
+                ..
+            } => formatter
+                .debug_struct("Recovery")
+                .field("history_unavailable", history_unavailable)
+                .field("reason", reason)
+                .finish(),
+            Self::DiscardRequired {
+                discard_started,
+                reason,
+                ..
+            } => formatter
+                .debug_struct("DiscardRequired")
+                .field("discard_started", discard_started)
+                .field("reason", reason)
+                .finish(),
+            Self::Failed { reason, .. } => formatter
+                .debug_struct("Failed")
+                .field("reason", reason)
+                .finish(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PairingFailureSnapshot {
+    TimedOut,
+    SourceUnavailable,
+    Interrupted,
+    Failed,
+}
+
+fn serialize_pairing_code<S>(code: &Zeroizing<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.serialize_str(code.as_str())
+}

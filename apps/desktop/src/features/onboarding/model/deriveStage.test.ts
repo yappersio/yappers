@@ -22,22 +22,26 @@ const pairingCases: ReadonlyArray<{
     | "pairing_catching_up"
     | "pairing_installing"
     | "pairing_cancelling"
+    | "pairing_discard_required"
     | "pairing_recovery"
     | "pairing_failed";
 }> = [
   {
     pairing: {
+      session_id: "session-a",
       state: "waiting",
       pairing_code: "code",
       expires_at_ms: 4,
     },
     kind: "pairing_waiting",
   },
-  { pairing: { state: "catching_up" }, kind: "pairing_catching_up" },
-  { pairing: { state: "installing" }, kind: "pairing_installing" },
-  { pairing: { state: "cancelling" }, kind: "pairing_cancelling" },
+  { pairing: { session_id: "session-a", state: "catching_up" }, kind: "pairing_catching_up" },
+  { pairing: { session_id: "session-a", state: "installing" }, kind: "pairing_installing" },
+  { pairing: { session_id: "session-a", state: "cancelling" }, kind: "pairing_cancelling" },
+  { pairing: { session_id: "session-a", state: "discard_required", discard_started: false, reason: "interrupted" }, kind: "pairing_discard_required" },
   {
     pairing: {
+      session_id: "session-a",
       state: "recovery",
       history_unavailable: true,
       reason: "source_unavailable",
@@ -45,7 +49,7 @@ const pairingCases: ReadonlyArray<{
     kind: "pairing_recovery",
   },
   {
-    pairing: { state: "failed", reason: "interrupted" },
+    pairing: { session_id: "session-a", state: "failed", reason: "interrupted" },
     kind: "pairing_failed",
   },
 ];

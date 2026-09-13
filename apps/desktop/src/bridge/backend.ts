@@ -22,7 +22,7 @@ export type AccountSnapshot =
       backupPending: boolean;
     };
 
-export type JoinerPairingSnapshot =
+export type JoinerPairingSnapshot = { session_id: string } & (
   | {
       state: "waiting";
       pairing_code: string;
@@ -36,7 +36,13 @@ export type JoinerPairingSnapshot =
       history_unavailable: boolean;
       reason: PairingFailure;
     }
-  | { state: "failed"; reason: PairingFailure };
+  | {
+      state: "discard_required";
+      discard_started: boolean;
+      reason: PairingFailure;
+    }
+  | { state: "failed"; reason: PairingFailure }
+);
 
 export type PairingFailure =
   "timed_out" | "source_unavailable" | "interrupted" | "failed";
@@ -904,12 +910,12 @@ export function startDevicePairing(): Promise<AppSnapshot> {
   return invoke<AppSnapshot>("start_device_pairing");
 }
 
-export function resumeDevicePairing(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("resume_device_pairing");
+export function resumeDevicePairing(sessionId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("resume_device_pairing", { sessionId });
 }
 
-export function cancelDevicePairing(): Promise<AppSnapshot> {
-  return invoke<AppSnapshot>("cancel_device_pairing");
+export function cancelDevicePairing(sessionId: string): Promise<AppSnapshot> {
+  return invoke<AppSnapshot>("cancel_device_pairing", { sessionId });
 }
 
 export function enableDeviceAdmin(words: string): Promise<AppSnapshot> {

@@ -87,7 +87,11 @@ export const onboardingMessages = {
   devicePreparing: "Preparing device",
   devicePreparingDetail: "Keys for this device are being installed securely.",
   pairingCancelling: "Cancelling pairing",
-  pairingCancellingDetail: "The connection is being closed securely.",
+  pairingInterrupted: "Pairing was interrupted",
+  pairingDiscardDetail: "Discard this unfinished pairing before starting again.",
+  discardPairing: "Discard pairing",
+  retryPairingDiscard: "Retry cleanup",
+  pairingCancellingDetail: "Cleaning up this pairing.",
   resumeSync: "Resume sync",
   resumingSync: "Resuming sync",
   historyUnavailable:
