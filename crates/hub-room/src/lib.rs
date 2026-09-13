@@ -63,6 +63,7 @@ mod retention_authority;
 mod retention_evidence;
 mod retention_recovery;
 mod room_metadata;
+mod scoped_writer_index;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -243,6 +244,9 @@ pub use retention_recovery::{
 pub use room_metadata::{
     AcceptedRoomMetadataInput, RoomMetadataReduction, RoomMetadataReductionError,
     reduce_room_metadata,
+};
+pub use scoped_writer_index::{
+    RoomScopedWriterIndexError, RoomScopedWriterIndexSnapshot, RoomScopedWriterIndexStagingDocument,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
