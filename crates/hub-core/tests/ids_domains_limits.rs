@@ -212,6 +212,14 @@ fn current_carriage_proof_signature_preimage_is_exact() {
 #[test]
 fn signature_domain_registry_is_exact() {
     assert_eq!(
+        SignatureDomain::MediaAdmissionLease.as_bytes(),
+        b"hub.media-admission-lease-signature.v1"
+    );
+    assert_eq!(
+        SignatureDomain::MediaAdmissionLease.message_type(),
+        MessageType::LiveAudio
+    );
+    assert_eq!(
         SignatureDomain::FriendRequest.as_bytes(),
         b"hub.friend-request-signature.v1"
     );

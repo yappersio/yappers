@@ -1,5 +1,8 @@
 //! Typed canonical signing and strict verification.
 
+mod media_admission;
+pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
+
 use hub_core::{
     account_governance::{
         AccountGovernancePage, AccountGovernancePageUnsigned, AccountGovernanceRequest,
