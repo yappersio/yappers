@@ -519,12 +519,14 @@ impl MailboxInbox {
         receipt: &hub_core::receipt::Receipt,
         now_ms: u64,
     ) -> ReceiptPersistence {
-        match self
-            .app
-            .store()
-            .mailbox_receipt_obligations()
-            .record_before_ack(receipt, now_ms)
+        let obligations = self.app.store().mailbox_receipt_obligations();
+        if obligations
+            .sweep_expired(now_ms, hub_store::MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE)
+            .is_err()
         {
+            return ReceiptPersistence::Failed;
+        }
+        match obligations.record_before_ack(receipt, now_ms) {
             Ok(_) => ReceiptPersistence::Queued,
             Err(
                 hub_store::MailboxReceiptObligationStoreError::CapacityExceeded
@@ -545,6 +547,15 @@ impl MailboxInbox {
         endpoint: &IrohEndpoint,
         now_ms: u64,
     ) {
+        if self
+            .app
+            .store()
+            .mailbox_receipt_obligations()
+            .sweep_expired(now_ms, hub_store::MAX_MAILBOX_RECEIPT_OBLIGATION_PAGE)
+            .is_err()
+        {
+            return;
+        }
         let Ok(obligations) = self
             .app
             .store()

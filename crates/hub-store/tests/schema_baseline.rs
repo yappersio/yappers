@@ -77,7 +77,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 153] = [
+const EXPECTED_TABLES: [&str; 154] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -128,6 +128,7 @@ const EXPECTED_TABLES: [&str; 153] = [
     "mailbox_terminal",
     "mailbox_receipt_obligations",
     "mailbox_receipt_obligation_usage",
+    "mailbox_receipt_obligation_expiry",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -235,7 +236,7 @@ const EXPECTED_TABLES: [&str; 153] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 43);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 44);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -258,6 +259,36 @@ fn fresh_baseline_reopens_with_plain_table_names() {
 
     let reopened = Store::open(Some(temp.path())).unwrap();
     assert_eq!(reopened.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
+}
+
+#[test]
+fn baseline_forty_three_without_receipt_expiry_is_rejected_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 43)
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "mailbox_receipt_obligation_expiry"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
@@ -893,7 +924,7 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 41,
-            supported: 43,
+            supported: 44,
         })
     ));
 }
