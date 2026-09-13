@@ -1,0 +1,352 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    limits::{ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS},
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::*,
+    room_scoped_operation::*,
+    wire::{Ed25519Signature, SparseMerkleRoot, WireVersion},
+};
+
+fn cutoff() -> RoomScopedCutoffCommitment {
+    RoomScopedCutoffCommitment {
+        lane_count: 1,
+        lane_map_root: SparseMerkleRoot::from_bytes([10; 32]),
+        witness_manifest: [9; 32],
+    }
+}
+
+fn vector(name: &str) -> Vec<u8> {
+    let value = include_str!("../../../testdata/wire-v1/room-scoped-control-vectors.txt")
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    (0..value.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&value[index..index + 2], 16).unwrap())
+        .collect()
+}
+
+#[test]
+fn scoped_control_matches_independently_assembled_canonical_vectors() {
+    for (name, action, channel) in [
+        (
+            "revoke",
+            RoomScopedControlAction::denial(&RoomScopedDenialAction {
+                kind: RoomScopedDenialKind::GRANT_REVOKED,
+                grant_operation_id: Some(RoomOperationId::from_bytes([11; 32])),
+                ..ban()
+            })
+            .unwrap(),
+            false,
+        ),
+        (
+            "ban",
+            RoomScopedControlAction::denial(&ban()).unwrap(),
+            false,
+        ),
+        (
+            "unban",
+            RoomScopedControlAction::observed_unban(&unban()).unwrap(),
+            false,
+        ),
+        (
+            "cutoff",
+            RoomScopedControlAction::public_denial_cutoff(&inherited()).unwrap(),
+            true,
+        ),
+    ] {
+        let operation = envelope(&action, channel);
+        assert_eq!(
+            encode_canonical_body(&action).unwrap(),
+            vector(&format!("{name}.wrapper"))
+        );
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned.id_body).unwrap(),
+            vector(&format!("{name}.body"))
+        );
+        assert_eq!(
+            operation.unsigned.operation_id.as_bytes().as_slice(),
+            vector(&format!("{name}.operation_id"))
+        );
+        assert_eq!(
+            encode_canonical_body(&operation.unsigned).unwrap(),
+            vector(&format!("{name}.unsigned"))
+        );
+    }
+}
+
+fn ban() -> RoomScopedDenialAction {
+    RoomScopedDenialAction {
+        version: WireVersion::new(),
+        kind: RoomScopedDenialKind::ACCOUNT_BANNED,
+        subject_account_id: AccountId::from_bytes([8; 32]),
+        grant_operation_id: None,
+        cutoff: cutoff(),
+    }
+}
+
+fn unban() -> RoomObservedUnbanAction {
+    RoomObservedUnbanAction {
+        version: WireVersion::new(),
+        subject_account_id: AccountId::from_bytes([8; 32]),
+        observed_ban_ids: BoundedVec::new(vec![
+            RoomOperationId::from_bytes([11; 32]),
+            RoomOperationId::from_bytes([12; 32]),
+        ])
+        .unwrap(),
+    }
+}
+
+fn inherited() -> RoomPublicDenialCutoffAction {
+    RoomPublicDenialCutoffAction {
+        version: WireVersion::new(),
+        public_denial_id: RoomOperationId::from_bytes([13; 32]),
+        subject_account_id: AccountId::from_bytes([8; 32]),
+        cutoff: cutoff(),
+    }
+}
+
+fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
+    RoomScopeProofReference {
+        scope,
+        generation: RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [7; 32],
+        },
+    }
+}
+
+// Zero signature is intentional: this exercises shape/partition, not admission.
+fn envelope(action: &RoomScopedControlAction, channel: bool) -> SignedRoomScopedOperation {
+    let public = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let scope = if channel {
+        RoomScopeIdBody {
+            kind: RoomScopeKind::CHANNEL_AUTHORITY,
+            channel_id: Some(RoomChannelId::from_bytes([6; 32])),
+            ..public
+        }
+    } else {
+        public
+    };
+    let body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope,
+        author_account_id: AccountId::from_bytes([2; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(vec![]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(public),
+            channel_proof: channel.then(|| proof(scope)),
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+        },
+        created_at_ms: 1000,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(action).unwrap()).unwrap(),
+    };
+    SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned: RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+            id_body: body,
+        },
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    }
+}
+
+#[test]
+fn scoped_control_denials_and_cutoffs_reject_inconsistent_commitments() {
+    let valid = ban();
+    valid.validate_shape().unwrap();
+    let mut invalid = valid;
+    invalid.grant_operation_id = Some(RoomOperationId::from_bytes([11; 32]));
+    assert_eq!(
+        invalid.validate_shape(),
+        Err(RoomScopedControlShapeError::InvalidGrant)
+    );
+    invalid = valid;
+    invalid.kind = RoomScopedDenialKind::GRANT_REVOKED;
+    assert!(invalid.validate_shape().is_err());
+    invalid.grant_operation_id = Some(RoomOperationId::from_bytes([0; 32]));
+    assert!(invalid.validate_shape().is_err());
+    invalid.grant_operation_id = Some(RoomOperationId::from_bytes([11; 32]));
+    invalid.validate_shape().unwrap();
+    for (count, root, manifest) in [
+        (0, [10; 32], [9; 32]),
+        (1, [0; 32], [9; 32]),
+        (10001, [10; 32], [9; 32]),
+        (1, [10; 32], [0; 32]),
+    ] {
+        let invalid = RoomScopedCutoffCommitment {
+            lane_count: count,
+            lane_map_root: SparseMerkleRoot::from_bytes(root),
+            witness_manifest: manifest,
+        };
+        assert_eq!(
+            invalid.validate_shape(),
+            Err(RoomScopedControlShapeError::InvalidCutoff)
+        );
+    }
+    RoomScopedCutoffCommitment {
+        lane_count: 0,
+        lane_map_root: SparseMerkleRoot::from_bytes([0; 32]),
+        ..cutoff()
+    }
+    .validate_shape()
+    .unwrap();
+    invalid = valid;
+    invalid.subject_account_id = AccountId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&invalid).is_err());
+    let mut invalid = inherited();
+    invalid.public_denial_id = RoomOperationId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&invalid).is_err());
+}
+
+#[test]
+fn scoped_control_unban_requires_a_bounded_canonical_observed_set() {
+    unban().validate_shape().unwrap();
+    for ids in [
+        vec![],
+        vec![[0; 32]],
+        vec![[11; 32], [11; 32]],
+        vec![[12; 32], [11; 32]],
+    ] {
+        let invalid = RoomObservedUnbanAction {
+            observed_ban_ids: BoundedVec::new(
+                ids.into_iter().map(RoomOperationId::from_bytes).collect(),
+            )
+            .unwrap(),
+            ..unban()
+        };
+        assert!(encode_canonical_body(&invalid).is_err());
+    }
+    let ids: Vec<_> = (1..=ROOM_SCOPED_OBSERVED_BANS)
+        .map(|i| RoomOperationId::from_bytes([i as u8; 32]))
+        .collect();
+    let full = RoomObservedUnbanAction {
+        observed_ban_ids: BoundedVec::new(ids.clone()).unwrap(),
+        ..unban()
+    };
+    let bytes = encode_canonical_body(&full).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomObservedUnbanAction>(&bytes).unwrap(),
+        full
+    );
+    let mut excessive = ids;
+    excessive.push(RoomOperationId::from_bytes([129; 32]));
+    assert!(BoundedVec::<_, ROOM_SCOPED_OBSERVED_BANS>::new(excessive).is_err());
+}
+
+#[test]
+fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
+    let ban_action = RoomScopedControlAction::denial(&ban()).unwrap();
+    let unban = RoomScopedControlAction::observed_unban(&unban()).unwrap();
+    let inherited = RoomScopedControlAction::public_denial_cutoff(&inherited()).unwrap();
+    for action in [&ban_action, &unban] {
+        assert!(decode_room_scoped_control_action(&envelope(action, false)).is_ok());
+        assert!(matches!(
+            decode_room_scoped_control_action(&envelope(action, true)),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+    assert!(decode_room_scoped_control_action(&envelope(&inherited, true)).is_ok());
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&inherited, false)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+    let revoke = RoomScopedControlAction::denial(&RoomScopedDenialAction {
+        kind: RoomScopedDenialKind::GRANT_REVOKED,
+        grant_operation_id: Some(RoomOperationId::from_bytes([11; 32])),
+        ..ban()
+    })
+    .unwrap();
+    for channel in [false, true] {
+        assert!(decode_room_scoped_control_action(&envelope(&revoke, channel)).is_ok());
+    }
+    let mut missing = envelope(&revoke, true);
+    missing.unsigned.id_body.authority.channel_proof = None;
+    missing.unsigned.operation_id =
+        derive_room_scoped_operation_id(&missing.unsigned.id_body).unwrap();
+    assert!(matches!(
+        decode_room_scoped_control_action(&missing),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+    for kind in [RoomScopeKind::ADMIN_CONTROL, RoomScopeKind::ACCOUNT_CATALOG] {
+        let mut other = envelope(&ban_action, false);
+        other.unsigned.id_body.scope.kind = kind;
+        if kind == RoomScopeKind::ACCOUNT_CATALOG {
+            other.unsigned.id_body.scope.subject_account_id = Some(AccountId::from_bytes([8; 32]));
+        }
+        other.unsigned.operation_id =
+            derive_room_scoped_operation_id(&other.unsigned.id_body).unwrap();
+        assert!(matches!(
+            decode_room_scoped_control_action(&other),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+}
+
+#[test]
+fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
+    for code in [0, 4, u16::MAX] {
+        assert!(RoomScopedControlKind::from_code(code).is_err());
+    }
+    for code in [0, 3, u16::MAX] {
+        assert!(RoomScopedDenialKind::from_code(code).is_err());
+    }
+    let action = RoomScopedControlAction::denial(&ban()).unwrap();
+    let bytes = encode_canonical_body(&action).unwrap();
+    let mut wrong_version = bytes.clone();
+    wrong_version[0] = 2;
+    assert!(decode_canonical_body::<RoomScopedControlAction>(&wrong_version).is_err());
+    assert!(decode_canonical_body::<RoomScopedControlAction>(&bytes[..bytes.len() - 1]).is_err());
+    assert!(
+        decode_canonical_body::<RoomScopedControlAction>(&vec![
+            0;
+            ROOM_SCOPED_CONTROL_BODY_BYTES + 9
+        ])
+        .is_err()
+    );
+    let mut nested_trailing = action.clone();
+    let mut nested = nested_trailing.body.as_slice().to_vec();
+    nested.push(0);
+    nested_trailing.body = BoundedBytes::new(nested).unwrap();
+    assert!(encode_canonical_body(&nested_trailing).is_err());
+    for replacement in [0, 4] {
+        let mut invalid = bytes.clone();
+        invalid[1] = replacement;
+        assert!(decode_canonical_body::<RoomScopedControlAction>(&invalid).is_err());
+    }
+    let mut trailing = bytes;
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomScopedControlAction>(&trailing).is_err());
+    let mut invalid = envelope(&action, false);
+    invalid.unsigned.id_body.operation_kind = RoomOperationKind::MESSAGE;
+    invalid.unsigned.operation_id =
+        derive_room_scoped_operation_id(&invalid.unsigned.id_body).unwrap();
+    assert!(matches!(
+        decode_room_scoped_control_action(&invalid),
+        Err(RoomScopedControlDecodeError::InvalidEnvelope)
+    ));
+}
