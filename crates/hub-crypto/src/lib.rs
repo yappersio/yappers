@@ -159,7 +159,7 @@ pub use signing::{
     verify_room_metadata_acceptance_receipt_signature, verify_room_open_join_request_signature,
     verify_room_operation_signature, verify_room_provider_hint_signature,
     verify_room_scoped_operation_signature, verify_room_session_proof_signature,
-    verify_room_sibling_proof_signature,
+    verify_room_sibling_proof_signature, verify_room_target_join_request_signature,
     verify_room_terminal_governance_acceptance_receipt_for_manifest,
     verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
     verify_space_attachment_key_grant_signature, verify_space_blob_preflight_proof_signature,

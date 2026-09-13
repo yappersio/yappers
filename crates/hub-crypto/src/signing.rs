@@ -1,7 +1,10 @@
 //! Typed canonical signing and strict verification.
 
 mod media_admission;
+mod room_target_join;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
+pub(crate) use room_target_join::sign_room_target_join_request;
+pub use room_target_join::verify_room_target_join_request_signature;
 
 use hub_core::{
     account_governance::{

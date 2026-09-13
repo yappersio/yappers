@@ -311,6 +311,21 @@ impl DeviceKeyBundle {
         crate::signing::sign_friend_request(&self.signing_key.0, unsigned)
     }
 
+    pub fn sign_room_target_join_request(
+        &self,
+        unsigned: hub_core::room_target_join::RoomTargetJoinRequestUnsigned,
+    ) -> Result<hub_core::room_target_join::SignedRoomTargetJoinRequest, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.requester_device_id != self.device_id
+            || unsigned.requester_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_room_target_join_request(&self.signing_key.0, unsigned)
+    }
+
     pub fn sign_friend_rejection(
         &self,
         unsigned: FriendRejectionUnsigned,
