@@ -15,7 +15,7 @@ use crate::{
 };
 
 mod proof;
-pub use proof::verify_room_scoped_support_page;
+pub use proof::{RoomScopedSupportTreeHasher, verify_room_scoped_support_page};
 
 pub const ROOM_SCOPED_SUPPORT_PAGE_RECORDS: usize = 128;
 pub const ROOM_SCOPED_SUPPORT_RECORD_BYTES: usize = 166;
