@@ -96,6 +96,7 @@ pub mod room_scoped_operation;
 pub mod room_scoped_recovery;
 pub mod room_scoped_support;
 pub mod room_scoped_writer;
+pub mod room_scoped_writer_transition;
 pub mod room_session;
 pub mod room_sibling_bootstrap;
 pub mod room_sibling_completion;
