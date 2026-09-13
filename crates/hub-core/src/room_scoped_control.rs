@@ -1,4 +1,4 @@
-//! Selected access/denial/unban/cutoff payloads carried by scoped signed operations.
+//! Access, invitation and denial controls carried by scoped signed operations.
 //! These checks bind canonical shape and partition, not effective authority.
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
@@ -10,7 +10,10 @@ use crate::{
         encode_canonical_body, private,
     },
     ids::{AccountId, RoomOperationId},
-    limits::{ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS},
+    limits::{
+        ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+    },
     room_operation::RoomOperationKind,
     room_permissions::RoomHistoryEntitlement,
     room_scope::RoomScopeKind,
@@ -45,7 +48,8 @@ closed_kind!(
     DENIAL = 1,
     OBSERVED_UNBAN = 2,
     PUBLIC_DENIAL_CUTOFF = 3,
-    CHANNEL_ACCESS_GRANTED = 4
+    CHANNEL_ACCESS_GRANTED = 4,
+    TARGET_INVITE_CREATED = 5
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 
@@ -93,6 +97,34 @@ pub struct RoomChannelAccessGrantedAction {
     pub history: RoomHistoryEntitlement,
 }
 
+/// The enclosing scoped operation supplies room, issuer and permission proof.
+/// Its signed created_at_ms is the invitation's issued_at_ms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomTargetInviteAction {
+    pub version: WireVersion,
+    pub target_account_id: AccountId,
+    pub invite_nonce: [u8; 32],
+    pub expires_at_ms: u64,
+}
+
+impl RoomTargetInviteAction {
+    /// Standalone shape does not establish the enclosing issued/expiry interval.
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.target_account_id.as_bytes() == &[0; 32] || self.invite_nonce == [0; 32] {
+            return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        if self.expires_at_ms == 0 {
+            return Err(RoomScopedControlShapeError::InvalidInviteExpiry);
+        }
+        Ok(())
+    }
+}
+
+/// Authoring default only; custom positive lifetimes remain representable.
+pub fn default_room_target_invite_expiry(issued_at_ms: u64) -> Option<u64> {
+    issued_at_ms.checked_add(ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -106,6 +138,7 @@ pub enum DecodedRoomScopedControlAction {
     ObservedUnban(RoomObservedUnbanAction),
     PublicDenialCutoff(RoomPublicDenialCutoffAction),
     ChannelAccessGranted(RoomChannelAccessGrantedAction),
+    TargetInviteCreated(RoomTargetInviteAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -180,6 +213,11 @@ impl RoomPublicDenialCutoffAction {
 }
 
 impl RoomScopedControlAction {
+    pub fn target_invite_created(
+        body: &RoomTargetInviteAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::TARGET_INVITE_CREATED, body)
+    }
     pub fn channel_access_granted(
         body: &RoomChannelAccessGrantedAction,
     ) -> Result<Self, CanonicalWireError> {
@@ -228,6 +266,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::ChannelAccessGranted)
             }
+            RoomScopedControlKind::TARGET_INVITE_CREATED => {
+                decode_canonical_body(self.body.as_slice())
+                    .map(DecodedRoomScopedControlAction::TargetInviteCreated)
+            }
             _ => unreachable!("closed control kind"),
         }
     }
@@ -259,11 +301,38 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::ObservedUnban(_) => public,
         DecodedRoomScopedControlAction::PublicDenialCutoff(_) => channel,
         DecodedRoomScopedControlAction::ChannelAccessGranted(_) => channel,
+        DecodedRoomScopedControlAction::TargetInviteCreated(_) => public,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
     }
+    if let DecodedRoomScopedControlAction::TargetInviteCreated(invite) = &decoded
+        && operation.created_at_ms >= invite.expires_at_ms
+    {
+        return Err(RoomScopedControlDecodeError::InvalidInviteWindow);
+    }
     Ok(decoded)
+}
+
+/// Shape/time checks only. Caller must verify signature, issuer permission,
+/// request target, consumption and denial evidence before admitting membership.
+/// Replay passes the signed acceptance time, never the receiver's current clock.
+pub fn validate_target_invite_acceptance_time(
+    invitation: &SignedRoomScopedOperation,
+    accepted_at_ms: u64,
+) -> Result<(), RoomTargetInviteTimeError> {
+    let DecodedRoomScopedControlAction::TargetInviteCreated(invite) =
+        decode_room_scoped_control_action(invitation)?
+    else {
+        return Err(RoomTargetInviteTimeError::NotTargetInvite);
+    };
+    if accepted_at_ms < invitation.unsigned.id_body.created_at_ms {
+        return Err(RoomTargetInviteTimeError::BeforeIssue);
+    }
+    if accepted_at_ms >= invite.expires_at_ms {
+        return Err(RoomTargetInviteTimeError::Expired);
+    }
+    Ok(())
 }
 
 macro_rules! canonical {
@@ -281,6 +350,15 @@ macro_rules! canonical {
 }
 canonical!(RoomScopedDenialAction, "room-scoped-denial-action-v1");
 canonical!(RoomObservedUnbanAction, "room-observed-unban-action-v1");
+impl private::Sealed for RoomTargetInviteAction {}
+impl CanonicalBody for RoomTargetInviteAction {
+    const BODY_NAME: &'static str = "room-target-invite-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_TARGET_INVITE_BODY_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid target invite"))
+    }
+}
 impl private::Sealed for RoomChannelAccessGrantedAction {}
 impl CanonicalBody for RoomChannelAccessGrantedAction {
     const BODY_NAME: &'static str = "room-channel-access-granted-action-v1";
@@ -317,6 +395,8 @@ pub enum RoomScopedControlShapeError {
     InvalidCutoff,
     #[error("observed bans must be nonempty, sorted, unique and nonzero")]
     InvalidObservedBans,
+    #[error("target invite expiry must be nonzero")]
+    InvalidInviteExpiry,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -325,6 +405,20 @@ pub enum RoomScopedControlDecodeError {
     InvalidEnvelope,
     #[error("scoped control action cannot appear in this partition")]
     WrongScope,
+    #[error("target invite expiry must be after signed issuance time")]
+    InvalidInviteWindow,
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomTargetInviteTimeError {
+    #[error("scoped operation is not a target invitation")]
+    NotTargetInvite,
+    #[error("signed acceptance precedes invitation issuance")]
+    BeforeIssue,
+    #[error("signed acceptance is at or after invitation expiry")]
+    Expired,
+    #[error(transparent)]
+    InvalidInvite(#[from] RoomScopedControlDecodeError),
 }

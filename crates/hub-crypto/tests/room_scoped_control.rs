@@ -54,6 +54,7 @@ fn scoped_control_signatures_match_independent_transcripts_and_ed25519_vectors()
         "cutoff",
         "access_all",
         "access_from",
+        "invite",
     ] {
         let (device, signed) = signed(name);
         assert_eq!(
@@ -136,6 +137,73 @@ fn channel_access_signatures_bind_subject_membership_history_and_scope() {
 }
 
 #[test]
+fn target_invite_signatures_bind_actor_target_nonce_window_and_permission_proof() {
+    let (device, original) = signed("invite");
+    for mutation in 0..10 {
+        let mut changed = original.clone();
+        let DecodedRoomScopedControlAction::TargetInviteCreated(mut invite) =
+            decode_room_scoped_control_action(&changed).unwrap()
+        else {
+            panic!("invite vector");
+        };
+        match mutation {
+            0 => invite.target_account_id = AccountId::from_bytes([22; 32]),
+            1 => invite.invite_nonce = [22; 32],
+            2 => invite.expires_at_ms += 1,
+            3 => changed.unsigned.id_body.created_at_ms += 1,
+            4 => changed.unsigned.id_body.author_account_id = AccountId::from_bytes([22; 32]),
+            5 => {
+                changed.unsigned.id_body.author_device_id =
+                    hub_core::ids::DeviceId::from_bytes([22; 32])
+            }
+            6 => changed.unsigned.id_body.author_device_generation += 1,
+            7 => {
+                changed.unsigned.id_body.author_manifest_id =
+                    hub_core::ids::ManifestId::from_bytes([22; 32])
+            }
+            8 => {
+                changed.unsigned.id_body.authority.authorizing_grant =
+                    hub_core::room_scoped_operation::RoomScopedGrantReference {
+                        kind:
+                            hub_core::room_scoped_operation::RoomScopedGrantKind::PUBLIC_OPERATION,
+                        operation_id: Some(RoomOperationId::from_bytes([22; 32])),
+                    }
+            }
+            9 => {
+                changed.unsigned.id_body.scope.room_id =
+                    hub_core::ids::RoomId::from_bytes([22; 32]);
+                let proof = &mut changed.unsigned.id_body.authority.space_proof;
+                proof.scope = changed.unsigned.id_body.scope;
+                proof.generation.scope_id =
+                    hub_core::room_scope::derive_room_scope_id(&proof.scope).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        changed.unsigned.id_body.operation_body = BoundedBytes::new(
+            encode_canonical_body(
+                &RoomScopedControlAction::target_invite_created(&invite).unwrap(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        changed.unsigned.operation_id =
+            derive_room_scoped_operation_id(&changed.unsigned.id_body).unwrap();
+        decode_room_scoped_control_action(&changed).unwrap();
+        assert_eq!(
+            verify_room_scoped_operation_signature(device.signing_key().public_key(), &changed)
+                .unwrap_err(),
+            CryptoError::InvalidSignature
+        );
+    }
+    // Expiry is acceptance policy, not cryptographic signature validity.
+    assert!(
+        hub_core::room_scoped_control::validate_target_invite_acceptance_time(&original, u64::MAX)
+            .is_err()
+    );
+    verify_room_scoped_operation_signature(device.signing_key().public_key(), &original).unwrap();
+}
+
+#[test]
 fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_set() {
     for name in ["ban", "revoke", "unban", "cutoff"] {
         let (device, signed) = signed(name);
@@ -172,6 +240,9 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                     RoomScopedControlAction::public_denial_cutoff(&body).unwrap()
                 }
                 DecodedRoomScopedControlAction::ChannelAccessGranted(_) => {
+                    unreachable!("this regression selects only denial vectors")
+                }
+                DecodedRoomScopedControlAction::TargetInviteCreated(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };

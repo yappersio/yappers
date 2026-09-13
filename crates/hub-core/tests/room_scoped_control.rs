@@ -113,6 +113,155 @@ fn inherited() -> RoomPublicDenialCutoffAction {
     }
 }
 
+fn target_invite() -> RoomTargetInviteAction {
+    RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: AccountId::from_bytes([8; 32]),
+        invite_nonce: [9; 32],
+        expires_at_ms: default_room_target_invite_expiry(1000).unwrap(),
+    }
+}
+
+#[test]
+fn target_invite_matches_independent_vector_and_public_scope() {
+    let payload = target_invite();
+    assert_eq!(
+        encode_canonical_body(&payload).unwrap(),
+        vector("invite.payload")
+    );
+    let action = RoomScopedControlAction::target_invite_created(&payload).unwrap();
+    let operation = envelope(&action, false);
+    assert_eq!(
+        encode_canonical_body(&action).unwrap(),
+        vector("invite.wrapper")
+    );
+    assert_eq!(
+        encode_canonical_body(&operation.unsigned.id_body).unwrap(),
+        vector("invite.body")
+    );
+    assert_eq!(
+        operation.unsigned.operation_id.as_bytes().as_slice(),
+        vector("invite.operation_id")
+    );
+    assert_eq!(
+        encode_canonical_body(&operation.unsigned).unwrap(),
+        vector("invite.unsigned")
+    );
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::TargetInviteCreated(payload)
+    );
+    assert!(matches!(
+        decode_room_scoped_control_action(&envelope(&action, true)),
+        Err(RoomScopedControlDecodeError::WrongScope)
+    ));
+    for kind in [RoomScopeKind::ADMIN_CONTROL, RoomScopeKind::ACCOUNT_CATALOG] {
+        let mut other = operation.clone();
+        other.unsigned.id_body.scope.kind = kind;
+        if kind == RoomScopeKind::ACCOUNT_CATALOG {
+            other.unsigned.id_body.scope.subject_account_id = Some(AccountId::from_bytes([8; 32]));
+        }
+        other.unsigned.operation_id =
+            derive_room_scoped_operation_id(&other.unsigned.id_body).unwrap();
+        assert!(matches!(
+            decode_room_scoped_control_action(&other),
+            Err(RoomScopedControlDecodeError::WrongScope)
+        ));
+    }
+}
+
+#[test]
+fn target_invite_acceptance_time_is_strict_and_default_lifetime_is_not_a_limit() {
+    let payload = target_invite();
+    let action = RoomScopedControlAction::target_invite_created(&payload).unwrap();
+    let operation = envelope(&action, false);
+    assert_eq!(default_room_target_invite_expiry(1000), Some(604_801_000));
+    assert_eq!(default_room_target_invite_expiry(u64::MAX), None);
+    assert!(matches!(
+        validate_target_invite_acceptance_time(&operation, 999),
+        Err(RoomTargetInviteTimeError::BeforeIssue)
+    ));
+    for accepted in [1000, payload.expires_at_ms - 1] {
+        validate_target_invite_acceptance_time(&operation, accepted).unwrap();
+    }
+    for accepted in [payload.expires_at_ms, payload.expires_at_ms + 1] {
+        assert!(matches!(
+            validate_target_invite_acceptance_time(&operation, accepted),
+            Err(RoomTargetInviteTimeError::Expired)
+        ));
+    }
+    for expires in [1001, u64::MAX] {
+        let custom = RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+            expires_at_ms: expires,
+            ..payload
+        })
+        .unwrap();
+        decode_room_scoped_control_action(&envelope(&custom, false)).unwrap();
+    }
+    let maximum = RoomTargetInviteAction {
+        expires_at_ms: u64::MAX,
+        ..payload
+    };
+    assert_eq!(
+        encode_canonical_body(&maximum).unwrap().len(),
+        hub_core::limits::ROOM_TARGET_INVITE_BODY_BYTES
+    );
+    for created in [payload.expires_at_ms, payload.expires_at_ms + 1] {
+        let mut invalid = operation.clone();
+        invalid.unsigned.id_body.created_at_ms = created;
+        invalid.unsigned.operation_id =
+            derive_room_scoped_operation_id(&invalid.unsigned.id_body).unwrap();
+        assert!(matches!(
+            decode_room_scoped_control_action(&invalid),
+            Err(RoomScopedControlDecodeError::InvalidInviteWindow)
+        ));
+    }
+    assert!(matches!(
+        validate_target_invite_acceptance_time(
+            &envelope(
+                &RoomScopedControlAction::observed_unban(&unban()).unwrap(),
+                false
+            ),
+            1000
+        ),
+        Err(RoomTargetInviteTimeError::NotTargetInvite)
+    ));
+}
+
+#[test]
+fn target_invite_rejects_zero_and_noncanonical_payload() {
+    let bytes = encode_canonical_body(&target_invite()).unwrap();
+    for range in [1..33, 33..65] {
+        let mut invalid = bytes.clone();
+        invalid[range].fill(0);
+        assert!(decode_canonical_body::<RoomTargetInviteAction>(&invalid).is_err());
+    }
+    let mut zero_expiry = bytes[..65].to_vec();
+    zero_expiry.push(0);
+    assert!(decode_canonical_body::<RoomTargetInviteAction>(&zero_expiry).is_err());
+    for version in [0, 2] {
+        let mut invalid = bytes.clone();
+        invalid[0] = version;
+        assert!(decode_canonical_body::<RoomTargetInviteAction>(&invalid).is_err());
+    }
+    let mut overlong = bytes.clone();
+    overlong[0] = 0x81;
+    overlong.insert(1, 0);
+    assert!(decode_canonical_body::<RoomTargetInviteAction>(&overlong).is_err());
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomTargetInviteAction>(&trailing).is_err());
+    assert!(decode_canonical_body::<RoomTargetInviteAction>(&bytes[..bytes.len() - 1]).is_err());
+    assert!(
+        decode_canonical_body::<RoomTargetInviteAction>(&vec![
+            0;
+            hub_core::limits::ROOM_TARGET_INVITE_BODY_BYTES
+                + 1
+        ])
+        .is_err()
+    );
+}
+
 fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
     RoomScopeProofReference {
         scope,
@@ -310,7 +459,7 @@ fn scoped_control_partition_checks_keep_bans_public_and_cutoffs_private() {
 
 #[test]
 fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
-    for code in [0, 5, u16::MAX] {
+    for code in [0, 6, u16::MAX] {
         assert!(RoomScopedControlKind::from_code(code).is_err());
     }
     for code in [0, 3, u16::MAX] {
@@ -334,7 +483,7 @@ fn scoped_control_rejects_unknown_kinds_and_noncanonical_payloads() {
     nested.push(0);
     nested_trailing.body = BoundedBytes::new(nested).unwrap();
     assert!(encode_canonical_body(&nested_trailing).is_err());
-    for replacement in [0, 5] {
+    for replacement in [0, 6] {
         let mut invalid = bytes.clone();
         invalid[1] = replacement;
         assert!(decode_canonical_body::<RoomScopedControlAction>(&invalid).is_err());
