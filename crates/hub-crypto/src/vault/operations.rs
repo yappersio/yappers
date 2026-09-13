@@ -1,4 +1,4 @@
-use hub_core::ids::AccountId;
+use hub_core::ids::{AccountId, DeviceId};
 use zeroize::Zeroizing;
 
 use crate::{
@@ -33,6 +33,70 @@ use super::payload::EncodedVaultPayload;
 #[must_use = "a pending platform vault record must be committed or discarded"]
 pub struct PendingPlatformVaultRecord {
     record: VaultRecord,
+}
+
+/// Exact encrypted record prepared before any external credential is published.
+/// The caller must journal `record()` durably before calling `publish()`.
+#[must_use = "journal the prepared record before publishing its credential"]
+pub struct PreparedPlatformVaultRecord {
+    record: VaultRecord,
+    dek: Option<Zeroizing<[u8; 32]>>,
+}
+
+impl PreparedPlatformVaultRecord {
+    #[must_use]
+    pub fn record(&self) -> &VaultRecord {
+        &self.record
+    }
+
+    pub async fn publish(self) -> Result<PendingPlatformVaultRecord, VaultError> {
+        match &self.record.protector {
+            ProtectorRecord::WindowsUserDpapi { .. } if cfg!(windows) => {}
+            #[cfg(target_os = "linux")]
+            ProtectorRecord::LinuxSecretService { credential_id } => {
+                SystemLinuxDekStore
+                    .store(
+                        *credential_id,
+                        self.dek.as_ref().ok_or(VaultError::InvalidRecord)?,
+                    )
+                    .await?;
+            }
+            #[cfg(target_os = "macos")]
+            ProtectorRecord::MacOsUserKeychain { credential_id } => {
+                SystemMacOsDekStore
+                    .store(
+                        *credential_id,
+                        self.dek.as_ref().ok_or(VaultError::InvalidRecord)?,
+                    )
+                    .await?;
+            }
+            _ => return Err(VaultError::ProtectorUnavailable),
+        }
+        // Dropping the prepared DEK wipes it on success, failure and cancellation.
+        drop(self.dek);
+        Ok(PendingPlatformVaultRecord {
+            record: self.record,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) async fn publish_macos_with(
+        self,
+        store: &impl MacOsDekStore,
+    ) -> Result<PendingPlatformVaultRecord, VaultError> {
+        let ProtectorRecord::MacOsUserKeychain { credential_id } = self.record.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        store
+            .store(
+                credential_id,
+                self.dek.as_ref().ok_or(VaultError::InvalidRecord)?,
+            )
+            .await?;
+        Ok(PendingPlatformVaultRecord {
+            record: self.record,
+        })
+    }
 }
 
 impl PendingPlatformVaultRecord {
@@ -86,42 +150,130 @@ impl VaultRecord {
         iroh_endpoint_secret: &IrohEndpointSecret,
         entropy: &mut impl EntropySource,
     ) -> Result<PendingPlatformVaultRecord, VaultError> {
+        Self::prepare_device_platform_user(account_id, device, iroh_endpoint_secret, entropy)?
+            .publish()
+            .await
+    }
+
+    pub fn prepare_device_platform_user(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        iroh_endpoint_secret: &IrohEndpointSecret,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
         #[cfg(windows)]
         {
             Self::seal_device_windows(account_id, device, iroh_endpoint_secret, entropy)
-                .map(|record| PendingPlatformVaultRecord { record })
+                .map(|record| PreparedPlatformVaultRecord { record, dek: None })
         }
         #[cfg(target_os = "linux")]
         {
             let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
-            Self::seal_linux_raw_with(
+            Self::prepare_external_raw(
                 VaultRecordKind::Device,
                 account_id,
                 plaintext.as_ref(),
                 entropy,
-                &SystemLinuxDekStore,
+                VaultProtectorKind::LinuxSecretService,
             )
-            .await
-            .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(target_os = "macos")]
         {
             let plaintext = encode_device_payload(device, iroh_endpoint_secret)?;
-            Self::seal_macos_raw_with(
+            Self::prepare_external_raw(
                 VaultRecordKind::Device,
                 account_id,
                 plaintext.as_ref(),
                 entropy,
-                &SystemMacOsDekStore,
+                VaultProtectorKind::MacOsUserKeychain,
             )
-            .await
-            .map(|record| PendingPlatformVaultRecord { record })
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
             let _ = (account_id, device, iroh_endpoint_secret, entropy);
             Err(VaultError::ProtectorUnavailable)
         }
+    }
+
+    /// Deletes only a validated device record's local external credential.
+    /// An unavailable/non-local protector is never reported as cleaned up.
+    pub async fn discard_device_platform_user_credential(
+        &self,
+        expected_account_id: AccountId,
+        expected_device_id: DeviceId,
+        expected_generation: u32,
+    ) -> Result<(), VaultError> {
+        self.require_device_account(expected_account_id)?;
+        if expected_device_id.as_bytes() == &[0; 32] || expected_generation == 0 {
+            return Err(VaultError::InvalidRecord);
+        }
+        match self.protector {
+            #[cfg(windows)]
+            ProtectorRecord::WindowsUserDpapi { .. } => {
+                let plaintext = self.unlock_windows_raw()?;
+                self.validate_cleanup_device(&plaintext, expected_device_id, expected_generation)
+            }
+            #[cfg(target_os = "linux")]
+            ProtectorRecord::LinuxSecretService { credential_id } => {
+                let Some(dek) = SystemLinuxDekStore.load_optional(credential_id).await? else {
+                    return Ok(());
+                };
+                self.authenticate_cleanup_device(&dek, expected_device_id, expected_generation)?;
+                SystemLinuxDekStore.delete(credential_id).await
+            }
+            #[cfg(target_os = "macos")]
+            ProtectorRecord::MacOsUserKeychain { .. } => {
+                self.discard_device_macos_credential_with(
+                    expected_account_id,
+                    expected_device_id,
+                    expected_generation,
+                    &SystemMacOsDekStore,
+                )
+                .await
+            }
+            _ => Err(VaultError::ProtectorUnavailable),
+        }
+    }
+
+    fn require_device_account(&self, expected_account_id: AccountId) -> Result<(), VaultError> {
+        self.require_kind(VaultRecordKind::Device)?;
+        if self.account_id != expected_account_id || expected_account_id.as_bytes() == &[0; 32] {
+            return Err(VaultError::InvalidRecord);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    fn authenticate_cleanup_device(
+        &self,
+        dek: &[u8; 32],
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Result<(), VaultError> {
+        let plaintext = Zeroizing::new(
+            open_payload(
+                dek,
+                &self.payload_nonce,
+                &self.payload_ciphertext,
+                &payload_aad(self.kind, self.account_id, self.protector_kind())?,
+            )
+            .map_err(|_| VaultError::UnlockFailed)?,
+        );
+        self.validate_cleanup_device(&plaintext, device_id, generation)
+    }
+
+    fn validate_cleanup_device(
+        &self,
+        plaintext: &[u8],
+        device_id: DeviceId,
+        generation: u32,
+    ) -> Result<(), VaultError> {
+        let session = decode_device_session(plaintext).map_err(|_| VaultError::UnlockFailed)?;
+        if session.device().device_id() != device_id || session.device().generation() != generation
+        {
+            return Err(VaultError::UnlockFailed);
+        }
+        Ok(())
     }
 
     pub async fn unlock_root_platform_user(&self) -> Result<RootVaultSession, VaultError> {
@@ -176,7 +328,11 @@ impl VaultRecord {
             SystemMacOsDekStore.delete(credential_id).await?;
             return Ok(());
         }
-        Ok(())
+        match self.protector {
+            ProtectorRecord::LinuxSecretService { .. }
+            | ProtectorRecord::MacOsUserKeychain { .. } => Err(VaultError::ProtectorUnavailable),
+            _ => Ok(()),
+        }
     }
 
     pub fn seal_root_password(
@@ -450,6 +606,90 @@ impl VaultRecord {
         };
         record.validate()?;
         Ok(record)
+    }
+
+    #[cfg(any(test, target_os = "linux", target_os = "macos"))]
+    fn prepare_external_raw(
+        kind: VaultRecordKind,
+        account_id: AccountId,
+        plaintext: &[u8],
+        entropy: &mut impl EntropySource,
+        protector_kind: VaultProtectorKind,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let mut dek = Zeroizing::new([0_u8; 32]);
+        let mut payload_nonce = [0_u8; 24];
+        let mut credential_id = [0_u8; 16];
+        entropy.fill(&mut dek[..])?;
+        entropy.fill(&mut payload_nonce)?;
+        entropy.fill(&mut credential_id)?;
+        let protector = match protector_kind {
+            VaultProtectorKind::LinuxSecretService => {
+                ProtectorRecord::LinuxSecretService { credential_id }
+            }
+            VaultProtectorKind::MacOsUserKeychain => {
+                ProtectorRecord::MacOsUserKeychain { credential_id }
+            }
+            _ => return Err(VaultError::ProtectorMismatch),
+        };
+        let payload_ciphertext = seal_payload(
+            &dek,
+            &payload_nonce,
+            plaintext,
+            &payload_aad(kind, account_id, protector_kind)?,
+        )
+        .map_err(|_| VaultError::ProtectionFailed)?;
+        let record = Self {
+            version: Self::VERSION,
+            kind,
+            account_id,
+            payload_nonce,
+            payload_ciphertext,
+            protector,
+        };
+        record.validate()?;
+        Ok(PreparedPlatformVaultRecord {
+            record,
+            dek: Some(dek),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn prepare_device_macos_for_test(
+        account_id: AccountId,
+        device: &DeviceKeyBundle,
+        endpoint: &IrohEndpointSecret,
+        entropy: &mut impl EntropySource,
+    ) -> Result<PreparedPlatformVaultRecord, VaultError> {
+        let plaintext = encode_device_payload(device, endpoint)?;
+        Self::prepare_external_raw(
+            VaultRecordKind::Device,
+            account_id,
+            plaintext.as_ref(),
+            entropy,
+            VaultProtectorKind::MacOsUserKeychain,
+        )
+    }
+
+    #[cfg(any(test, target_os = "macos"))]
+    pub(super) async fn discard_device_macos_credential_with(
+        &self,
+        expected_account_id: AccountId,
+        expected_device_id: DeviceId,
+        expected_generation: u32,
+        store: &impl MacOsDekStore,
+    ) -> Result<(), VaultError> {
+        self.require_device_account(expected_account_id)?;
+        if expected_device_id.as_bytes() == &[0; 32] || expected_generation == 0 {
+            return Err(VaultError::InvalidRecord);
+        }
+        let ProtectorRecord::MacOsUserKeychain { credential_id } = self.protector else {
+            return Err(VaultError::ProtectorMismatch);
+        };
+        let Some(dek) = store.load_optional(credential_id).await? else {
+            return Ok(());
+        };
+        self.authenticate_cleanup_device(&dek, expected_device_id, expected_generation)?;
+        store.delete(credential_id).await
     }
 
     #[cfg(target_os = "linux")]

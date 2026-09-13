@@ -17,6 +17,10 @@ const ITEM_LABEL: &str = "Hub vault key";
 pub(super) trait LinuxDekStore {
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError>;
     async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError>;
+    async fn load_optional(
+        &self,
+        locator: [u8; 16],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError>;
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError>;
 }
 
@@ -69,6 +73,15 @@ impl LinuxDekStore for SystemLinuxDekStore {
     }
 
     async fn load(&self, locator: [u8; 16]) -> Result<Zeroizing<[u8; 32]>, VaultError> {
+        self.load_optional(locator)
+            .await?
+            .ok_or(VaultError::UnlockFailed)
+    }
+
+    async fn load_optional(
+        &self,
+        locator: [u8; 16],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
         let service = SecretService::connect(EncryptionType::Dh)
             .await
             .map_err(|_| VaultError::ProtectorUnavailable)?;
@@ -77,6 +90,9 @@ impl LinuxDekStore for SystemLinuxDekStore {
             .search_items(attributes(&locator))
             .await
             .map_err(|_| VaultError::ProtectorUnavailable)?;
+        if search.unlocked.is_empty() && search.locked.is_empty() {
+            return Ok(None);
+        }
         if search.unlocked.len() + search.locked.len() != 1 {
             return Err(VaultError::UnlockFailed);
         }
@@ -96,7 +112,7 @@ impl LinuxDekStore for SystemLinuxDekStore {
                 .await
                 .map_err(|_| VaultError::UnlockFailed)?,
         );
-        decode_dek(&secret)
+        decode_dek(&secret).map(Some)
     }
 
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
@@ -108,6 +124,9 @@ impl LinuxDekStore for SystemLinuxDekStore {
             .search_items(attributes(&locator))
             .await
             .map_err(|_| VaultError::ProtectionFailed)?;
+        if search.unlocked.is_empty() && search.locked.is_empty() {
+            return Ok(());
+        }
         if search.unlocked.len() + search.locked.len() != 1 {
             return Err(VaultError::ProtectionFailed);
         }

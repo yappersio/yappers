@@ -38,7 +38,7 @@ mod dpapi {
     }
 }
 
-pub use operations::PendingPlatformVaultRecord;
+pub use operations::{PendingPlatformVaultRecord, PreparedPlatformVaultRecord};
 pub use record::{VaultProtectorKind, VaultRecord, VaultRecordKind};
 pub use types::{
     DeviceVaultSession, PasswordKdfParams, RootVaultSession, UnlockThrottle, VaultCapabilities,

@@ -363,6 +363,21 @@ struct MemoryLinuxDekStore {
 
 #[cfg(target_os = "linux")]
 impl LinuxDekStore for MemoryLinuxDekStore {
+    async fn load_optional(
+        &self,
+        locator: [u8; 16],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        if let Some(error) = *self.load_error.lock().unwrap() {
+            return Err(error);
+        }
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .get(&locator)
+            .copied()
+            .map(Zeroizing::new))
+    }
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
         if let Some(error) = *self.store_error.lock().unwrap() {
             return Err(error);
@@ -477,10 +492,27 @@ async fn linux_secret_service_write_failure_returns_no_record() {
 struct MemoryMacOsDekStore {
     values: Mutex<HashMap<[u8; 16], [u8; 32]>>,
     store_error: Mutex<Option<VaultError>>,
+    post_write_error: Mutex<Option<VaultError>>,
     load_error: Mutex<Option<VaultError>>,
+    delete_error: Mutex<Option<VaultError>>,
 }
 
 impl MacOsDekStore for MemoryMacOsDekStore {
+    async fn load_optional(
+        &self,
+        locator: [u8; 16],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, VaultError> {
+        if let Some(error) = *self.load_error.lock().unwrap() {
+            return Err(error);
+        }
+        Ok(self
+            .values
+            .lock()
+            .unwrap()
+            .get(&locator)
+            .copied()
+            .map(Zeroizing::new))
+    }
     async fn store(&self, locator: [u8; 16], dek: &[u8; 32]) -> Result<(), VaultError> {
         if let Some(error) = *self.store_error.lock().unwrap() {
             return Err(error);
@@ -490,6 +522,9 @@ impl MacOsDekStore for MemoryMacOsDekStore {
             return Err(VaultError::ProtectionFailed);
         }
         values.insert(locator, *dek);
+        if let Some(error) = *self.post_write_error.lock().unwrap() {
+            return Err(error);
+        }
         Ok(())
     }
 
@@ -507,13 +542,356 @@ impl MacOsDekStore for MemoryMacOsDekStore {
     }
 
     async fn delete(&self, locator: [u8; 16]) -> Result<(), VaultError> {
-        self.values
-            .lock()
-            .unwrap()
-            .remove(&locator)
-            .map(|_| ())
-            .ok_or(VaultError::ProtectionFailed)
+        if let Some(error) = *self.delete_error.lock().unwrap() {
+            return Err(error);
+        }
+        self.values.lock().unwrap().remove(&locator);
+        Ok(())
     }
+}
+
+#[tokio::test]
+async fn prepared_device_vault_journals_exact_bytes_before_credential_publication() {
+    let store = MemoryMacOsDekStore::default();
+    let account = AccountId::from_bytes([71; 32]);
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(72)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([73; 32]);
+    let prepared = VaultRecord::prepare_device_macos_for_test(
+        account,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(74),
+    )
+    .unwrap();
+    let journal = prepared.record().encode().unwrap();
+    assert!(store.values.lock().unwrap().is_empty());
+    let decoded = VaultRecord::decode(&journal).unwrap();
+    let pending = prepared.publish_macos_with(&store).await.unwrap();
+    assert_eq!(pending.record().encode().unwrap(), journal);
+    let legacy_store = MemoryMacOsDekStore::default();
+    let plaintext = super::payload::encode_device_payload(&device, &endpoint).unwrap();
+    let legacy = VaultRecord::seal_macos_raw_with(
+        VaultRecordKind::Device,
+        account,
+        plaintext.as_ref(),
+        &mut PatternEntropy(74),
+        &legacy_store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        legacy.encode().unwrap(),
+        journal,
+        "prepare preserves the existing record and AAD bytes"
+    );
+    let plaintext = decoded.unlock_macos_raw_with(&store).await.unwrap();
+    let session = decode_device_session(&plaintext).unwrap();
+    assert_eq!(session.device().device_id(), device.device_id());
+    assert_eq!(&*session.iroh_endpoint_secret().to_bytes(), &[73; 32]);
+    session.lock();
+
+    assert_eq!(
+        decoded
+            .discard_device_macos_credential_with(
+                AccountId::from_bytes([75; 32]),
+                device.device_id(),
+                device.generation(),
+                &store
+            )
+            .await,
+        Err(VaultError::InvalidRecord)
+    );
+    assert_eq!(store.values.lock().unwrap().len(), 1);
+    let mut wrong_kind = decoded.clone();
+    wrong_kind.kind = VaultRecordKind::Root;
+    assert_eq!(
+        wrong_kind
+            .discard_device_macos_credential_with(
+                account,
+                device.device_id(),
+                device.generation(),
+                &store
+            )
+            .await,
+        Err(VaultError::WrongRecordKind)
+    );
+    assert_eq!(store.values.lock().unwrap().len(), 1);
+    *store.delete_error.lock().unwrap() = Some(VaultError::ProtectorUnavailable);
+    assert_eq!(
+        decoded
+            .discard_device_macos_credential_with(
+                account,
+                device.device_id(),
+                device.generation(),
+                &store
+            )
+            .await,
+        Err(VaultError::ProtectorUnavailable)
+    );
+    assert_eq!(store.values.lock().unwrap().len(), 1);
+    *store.delete_error.lock().unwrap() = None;
+    decoded
+        .discard_device_macos_credential_with(
+            account,
+            device.device_id(),
+            device.generation(),
+            &store,
+        )
+        .await
+        .unwrap();
+    decoded
+        .discard_device_macos_credential_with(
+            account,
+            device.device_id(),
+            device.generation(),
+            &store,
+        )
+        .await
+        .unwrap();
+    assert!(store.values.lock().unwrap().is_empty());
+    #[cfg(not(target_os = "macos"))]
+    assert_eq!(
+        decoded
+            .discard_device_platform_user_credential(
+                account,
+                device.device_id(),
+                device.generation()
+            )
+            .await,
+        Err(VaultError::ProtectorUnavailable)
+    );
+}
+
+#[tokio::test]
+async fn prepared_device_vault_publication_failure_preserves_journal_cleanup_identity() {
+    let store = MemoryMacOsDekStore::default();
+    let account = AccountId::from_bytes([81; 32]);
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(82)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([83; 32]);
+    let prepared = VaultRecord::prepare_device_macos_for_test(
+        account,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(84),
+    )
+    .unwrap();
+    let journal = prepared.record().encode().unwrap();
+    *store.store_error.lock().unwrap() = Some(VaultError::ProtectionFailed);
+    assert!(matches!(
+        prepared.publish_macos_with(&store).await,
+        Err(VaultError::ProtectionFailed)
+    ));
+    assert!(store.values.lock().unwrap().is_empty());
+    let record = VaultRecord::decode(&journal).unwrap();
+    record
+        .discard_device_macos_credential_with(
+            account,
+            device.device_id(),
+            device.generation(),
+            &store,
+        )
+        .await
+        .unwrap();
+    assert_eq!(record.encode().unwrap(), journal);
+}
+
+#[tokio::test]
+async fn prepared_device_vault_post_write_failure_is_cleaned_from_exact_journal() {
+    let store = MemoryMacOsDekStore::default();
+    let account = AccountId::from_bytes([141; 32]);
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(142)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([143; 32]);
+    let prepared = VaultRecord::prepare_device_macos_for_test(
+        account,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(144),
+    )
+    .unwrap();
+    let journal = prepared.record().encode().unwrap();
+    assert!(store.values.lock().unwrap().is_empty());
+    *store.post_write_error.lock().unwrap() = Some(VaultError::ProtectorUnavailable);
+    assert!(matches!(
+        prepared.publish_macos_with(&store).await,
+        Err(VaultError::ProtectorUnavailable)
+    ));
+    let record = VaultRecord::decode(&journal).unwrap();
+    let ProtectorRecord::MacOsUserKeychain { credential_id } = record.protector else {
+        unreachable!()
+    };
+    assert_eq!(store.values.lock().unwrap().len(), 1);
+    assert!(store.values.lock().unwrap().contains_key(&credential_id));
+    let plaintext = record.unlock_macos_raw_with(&store).await.unwrap();
+    let session = decode_device_session(&plaintext).unwrap();
+    assert_eq!(session.device().device_id(), device.device_id());
+    session.lock();
+    for _ in 0..2 {
+        record
+            .discard_device_macos_credential_with(
+                account,
+                device.device_id(),
+                device.generation(),
+                &store,
+            )
+            .await
+            .unwrap();
+        assert!(store.values.lock().unwrap().is_empty());
+        assert_eq!(record.encode().unwrap(), journal);
+    }
+}
+
+#[tokio::test]
+async fn device_credential_cleanup_authenticates_ciphertext_and_exact_device_before_deletion() {
+    let store = MemoryMacOsDekStore::default();
+    let mnemonic = AccountMnemonic::import(MNEMONIC).unwrap();
+    let account = mnemonic.derive_root_signing_key().unwrap().account_id();
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(122)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([123; 32]);
+    let root = VaultRecord::seal_root_macos_with(&mnemonic, &mut PatternEntropy(124), &store)
+        .await
+        .unwrap();
+    let ProtectorRecord::MacOsUserKeychain {
+        credential_id: root_id,
+    } = root.protector
+    else {
+        unreachable!()
+    };
+    let root_dek = store.values.lock().unwrap()[&root_id];
+    let mut relabeled = root.clone();
+    relabeled.kind = VaultRecordKind::Device;
+    assert_eq!(
+        relabeled
+            .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+            .await,
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!(store.values.lock().unwrap()[&root_id], root_dek);
+
+    let record = VaultRecord::prepare_device_macos_for_test(
+        account,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(128),
+    )
+    .unwrap()
+    .publish_macos_with(&store)
+    .await
+    .unwrap()
+    .commit();
+    let ProtectorRecord::MacOsUserKeychain { credential_id } = record.protector else {
+        unreachable!()
+    };
+    let original = store.values.lock().unwrap()[&credential_id];
+    for (device_id, generation) in [
+        (hub_core::ids::DeviceId::from_bytes([1; 32]), 1),
+        (device.device_id(), 2),
+    ] {
+        assert_eq!(
+            record
+                .discard_device_macos_credential_with(account, device_id, generation, &store)
+                .await,
+            Err(VaultError::UnlockFailed)
+        );
+        assert_eq!(store.values.lock().unwrap()[&credential_id], original);
+    }
+    let mut wrong_account = record.clone();
+    wrong_account.account_id = AccountId::from_bytes([130; 32]);
+    assert_eq!(
+        wrong_account
+            .discard_device_macos_credential_with(
+                wrong_account.account_id,
+                device.device_id(),
+                1,
+                &store
+            )
+            .await,
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!(store.values.lock().unwrap()[&credential_id], original);
+    store
+        .values
+        .lock()
+        .unwrap()
+        .insert(credential_id, [131; 32]);
+    assert_eq!(
+        record
+            .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+            .await,
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!(store.values.lock().unwrap()[&credential_id], [131; 32]);
+    let mut collision = record.clone();
+    collision.protector = root.protector.clone();
+    assert_eq!(
+        collision
+            .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+            .await,
+        Err(VaultError::UnlockFailed)
+    );
+    assert_eq!(store.values.lock().unwrap()[&root_id], root_dek);
+    store.values.lock().unwrap().insert(credential_id, original);
+    *store.load_error.lock().unwrap() = Some(VaultError::ProtectorUnavailable);
+    assert_eq!(
+        record
+            .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+            .await,
+        Err(VaultError::ProtectorUnavailable)
+    );
+    assert_eq!(store.values.lock().unwrap()[&credential_id], original);
+    *store.load_error.lock().unwrap() = None;
+    let mut password = record.clone();
+    password.protector = ProtectorRecord::PasswordArgon2id {
+        params: PasswordKdfParams::CURRENT,
+        salt: [0; 16],
+        wrap_nonce: [0; 24],
+        wrapped_dek: vec![0; 48],
+    };
+    assert_eq!(
+        password
+            .discard_device_platform_user_credential(account, device.device_id(), 1)
+            .await,
+        Err(VaultError::ProtectorUnavailable)
+    );
+    assert_eq!(store.values.lock().unwrap()[&credential_id], original);
+    record
+        .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+        .await
+        .unwrap();
+    record
+        .discard_device_macos_credential_with(account, device.device_id(), 1, &store)
+        .await
+        .unwrap();
+    assert_eq!(store.values.lock().unwrap()[&root_id], root_dek);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_prepared_device_vault_publishes_exact_record_without_external_credential() {
+    let account = AccountId::from_bytes([91; 32]);
+    let device = DeviceKeyBundle::generate(1, &mut PatternEntropy(92)).unwrap();
+    let endpoint = crate::IrohEndpointSecret::from_bytes([93; 32]);
+    let prepared = VaultRecord::prepare_device_platform_user(
+        account,
+        &device,
+        &endpoint,
+        &mut PatternEntropy(94),
+    )
+    .unwrap();
+    let bytes = prepared.record().encode().unwrap();
+    let pending = prepared.publish().await.unwrap();
+    assert_eq!(pending.record().encode().unwrap(), bytes);
+    let record = pending.commit();
+    let session = record.unlock_device_platform_user().await.unwrap();
+    assert_eq!(session.device().device_id(), device.device_id());
+    session.lock();
+    record
+        .discard_device_platform_user_credential(account, device.device_id(), device.generation())
+        .await
+        .unwrap();
+    record
+        .discard_device_platform_user_credential(account, device.device_id(), device.generation())
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
