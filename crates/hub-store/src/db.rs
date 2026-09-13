@@ -58,6 +58,7 @@ impl Store {
         crate::profile_cache::audit(&store)?;
         crate::peer_governance::audit(&store.database)?;
         crate::peer_governance_refresh::audit(&store.database)?;
+        crate::room_support_staging::audit(&store.database)?;
         crate::documents::audit_documents(&store.database)?;
         crate::document_recovery::audit(&store.database)?;
         crate::outbox::audit_packet_evidence(&store.database)?;

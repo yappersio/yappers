@@ -15,6 +15,7 @@ hub-viewbase.workspace = true
 redb.workspace = true
 postcard.workspace = true
 serde.workspace = true
+sparse-merkle-tree.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
 
