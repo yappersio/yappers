@@ -693,7 +693,7 @@ impl DesktopNetwork {
                         operation: "full_recover",
                     },
                 );
-                let result = supervisor.recover().await;
+                let result = Box::pin(supervisor.recover()).await;
                 guard.complete(supervisor_result_disposition(&result));
                 result?;
                 Ok(true)
@@ -724,12 +724,13 @@ impl DesktopNetwork {
                         operation: "full_start",
                     },
                 );
-                let result = AccountNetworkSupervisor::start_with_content(
+                // Keep supervisor lifecycle futures off every enclosing IPC future.
+                let result = Box::pin(AccountNetworkSupervisor::start_with_content(
                     app,
                     config.mode,
                     config.mailbox.clone(),
                     content,
-                )
+                ))
                 .await;
                 guard.complete_start(&result);
                 let supervisor = result?;
@@ -765,10 +766,9 @@ impl DesktopNetwork {
             },
         );
         let result = if supervisor.identity().is_none() {
-            supervisor.recover().await.map(|_| ())
+            Box::pin(supervisor.recover()).await.map(|_| ())
         } else {
-            supervisor
-                .refresh_after_mutation()
+            Box::pin(supervisor.refresh_after_mutation())
                 .await
                 .map(|_: AccountNetworkRefresh| ())
         };
@@ -1488,6 +1488,134 @@ pub enum DesktopSpaceFreshnessNetworkError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_network_command_futures_are_bounded_without_polling() {
+        fn future_bytes<F: std::future::Future>(_: impl FnOnce() -> F) -> usize {
+            // Inspect the concrete future type without constructing or polling it.
+            std::mem::size_of::<F>()
+        }
+        fn argument_future_bytes<A, F: std::future::Future>(_: impl FnOnce(A) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let app = Arc::new(HubApp::open(Some(directory.path())).unwrap());
+        let endpoint = hub_net::IrohSecretKey::from_bytes(&[31; 32]).public();
+        let mailbox =
+            DefaultMailboxRoute::from_endpoint_addr(hub_net::IrohEndpointAddr::new(endpoint))
+                .unwrap();
+        let mut network = DesktopNetwork::new(Some(DesktopNetworkConfig::local(mailbox)), 0);
+        let state_directory = tempfile::tempdir().unwrap();
+        let state = crate::state::DesktopState::open(Some(state_directory.path())).unwrap();
+        let room_id = RoomId::from_bytes([32; 32]);
+        const LIFECYCLE_BUDGET: usize = 8 * 1024;
+        const DESKTOP_BUDGET: usize = 16 * 1024;
+        let measurements = [
+            (
+                "ensure_running",
+                future_bytes(|| network.ensure_running(Arc::clone(&app))),
+                LIFECYCLE_BUDGET,
+            ),
+            (
+                "ensure_running_for_session",
+                future_bytes(|| network.ensure_running_for_session(Arc::clone(&app), 1)),
+                LIFECYCLE_BUDGET,
+            ),
+            (
+                "require_full_supervisor",
+                future_bytes(|| network.require_full_supervisor(Arc::clone(&app))),
+                LIFECYCLE_BUDGET,
+            ),
+            (
+                "export_open_space_link",
+                future_bytes(|| network.export_open_space_link(Arc::clone(&app), room_id)),
+                LIFECYCLE_BUDGET,
+            ),
+            (
+                "create_approval_space_link",
+                future_bytes(|| {
+                    network.create_approval_space_link(Arc::clone(&app), room_id, 1, 1)
+                }),
+                LIFECYCLE_BUDGET,
+            ),
+            (
+                "refresh_after_mutation",
+                future_bytes(|| network.refresh_after_mutation(Arc::clone(&app))),
+                LIFECYCLE_BUDGET,
+            ),
+            (
+                "state_export_open_space_link",
+                future_bytes(|| state.export_open_space_link(String::new())),
+                DESKTOP_BUDGET,
+            ),
+            (
+                "state_create_approval_space_link",
+                future_bytes(|| state.create_approval_space_link(String::new(), String::new())),
+                DESKTOP_BUDGET,
+            ),
+            (
+                "state_prepare_friend_invite",
+                future_bytes(|| state.prepare_friend_invite()),
+                DESKTOP_BUDGET,
+            ),
+            (
+                "state_start_network",
+                future_bytes(|| state.start_network()),
+                DESKTOP_BUDGET,
+            ),
+            (
+                "command_export_open_space_link",
+                argument_future_bytes(
+                    |state: tauri::State<'static, crate::state::DesktopState>| {
+                        crate::commands::export_open_space_link(String::new(), state)
+                    },
+                ),
+                DESKTOP_BUDGET,
+            ),
+            (
+                "command_create_approval_space_link",
+                argument_future_bytes(
+                    |state: tauri::State<'static, crate::state::DesktopState>| {
+                        crate::commands::create_approval_space_link(
+                            String::new(),
+                            String::new(),
+                            state,
+                        )
+                    },
+                ),
+                DESKTOP_BUDGET,
+            ),
+            (
+                "command_prepare_friend_invite",
+                argument_future_bytes(
+                    |(app, state): (
+                        tauri::AppHandle,
+                        tauri::State<'static, crate::state::DesktopState>,
+                    )| crate::commands::prepare_friend_invite(app, state),
+                ),
+                DESKTOP_BUDGET,
+            ),
+        ];
+        for (name, bytes, budget) in measurements {
+            println!("future_size {name}={bytes} budget={budget}");
+        }
+        assert!(network.owner.is_none());
+        assert_eq!(network.lifecycle_generation, 0);
+        assert!(app.store().local_identity().unwrap().is_none());
+        // These are direct future bounds, not measurements of Tauri's IPC wrappers.
+        // Desktop paths also contain independent publication/mailbox work. Both
+        // budgets reject the old 29–31 KiB lifecycle embedding; native crash and
+        // stack safety still require the actual desktop runtime gate.
+        let oversized = measurements
+            .into_iter()
+            .filter(|(_, bytes, budget)| bytes > budget)
+            .collect::<Vec<_>>();
+        assert!(
+            oversized.is_empty(),
+            "oversized command futures: {oversized:?}"
+        );
+    }
 
     fn test_attempt(operation: &'static str) -> LifecycleAttempt {
         LifecycleAttempt {

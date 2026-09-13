@@ -320,7 +320,7 @@ impl AccountNetworkSupervisor {
         &mut self,
         operation: Result<T, AccountFriendControlError>,
     ) -> Result<(T, AccountNetworkRefreshOutcome), AccountFriendControlError> {
-        let refresh = self.refresh_after_mutation().await;
+        let refresh = Box::pin(self.refresh_after_mutation()).await;
         match (operation, refresh) {
             (Ok(value), Ok(AccountNetworkRefresh::Deferred { failure })) => Ok((
                 value,
