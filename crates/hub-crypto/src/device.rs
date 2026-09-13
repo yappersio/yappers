@@ -6,6 +6,10 @@ use hub_core::{
     audio_session::{AudioSessionProof, AudioSessionProofUnsigned},
     codec::decode_canonical_body,
     content_provider::{ContentProviderClaim, ContentProviderClaimUnsigned},
+    friend_request_control::{
+        FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
+        SignedFriendCancellation, SignedFriendRejection, SignedFriendRequest,
+    },
     governance::{SignedOp, SignedOpUnsigned},
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
@@ -290,6 +294,51 @@ impl DeviceKeyBundle {
             return Err(CryptoError::SigningIdentityMismatch);
         }
         sign_pairing_recovery_installed(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_friend_request(
+        &self,
+        unsigned: FriendRequestUnsigned,
+    ) -> Result<SignedFriendRequest, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.target.attempt.author_device_id != self.device_id
+            || unsigned.author_device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_friend_request(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_friend_rejection(
+        &self,
+        unsigned: FriendRejectionUnsigned,
+    ) -> Result<SignedFriendRejection, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.author.device_id != self.device_id
+            || unsigned.author.device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_friend_rejection(&self.signing_key.0, unsigned)
+    }
+
+    pub fn sign_friend_cancellation(
+        &self,
+        unsigned: FriendCancellationUnsigned,
+    ) -> Result<SignedFriendCancellation, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.author.device_id != self.device_id
+            || unsigned.author.device_generation != self.generation
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_friend_cancellation(&self.signing_key.0, unsigned)
     }
 
     pub fn sign_relationship_event(

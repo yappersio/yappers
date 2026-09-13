@@ -211,6 +211,30 @@ fn current_carriage_proof_signature_preimage_is_exact() {
 
 #[test]
 fn signature_domain_registry_is_exact() {
+    assert_eq!(
+        SignatureDomain::FriendRequest.as_bytes(),
+        b"hub.friend-request-signature.v1"
+    );
+    assert_eq!(
+        SignatureDomain::FriendRequest.message_type(),
+        MessageType::FriendRequest
+    );
+    assert_eq!(
+        SignatureDomain::FriendRejection.as_bytes(),
+        b"hub.friend-rejection-signature.v1"
+    );
+    assert_eq!(
+        SignatureDomain::FriendRejection.message_type(),
+        MessageType::FriendDecision
+    );
+    assert_eq!(
+        SignatureDomain::FriendCancellation.as_bytes(),
+        b"hub.friend-cancellation-signature.v1"
+    );
+    assert_eq!(
+        SignatureDomain::FriendCancellation.message_type(),
+        MessageType::FriendDecision
+    );
     let registry = [
         (
             SignatureDomain::RootGovernance,

@@ -14,6 +14,10 @@ use hub_core::{
         derive_catalog_page_id, derive_catalog_request_id,
     },
     domains::{SignatureDomain, signature_preimage},
+    friend_request_control::{
+        FriendCancellationUnsigned, FriendRejectionUnsigned, FriendRequestUnsigned,
+        SignedFriendCancellation, SignedFriendRejection, SignedFriendRequest,
+    },
     governance::{RootGovernanceEnvelope, RootGovernanceUnsigned, SignedOp, SignedOpUnsigned},
     hub_card::{HubCard, HubCardUnsigned},
     hub_card_governance_bootstrap::{
@@ -327,6 +331,104 @@ pub fn verify_mailbox_device_command_signature(
         SignatureDomain::MailboxCommand,
         &command.unsigned,
         command.device_signature,
+    )
+}
+
+pub(crate) fn sign_friend_request(
+    signing_key: &SigningSecret,
+    unsigned: FriendRequestUnsigned,
+) -> Result<SignedFriendRequest, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature = sign_canonical(signing_key, SignatureDomain::FriendRequest, &unsigned)?;
+    Ok(SignedFriendRequest {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies canonical shape and signature against the supplied public key only.
+/// Manifest, device and relationship epoch authority require separate admission.
+pub fn verify_friend_request_signature(
+    public_key: Ed25519PublicKey,
+    value: &SignedFriendRequest,
+) -> Result<(), CryptoError> {
+    value
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        public_key,
+        SignatureDomain::FriendRequest,
+        &value.unsigned,
+        value.device_signature,
+    )
+}
+
+pub(crate) fn sign_friend_rejection(
+    signing_key: &SigningSecret,
+    unsigned: FriendRejectionUnsigned,
+) -> Result<SignedFriendRejection, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::FriendRejection, &unsigned)?;
+    Ok(SignedFriendRejection {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies canonical shape and signature against the supplied public key only.
+/// Manifest, device and relationship epoch authority require separate admission.
+pub fn verify_friend_rejection_signature(
+    public_key: Ed25519PublicKey,
+    value: &SignedFriendRejection,
+) -> Result<(), CryptoError> {
+    value
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        public_key,
+        SignatureDomain::FriendRejection,
+        &value.unsigned,
+        value.device_signature,
+    )
+}
+
+pub(crate) fn sign_friend_cancellation(
+    signing_key: &SigningSecret,
+    unsigned: FriendCancellationUnsigned,
+) -> Result<SignedFriendCancellation, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::FriendCancellation, &unsigned)?;
+    Ok(SignedFriendCancellation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies canonical shape and signature against the supplied public key only.
+/// Manifest, device and relationship epoch authority require separate admission.
+pub fn verify_friend_cancellation_signature(
+    public_key: Ed25519PublicKey,
+    value: &SignedFriendCancellation,
+) -> Result<(), CryptoError> {
+    value
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        public_key,
+        SignatureDomain::FriendCancellation,
+        &value.unsigned,
+        value.device_signature,
     )
 }
 

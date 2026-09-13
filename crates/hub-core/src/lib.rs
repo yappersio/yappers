@@ -23,6 +23,7 @@ pub mod friend;
 pub mod friend_code;
 pub mod friend_invite;
 pub mod friend_request_attempt;
+pub mod friend_request_control;
 pub mod governance;
 pub mod hub_card;
 pub mod hub_card_governance_bootstrap;

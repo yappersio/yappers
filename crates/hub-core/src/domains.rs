@@ -21,6 +21,9 @@ pub enum TranscriptError {
 /// Domains for records authenticated by a root or device signature.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignatureDomain {
+    FriendRequest,
+    FriendRejection,
+    FriendCancellation,
     RootGovernance,
     DeviceOperation,
     DeviceRoute,
@@ -81,6 +84,9 @@ impl SignatureDomain {
     #[must_use]
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
+            Self::FriendRequest => b"hub.friend-request-signature.v1",
+            Self::FriendRejection => b"hub.friend-rejection-signature.v1",
+            Self::FriendCancellation => b"hub.friend-cancellation-signature.v1",
             Self::RootGovernance => b"hub.root-governance.v1",
             Self::DeviceOperation => b"hub.device-operation.v1",
             Self::DeviceRoute => b"hub.device-route.v1",
@@ -170,6 +176,8 @@ impl SignatureDomain {
     #[must_use]
     pub const fn message_type(self) -> MessageType {
         match self {
+            Self::FriendRequest => MessageType::FriendRequest,
+            Self::FriendRejection | Self::FriendCancellation => MessageType::FriendDecision,
             Self::RootGovernance => MessageType::RootGovernance,
             Self::DeviceOperation => MessageType::DeviceOperation,
             Self::DeviceRoute => MessageType::DeviceRoute,

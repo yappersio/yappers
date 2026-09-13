@@ -8,6 +8,9 @@ pub const PACKET_BODY_BYTES: usize = 1_048_576;
 pub const FRIEND_REQUEST_BODY_BYTES: usize = 524_288;
 /// V1 byte + four fixed 32-byte selectors + maximum u64 varint.
 pub const FRIEND_REQUEST_ATTEMPT_BODY_BYTES: usize = 139;
+pub const FRIEND_REQUEST_CONTROL_UNSIGNED_BYTES: usize = 293;
+pub const FRIEND_REQUEST_CONTROL_SIGNED_BYTES: usize = 358;
+pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 // Friend request and decision bodies have identical outer constituents.
 pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;
