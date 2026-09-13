@@ -1161,6 +1161,41 @@ export function sanitizeMetadataFailureCorrelation(value) {
   };
 }
 
+export function sanitizeParticipationCorrelationCapture(value) {
+  assertPlainObject(value, "participation correlation capture");
+  assertExactEvidenceKeys(value, [
+    "schemaVersion", "intervalMs", "stopped", "drained", "readFailures", "timeouts",
+    "closeFailures", "drainFailures", "targetRoomPseudonym", "owner", "member",
+  ], [], "participation correlation capture");
+  assert.equal(value.schemaVersion, 1);
+  assert.ok(Number.isSafeInteger(value.intervalMs) && value.intervalMs >= 1 && value.intervalMs <= 60_000);
+  for (const key of ["stopped", "drained"]) assert.equal(typeof value[key], "boolean");
+  assert.ok(!value.drained || value.stopped);
+  for (const key of ["readFailures", "timeouts", "closeFailures", "drainFailures"]) {
+    assert.ok(Number.isSafeInteger(value[key]) && value[key] >= 0 && value[key] <= 0xffff_ffff);
+  }
+  if (value.targetRoomPseudonym !== null) assert.match(value.targetRoomPseudonym, /^[0-9a-f]{16}$/u);
+  const project = (side, label) => {
+    const entry = value[side];
+    assertPlainObject(entry, "participation client capture");
+    assertExactEvidenceKeys(entry, ["trace", "samples", "contextCount", "failureCount", "duplicateEvents", "cooldownEvents", "capacityDropped"], [], "participation client capture");
+    for (const key of ["samples", "contextCount", "failureCount", "duplicateEvents", "cooldownEvents", "capacityDropped"]) {
+      assert.ok(Number.isSafeInteger(entry[key]) && entry[key] >= 0 && entry[key] <= 0xffff_ffff);
+    }
+    assert.ok(entry.contextCount <= 64 && entry.failureCount <= 64);
+    const trace = sanitizeMetadataCorrelationTrace(entry.trace, label);
+    assert.equal(trace.events.length, entry.contextCount + entry.failureCount);
+    for (const event of trace.events) {
+      assert.notEqual(value.targetRoomPseudonym, null);
+      assert.equal(event.roomPseudonym, value.targetRoomPseudonym);
+    }
+    return { ...entry, trace };
+  };
+  // trace.dropped is the source ring counter. Collector omissions are separate;
+  // neither these counters nor sampled snapshots imply lossless capture.
+  return { ...value, owner: project("owner", "A1"), member: project("member", "B") };
+}
+
 export function projectMetadataFailureCorrelationTrace(value, targetRoomPseudonym, clientLabel) {
   assert.match(
     targetRoomPseudonym,
@@ -1755,6 +1790,10 @@ function validateEvidence(value, location, diagnosticScope = null) {
         item,
         `${location}.${key} is not sanitized`,
       );
+      continue;
+    }
+    if (location === "evidence" && key === "participationCorrelationCapture") {
+      assert.deepEqual(sanitizeParticipationCorrelationCapture(item), item);
       continue;
     }
     if (location === "evidence" && key === "firstMessageCorrelation") {
