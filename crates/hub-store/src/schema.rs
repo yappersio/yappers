@@ -4,6 +4,8 @@ pub(crate) const ROOM_SUPPORT_MARKERS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_markers");
 pub(crate) const ROOM_SUPPORT_PAGES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_pages");
+pub(crate) const ROOM_SUPPORT_OPERATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_support_operations");
 pub(crate) const ROOM_SUPPORT_TREE_BRANCHES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_tree_branches");
 pub(crate) const ROOM_SUPPORT_TREE_LEAVES: TableDefinition<&[u8], &[u8]> =
@@ -337,7 +339,8 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 160] = [
+pub(crate) const TABLE_NAMES: [&str; 161] = [
+    "room_support_operations",
     "room_support_markers",
     "room_support_pages",
     "room_support_tree_branches",
