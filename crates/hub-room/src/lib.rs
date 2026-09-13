@@ -1,6 +1,10 @@
 //! Space governance, documents, moderation, and durability boundary.
 
 mod account_authority;
+mod scoped_support_signature;
+pub use scoped_support_signature::{
+    ScopedSupportSignatureError, VerifiedScopedSupportSignature, verify_scoped_support_signature,
+};
 #[cfg(test)]
 mod account_authority_tests;
 mod admission;
