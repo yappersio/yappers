@@ -10,6 +10,7 @@ pub mod audio_session;
 pub mod bounded;
 pub mod channel_object;
 pub mod channel_object_grant;
+pub mod channel_publication;
 pub mod codec;
 pub mod content;
 pub mod content_provider;
