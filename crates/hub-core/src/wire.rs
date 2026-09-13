@@ -991,6 +991,7 @@ closed_u16_registry!(
         BLOCK = 6,
         REFRESH = 7,
         DELETE = 8,
+        REQUEST_POLICY_UPDATE = 9,
     }
 );
 closed_u16_registry!(

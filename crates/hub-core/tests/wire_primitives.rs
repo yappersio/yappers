@@ -257,6 +257,7 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         MailboxOperation::BLOCK => 6,
         MailboxOperation::REFRESH => 7,
         MailboxOperation::DELETE => 8,
+        MailboxOperation::REQUEST_POLICY_UPDATE => 9,
     ]);
     assert_registry!(MailboxItemKind, [
         MailboxItemKind::PACKET => 1,
