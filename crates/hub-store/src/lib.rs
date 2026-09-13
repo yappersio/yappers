@@ -41,7 +41,9 @@ mod peer_destination;
 mod peer_governance;
 mod peer_governance_refresh;
 mod room_support_staging;
-pub use room_support_staging::{RoomSupportStagingError, RoomSupportStagingStatus};
+pub use room_support_staging::{
+    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportSignatureError,
+};
 mod physical_blobs;
 mod pins;
 mod profile_cache;
