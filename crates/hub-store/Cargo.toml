@@ -16,6 +16,7 @@ redb.workspace = true
 postcard.workspace = true
 serde.workspace = true
 sparse-merkle-tree.workspace = true
+tempfile = "=3.20.0"
 thiserror.workspace = true
 unicode-normalization.workspace = true
 
@@ -26,7 +27,6 @@ windows = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 libc.workspace = true
 
 [dev-dependencies]
-tempfile = "=3.20.0"
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
