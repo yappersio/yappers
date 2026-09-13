@@ -1796,6 +1796,23 @@ function validateEvidence(value, location, diagnosticScope = null) {
       assert.deepEqual(sanitizeParticipationCorrelationCapture(item), item);
       continue;
     }
+    if (location === "evidence" && key === "governanceCorrelationCapture") {
+      assert.ok(item !== null && Object.getPrototypeOf(item) === Object.prototype);
+      assert.deepEqual(Object.keys(item).sort(), [
+        "closeFailures", "drainFailures", "drained", "intervalMs", "readFailures", "schemaVersion", "stopped", "timeouts",
+      ]);
+      assert.equal(item.schemaVersion, 1);
+      assert.equal(item.intervalMs, 500);
+      for (const name of ["stopped", "drained"]) assert.equal(typeof item[name], "boolean");
+      for (const name of ["readFailures", "timeouts", "closeFailures", "drainFailures"]) {
+        assert.ok(Number.isInteger(item[name]) && item[name] >= 0 && item[name] <= 0xffff_ffff);
+      }
+      if (item.drained) {
+        assert.equal(item.stopped, true);
+        assert.equal(item.closeFailures + item.drainFailures, 0);
+      }
+      continue;
+    }
     if (location === "evidence" && key === "firstMessageCorrelation") {
       assert.deepEqual(
         sanitizeFirstMessageCorrelationEvidence(item),
