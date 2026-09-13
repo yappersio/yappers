@@ -5,6 +5,9 @@
 
 pub mod account_governance;
 pub mod audio_session;
+pub mod channel_object_grant;
+pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
+pub use signing::verify_channel_object_key_grant_signature;
 pub mod content;
 mod provider;
 

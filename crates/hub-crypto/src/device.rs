@@ -522,6 +522,21 @@ impl DeviceKeyBundle {
         sign_room_branding_provider_claim(&self.signing_key.0, unsigned)
     }
 
+    pub(crate) fn sign_channel_object_key_grant(
+        &self,
+        unsigned: hub_core::channel_object_grant::ChannelObjectKeyGrantUnsigned,
+    ) -> Result<hub_core::channel_object_grant::ChannelObjectKeyGrant, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.aad.grantor_device_id != self.device_id()
+            || unsigned.aad.grantor_device_generation != self.generation()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_channel_object_key_grant(&self.signing_key.0, unsigned)
+    }
+
     pub(crate) fn sign_space_attachment_key_grant(
         &self,
         unsigned: SpaceAttachmentKeyGrantUnsigned,
