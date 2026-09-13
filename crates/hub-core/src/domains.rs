@@ -44,6 +44,7 @@ pub enum SignatureDomain {
     RoomScopedOperation,
     RoomOpenJoinRequest,
     RoomApprovalJoinRequest,
+    RoomTargetJoinRequest,
     RoomApprovalJoinSecretProof,
     RoomApprovalJoinAdmission,
     RoomApprovalJoinDenial,
@@ -114,6 +115,7 @@ impl SignatureDomain {
             Self::RoomScopedOperation => b"hub.room-scoped-operation-signature.v1",
             Self::RoomOpenJoinRequest => b"hub.room-open-join-request-signature.v1",
             Self::RoomApprovalJoinRequest => b"hub.room-approval-join-request-signature.v1",
+            Self::RoomTargetJoinRequest => b"hub.room-target-join-request-signature.v1",
             Self::RoomApprovalJoinSecretProof => {
                 b"hub.room-approval-join-secret-proof-signature.v1"
             }
@@ -199,7 +201,8 @@ impl SignatureDomain {
             Self::RoomOperation | Self::RoomScopedOperation | Self::RoomOpenJoinRequest => {
                 MessageType::Room
             }
-            Self::RoomApprovalJoinRequest
+            Self::RoomTargetJoinRequest
+            | Self::RoomApprovalJoinRequest
             | Self::RoomApprovalJoinSecretProof
             | Self::RoomApprovalJoinAdmission
             | Self::RoomApprovalJoinDenial
@@ -281,6 +284,7 @@ pub enum IdentifierDomain {
     RoomOperation,
     RoomJoinLink,
     RoomApprovalJoinRequest,
+    RoomTargetJoinRequest,
     RoomApprovalJoinAdmission,
     RoomApprovalJoinDenialResolution,
     RoomGovernanceFrontierDigest,
@@ -345,6 +349,7 @@ impl IdentifierDomain {
             Self::RoomOperation => "hub.room-operation-id.v1",
             Self::RoomJoinLink => "hub.room-join-link-id.v1",
             Self::RoomApprovalJoinRequest => "hub.room-approval-join-request.v1",
+            Self::RoomTargetJoinRequest => "hub.room-target-join-request.v1",
             Self::RoomApprovalJoinAdmission => "hub.room-approval-join-admission-id.v1",
             Self::RoomApprovalJoinDenialResolution => {
                 "hub.room-approval-join-denial-resolution-id.v1"

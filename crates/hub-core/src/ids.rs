@@ -300,6 +300,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Domain-separated digest of one exact target-invite join request context.
+    RoomTargetJoinRequestDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated identity of one approval-required room join admission wrapper.
     RoomApprovalJoinAdmissionId,
     32
