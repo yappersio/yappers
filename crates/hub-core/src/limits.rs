@@ -73,6 +73,8 @@ pub const ROOM_CORE_GENERATION_HEADS: usize = 128;
 pub const ROOM_SCOPE_BODY_BYTES: usize = 160;
 pub const ROOM_SCOPE_GENERATION_BODY_BYTES: usize = 80;
 pub const ROOM_SCOPED_WRITER_LANE_BODY_BYTES: usize = 192;
+pub const ROOM_SCOPE_PROOF_REF_BYTES: usize = 144;
+pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 280;
 pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
 pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
 /// Bound on one frontier set, not on retained predecessor history.

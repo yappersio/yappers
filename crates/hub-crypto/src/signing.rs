@@ -77,6 +77,7 @@ use hub_core::{
     },
     room_open_join::{RoomOpenJoinRequestUnsigned, SignedRoomOpenJoinRequest},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
+    room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
     room_terminal_governance::{
@@ -393,6 +394,39 @@ pub fn verify_room_operation_signature(
     verify_canonical(
         signing_public_key,
         SignatureDomain::RoomOperation,
+        &operation.unsigned,
+        operation.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_scoped_operation(
+    signing_key: &SigningSecret,
+    unsigned: RoomScopedOperationUnsigned,
+) -> Result<SignedRoomScopedOperation, CryptoError> {
+    unsigned
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let device_signature =
+        sign_canonical(signing_key, SignatureDomain::RoomScopedOperation, &unsigned)?;
+    Ok(SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies the supplied device key and scoped transcript, not account, grant,
+/// partition membership, generation proof or predecessor closure authority.
+pub fn verify_room_scoped_operation_signature(
+    signing_public_key: Ed25519PublicKey,
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), CryptoError> {
+    operation
+        .validate_integrity()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    verify_canonical(
+        signing_public_key,
+        SignatureDomain::RoomScopedOperation,
         &operation.unsigned,
         operation.device_signature,
     )

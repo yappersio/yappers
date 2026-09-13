@@ -37,6 +37,7 @@ pub enum SignatureDomain {
     PairingRecoveryInstalled,
     RelationshipEvent,
     RoomOperation,
+    RoomScopedOperation,
     RoomOpenJoinRequest,
     RoomApprovalJoinRequest,
     RoomApprovalJoinSecretProof,
@@ -102,6 +103,7 @@ impl SignatureDomain {
             }
             Self::RelationshipEvent => b"hub.relationship-event-signature.v1",
             Self::RoomOperation => b"hub.room-operation-signature.v1",
+            Self::RoomScopedOperation => b"hub.room-scoped-operation-signature.v1",
             Self::RoomOpenJoinRequest => b"hub.room-open-join-request-signature.v1",
             Self::RoomApprovalJoinRequest => b"hub.room-approval-join-request-signature.v1",
             Self::RoomApprovalJoinSecretProof => {
@@ -183,7 +185,9 @@ impl SignatureDomain {
             | Self::PairingRecoveryBootstrap
             | Self::PairingRecoveryInstalled => MessageType::Pairing,
             Self::RelationshipEvent => MessageType::DeviceOperation,
-            Self::RoomOperation | Self::RoomOpenJoinRequest => MessageType::Room,
+            Self::RoomOperation | Self::RoomScopedOperation | Self::RoomOpenJoinRequest => {
+                MessageType::Room
+            }
             Self::RoomApprovalJoinRequest
             | Self::RoomApprovalJoinSecretProof
             | Self::RoomApprovalJoinAdmission
@@ -285,6 +289,7 @@ pub enum IdentifierDomain {
     RoomAuthorityScope,
     RoomScopeGeneration,
     RoomScopedWriterLane,
+    RoomScopedOperation,
     RoomScopeFrontierPage,
     RoomScopeFrontier,
 }
@@ -349,6 +354,7 @@ impl IdentifierDomain {
             Self::RoomAuthorityScope => "hub.room-authority-scope-id.v1",
             Self::RoomScopeGeneration => "hub.room-scope-generation-id.v1",
             Self::RoomScopedWriterLane => "hub.room-scoped-writer-lane-id.v1",
+            Self::RoomScopedOperation => "hub.room-scoped-operation-id.v1",
             Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
             Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
         }

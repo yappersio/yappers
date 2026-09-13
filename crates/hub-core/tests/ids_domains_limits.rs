@@ -273,6 +273,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::Room,
         ),
         (
+            SignatureDomain::RoomScopedOperation,
+            b"hub.room-scoped-operation-signature.v1".as_slice(),
+            MessageType::Room,
+        ),
+        (
             SignatureDomain::RoomSessionInitiatorProof,
             b"hub.room-session-initiator-proof-signature.v1".as_slice(),
             MessageType::RoomSession,
@@ -489,6 +494,10 @@ fn identifier_domain_registry_is_exact() {
             "hub.room-scope-frontier.v1",
         ),
         (IdentifierDomain::RoomOperation, "hub.room-operation-id.v1"),
+        (
+            IdentifierDomain::RoomScopedOperation,
+            "hub.room-scoped-operation-id.v1",
+        ),
         (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
         (
             IdentifierDomain::RoomLaneMapValue,

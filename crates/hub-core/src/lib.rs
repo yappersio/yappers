@@ -81,6 +81,7 @@ pub mod room_retention;
 pub mod room_retention_evidence;
 pub mod room_scope;
 pub mod room_scope_frontier;
+pub mod room_scoped_operation;
 pub mod room_session;
 pub mod room_sibling_bootstrap;
 pub mod room_sibling_completion;
