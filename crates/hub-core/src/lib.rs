@@ -91,6 +91,7 @@ pub mod room_scope_frontier;
 pub mod room_scoped_control;
 pub mod room_scoped_cutoff_witness;
 pub mod room_scoped_operation;
+pub mod room_scoped_recovery;
 pub mod room_session;
 pub mod room_sibling_bootstrap;
 pub mod room_sibling_completion;
