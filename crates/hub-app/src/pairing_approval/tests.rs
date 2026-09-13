@@ -255,7 +255,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
     assert!(!fetched.entries()[0].heads.as_slice().is_empty());
     assert!(matches!(
         new_device_app
-.pairing_catch_up()
+            .pairing_catch_up()
             .complete(
                 installed_before_retry.bundle.session_id,
                 router.endpoint(),
@@ -333,7 +333,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         .spawn()
         .unwrap();
     let catch_up = new_device_app
-.pairing_catch_up()
+        .pairing_catch_up()
         .complete(
             installed_before_retry.bundle.session_id,
             router.endpoint(),
@@ -374,7 +374,7 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         PairingBootstrapStage::Ready
     );
     let repeated = new_device_app
-.pairing_catch_up()
+        .pairing_catch_up()
         .complete(
             installed_before_retry.bundle.session_id,
             router.endpoint(),
@@ -404,9 +404,11 @@ async fn production_approval_reuses_exact_source_after_post_install_failure() {
         &installed_before_retry.bundle.manifest,
     );
     assert!(matches!(
-        new_device_app
-            .device_catalog()
-            .record_pairing_catch_up(installed_before_retry.bundle.session_id, &stale_fetched, &stale_authority),
+        new_device_app.device_catalog().record_pairing_catch_up(
+            installed_before_retry.bundle.session_id,
+            &stale_fetched,
+            &stale_authority
+        ),
         Err(DeviceCatalogError::AuthorityChanged)
     ));
     assert_eq!(

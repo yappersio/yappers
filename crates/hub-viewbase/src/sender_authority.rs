@@ -834,16 +834,10 @@ mod tests {
             Err(ArtifactAuthorityEvaluationError::CurrentSignerMissing)
         ));
 
-        let unrelated_current = evidence_for(
-            fixture.account(),
-            &[fixture.authorize(12, refs([]), 0)],
-        );
-        let (carrier, finalized) = finalized_evidence(
-            subject,
-            historical_evidence,
-            Some(unrelated_current),
-            false,
-        );
+        let unrelated_current =
+            evidence_for(fixture.account(), &[fixture.authorize(12, refs([]), 0)]);
+        let (carrier, finalized) =
+            finalized_evidence(subject, historical_evidence, Some(unrelated_current), false);
         ValidatedHistoricalArtifactGovernance::validate(&carrier, &finalized).unwrap();
         assert!(matches!(
             ValidatedArtifactGovernance::validate(&carrier, &finalized),
@@ -861,7 +855,11 @@ mod tests {
         let mut cases = Vec::new();
         let mut invalid_artifact = packet.clone();
         invalid_artifact.ciphertext = hub_core::packet::PacketCiphertext::new(vec![1; 16]).unwrap();
-        cases.push((invalid_artifact, ArtifactSubject::packet(packet.packet_id), evidence.clone()));
+        cases.push((
+            invalid_artifact,
+            ArtifactSubject::packet(packet.packet_id),
+            evidence.clone(),
+        ));
 
         cases.push((
             packet.clone(),
@@ -954,18 +952,13 @@ mod tests {
         ));
     }
 
-    fn signed_packet(
-        fixture: &Fixture,
-        operations: &[RootGovernanceEnvelope],
-    ) -> PacketEnvelope {
+    fn signed_packet(fixture: &Fixture, operations: &[RootGovernanceEnvelope]) -> PacketEnvelope {
         let sender = device(1);
-        let sender_manifest = ValidatedGovernanceClosure::validate(
-            fixture.account(),
-            operations.iter().cloned(),
-        )
-        .unwrap()
-        .manifest()
-        .clone();
+        let sender_manifest =
+            ValidatedGovernanceClosure::validate(fixture.account(), operations.iter().cloned())
+                .unwrap()
+                .manifest()
+                .clone();
         let receiver_fixture = Fixture::new(FOREIGN_MNEMONIC);
         let receiver_manifest = ValidatedGovernanceClosure::validate(
             receiver_fixture.account(),

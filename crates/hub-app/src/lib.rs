@@ -348,8 +348,8 @@ pub use mailbox_inbox::{
 };
 pub use mailbox_poll_runtime::{
     MAX_MAILBOX_POLL_DESTINATIONS, MAX_MAILBOX_POLL_ITEMS_PER_ROUND,
-    MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError,
-    MailboxPollDestinations, MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
+    MAX_MAILBOX_POLL_ITEMS_PER_TRIGGER, MailboxPollBatchError, MailboxPollDestinations,
+    MailboxPollRuntime, MailboxPollRuntimeConfig, MailboxPollRuntimeError,
     MailboxPollRuntimeOutcome, MailboxPollRuntimeSnapshot, MailboxPollTrigger,
 };
 pub use manifest_authority::{

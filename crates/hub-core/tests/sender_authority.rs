@@ -3,11 +3,11 @@ use std::sync::Arc;
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
     codec::encode_canonical_body,
+    friend::{FriendCarrierError, FriendPacketBody},
     governance::{
         DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
         RootGovernanceUnsigned, derive_governance_op_id,
     },
-    friend::{FriendCarrierError, FriendPacketBody},
     ids::{
         AccountId, ArtifactSubjectId, DeliveryId, DeviceId, EncryptionKeyId, GovernanceOpId,
         IrohEndpointId, MailboxInboxId, ManifestId, PacketId,
@@ -421,12 +421,8 @@ fn historical_closure_binds_raw_carrier_and_ignores_bound_current_semantics() {
     let mut current_proof = proof(current.commitment().clone());
     current_proof.unsigned.subject = ArtifactSubject::packet(packet.packet_id);
     // Fixture signature is nonzero and shape-valid but not semantically signed.
-    let prepared = prepare_packet_authority(
-        &packet,
-        historical,
-        Some((current_proof, current)),
-    )
-    .unwrap();
+    let prepared =
+        prepare_packet_authority(&packet, historical, Some((current_proof, current))).unwrap();
     let finalized = finalize_prepared(&prepared);
     finalized
         .historical_closure_for(prepared.carrier())
@@ -440,8 +436,12 @@ fn historical_closure_binds_raw_carrier_and_ignores_bound_current_semantics() {
     historical_ref.historical_evidence_ref ^= 1;
     mutations.push(historical_ref);
     let mut current_proof = prepared.carrier().clone();
-    current_proof.current.as_mut().unwrap().proof.device_signature =
-        Ed25519Signature::from_bytes([60; 64]);
+    current_proof
+        .current
+        .as_mut()
+        .unwrap()
+        .proof
+        .device_signature = Ed25519Signature::from_bytes([60; 64]);
     mutations.push(current_proof);
     let mut current_ref = prepared.carrier().clone();
     current_ref.current.as_mut().unwrap().evidence_ref ^= 1;
@@ -462,7 +462,9 @@ fn historical_closure_binds_raw_carrier_and_ignores_bound_current_semantics() {
     let mut malformed = prepared.carrier().clone();
     let historical_ref = usize::from(malformed.historical_evidence_ref);
     let mut malformed_evidence = malformed.evidence.as_slice().to_vec();
-    malformed_evidence[historical_ref].commitment.operation_count = 0;
+    malformed_evidence[historical_ref]
+        .commitment
+        .operation_count = 0;
     malformed.evidence = ArtifactAuthorityEvidenceSlots::new(malformed_evidence).unwrap();
     assert!(matches!(
         finalized.historical_closure_for(&malformed),
