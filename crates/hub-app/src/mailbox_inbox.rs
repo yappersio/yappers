@@ -23,7 +23,7 @@ use hub_net::{
 mod terminal;
 
 use terminal::{
-    ItemOutcome, MailboxFailureDisposition, MailboxItemResult, ReceiptOutcome,
+    ItemOutcome, MailboxFailureDisposition, MailboxItemResult, ReceiptOutcome, ReceiptPersistence,
     classify_apply_receipt_error, classify_mailbox_ingress_error, is_terminal_obsolete_receipt,
     mailbox_terminal_fingerprint, record_item_result,
 };
@@ -372,18 +372,19 @@ impl MailboxInbox {
                         if disposition == MailboxFailureDisposition::TerminalInvalid {
                             return MailboxItemResult::TerminalInvalid;
                         }
-                        if disposition == MailboxFailureDisposition::AdmittedNeedsReceiptRetry
-                            && self.record_persisted_receipt_obligation(packet.packet_id, now_ms)
-                        {
-                            return MailboxItemResult::AdmittedWithDurableReceiptRetry;
+                        if disposition == MailboxFailureDisposition::AdmittedNeedsReceiptRetry {
+                            return MailboxItemResult::AdmittedReceipt(
+                                self.record_persisted_receipt_obligation(packet, now_ms),
+                            );
                         }
                         return disposition.with_error(error);
                     }
                 };
-                if !self.record_receipt_obligation(&receipt.body.receipt, now_ms) {
-                    return MailboxItemResult::AdmittedNeedsReceiptRetry;
-                }
-                MailboxItemResult::AdmittedWithDurableReceiptRetry
+                MailboxItemResult::AdmittedReceipt(self.record_receipt_obligation(
+                    packet,
+                    &receipt.body.receipt,
+                    now_ms,
+                ))
             }
             MailboxItemFrame::Receipt(receipt) => {
                 match self
@@ -478,21 +479,65 @@ impl MailboxInbox {
 
     fn record_persisted_receipt_obligation(
         &self,
-        packet_id: hub_core::ids::PacketId,
+        packet: &hub_core::packet::PacketEnvelope,
         now_ms: u64,
-    ) -> bool {
-        let Ok(Some(receipt)) = self.app.store().inbox().lookup_receipt(packet_id) else {
-            return false;
+    ) -> ReceiptPersistence {
+        let Some(receipt) = self.authoritative_receipt(packet) else {
+            return ReceiptPersistence::Failed;
         };
-        self.record_receipt_obligation(&receipt, now_ms)
+        self.record_receipt_obligation(packet, &receipt, now_ms)
     }
 
-    fn record_receipt_obligation(&self, receipt: &hub_core::receipt::Receipt, now_ms: u64) -> bool {
-        self.app
+    fn authoritative_receipt(
+        &self,
+        packet: &hub_core::packet::PacketEnvelope,
+    ) -> Option<hub_core::receipt::Receipt> {
+        let receipt = self
+            .app
+            .store()
+            .inbox()
+            .lookup_authoritative_receipt_for_exact_envelope(
+                packet,
+                self.account_id,
+                self.recipient.device_id(),
+                self.recipient.generation(),
+            )
+            .ok()??;
+        let manifest = self
+            .app
+            .store()
+            .manifests()
+            .get_trusted(self.account_id, receipt.unsigned.recipient_manifest_id)
+            .ok()??;
+        hub_crypto::verify_receipt_for_manifest(&receipt, &manifest).ok()?;
+        Some(receipt)
+    }
+
+    fn record_receipt_obligation(
+        &self,
+        packet: &hub_core::packet::PacketEnvelope,
+        receipt: &hub_core::receipt::Receipt,
+        now_ms: u64,
+    ) -> ReceiptPersistence {
+        match self
+            .app
             .store()
             .mailbox_receipt_obligations()
             .record_before_ack(receipt, now_ms)
-            .is_ok()
+        {
+            Ok(_) => ReceiptPersistence::Queued,
+            Err(
+                hub_store::MailboxReceiptObligationStoreError::CapacityExceeded
+                | hub_store::MailboxReceiptObligationStoreError::SenderCapacityExceeded,
+            ) => {
+                if self.authoritative_receipt(packet).as_ref() == Some(receipt) {
+                    ReceiptPersistence::DurableReceiptOnly
+                } else {
+                    ReceiptPersistence::Failed
+                }
+            }
+            Err(_) => ReceiptPersistence::Failed,
+        }
     }
 
     pub(crate) async fn retry_receipt_obligations(
@@ -692,10 +737,14 @@ pub enum MailboxInboxError {
 }
 
 #[cfg(test)]
+#[path = "mailbox_inbox/receipt_capacity_tests.rs"]
+mod receipt_capacity_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{
         ItemOutcome, MailboxFailureDisposition, MailboxInboxError, MailboxItemResult,
-        MailboxPollReport, ReceiptOutcome, classify_apply_receipt_error,
+        MailboxPollReport, ReceiptOutcome, ReceiptPersistence, classify_apply_receipt_error,
         classify_artifact_evaluation_error, classify_friend_packet_ingress_error,
         classify_inbox_store_error, derive_mailbox_terminal_fingerprint,
         is_terminal_obsolete_receipt, record_item_result,
@@ -724,7 +773,7 @@ mod tests {
             &mut report,
             &mut acknowledged,
             MailboxItemId::from_bytes([7; 32]),
-            MailboxItemResult::AdmittedNeedsReceiptRetry,
+            MailboxItemResult::AdmittedReceipt(ReceiptPersistence::Failed),
         );
         assert_eq!(report.packets_admitted, 1);
         assert_eq!(report.receipt_returns_failed, 1);
@@ -741,7 +790,7 @@ mod tests {
             &mut report,
             &mut acknowledged,
             item,
-            MailboxItemResult::AdmittedWithDurableReceiptRetry,
+            MailboxItemResult::AdmittedReceipt(ReceiptPersistence::Queued),
         );
         assert_eq!(report.packets_admitted, 1);
         assert_eq!(report.receipt_returns_failed, 1);
