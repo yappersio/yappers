@@ -285,6 +285,11 @@ fixed_id!(
     32
 );
 fixed_id!(
+    /// Exact immutable channel-object identity and encrypted-container binding.
+    ChannelObjectCommitmentDigest,
+    32
+);
+fixed_id!(
     /// Domain-separated public selector derived from one winning room join-link create operation.
     RoomJoinLinkId,
     32

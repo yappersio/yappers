@@ -473,6 +473,15 @@ fn aad_domains_are_closed_transcripts() {
 #[test]
 fn identifier_domain_registry_is_exact() {
     let registry = [
+        (
+            IdentifierDomain::RoomScopedMessage,
+            "hub.room-scoped-message-id.v1",
+        ),
+        (IdentifierDomain::ChannelObject, "hub.channel-object-id.v1"),
+        (
+            IdentifierDomain::ChannelObjectCommitment,
+            "hub.channel-object-commitment.v1",
+        ),
         (IdentifierDomain::Manifest, "hub.manifest-id.v1"),
         (IdentifierDomain::EncryptionKey, "hub.encryption-key-id.v1"),
         (IdentifierDomain::Scope, "hub.scope-id.v1"),
