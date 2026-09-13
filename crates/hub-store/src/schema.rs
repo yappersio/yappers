@@ -90,6 +90,10 @@ pub(crate) const MAILBOX_RECEIPT_OBLIGATION_USAGE: TableDefinition<&[u8], &[u8]>
     TableDefinition::new("mailbox_receipt_obligation_usage");
 pub(crate) const MAILBOX_RECEIPT_OBLIGATION_EXPIRY: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("mailbox_receipt_obligation_expiry");
+pub(crate) const MAILBOX_RECEIPT_OBLIGATION_SENDERS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mailbox_receipt_obligation_senders");
+pub(crate) const MAILBOX_RECEIPT_OBLIGATION_DUE: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("mailbox_receipt_obligation_due");
 pub(crate) const RELATIONSHIP_EVENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("relationship_events");
 pub(crate) const RELATIONSHIP_LANE_INDEX: TableDefinition<&[u8], &[u8]> =
@@ -324,7 +328,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 154] = [
+pub(crate) const TABLE_NAMES: [&str; 156] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -376,6 +380,8 @@ pub(crate) const TABLE_NAMES: [&str; 154] = [
     "mailbox_receipt_obligations",
     "mailbox_receipt_obligation_usage",
     "mailbox_receipt_obligation_expiry",
+    "mailbox_receipt_obligation_senders",
+    "mailbox_receipt_obligation_due",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",

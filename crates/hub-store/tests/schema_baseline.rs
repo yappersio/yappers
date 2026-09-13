@@ -77,7 +77,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 154] = [
+const EXPECTED_TABLES: [&str; 156] = [
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -129,6 +129,8 @@ const EXPECTED_TABLES: [&str; 154] = [
     "mailbox_receipt_obligations",
     "mailbox_receipt_obligation_usage",
     "mailbox_receipt_obligation_expiry",
+    "mailbox_receipt_obligation_senders",
+    "mailbox_receipt_obligation_due",
     "relationship_events",
     "relationship_lane_index",
     "relationship_lane_reduction",
@@ -236,7 +238,7 @@ const EXPECTED_TABLES: [&str; 154] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 44);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 45);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -281,6 +283,39 @@ fn baseline_forty_three_without_receipt_expiry_is_rejected_without_mutation() {
             ))
             .unwrap()
     );
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+}
+
+#[test]
+fn baseline_forty_four_without_receipt_scheduling_is_rejected_without_mutation() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 44)
+        .unwrap();
+    for name in [
+        "mailbox_receipt_obligation_senders",
+        "mailbox_receipt_obligation_due",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
     write.commit().unwrap();
     drop(database);
     let before = schema_snapshot(temp.path());
@@ -924,7 +959,7 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 41,
-            supported: 44,
+            supported: 45,
         })
     ));
 }
