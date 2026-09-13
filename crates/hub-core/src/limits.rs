@@ -73,6 +73,12 @@ pub const ROOM_CORE_GENERATION_HEADS: usize = 128;
 pub const ROOM_SCOPE_BODY_BYTES: usize = 160;
 pub const ROOM_SCOPE_GENERATION_BODY_BYTES: usize = 80;
 pub const ROOM_SCOPED_WRITER_LANE_BODY_BYTES: usize = 192;
+pub const ROOM_SCOPE_FRONTIER_PAGE_HEADS: usize = 128;
+pub const ROOM_SCOPE_FRONTIER_PAGES: usize = 128;
+/// Bound on one frontier set, not on retained predecessor history.
+pub const ROOM_SCOPE_FRONTIER_HEADS: usize = 16_384;
+pub const ROOM_SCOPE_FRONTIER_PAGE_BYTES: usize = 4_160;
+pub const ROOM_SCOPE_FRONTIER_MANIFEST_BYTES: usize = 4_160;
 pub const MAX_UNRESOLVED_SCOPE_GENERATION_BRANCHES: usize = 8;
 pub const ROOM_CORE_GENERATION_OPERATIONS: usize = 16_384;
 pub const ROOM_CORE_GENERATION_LANES: usize = 1_024;

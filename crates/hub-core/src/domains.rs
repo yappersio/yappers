@@ -285,6 +285,8 @@ pub enum IdentifierDomain {
     RoomAuthorityScope,
     RoomScopeGeneration,
     RoomScopedWriterLane,
+    RoomScopeFrontierPage,
+    RoomScopeFrontier,
 }
 
 impl IdentifierDomain {
@@ -347,6 +349,8 @@ impl IdentifierDomain {
             Self::RoomAuthorityScope => "hub.room-authority-scope-id.v1",
             Self::RoomScopeGeneration => "hub.room-scope-generation-id.v1",
             Self::RoomScopedWriterLane => "hub.room-scoped-writer-lane-id.v1",
+            Self::RoomScopeFrontierPage => "hub.room-scope-frontier-page.v1",
+            Self::RoomScopeFrontier => "hub.room-scope-frontier.v1",
         }
     }
 }

@@ -480,6 +480,14 @@ fn identifier_domain_registry_is_exact() {
             IdentifierDomain::RoomScopedWriterLane,
             "hub.room-scoped-writer-lane-id.v1",
         ),
+        (
+            IdentifierDomain::RoomScopeFrontierPage,
+            "hub.room-scope-frontier-page.v1",
+        ),
+        (
+            IdentifierDomain::RoomScopeFrontier,
+            "hub.room-scope-frontier.v1",
+        ),
         (IdentifierDomain::RoomOperation, "hub.room-operation-id.v1"),
         (IdentifierDomain::RoomLaneMapKey, "hub.room-lane-map-key.v1"),
         (
