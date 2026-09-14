@@ -97,6 +97,36 @@ pub(super) struct FriendInvitePublicationTestGates {
     pub(super) before_commit: Option<FriendInvitePublicationTestGate>,
 }
 
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct FriendControlTestGate {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(test)]
+impl FriendControlTestGate {
+    pub(super) async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    pub(super) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    pub(super) async fn enter(&self) {
+        self.entered.notify_one();
+        self.release.notified().await;
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct FriendControlTestGates {
+    pub(super) before_network: Option<FriendControlTestGate>,
+    pub(super) before_commit: Option<FriendControlTestGate>,
+}
+
 impl DesktopState {
     pub async fn prepare_friend_invite(&self) -> Result<AppSnapshot, DesktopStateError> {
         self.prepare_friend_invite_inner(true)
@@ -284,14 +314,37 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::FriendNetworkUnavailable);
-        }
-        self.ensure_embedded_mailbox().await?;
-        let account = self.ready_account()?;
-        let result = {
+        let context = self.capture_friend_invite_operation_context().await?;
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            if !self.friend_invite_operation_is_current(context) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            self.ensure_embedded_mailbox_for_generation(context.network_generation)
+                .await?;
+            if !self.friend_invite_operation_is_current(context) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            #[cfg(test)]
+            let gate = {
+                self.friend_control_gates
+                    .lock()
+                    .await
+                    .before_network
+                    .clone()
+            };
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.enter().await;
+            }
             let mut network = self.network.lock().await;
+            if !self.friend_invite_operation_is_current(context)
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
             let result = network
                 .request_friend_invite(
                     Arc::clone(&self.app),
@@ -304,12 +357,35 @@ impl DesktopState {
                 |error| friend_network_failure(Some(error)),
                 |report| report.network_refresh.failure(),
             );
-            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
-            result
+            if result.is_ok() && network.running_identity() != Some(context.identity) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            (
+                result,
+                network.is_configured(),
+                network.is_running(),
+                failure,
+            )
         };
+        #[cfg(test)]
+        let gate = { self.friend_control_gates.lock().await.before_commit.clone() };
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            gate.enter().await;
+        }
+        let _operation = self.operations.lock().await;
+        if !self.friend_invite_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        self.set_runtime_network_status_for_generation(
+            context.network_generation,
+            configured,
+            running,
+            failure,
+        );
         let report = result.map_err(|error| self.map_friend_network_error(error))?;
         self.friend_control_response(
-            account,
+            StartupAccount::Ready(context.identity),
             report.delivery,
             report.local_friend_code_published,
             report.network_refresh.failure().is_some(),
@@ -324,14 +400,37 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::FriendNetworkUnavailable);
         }
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::FriendNetworkUnavailable);
-        }
-        self.ensure_embedded_mailbox().await?;
-        let account = self.ready_account()?;
-        let result = {
+        let context = self.capture_friend_invite_operation_context().await?;
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            if !self.friend_invite_operation_is_current(context) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            self.ensure_embedded_mailbox_for_generation(context.network_generation)
+                .await?;
+            if !self.friend_invite_operation_is_current(context) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            #[cfg(test)]
+            let gate = {
+                self.friend_control_gates
+                    .lock()
+                    .await
+                    .before_network
+                    .clone()
+            };
+            #[cfg(test)]
+            if let Some(gate) = gate {
+                gate.enter().await;
+            }
             let mut network = self.network.lock().await;
+            if !self.friend_invite_operation_is_current(context)
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
             let result = network
                 .accept_friend(Arc::clone(&self.app), request_id, now_ms()?)
                 .await;
@@ -339,12 +438,35 @@ impl DesktopState {
                 |error| friend_network_failure(Some(error)),
                 |report| report.network_refresh.failure(),
             );
-            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
-            result
+            if result.is_ok() && network.running_identity() != Some(context.identity) {
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            (
+                result,
+                network.is_configured(),
+                network.is_running(),
+                failure,
+            )
         };
+        #[cfg(test)]
+        let gate = { self.friend_control_gates.lock().await.before_commit.clone() };
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            gate.enter().await;
+        }
+        let _operation = self.operations.lock().await;
+        if !self.friend_invite_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        self.set_runtime_network_status_for_generation(
+            context.network_generation,
+            configured,
+            running,
+            failure,
+        );
         let report = result.map_err(|error| self.map_friend_network_error(error))?;
         self.friend_control_response(
-            account,
+            StartupAccount::Ready(context.identity),
             report.delivery,
             report.local_friend_code_published,
             report.network_refresh.failure().is_some(),

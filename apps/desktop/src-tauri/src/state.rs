@@ -135,6 +135,10 @@ pub struct DesktopState {
     friend_invite: Mutex<Option<String>>,
     #[cfg(test)]
     friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
+    #[cfg(test)]
+    friend_control_gates: AsyncMutex<friendship::FriendControlTestGates>,
+    #[cfg(test)]
+    embedded_mailbox_publication_gate: AsyncMutex<Option<friendship::FriendControlTestGate>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
@@ -1185,6 +1189,10 @@ impl DesktopState {
             friend_invite_publication_gates: AsyncMutex::new(
                 FriendInvitePublicationTestGates::default(),
             ),
+            #[cfg(test)]
+            friend_control_gates: AsyncMutex::new(friendship::FriendControlTestGates::default()),
+            #[cfg(test)]
+            embedded_mailbox_publication_gate: AsyncMutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
@@ -1252,6 +1260,16 @@ impl DesktopState {
     }
 
     async fn ensure_embedded_mailbox(&self) -> Result<(), DesktopStateError> {
+        self.ensure_embedded_mailbox_for_generation(
+            self.network_generation_value.load(Ordering::Acquire),
+        )
+        .await
+    }
+
+    async fn ensure_embedded_mailbox_for_generation(
+        &self,
+        generation: u64,
+    ) -> Result<(), DesktopStateError> {
         let Some(embedded) = self.embedded_mailbox_config.as_ref() else {
             return Ok(());
         };
@@ -1270,9 +1288,10 @@ impl DesktopState {
                 Err(_) => {
                     self.mailbox_status
                         .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                    self.set_network_condition_if_active(NetworkCondition::failed(
-                        DesktopNetworkFailure::EmbeddedMailboxConfig,
-                    ));
+                    self.set_network_condition_for_generation(
+                        generation,
+                        NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxConfig),
+                    );
                     return Err(DesktopStateError::FriendInviteServiceUnreachable);
                 }
             };
@@ -1281,21 +1300,29 @@ impl DesktopState {
             Err(_) => {
                 self.mailbox_status
                     .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                self.set_network_condition_if_active(NetworkCondition::failed(
-                    DesktopNetworkFailure::EmbeddedMailboxService,
-                ));
+                self.set_network_condition_for_generation(
+                    generation,
+                    NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxService),
+                );
                 return Err(DesktopStateError::FriendInviteServiceUnreachable);
             }
         };
+        #[cfg(test)]
+        let gate = { self.embedded_mailbox_publication_gate.lock().await.clone() };
+        #[cfg(test)]
+        if let Some(gate) = gate {
+            gate.enter().await;
+        }
         let mailbox =
             match hub_app::DefaultMailboxRoute::from_endpoint_addr(service.endpoint_addr()) {
                 Ok(mailbox) => mailbox,
                 Err(_) => {
                     self.mailbox_status
                         .store(MailboxStatus::Degraded as u8, Ordering::Release);
-                    self.set_network_condition_if_active(NetworkCondition::failed(
-                        DesktopNetworkFailure::EmbeddedMailboxRoute,
-                    ));
+                    self.set_network_condition_for_generation(
+                        generation,
+                        NetworkCondition::failed(DesktopNetworkFailure::EmbeddedMailboxRoute),
+                    );
                     let _ = service.shutdown().await;
                     return Err(DesktopStateError::FriendInvitePreparation);
                 }
@@ -1307,9 +1334,10 @@ impl DesktopState {
                 .map(|account| initial_network_status(*account, true))
         };
         let Some(account_status) = account_status else {
-            self.set_network_condition_if_active(NetworkCondition::failed(
-                DesktopNetworkFailure::AccountStateUnavailable,
-            ));
+            self.set_network_condition_for_generation(
+                generation,
+                NetworkCondition::failed(DesktopNetworkFailure::AccountStateUnavailable),
+            );
             let _ = service.shutdown().await;
             return Err(DesktopStateError::StateUnavailable);
         };
@@ -1322,7 +1350,7 @@ impl DesktopState {
         } else {
             account_status
         };
-        self.set_network_condition_if_active(NetworkCondition::healthy(status));
+        self.set_network_condition_for_generation(generation, NetworkCondition::healthy(status));
         *owner = Some(service);
         self.mailbox_status
             .store(MailboxStatus::Ready as u8, Ordering::Release);
@@ -2905,6 +2933,9 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
     encoded
 }
 
+#[cfg(test)]
+#[path = "state/friend_control_tests.rs"]
+mod friend_control_tests;
 #[cfg(test)]
 #[path = "state/recovery_test_support.rs"]
 mod recovery_test_support;
