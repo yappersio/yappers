@@ -49,6 +49,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
         "local_diagnostics",
         "local_diagnostic_allocators",
         "room_support_selectors",
+        "room_support_documents",
     ] {
         if tables.contains(name) {
             let table = read
@@ -78,7 +79,8 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 162] = [
+const EXPECTED_TABLES: [&str; 163] = [
+    "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
     "room_support_markers",
@@ -245,7 +247,7 @@ const EXPECTED_TABLES: [&str; 162] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 49);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 50);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -485,6 +487,40 @@ fn baseline_forty_eight_untagged_support_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema48-test-vault");
+}
+
+#[test]
+fn baseline_forty_nine_without_document_storage_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema49-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 49)
+        .unwrap();
+    assert!(
+        write
+            .delete_table(TableDefinition::<&[u8], &[u8]>::new(
+                "room_support_documents"
+            ))
+            .unwrap()
+    );
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema49-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
@@ -1120,7 +1156,7 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 41,
-            supported: 49,
+            supported: 50,
         })
     ));
 }

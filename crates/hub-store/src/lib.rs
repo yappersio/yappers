@@ -44,7 +44,8 @@ mod room_support_staging;
 pub use room_support_staging::{
     RoomSupportCausalClosureError, RoomSupportCausalClosureSummary, RoomSupportDependencyError,
     RoomSupportDocumentLookup, RoomSupportFrontierError, RoomSupportOperationLookup,
-    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportSignatureError,
+    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportDocumentError,
+    StagedRoomSupportSignatureError,
 };
 mod physical_blobs;
 mod pins;
