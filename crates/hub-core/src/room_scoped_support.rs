@@ -1,6 +1,12 @@
 //! Immutable support enumeration. Neither pages nor cursors establish authority.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+    ser::SerializeTuple,
+};
 
 use crate::{
     bounded::BoundedVec,
@@ -10,6 +16,10 @@ use crate::{
     domains::IdentifierDomain,
     ids::RoomOperationId,
     room_scope::RoomScopeIdBody,
+    room_scoped_document::{
+        RoomScopedDocumentIdBody, RoomScopedSnapshotCommitment,
+        derive_room_scoped_snapshot_commitment,
+    },
     room_scoped_recovery::RoomScopedRecoveryTarget,
     wire::{SparseMerkleRoot, WireVersion},
 };
@@ -18,8 +28,10 @@ mod proof;
 pub use proof::{RoomScopedSupportTreeHasher, verify_room_scoped_support_page};
 
 pub const ROOM_SCOPED_SUPPORT_PAGE_RECORDS: usize = 128;
-pub const ROOM_SCOPED_SUPPORT_RECORD_BYTES: usize = 166;
-pub const ROOM_SCOPED_SUPPORT_PAGE_BYTES: usize = 21_502;
+pub const ROOM_SCOPED_SUPPORT_OPERATION_BYTES: usize = 166;
+pub const ROOM_SCOPED_SUPPORT_DOCUMENT_BYTES: usize = 449;
+pub const ROOM_SCOPED_SUPPORT_RECORD_BYTES: usize = 450;
+pub const ROOM_SCOPED_SUPPORT_PAGE_BYTES: usize = 57_856;
 pub const ROOM_SCOPED_SUPPORT_MANIFEST_BYTES: usize = 284;
 pub const ROOM_SCOPED_SUPPORT_CURSOR_BYTES: usize = 274;
 
@@ -41,13 +53,150 @@ impl RoomScopedSupportOperation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedSupportDocument {
+    pub version: WireVersion,
+    pub document: RoomScopedDocumentIdBody,
+    pub snapshot_commitment: [u8; 32],
+}
+
+impl RoomScopedSupportDocument {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSupportError> {
+        self.document
+            .validate_shape()
+            .map_err(|_| RoomScopedSupportError::InvalidRecord)?;
+        if self.version != WireVersion::new() || self.snapshot_commitment == [0; 32] {
+            return Err(RoomScopedSupportError::InvalidRecord);
+        }
+        Ok(())
+    }
+
+    /// Checks exact immutable snapshot identity and commitment only.
+    pub fn validate_snapshot_context(
+        &self,
+        snapshot: &RoomScopedSnapshotCommitment,
+    ) -> Result<(), RoomScopedSupportError> {
+        self.validate_shape()?;
+        if snapshot.document != self.document
+            || derive_room_scoped_snapshot_commitment(snapshot)? != self.snapshot_commitment
+        {
+            return Err(RoomScopedSupportError::InvalidRecord);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RoomScopedSupportRecord {
+    Operation(RoomScopedSupportOperation),
+    Document(RoomScopedSupportDocument),
+}
+
+impl RoomScopedSupportRecord {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSupportError> {
+        match self {
+            Self::Operation(operation) => operation.validate_shape(),
+            Self::Document(document) => document.validate_shape(),
+        }
+    }
+
+    #[must_use]
+    pub const fn scope(&self) -> &RoomScopeIdBody {
+        match self {
+            Self::Operation(operation) => &operation.scope,
+            Self::Document(document) => &document.document.scope,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_operation(&self) -> Option<&RoomScopedSupportOperation> {
+        match self {
+            Self::Operation(operation) => Some(operation),
+            Self::Document(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_document(&self) -> Option<&RoomScopedSupportDocument> {
+        match self {
+            Self::Document(document) => Some(document),
+            Self::Operation(_) => None,
+        }
+    }
+}
+
+impl From<RoomScopedSupportOperation> for RoomScopedSupportRecord {
+    fn from(value: RoomScopedSupportOperation) -> Self {
+        Self::Operation(value)
+    }
+}
+
+impl From<RoomScopedSupportDocument> for RoomScopedSupportRecord {
+    fn from(value: RoomScopedSupportDocument) -> Self {
+        Self::Document(value)
+    }
+}
+
+impl Serialize for RoomScopedSupportRecord {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(2)?;
+        match self {
+            Self::Operation(operation) => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(operation)?;
+            }
+            Self::Document(document) => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(document)?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedSupportRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordVisitor;
+
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = RoomScopedSupportRecord;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged scoped support record")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                match tag {
+                    1 => sequence
+                        .next_element::<RoomScopedSupportOperation>()?
+                        .map(RoomScopedSupportRecord::Operation)
+                        .ok_or_else(|| de::Error::invalid_length(1, &self)),
+                    2 => sequence
+                        .next_element::<RoomScopedSupportDocument>()?
+                        .map(RoomScopedSupportRecord::Document)
+                        .ok_or_else(|| de::Error::invalid_length(1, &self)),
+                    _ => Err(de::Error::custom("unknown scoped support record tag")),
+                }
+            }
+        }
+
+        deserializer.deserialize_tuple(2, RecordVisitor)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedSupportPage {
     pub version: WireVersion,
     pub target: RoomScopedRecoveryTarget,
     pub total_records: u64,
     pub page_index: u64,
-    pub records: BoundedVec<RoomScopedSupportOperation, ROOM_SCOPED_SUPPORT_PAGE_RECORDS>,
+    pub records: BoundedVec<RoomScopedSupportRecord, ROOM_SCOPED_SUPPORT_PAGE_RECORDS>,
 }
 
 /// No flat page-hash list: retained history is not limited by a manifest vector.
@@ -200,6 +349,16 @@ macro_rules! canonical {
 canonical!(
     RoomScopedSupportOperation,
     "room-scoped-support-operation-v1",
+    ROOM_SCOPED_SUPPORT_OPERATION_BYTES
+);
+canonical!(
+    RoomScopedSupportDocument,
+    "room-scoped-support-document-v1",
+    ROOM_SCOPED_SUPPORT_DOCUMENT_BYTES
+);
+canonical!(
+    RoomScopedSupportRecord,
+    "room-scoped-support-record-v1",
     ROOM_SCOPED_SUPPORT_RECORD_BYTES
 );
 canonical!(

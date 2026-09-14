@@ -43,8 +43,8 @@ mod peer_governance_refresh;
 mod room_support_staging;
 pub use room_support_staging::{
     RoomSupportCausalClosureError, RoomSupportCausalClosureSummary, RoomSupportDependencyError,
-    RoomSupportFrontierError, RoomSupportOperationLookup, RoomSupportStagingError,
-    RoomSupportStagingStatus, StagedRoomSupportSignatureError,
+    RoomSupportDocumentLookup, RoomSupportFrontierError, RoomSupportOperationLookup,
+    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportSignatureError,
 };
 mod physical_blobs;
 mod pins;
