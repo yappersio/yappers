@@ -247,7 +247,7 @@ const EXPECTED_TABLES: [&str; 163] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 50);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 51);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -521,6 +521,46 @@ fn baseline_forty_nine_without_document_storage_preserves_database_and_vault() {
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema49-test-vault");
+}
+
+#[test]
+fn baseline_fifty_writer_index_row_format_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema50-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 50)
+        .unwrap();
+    // Schema 50 stored the writer-index row untagged (no kind-tagged enum).
+    // Schema rejection precedes any row decode, so the placeholder bytes
+    // below are never interpreted.
+    write
+        .open_table(TableDefinition::<&[u8], &[u8]>::new(
+            "room_support_documents",
+        ))
+        .unwrap()
+        .insert([7_u8; 74].as_slice(), [8_u8; 16].as_slice())
+        .unwrap();
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::UnsupportedSchema {
+            found: 50,
+            supported: CURRENT_SCHEMA_VERSION,
+        })
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema50-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
@@ -1156,7 +1196,7 @@ fn baseline_forty_one_without_governance_evidence_is_rejected() {
         Store::open(Some(temp.path())),
         Err(StoreError::UnsupportedSchema {
             found: 41,
-            supported: 50,
+            supported: 51,
         })
     ));
 }
