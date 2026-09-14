@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::network::DesktopPacketNetworkError;
 
+#[cfg(test)]
+use super::enter_network_operation_gate;
 use super::{
     AppSnapshot, DesktopState, DesktopStateError, StartupAccount,
     content::ContentProviderActivitySnapshot, encode_id, friendship::FriendDeliveryPathSnapshot,
@@ -318,20 +320,56 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
-        let _operation = self.operations.lock().await;
-        self.ready_account()?;
-        let result = {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::PacketNetworkUnavailable)
+            .await?;
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            if !self.network_operation_is_current(context) {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
+            #[cfg(test)]
+            enter_network_operation_gate(&self.delivery_action_gates, |gates| {
+                gates.before_network.clone()
+            })
+            .await;
             let mut network = self.network.lock().await;
+            if !self.network_operation_is_current(context)
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
             let result = network
                 .retry_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms()?)
                 .await;
-            self.set_runtime_network_status(
+            let failure = packet_network_failure(result.as_ref().err());
+            if result.is_ok() && network.running_identity() != Some(context.identity) {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
+            (
+                result,
                 network.is_configured(),
                 network.is_running(),
-                packet_network_failure(result.as_ref().err()),
-            );
-            result
+                failure,
+            )
         };
+        #[cfg(test)]
+        enter_network_operation_gate(&self.delivery_action_gates, |gates| {
+            gates.before_commit.clone()
+        })
+        .await;
+        let _operation = self.operations.lock().await;
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        self.set_runtime_network_status_for_generation(
+            context.network_generation,
+            configured,
+            running,
+            failure,
+        );
         let report = result.map_err(|error| self.map_delivery_action_error(error))?;
         if report.unsupported > 0 {
             return Err(DesktopStateError::DeliveryNotRetryable);
@@ -350,29 +388,71 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PacketNetworkUnavailable);
         }
-        let _operation = self.operations.lock().await;
-        let StartupAccount::Ready(identity) = self.ready_account()? else {
-            unreachable!("ready_account returned a non-ready account")
-        };
+        let context = self
+            .capture_network_operation_context(DesktopStateError::PacketNetworkUnavailable)
+            .await?;
+        // Captured once, before transport, and reused for the local fallback below.
         let now_ms = now_ms()?;
-        let report = {
+        let (network_cancel, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            if !self.network_operation_is_current(context) {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
+            #[cfg(test)]
+            enter_network_operation_gate(&self.delivery_action_gates, |gates| {
+                gates.before_network.clone()
+            })
+            .await;
             let mut network = self.network.lock().await;
+            if !self.network_operation_is_current(context)
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
             let configured = network.is_configured();
             let network_cancel = network
                 .cancel_delivery(Arc::clone(&self.app), peer_account, delivery_id, now_ms)
                 .await;
-            let network_failure = packet_network_failure(network_cancel.as_ref().err());
-            let report = match network_cancel {
-                Ok(report) => Ok(report),
-                Err(_) => self
-                    .app
-                    .delivery_retry()
-                    .cancel_local(identity.account_id(), peer_account, delivery_id, now_ms)
-                    .await
-                    .map_err(|_| DesktopStateError::DeliveryAction),
-            };
-            self.set_runtime_network_status(configured, network.is_running(), network_failure);
-            report
+            let failure = packet_network_failure(network_cancel.as_ref().err());
+            if network_cancel.is_ok() && network.running_identity() != Some(context.identity) {
+                return Err(DesktopStateError::PacketNetworkUnavailable);
+            }
+            (network_cancel, configured, network.is_running(), failure)
+        };
+        #[cfg(test)]
+        enter_network_operation_gate(&self.delivery_action_gates, |gates| {
+            gates.before_commit.clone()
+        })
+        .await;
+        let _operation = self.operations.lock().await;
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::PacketNetworkUnavailable);
+        }
+        self.set_runtime_network_status_for_generation(
+            context.network_generation,
+            configured,
+            running,
+            failure,
+        );
+        // The local fallback is local-store-only (see
+        // `hub_app::delivery_retry::DeliveryRetry::cancel_local`, which delegates to
+        // `cancel_local_capture` and never touches the network), so running it here,
+        // under the freshly reacquired and revalidated `operations` lock, is safe.
+        let report = match network_cancel {
+            Ok(report) => Ok(report),
+            Err(_) => self
+                .app
+                .delivery_retry()
+                .cancel_local(
+                    context.identity.account_id(),
+                    peer_account,
+                    delivery_id,
+                    now_ms,
+                )
+                .await
+                .map_err(|_| DesktopStateError::DeliveryAction),
         };
         let report = report?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;

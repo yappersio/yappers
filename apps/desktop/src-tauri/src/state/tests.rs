@@ -1955,11 +1955,13 @@ async fn queued_pairing_cannot_restart_network_after_shutdown_begins() {
     }
     drop(operation);
 
+    // Approval releases `operations` between its phases, so the queued shutdown
+    // can own the lock in between; both futures must be polled.
+    let (approved, _) = tokio::join!(approve, shutdown);
     assert!(matches!(
-        approve.await,
+        approved,
         Err(DesktopStateError::PairingUnavailable)
     ));
-    let _ = shutdown.await;
     assert!(!state.network.lock().await.is_running());
     drop(pending);
 }

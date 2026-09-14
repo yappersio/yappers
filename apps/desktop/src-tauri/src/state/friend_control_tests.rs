@@ -10,31 +10,29 @@ use hub_net::EndpointMode;
 use super::{
     AccountSnapshot, DesktopNetworkFailure, DesktopState, DesktopStateError,
     EMBEDDED_MAILBOX_DIRECTORY, EmbeddedMailboxConfig, MailboxStatus, NetworkCondition,
-    friendship::{
-        FriendControlResponse, FriendControlTestGate, FriendControlTestGates,
-        FriendDeliveryPathSnapshot,
-    },
+    NetworkOperationTestGate, NetworkOperationTestGates,
+    friendship::{FriendControlResponse, FriendDeliveryPathSnapshot},
 };
 
 const ACCOUNT_A_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 const ACCOUNT_B_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
-const SHORT_WAIT: Duration = Duration::from_secs(5);
-const COMMAND_WAIT: Duration = Duration::from_secs(15);
+pub(super) const SHORT_WAIT: Duration = Duration::from_secs(5);
+pub(super) const COMMAND_WAIT: Duration = Duration::from_secs(15);
 
-struct FriendPair {
+pub(super) struct FriendPair {
     _directory_a: tempfile::TempDir,
     _directory_b: tempfile::TempDir,
-    state_a: Arc<DesktopState>,
-    state_b: Arc<DesktopState>,
-    account_a_id: String,
-    account_b_id: String,
-    friend_invite_b: String,
+    pub(super) state_a: Arc<DesktopState>,
+    pub(super) state_b: Arc<DesktopState>,
+    pub(super) account_a_id: String,
+    pub(super) account_b_id: String,
+    pub(super) friend_invite_b: String,
 }
 
 impl FriendPair {
-    async fn open() -> Self {
+    pub(super) async fn open() -> Self {
         let directory_a = tempfile::tempdir().unwrap();
         let directory_b = tempfile::tempdir().unwrap();
         let state_a = Arc::new(
@@ -84,9 +82,9 @@ impl FriendPair {
         }
     }
 
-    async fn shutdown(self) {
-        *self.state_a.friend_control_gates.lock().await = FriendControlTestGates::default();
-        *self.state_b.friend_control_gates.lock().await = FriendControlTestGates::default();
+    pub(super) async fn shutdown(self) {
+        *self.state_a.friend_control_gates.lock().await = NetworkOperationTestGates::default();
+        *self.state_b.friend_control_gates.lock().await = NetworkOperationTestGates::default();
         assert!(
             tokio::time::timeout(COMMAND_WAIT, self.state_a.shutdown_network())
                 .await
@@ -115,7 +113,10 @@ fn assert_direct_response(response: &FriendControlResponse, expected_account_id:
     assert_eq!(account.account_id, expected_account_id);
 }
 
-async fn assert_operations_queries_progress(state: &DesktopState, peer_account_id: &str) {
+pub(super) async fn assert_operations_queries_progress(
+    state: &DesktopState,
+    peer_account_id: &str,
+) {
     tokio::time::timeout(SHORT_WAIT, state.recent_activity())
         .await
         .expect("recent activity must not wait for friend network work")
@@ -156,8 +157,8 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let pair = FriendPair::open().await;
 
-        let request_gate = FriendControlTestGate::default();
-        *pair.state_a.friend_control_gates.lock().await = FriendControlTestGates {
+        let request_gate = NetworkOperationTestGate::default();
+        *pair.state_a.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(request_gate.clone()),
             before_commit: None,
         };
@@ -182,8 +183,8 @@ async fn friend_request_and_accept_release_operations_during_network_work() {
         assert_direct_response(&requested, &pair.account_a_id);
         assert_contact_state(&pair.state_b, "pending");
 
-        let accept_gate = FriendControlTestGate::default();
-        *pair.state_b.friend_control_gates.lock().await = FriendControlTestGates {
+        let accept_gate = NetworkOperationTestGate::default();
+        *pair.state_b.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: Some(accept_gate.clone()),
             before_commit: None,
         };
@@ -217,8 +218,8 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
     tokio::time::timeout(Duration::from_secs(60), async {
         let pair = FriendPair::open().await;
 
-        let request_gate = FriendControlTestGate::default();
-        *pair.state_a.friend_control_gates.lock().await = FriendControlTestGates {
+        let request_gate = NetworkOperationTestGate::default();
+        *pair.state_a.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: None,
             before_commit: Some(request_gate.clone()),
         };
@@ -252,8 +253,8 @@ async fn stale_friend_request_and_accept_results_do_not_publish_state() {
             request_condition
         );
         let request_id = pending_request_id(&pair.state_b);
-        let accept_gate = FriendControlTestGate::default();
-        *pair.state_b.friend_control_gates.lock().await = FriendControlTestGates {
+        let accept_gate = NetworkOperationTestGate::default();
+        *pair.state_b.friend_control_gates.lock().await = NetworkOperationTestGates {
             before_network: None,
             before_commit: Some(accept_gate.clone()),
         };
@@ -300,7 +301,7 @@ async fn stale_embedded_mailbox_startup_retains_newer_network_condition() {
         });
         let state = Arc::new(state);
         let startup_generation = state.network_generation_value.load(Ordering::Acquire);
-        let gate = FriendControlTestGate::default();
+        let gate = NetworkOperationTestGate::default();
         *state.embedded_mailbox_publication_gate.lock().await = Some(gate.clone());
         let startup_state = Arc::clone(&state);
         let startup = tokio::spawn(async move {

@@ -136,9 +136,13 @@ pub struct DesktopState {
     #[cfg(test)]
     friend_invite_publication_gates: AsyncMutex<FriendInvitePublicationTestGates>,
     #[cfg(test)]
-    friend_control_gates: AsyncMutex<friendship::FriendControlTestGates>,
+    friend_control_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
-    embedded_mailbox_publication_gate: AsyncMutex<Option<friendship::FriendControlTestGate>>,
+    delivery_action_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
+    pairing_approval_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
+    embedded_mailbox_publication_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
@@ -927,6 +931,63 @@ impl ContentStorageInitializationReport {
     }
 }
 
+/// The session/network-generation/identity binding a transport command (friend
+/// invite publication, friend request/accept, packet retry/cancel, pairing
+/// approval) captures before releasing `self.operations` to perform network
+/// work, and revalidates against once that work completes.
+#[derive(Clone, Copy)]
+pub(super) struct NetworkOperationContext {
+    session_id: u64,
+    network_generation: u64,
+    identity: LocalIdentity,
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct NetworkOperationTestGate {
+    entered: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+#[cfg(test)]
+impl NetworkOperationTestGate {
+    pub(super) async fn wait_until_entered(&self) {
+        self.entered.notified().await;
+    }
+
+    pub(super) fn release(&self) {
+        self.release.notify_one();
+    }
+
+    pub(super) async fn enter(&self) {
+        self.entered.notify_one();
+        self.release.notified().await;
+    }
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub(super) struct NetworkOperationTestGates {
+    pub(super) before_network: Option<NetworkOperationTestGate>,
+    pub(super) before_commit: Option<NetworkOperationTestGate>,
+}
+
+/// Clones the selected gate (if any) out of `gates` and parks on it, without
+/// holding the gates mutex while parked.
+#[cfg(test)]
+async fn enter_network_operation_gate(
+    gates: &AsyncMutex<NetworkOperationTestGates>,
+    select: impl FnOnce(&NetworkOperationTestGates) -> Option<NetworkOperationTestGate>,
+) {
+    let gate = {
+        let guard = gates.lock().await;
+        select(&guard)
+    };
+    if let Some(gate) = gate {
+        gate.enter().await;
+    }
+}
+
 impl DesktopState {
     pub async fn network_route_report(&self) -> Option<hub_app::AccountNetworkRouteReport> {
         self.network.lock().await.route_report()
@@ -1190,7 +1251,11 @@ impl DesktopState {
                 FriendInvitePublicationTestGates::default(),
             ),
             #[cfg(test)]
-            friend_control_gates: AsyncMutex::new(friendship::FriendControlTestGates::default()),
+            friend_control_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            delivery_action_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            pairing_approval_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             embedded_mailbox_publication_gate: AsyncMutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
@@ -1874,6 +1939,43 @@ impl DesktopState {
             && self.network_generation_value.load(Ordering::Acquire) == generation
     }
 
+    /// Captures the session/generation/identity binding a transport command must stay
+    /// current against while it performs network work outside `self.operations`.
+    ///
+    /// Takes `self.operations` only long enough to read that state; the returned
+    /// context is later revalidated (via `network_operation_is_current`) under a
+    /// fresh, short-lived `self.operations` acquisition once network work completes.
+    /// `shutdown_error` is returned verbatim if shutdown has already begun; a
+    /// non-ready account always surfaces `ready_account`'s own error, so a caller
+    /// that needs a different not-ready mapping (pairing) must map the returned
+    /// error itself.
+    async fn capture_network_operation_context(
+        &self,
+        shutdown_error: DesktopStateError,
+    ) -> Result<NetworkOperationContext, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(shutdown_error);
+        }
+        let StartupAccount::Ready(identity) = self.ready_account()? else {
+            unreachable!("ready_account returned a non-ready account");
+        };
+        Ok(NetworkOperationContext {
+            session_id: self.session_id,
+            network_generation: self.network_generation_value.load(Ordering::Acquire),
+            identity,
+        })
+    }
+
+    fn network_operation_is_current(&self, context: NetworkOperationContext) -> bool {
+        !self.shutting_down.load(Ordering::Acquire)
+            && self.session_id == context.session_id
+            && self.network_generation_is_current(context.network_generation)
+            && self.account.lock().is_ok_and(|account| {
+                matches!(*account, StartupAccount::Ready(identity) if identity == context.identity)
+            })
+    }
+
     fn account_matches(&self, account_id: AccountId) -> bool {
         self.account.lock().is_ok_and(|account| match *account {
             StartupAccount::Ready(identity)
@@ -2031,25 +2133,58 @@ impl DesktopState {
         if self.shutting_down.load(Ordering::Acquire) {
             return Err(DesktopStateError::PairingUnavailable);
         }
-        let _operation = self.operations.lock().await;
-        if self.shutting_down.load(Ordering::Acquire) {
-            return Err(DesktopStateError::PairingUnavailable);
-        }
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        if !matches!(account, StartupAccount::Ready(_)) {
-            return Err(DesktopStateError::PairingUnavailable);
-        }
-
-        let result = {
+        let context = self
+            .capture_network_operation_context(DesktopStateError::PairingUnavailable)
+            .await
+            .map_err(|error| match error {
+                DesktopStateError::StateUnavailable => error,
+                _ => DesktopStateError::PairingUnavailable,
+            })?;
+        let (result, configured, running, failure) = {
+            let _network_owner = self.network_owner_transition.lock().await;
+            if !self.network_operation_is_current(context) {
+                return Err(DesktopStateError::PairingUnavailable);
+            }
+            #[cfg(test)]
+            enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
+                gates.before_network.clone()
+            })
+            .await;
             let mut network = self.network.lock().await;
+            if !self.network_operation_is_current(context)
+                || network
+                    .running_identity()
+                    .is_some_and(|identity| identity != context.identity)
+            {
+                return Err(DesktopStateError::PairingUnavailable);
+            }
             let result = network.approve_pairing(Arc::clone(&self.app), &qr).await;
             let failure = pairing_network_failure(result.as_ref().err());
-            self.set_runtime_network_status(network.is_configured(), network.is_running(), failure);
-            result
+            if result.is_ok() && network.running_identity() != Some(context.identity) {
+                return Err(DesktopStateError::PairingUnavailable);
+            }
+            (
+                result,
+                network.is_configured(),
+                network.is_running(),
+                failure,
+            )
         };
+        #[cfg(test)]
+        enter_network_operation_gate(&self.pairing_approval_gates, |gates| {
+            gates.before_commit.clone()
+        })
+        .await;
+        let _operation = self.operations.lock().await;
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::PairingUnavailable);
+        }
+        self.set_runtime_network_status_for_generation(
+            context.network_generation,
+            configured,
+            running,
+            failure,
+        );
         let report = result.map_err(|error| {
             self.revision.fetch_add(1, Ordering::AcqRel);
             match error {
@@ -2066,7 +2201,7 @@ impl DesktopState {
             .map_err(|_| DesktopStateError::StateUnavailable)? = None;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         Ok(ApprovedPairingResponse {
-            snapshot: self.build_snapshot(account, revision)?,
+            snapshot: self.build_snapshot(StartupAccount::Ready(context.identity), revision)?,
             paired_device_id: encode_id(report.bootstrap.device_id.as_bytes()),
             paired_device_generation: report.bootstrap.device_generation,
         })
@@ -2936,6 +3071,9 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
 #[cfg(test)]
 #[path = "state/friend_control_tests.rs"]
 mod friend_control_tests;
+#[cfg(test)]
+#[path = "state/network_operation_lock_tests.rs"]
+mod network_operation_lock_tests;
 #[cfg(test)]
 #[path = "state/recovery_test_support.rs"]
 mod recovery_test_support;

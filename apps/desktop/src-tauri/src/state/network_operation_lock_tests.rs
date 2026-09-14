@@ -1,0 +1,377 @@
+#![cfg(windows)]
+
+use std::{sync::Arc, time::Duration};
+
+use hub_mailbox::{MailboxService, MailboxServiceConfig};
+use hub_net::EndpointMode;
+use tokio::time::timeout;
+
+use super::{
+    AccountSnapshot, DesktopNetworkConfig, DesktopState, DesktopStateError,
+    NetworkOperationTestGate, NetworkOperationTestGates,
+    friend_control_tests::{
+        COMMAND_WAIT, FriendPair, SHORT_WAIT, assert_operations_queries_progress,
+    },
+};
+
+/// A delivery id that never exists in the outbox. A real queued packet cannot
+/// stay pending deterministically once the peer is reachable (background
+/// delivery may resolve it first), so these lock tests use a missing delivery:
+/// the network action and the local cancel fallback both fail with a stable
+/// typed error, while staleness is decided before either result is mapped.
+fn unknown_delivery_id() -> String {
+    "00".repeat(16)
+}
+
+/// Queries that take `operations` without depending on a peer conversation.
+async fn assert_account_queries_progress(state: &DesktopState) {
+    timeout(SHORT_WAIT, state.recent_activity())
+        .await
+        .expect("recent activity must not wait for network work")
+        .unwrap();
+    timeout(SHORT_WAIT, state.activity_page(None))
+        .await
+        .expect("activity page must not wait for network work")
+        .unwrap();
+}
+
+#[tokio::test]
+async fn delivery_retry_and_cancel_release_operations_during_network_work() {
+    timeout(Duration::from_secs(60), async {
+        let pair = FriendPair::open().await;
+
+        let retry_gate = NetworkOperationTestGate::default();
+        *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(retry_gate.clone()),
+            before_commit: None,
+        };
+        let retry_state = Arc::clone(&pair.state_a);
+        let peer = pair.account_b_id.clone();
+        let retry = tokio::spawn(async move {
+            retry_state
+                .retry_delivery(peer, unknown_delivery_id())
+                .await
+        });
+        timeout(SHORT_WAIT, retry_gate.wait_until_entered())
+            .await
+            .expect("delivery retry must reach its network gate");
+        assert_operations_queries_progress(&pair.state_a, &pair.account_b_id).await;
+        assert!(!retry.is_finished());
+        retry_gate.release();
+        assert!(matches!(
+            timeout(COMMAND_WAIT, retry)
+                .await
+                .expect("delivery retry must finish after gate release")
+                .unwrap(),
+            Err(DesktopStateError::DeliveryAction)
+        ));
+
+        let cancel_gate = NetworkOperationTestGate::default();
+        *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(cancel_gate.clone()),
+            before_commit: None,
+        };
+        let cancel_state = Arc::clone(&pair.state_a);
+        let peer = pair.account_b_id.clone();
+        let cancel = tokio::spawn(async move {
+            cancel_state
+                .cancel_delivery(peer, unknown_delivery_id())
+                .await
+        });
+        timeout(SHORT_WAIT, cancel_gate.wait_until_entered())
+            .await
+            .expect("delivery cancel must reach its network gate");
+        assert_operations_queries_progress(&pair.state_a, &pair.account_b_id).await;
+        assert!(!cancel.is_finished());
+        cancel_gate.release();
+        // The failed network cancel falls back to the local cancel, which misses too.
+        assert!(matches!(
+            timeout(COMMAND_WAIT, cancel)
+                .await
+                .expect("delivery cancel must finish after gate release")
+                .unwrap(),
+            Err(DesktopStateError::DeliveryAction)
+        ));
+
+        *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates::default();
+        pair.shutdown().await;
+    })
+    .await
+    .expect("delivery lock extraction test must not hang");
+}
+
+#[tokio::test]
+async fn stale_delivery_retry_and_cancel_results_do_not_publish_state() {
+    timeout(Duration::from_secs(60), async {
+        let pair = FriendPair::open().await;
+
+        let retry_gate = NetworkOperationTestGate::default();
+        *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates {
+            before_network: None,
+            before_commit: Some(retry_gate.clone()),
+        };
+        let retry_state = Arc::clone(&pair.state_a);
+        let peer = pair.account_b_id.clone();
+        let retry = tokio::spawn(async move {
+            retry_state
+                .retry_delivery(peer, unknown_delivery_id())
+                .await
+        });
+        timeout(COMMAND_WAIT, retry_gate.wait_until_entered())
+            .await
+            .expect("delivery retry must reach its commit gate");
+        let retry_operation = pair.state_a.operations.lock().await;
+        pair.state_a.begin_network_generation();
+        let retry_revision = pair.state_a.revision();
+        let retry_condition = pair.state_a.network_diagnostic_condition();
+        retry_gate.release();
+        assert!(!retry.is_finished());
+        drop(retry_operation);
+        // A current result would map to `DeliveryAction` and bump the revision.
+        assert!(matches!(
+            timeout(COMMAND_WAIT, retry)
+                .await
+                .expect("stale delivery retry must finish")
+                .unwrap(),
+            Err(DesktopStateError::PacketNetworkUnavailable)
+        ));
+        assert_eq!(pair.state_a.revision(), retry_revision);
+        assert_eq!(pair.state_a.network_diagnostic_condition(), retry_condition);
+
+        let cancel_gate = NetworkOperationTestGate::default();
+        *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates {
+            before_network: None,
+            before_commit: Some(cancel_gate.clone()),
+        };
+        let cancel_state = Arc::clone(&pair.state_a);
+        let peer = pair.account_b_id.clone();
+        let cancel = tokio::spawn(async move {
+            cancel_state
+                .cancel_delivery(peer, unknown_delivery_id())
+                .await
+        });
+        timeout(COMMAND_WAIT, cancel_gate.wait_until_entered())
+            .await
+            .expect("delivery cancel must reach its commit gate");
+        let cancel_operation = pair.state_a.operations.lock().await;
+        pair.state_a.begin_network_generation();
+        let cancel_revision = pair.state_a.revision();
+        let cancel_condition = pair.state_a.network_diagnostic_condition();
+        cancel_gate.release();
+        assert!(!cancel.is_finished());
+        drop(cancel_operation);
+        // The network cancel failed; a local fallback that ran would surface
+        // `DeliveryAction` instead of the stale rejection.
+        assert!(matches!(
+            timeout(COMMAND_WAIT, cancel)
+                .await
+                .expect("stale delivery cancel must finish")
+                .unwrap(),
+            Err(DesktopStateError::PacketNetworkUnavailable)
+        ));
+        assert_eq!(pair.state_a.revision(), cancel_revision);
+        assert_eq!(
+            pair.state_a.network_diagnostic_condition(),
+            cancel_condition
+        );
+
+        *pair.state_a.delivery_action_gates.lock().await = NetworkOperationTestGates::default();
+        pair.shutdown().await;
+    })
+    .await
+    .expect("delivery stale-result test must not hang");
+}
+
+/// Owner + joiner fixture for `approve_pairing`, mirroring
+/// `created_account_can_approve_real_local_pairing` in `state/tests.rs`.
+struct PairingFixture {
+    _mailbox_directory: tempfile::TempDir,
+    mailbox: MailboxService,
+    _owner_directory: tempfile::TempDir,
+    owner: Arc<DesktopState>,
+    _joiner_directory: tempfile::TempDir,
+    joiner: Arc<DesktopState>,
+    pairing_code: String,
+}
+
+impl PairingFixture {
+    async fn open() -> Self {
+        let mailbox_directory = tempfile::tempdir().unwrap();
+        let mailbox = MailboxService::start(
+            MailboxServiceConfig::load_or_create(
+                Some(mailbox_directory.path()),
+                EndpointMode::LocalOnly,
+            )
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+        let route =
+            hub_app::DefaultMailboxRoute::from_endpoint_addr(mailbox.endpoint_addr()).unwrap();
+
+        let owner_directory = tempfile::tempdir().unwrap();
+        let owner = Arc::new(
+            DesktopState::open_with_network(
+                Some(owner_directory.path()),
+                Some(DesktopNetworkConfig::local(route.clone())),
+            )
+            .unwrap(),
+        );
+        let created = owner.create_account().await.unwrap();
+        let phrase = created
+            .backup_words
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let verification = hub_app::BACKUP_VERIFICATION_POSITIONS
+            .map(|position| phrase[position].clone())
+            .to_vec();
+        owner.confirm_account_backup(verification).await.unwrap();
+        owner.start_network().await.unwrap();
+
+        let joiner_directory = tempfile::tempdir().unwrap();
+        let joiner = Arc::new(
+            DesktopState::open_with_network(
+                Some(joiner_directory.path()),
+                Some(DesktopNetworkConfig::local(route)),
+            )
+            .unwrap(),
+        );
+        let started = joiner.prepare_joiner_pairing().await.unwrap();
+        let AccountSnapshot::Uninitialized {
+            pairing: Some(super::JoinerPairingSnapshot::Waiting { pairing_code, .. }),
+        } = &started.snapshot.account
+        else {
+            panic!("joiner should expose pairing code");
+        };
+        let pairing_code = pairing_code.to_string();
+        let attempt_id = started.attempt_id;
+        let task_joiner = Arc::clone(&joiner);
+        let progress_joiner = Arc::clone(&joiner);
+        let task = tokio::spawn(async move {
+            let result = started
+                .attempt
+                .complete(started.cancel, move |progress| {
+                    progress_joiner.update_joiner_pairing_progress(attempt_id, progress);
+                })
+                .await;
+            task_joiner.finish_joiner_pairing(attempt_id, result).await;
+        });
+        started.task_registration.send(task).unwrap();
+
+        Self {
+            _mailbox_directory: mailbox_directory,
+            mailbox,
+            _owner_directory: owner_directory,
+            owner,
+            _joiner_directory: joiner_directory,
+            joiner,
+            pairing_code,
+        }
+    }
+
+    async fn wait_for_joiner_ready(&self) -> super::ReadyAccountSnapshot {
+        timeout(Duration::from_secs(20), async {
+            loop {
+                let snapshot = self.joiner.snapshot().unwrap();
+                if let AccountSnapshot::Ready(account) = snapshot.account {
+                    break account;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("joiner must reach ready state")
+    }
+
+    async fn shutdown(self) {
+        self.joiner.shutdown_network().await;
+        assert!(self.owner.shutdown_network().await.is_clean());
+        self.mailbox.shutdown().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn pairing_approval_releases_operations_during_network_work() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open().await;
+
+        let gate = NetworkOperationTestGate::default();
+        *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(gate.clone()),
+            before_commit: None,
+        };
+        let owner = Arc::clone(&fixture.owner);
+        let pairing_code = fixture.pairing_code.clone();
+        let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        timeout(SHORT_WAIT, gate.wait_until_entered())
+            .await
+            .expect("pairing approval must reach its network gate");
+        assert_account_queries_progress(&fixture.owner).await;
+        assert!(!approve.is_finished());
+        gate.release();
+        let approved = timeout(COMMAND_WAIT, approve)
+            .await
+            .expect("pairing approval must finish after gate release")
+            .unwrap()
+            .unwrap();
+        let joined = fixture.wait_for_joiner_ready().await;
+        assert_eq!(approved.paired_device_id, joined.device_id);
+        assert_eq!(approved.paired_device_generation, joined.device_generation);
+
+        *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates::default();
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("pairing approval lock extraction test must not hang");
+}
+
+#[tokio::test]
+async fn stale_pairing_approval_result_does_not_publish_state() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open().await;
+        *fixture.owner.friend_invite.lock().unwrap() = Some("stale-invite".to_owned());
+
+        let gate = NetworkOperationTestGate::default();
+        *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates {
+            before_network: None,
+            before_commit: Some(gate.clone()),
+        };
+        let owner = Arc::clone(&fixture.owner);
+        let pairing_code = fixture.pairing_code.clone();
+        let approve = tokio::spawn(async move { owner.approve_pairing(pairing_code).await });
+        timeout(COMMAND_WAIT, gate.wait_until_entered())
+            .await
+            .expect("pairing approval must reach its commit gate");
+        let operation = fixture.owner.operations.lock().await;
+        fixture.owner.begin_network_generation();
+        let revision = fixture.owner.revision();
+        let condition = fixture.owner.network_diagnostic_condition();
+        gate.release();
+        assert!(!approve.is_finished());
+        drop(operation);
+        assert!(matches!(
+            timeout(COMMAND_WAIT, approve)
+                .await
+                .expect("stale pairing approval must finish")
+                .unwrap(),
+            Err(DesktopStateError::PairingUnavailable)
+        ));
+        assert_eq!(fixture.owner.revision(), revision);
+        assert_eq!(fixture.owner.network_diagnostic_condition(), condition);
+        assert_eq!(
+            *fixture.owner.friend_invite.lock().unwrap(),
+            Some("stale-invite".to_owned())
+        );
+
+        // The durable network effect stands even though this call reports the
+        // stale rejection, matching the friendship command contract.
+        let joined = fixture.wait_for_joiner_ready().await;
+        assert!(!joined.device_id.is_empty());
+
+        *fixture.owner.pairing_approval_gates.lock().await = NetworkOperationTestGates::default();
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("stale pairing approval test must not hang");
+}
