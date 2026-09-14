@@ -699,6 +699,95 @@ async fn content_storage_initializes_reconciles_and_shuts_down() {
 }
 
 #[tokio::test]
+async fn concurrent_content_storage_initialization_is_single_flight() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+
+    let (first, second) = tokio::join!(
+        state.initialize_content_storage(),
+        state.initialize_content_storage(),
+    );
+
+    let first = first.unwrap();
+    let second = second.unwrap();
+    assert_eq!(first, second);
+    assert!(state.content_blobs.lock().await.is_some());
+    assert!(state.network.lock().await.has_content_runtime());
+}
+
+#[tokio::test]
+async fn content_storage_start_success_publishes_revision_and_clears_degradation() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    assert_eq!(state.set_content_storage_degraded(true), Some(1));
+    let before = state.revision();
+
+    let revision = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.start_content_storage(),
+    )
+    .await
+    .expect("start_content_storage must not hang");
+
+    assert_eq!(revision, Some(before + 1));
+    assert!(!state.content_storage_degraded.load(Ordering::Acquire));
+    assert!(state.content_blobs.lock().await.is_some());
+
+    // A second call is idempotent: content storage is already open and
+    // healthy, so nothing visibly changes and no revision is published.
+    let repeat_before = state.revision();
+    let repeat = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.start_content_storage(),
+    )
+    .await
+    .expect("repeated start_content_storage must not hang");
+    assert_eq!(repeat, None);
+    assert_eq!(state.revision(), repeat_before);
+}
+
+#[tokio::test]
+async fn content_storage_start_failure_marks_degraded_and_publishes_revision() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    // Pre-create a plain file where the content blob directory must go, so
+    // `FilesystemBlobStore::load` fails deterministically with a real I/O
+    // error instead of a simulated one.
+    let root = state.app.store().data_dir().join(CONTENT_BLOB_DIRECTORY);
+    std::fs::write(&root, b"not a directory").unwrap();
+    let before = state.revision();
+
+    let revision = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.start_content_storage(),
+    )
+    .await
+    .expect("start_content_storage must not hang");
+
+    assert_eq!(revision, Some(before + 1));
+    assert!(state.content_storage_degraded.load(Ordering::Acquire));
+    assert!(state.content_blobs.lock().await.is_none());
+}
+
+#[tokio::test]
+async fn content_storage_start_after_shutdown_begins_does_not_mark_degraded() {
+    let directory = tempfile::tempdir().unwrap();
+    let state = DesktopState::open_with_network(Some(directory.path()), None).unwrap();
+    state.shutting_down.store(true, Ordering::Release);
+
+    let revision = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        state.start_content_storage(),
+    )
+    .await
+    .expect("start_content_storage must not hang");
+
+    assert_eq!(revision, None);
+    assert!(!state.content_storage_degraded.load(Ordering::Acquire));
+    assert!(state.content_blobs.lock().await.is_none());
+}
+
+#[tokio::test]
 async fn branding_release_is_drained_before_full_network_start() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

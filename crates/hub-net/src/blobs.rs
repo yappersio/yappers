@@ -64,6 +64,9 @@ pub struct FilesystemBlobStore {
 impl FilesystemBlobStore {
     pub async fn load(root: impl AsRef<Path>) -> Result<Self, BlobStoreError> {
         let root = root.as_ref();
+        // Iroh Blobs builds and drops its own runtime when the store actor fails to open,
+        // which does not return promptly for an unusable root; reject that root first.
+        std::fs::create_dir_all(root).map_err(|error| BlobStoreError::upstream("root", error))?;
         let gc = BlobGcController::new();
         let mut options = Options::new(root);
         options.gc = Some(gc.config());

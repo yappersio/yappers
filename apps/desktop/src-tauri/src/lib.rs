@@ -58,11 +58,11 @@ pub fn run() {
                         return Err(error.into());
                     }
                 };
-            tauri::async_runtime::block_on(state.initialize_content_storage())?;
             app.manage(state);
             window_lifecycle::install(app)?;
             invalidation::spawn(app.handle().clone());
             spawn_network_start(app.handle().clone());
+            spawn_content_storage_start(app.handle().clone());
             spawn_content_gc(app.handle().clone());
             Ok(())
         })
@@ -177,6 +177,18 @@ fn spawn_network_start(app: AppHandle) {
     });
 }
 
+fn spawn_content_storage_start(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        if let Some(revision) = app
+            .state::<state::DesktopState>()
+            .start_content_storage()
+            .await
+        {
+            commands::emit_revision(&app, revision);
+        }
+    });
+}
+
 fn spawn_content_gc(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(15 * 60));
@@ -242,6 +254,31 @@ mod tests {
     fn run_registers_avatar_protocol() {
         let source = include_str!("lib.rs");
         assert!(source.contains("avatar_protocol::register(builder)"));
+    }
+
+    #[test]
+    fn content_storage_start_is_spawned_after_window_lifecycle_install() {
+        let source = include_str!("lib.rs");
+        let setup = source
+            .split_once(".setup(|app| {")
+            .and_then(|(_, rest)| rest.split_once(".invoke_handler("))
+            .map(|(setup, _)| setup)
+            .expect("Tauri setup closure is present");
+        let blocking_init = ["block_on(state.", "initialize_content_storage())"].concat();
+        assert!(
+            !setup.contains(&blocking_init),
+            "setup must not synchronously block on content storage initialization"
+        );
+        let install_at = setup
+            .find("window_lifecycle::install(app)?;")
+            .expect("window_lifecycle::install is called during setup");
+        let spawn_at = setup
+            .find("spawn_content_storage_start(app.handle().clone());")
+            .expect("content storage start task is spawned during setup");
+        assert!(
+            install_at < spawn_at,
+            "content storage start must be spawned after window_lifecycle::install"
+        );
     }
 
     #[test]

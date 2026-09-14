@@ -10,6 +10,25 @@ async fn stalled_space_blob_get_hits_idle_deadline() {
     assert!(matches!(error, BlobStoreError::SpaceBlobFetchIdleTimeout));
 }
 
+#[tokio::test]
+async fn load_rejects_non_directory_root_without_hanging() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().join("blobs");
+    std::fs::write(&root, b"not a directory").unwrap();
+
+    let error = tokio::time::timeout(Duration::from_secs(5), FilesystemBlobStore::load(&root))
+        .await
+        .expect("an unusable blob root must fail promptly")
+        .expect_err("a file cannot be a blob store root");
+    assert!(matches!(
+        error,
+        BlobStoreError::Upstream {
+            operation: "root",
+            ..
+        }
+    ));
+}
+
 #[test]
 fn pin_names_are_fixed_and_do_not_contain_user_metadata() {
     let name = content_pin_name(ContentId::from_bytes([7; 32]));

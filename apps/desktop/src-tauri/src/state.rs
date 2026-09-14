@@ -1324,6 +1324,25 @@ impl DesktopState {
         }
     }
 
+    /// Opens content storage outside Tauri setup. Initialization is
+    /// single-flight and idempotent, so this may race `start_network`'s lazy
+    /// initialization. The degraded flag is always applied independently of
+    /// any network generation; the returned revision also covers a change the
+    /// generation-scoped path inside initialization already published.
+    pub(crate) async fn start_content_storage(&self) -> Option<u64> {
+        let before = self.revision.load(Ordering::Acquire);
+        let degraded = match self.initialize_content_storage().await {
+            Ok(report) => report.degraded(),
+            Err(DesktopContentInitializationError::ShuttingDown) => return None,
+            Err(_) => true,
+        };
+        self.set_content_storage_degraded_if_active(degraded)
+            .or_else(|| {
+                let after = self.revision.load(Ordering::Acquire);
+                (after != before).then_some(after)
+            })
+    }
+
     async fn ensure_embedded_mailbox(&self) -> Result<(), DesktopStateError> {
         self.ensure_embedded_mailbox_for_generation(
             self.network_generation_value.load(Ordering::Acquire),
