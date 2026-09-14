@@ -32,6 +32,7 @@ impl RoomOperationKind {
     pub const METADATA: Self = Self(5);
     pub const CORE_CONTROL: Self = Self(6);
     pub const WRITER_LANE_CONTROL: Self = Self(7);
+    pub const GENERATION_CHECKPOINT: Self = Self(8);
 
     #[must_use]
     pub const fn code(self) -> u16 {
@@ -47,6 +48,7 @@ impl RoomOperationKind {
             5 => Ok(Self::METADATA),
             6 => Ok(Self::CORE_CONTROL),
             7 => Ok(Self::WRITER_LANE_CONTROL),
+            8 => Ok(Self::GENERATION_CHECKPOINT),
             _ => Err(RoomOperationShapeError::UnknownOperationKind),
         }
     }

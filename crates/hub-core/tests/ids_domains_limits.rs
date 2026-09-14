@@ -503,6 +503,10 @@ fn identifier_domain_registry_is_exact() {
             "hub.room-scoped-writer-change-actor.v1",
         ),
         (
+            IdentifierDomain::RoomScopedCheckpointAnchorActor,
+            "hub.room-scoped-checkpoint-anchor-actor.v1",
+        ),
+        (
             IdentifierDomain::RoomScopedDocument,
             "hub.room-scoped-document-id.v1",
         ),
