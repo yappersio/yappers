@@ -44,11 +44,14 @@ mod room_support_staging;
 pub use room_support_staging::{
     AcceptedRoomScopedCheckpoint, PredecessorEvidenceMismatch, RoomScopedCheckpointAcceptanceError,
     RoomScopedCheckpointPredecessorEvidence, RoomScopedCheckpointVerificationError,
-    RoomScopedWriterTransitionAdmissionError, RoomSupportCausalClosureError,
-    RoomSupportCausalClosureSummary, RoomSupportDependencyError, RoomSupportDocumentLookup,
-    RoomSupportDocumentSlot, RoomSupportFrontierError, RoomSupportOperationLookup,
-    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportDocumentError,
-    StagedRoomSupportSignatureError, VerifiedRoomScopedCheckpoint,
+    RoomScopedSupportCompletion, RoomScopedSupportCompletionError,
+    RoomScopedSupportCompletionInput, RoomScopedSupportCompletionSummary, RoomScopedSupportGap,
+    RoomScopedSupportGapEntry, RoomScopedSupportGenerationEvidence,
+    RoomScopedSupportGenerationOutcome, RoomScopedWriterTransitionAdmissionError,
+    RoomSupportCausalClosureError, RoomSupportCausalClosureSummary, RoomSupportDependencyError,
+    RoomSupportDocumentLookup, RoomSupportDocumentSlot, RoomSupportFrontierError,
+    RoomSupportOperationLookup, RoomSupportStagingError, RoomSupportStagingStatus,
+    StagedRoomSupportDocumentError, StagedRoomSupportSignatureError, VerifiedRoomScopedCheckpoint,
     VerifiedRoomScopedWriterTransition,
 };
 mod physical_blobs;
