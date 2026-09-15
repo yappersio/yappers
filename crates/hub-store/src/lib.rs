@@ -42,6 +42,7 @@ mod peer_governance;
 mod peer_governance_refresh;
 mod room_support_staging;
 pub use room_support_staging::{
+    PredecessorEvidenceMismatch, RoomScopedCheckpointPredecessorEvidence,
     RoomScopedCheckpointVerificationError, RoomSupportCausalClosureError,
     RoomSupportCausalClosureSummary, RoomSupportDependencyError, RoomSupportDocumentLookup,
     RoomSupportFrontierError, RoomSupportOperationLookup, RoomSupportStagingError,
