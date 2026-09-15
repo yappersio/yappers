@@ -155,6 +155,14 @@ pub struct DesktopState {
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     account_lifecycle_gates: AsyncMutex<NetworkOperationTestGates>,
+    /// Parks `shutdown_network_with_content_deadlines` immediately before
+    /// `shutdown_content_storage`, after `self.operations` has already been
+    /// released for the network/mailbox teardown - lets tests observe that
+    /// operations-only queries and post-flag commands are not blocked behind
+    /// the rest of teardown. See M09 lock-narrowing notes on
+    /// `shutdown_network_with_content_deadlines`.
+    #[cfg(test)]
+    shutdown_teardown_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
@@ -1328,6 +1336,8 @@ impl DesktopState {
             device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             account_lifecycle_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            shutdown_teardown_gate: AsyncMutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
@@ -2592,7 +2602,25 @@ impl DesktopState {
             .await;
         let content_clean =
             content_operations_drained && cleanup_runtime_clean && content_cleanup_drained;
-        let _operation = self.operations.lock().await;
+        // `self.operations` is not re-acquired here: `shutting_down` and the
+        // network generation were already published atomically under the
+        // first `self.operations` critical section above, before content
+        // draining began. Every command family's commit phase revalidates
+        // against that flag/generation (`network_operation_is_current`,
+        // `device_binding_is_current`, or an explicit `shutting_down` check)
+        // when it reacquires `self.operations`, so a command that read the
+        // flag as clear before it flipped is rejected there regardless of
+        // whether shutdown itself is still holding `self.operations` at that
+        // moment. `network`, `embedded_mailbox`, `content_cleanup_runtime`
+        // and `content_blobs` each carry their own `AsyncMutex`, so the
+        // teardown below is already serialized against concurrent access to
+        // those resources without help from `self.operations`. Holding
+        // `self.operations` through this whole tail (as before M09) only
+        // blocked unrelated operations-only queries - e.g. `recent_activity`,
+        // `activity_page` - behind the full teardown for no correctness
+        // reason; see `start_network`, which bumps the same generation under
+        // a brief `self.operations` hold and then runs its own
+        // `network_owner_transition` + `network` work with it released.
         let (network_condition, network_clean) = {
             let _transition = self.network_owner_transition.lock().await;
             let mut network = self.network.lock().await;
@@ -2636,6 +2664,13 @@ impl DesktopState {
         );
         if !mailbox_clean {
             let _ = self.record_shutdown_failure(DesktopNetworkFailure::MailboxShutdown, false);
+        }
+        #[cfg(test)]
+        {
+            let gate = { self.shutdown_teardown_gate.lock().await.clone() };
+            if let Some(gate) = gate {
+                gate.enter().await;
+            }
         }
         let blob_storage_clean = if content_operations_drained {
             self.shutdown_content_storage().await.is_ok()

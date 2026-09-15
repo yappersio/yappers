@@ -644,3 +644,79 @@ async fn stale_device_revoke_result_does_not_publish_state() {
     .await
     .expect("stale device revoke test must not hang");
 }
+
+/// M09: `shutdown_network_with_content_deadlines` releases `self.operations`
+/// before running network/mailbox/content teardown (it is only held briefly,
+/// up front, to publish `shutting_down` and bump the network generation).
+/// This exercises the three invariants that release depends on: operations-
+/// only queries are never stuck behind teardown, a command that starts after
+/// the flag flips still rejects itself and commits nothing, and repeated
+/// `shutdown_network` calls keep returning the same cached terminal outcome.
+#[tokio::test]
+async fn shutdown_teardown_does_not_block_queries_or_admit_late_commands() {
+    timeout(Duration::from_secs(60), async {
+        let directory = tempfile::tempdir().unwrap();
+        let state = Arc::new(DesktopState::open(Some(directory.path())).unwrap());
+        let created = state.create_account().await.unwrap();
+        let phrase = created
+            .backup_words
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let verification = hub_app::BACKUP_VERIFICATION_POSITIONS
+            .map(|position| phrase[position].clone())
+            .to_vec();
+        state.confirm_account_backup(verification).await.unwrap();
+
+        let gate = NetworkOperationTestGate::default();
+        *state.shutdown_teardown_gate.lock().await = Some(gate.clone());
+        let shutdown_state = Arc::clone(&state);
+        let shutdown = tokio::spawn(async move { shutdown_state.shutdown_network().await });
+        timeout(SHORT_WAIT, gate.wait_until_entered())
+            .await
+            .expect("shutdown must reach the teardown gate");
+
+        // (a) An operations-only query completes while shutdown is parked
+        // inside teardown, past the point where it releases `self.operations`.
+        timeout(SHORT_WAIT, state.recent_activity())
+            .await
+            .expect("recent activity must not wait behind teardown")
+            .unwrap();
+        timeout(SHORT_WAIT, state.activity_page(None))
+            .await
+            .expect("activity page must not wait behind teardown")
+            .unwrap();
+
+        // (b) A command started after the flag flip still fails with its
+        // existing shutdown error and commits nothing, even though
+        // `self.operations` is free to acquire during this window.
+        let revision_before = state.revision();
+        let condition_before = state.network_diagnostic_condition();
+        let peer_account_id = "00".repeat(32);
+        assert!(matches!(
+            timeout(
+                SHORT_WAIT,
+                state.retry_delivery(peer_account_id, unknown_delivery_id())
+            )
+            .await
+            .expect("retry_delivery must not wait behind teardown")
+            .unwrap_err(),
+            DesktopStateError::PacketNetworkUnavailable
+        ));
+        assert_eq!(state.revision(), revision_before);
+        assert_eq!(state.network_diagnostic_condition(), condition_before);
+
+        gate.release();
+        let outcome = timeout(COMMAND_WAIT, shutdown)
+            .await
+            .expect("shutdown must finish after gate release")
+            .unwrap();
+
+        // (c) A repeated `shutdown_network` returns the same terminal outcome.
+        assert_eq!(state.shutdown_network().await, outcome);
+
+        *state.shutdown_teardown_gate.lock().await = None;
+    })
+    .await
+    .expect("shutdown teardown lock-narrowing test must not hang");
+}
