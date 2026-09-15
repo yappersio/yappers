@@ -17,7 +17,7 @@ use tokio::time::timeout;
 
 use super::{
     DesktopState, DesktopStateError, NetworkOperationTestGate, NetworkOperationTestGates,
-    SpaceJoinPolicy, SpaceVisibility,
+    SpaceJoinPolicy, SpaceMessageActionInput, SpaceVisibility,
 };
 
 const SHORT_WAIT: Duration = Duration::from_secs(5);
@@ -232,4 +232,218 @@ async fn spaces_page_releases_operations_during_device_unlock() {
     })
     .await
     .expect("spaces page lock extraction test must not hang");
+}
+
+/// Creates a space and channel with the device-unlock gate cleared, returning
+/// `(space_id, channel_id, room_revision)` decoded from the JSON responses
+/// (the response types are private to `state::rooms`, so tests outside that
+/// module go through `serde_json::to_value` rather than field access).
+async fn create_ready_space_channel(state: &DesktopState) -> (String, String, String) {
+    let space = state
+        .create_space(
+            "message space".to_owned(),
+            SpaceVisibility::Unlisted,
+            SpaceJoinPolicy::Open,
+        )
+        .await
+        .unwrap();
+    let space = serde_json::to_value(space).unwrap();
+    let space_id = space["spaceId"].as_str().unwrap().to_owned();
+    let channel = state
+        .create_space_channel(space_id.clone(), "general".to_owned(), None, 1)
+        .await
+        .unwrap();
+    let channel = serde_json::to_value(channel).unwrap();
+    let channel_id = channel["channel"]["channelId"].as_str().unwrap().to_owned();
+    let room_revision = channel["roomRevision"].as_str().unwrap().to_owned();
+    (space_id, channel_id, room_revision)
+}
+
+#[tokio::test]
+async fn space_text_message_send_releases_operations_during_device_unlock() {
+    timeout(Duration::from_secs(30), async {
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id, room_revision) = create_ready_space_channel(&state).await;
+
+        let gate = park_at_device_unlock_gate(&state).await;
+
+        let send_state = Arc::clone(&state);
+        let send_space_id = space_id.clone();
+        let send_channel_id = channel_id.clone();
+        let send = tokio::spawn(async move {
+            send_state
+                .send_space_message(
+                    send_space_id,
+                    send_channel_id,
+                    room_revision,
+                    Some("parked message".to_owned()),
+                    Vec::new(),
+                    None,
+                )
+                .await
+        });
+        timeout(SHORT_WAIT, gate.wait_until_entered())
+            .await
+            .expect("send_space_message must reach the device-unlock gate");
+
+        // Unrelated account queries must not wait behind the parked send.
+        assert_account_queries_progress(&state).await;
+        assert!(!send.is_finished());
+
+        gate.release();
+        let sent = timeout(COMMAND_WAIT, send)
+            .await
+            .expect("send_space_message must finish after gate release")
+            .unwrap()
+            .unwrap();
+        let sent = serde_json::to_value(sent).unwrap();
+        assert!(sent["messageId"].as_str().is_some());
+
+        *state.device_unlock_gates.lock().await = NetworkOperationTestGates::default();
+        let page = timeout(
+            COMMAND_WAIT,
+            state.space_messages(space_id, channel_id, None, 10),
+        )
+        .await
+        .expect("verification space_messages must not wait at a device-unlock gate")
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    })
+    .await
+    .expect("space text message send lock extraction test must not hang");
+}
+
+#[tokio::test]
+async fn apply_space_message_action_releases_operations_during_device_unlock() {
+    timeout(Duration::from_secs(30), async {
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id, room_revision) = create_ready_space_channel(&state).await;
+
+        let sent = state
+            .send_space_message(
+                space_id.clone(),
+                channel_id.clone(),
+                room_revision,
+                Some("to be deleted".to_owned()),
+                Vec::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        let sent = serde_json::to_value(sent).unwrap();
+        let message_id = sent["messageId"].as_str().unwrap().to_owned();
+        let message_room_revision = sent["roomRevision"].as_str().unwrap().to_owned();
+
+        let gate = park_at_device_unlock_gate(&state).await;
+
+        let action_state = Arc::clone(&state);
+        let action_space_id = space_id.clone();
+        let action_channel_id = channel_id.clone();
+        let action_message_id = message_id.clone();
+        let action = tokio::spawn(async move {
+            action_state
+                .apply_space_message_action(
+                    action_space_id,
+                    action_channel_id,
+                    action_message_id,
+                    message_room_revision,
+                    SpaceMessageActionInput::Delete {},
+                )
+                .await
+        });
+        timeout(SHORT_WAIT, gate.wait_until_entered())
+            .await
+            .expect("apply_space_message_action must reach the device-unlock gate");
+
+        // Unrelated account queries must not wait behind the parked action.
+        assert_account_queries_progress(&state).await;
+        assert!(!action.is_finished());
+
+        gate.release();
+        let applied = timeout(COMMAND_WAIT, action)
+            .await
+            .expect("apply_space_message_action must finish after gate release")
+            .unwrap()
+            .unwrap();
+        let applied = serde_json::to_value(applied).unwrap();
+        assert_eq!(applied["messageId"].as_str().unwrap(), message_id.as_str());
+
+        *state.device_unlock_gates.lock().await = NetworkOperationTestGates::default();
+        let page = timeout(
+            COMMAND_WAIT,
+            state.space_messages(space_id, channel_id, None, 10),
+        )
+        .await
+        .expect("verification space_messages must not wait at a device-unlock gate")
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        let messages = page["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(
+            messages[0]["messageId"].as_str().unwrap(),
+            message_id.as_str()
+        );
+        assert_eq!(messages[0]["deleted"].as_bool(), Some(true));
+    })
+    .await
+    .expect("apply space message action lock extraction test must not hang");
+}
+
+#[tokio::test]
+async fn stale_space_text_message_send_after_shutdown_does_not_commit() {
+    timeout(Duration::from_secs(30), async {
+        let (_directory, state) = ready_state().await;
+        let (space_id, channel_id, room_revision) = create_ready_space_channel(&state).await;
+
+        let gate = park_at_device_unlock_gate(&state).await;
+
+        let send_state = Arc::clone(&state);
+        let send_space_id = space_id.clone();
+        let send_channel_id = channel_id.clone();
+        let send = tokio::spawn(async move {
+            send_state
+                .send_space_message(
+                    send_space_id,
+                    send_channel_id,
+                    room_revision,
+                    Some("stale message".to_owned()),
+                    Vec::new(),
+                    None,
+                )
+                .await
+        });
+        timeout(SHORT_WAIT, gate.wait_until_entered())
+            .await
+            .expect("send_space_message must reach the device-unlock gate");
+
+        // Shutdown races the parked unlock; the binding captured before it
+        // must be rejected once `self.operations` is reacquired inside
+        // `author_space_message_with_authority_retry`, and the message must
+        // never be persisted.
+        state.shutting_down.store(true, Ordering::Release);
+        gate.release();
+        assert!(matches!(
+            timeout(COMMAND_WAIT, send)
+                .await
+                .expect("stale send_space_message must finish")
+                .unwrap(),
+            Err(DesktopStateError::SpaceAuthorityUnavailable)
+        ));
+
+        // `space_messages` never unlocks the device, so it does not need the
+        // gate cleared, but reset it anyway for hygiene between tests.
+        *state.device_unlock_gates.lock().await = NetworkOperationTestGates::default();
+        let page = timeout(
+            COMMAND_WAIT,
+            state.space_messages(space_id, channel_id, None, 10),
+        )
+        .await
+        .expect("verification space_messages must not hang")
+        .unwrap();
+        let page = serde_json::to_value(page).unwrap();
+        assert_eq!(page["messages"].as_array().unwrap().len(), 0);
+    })
+    .await
+    .expect("stale space text message send test must not hang");
 }
