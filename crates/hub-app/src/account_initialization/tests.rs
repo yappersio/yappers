@@ -108,6 +108,58 @@ fn mnemonic_import_uses_windows_vault_without_reexporting_words() {
 }
 
 #[test]
+fn activate_account_retries_transient_candidate_changed_below_retry_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("activation-retry-below-limit");
+    let outcome = app
+        .create_account_with_entropy(
+            InitialVaultProtector::Password(&password),
+            &mut PatternEntropy(101),
+        )
+        .unwrap();
+    let identity = outcome.account().identity();
+    let account_id = identity.account_id();
+
+    // A concurrent account-view writer that loses the compare-and-swap race
+    // `MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS - 1` times in a row is still
+    // transient: the bounded retry in `rebuild_account_view_with_candidate_retry`
+    // must absorb it and activation must still succeed.
+    let _forced =
+        force_activation_candidate_changed(account_id, MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS - 1);
+    assert_eq!(app.activate_local_account().unwrap(), Some(identity));
+}
+
+#[test]
+fn activate_account_fails_typed_after_candidate_changed_retry_limit() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = HubApp::open(Some(directory.path())).unwrap();
+    let password = VaultPassword::new("activation-retry-exhausted");
+    let outcome = app
+        .create_account_with_entropy(
+            InitialVaultProtector::Password(&password),
+            &mut PatternEntropy(111),
+        )
+        .unwrap();
+    let account_id = outcome.account().identity().account_id();
+
+    // A conflict that persists for every bounded attempt is no longer
+    // transient and must still surface as a typed error, not loop forever or
+    // panic.
+    let _forced =
+        force_activation_candidate_changed(account_id, MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS);
+    let error = app.activate_local_account().unwrap_err();
+    assert!(matches!(
+        error,
+        LocalAccountActivationError::View(ref boxed)
+            if matches!(
+                boxed.as_ref(),
+                RebuildAccountViewError::Store(AccountViewCheckpointStoreError::CandidateChanged)
+            )
+    ));
+}
+
+#[test]
 fn existing_identity_rejects_second_account_initialization() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();

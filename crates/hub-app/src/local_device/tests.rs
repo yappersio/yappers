@@ -71,6 +71,70 @@ fn local_restart_port_uses_unique_canonical_loopback_route() {
 }
 
 #[tokio::test]
+async fn local_endpoint_rebind_retries_past_a_lingering_endpoint_clone() {
+    let secret = IrohSecretKey::from_bytes(&[0x9a; 32]);
+    let endpoint = EndpointConfig::new(secret.clone(), EndpointMode::LocalOnly)
+        .bind()
+        .await
+        .unwrap();
+    let port = NonZeroU16::new(
+        endpoint
+            .addr()
+            .ip_addrs()
+            .find_map(|address| match address {
+                SocketAddr::V4(address) if address.ip().is_loopback() => Some(address.port()),
+                _ => None,
+            })
+            .unwrap(),
+    )
+    .unwrap();
+
+    // Per iroh 1.1.0's `Endpoint::close` documentation, the underlying UDP
+    // socket is only released once every clone of the `Endpoint` is dropped.
+    // Holding a second clone alive across `close()` reproduces the exact
+    // race a lingering background-task clone would cause after a
+    // supervisor restart that rebinds the same durable loopback port.
+    let lingering = endpoint.clone();
+    endpoint.close().await;
+    drop(endpoint);
+
+    let release = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(15)).await;
+        drop(lingering);
+    });
+
+    let rebound = bind_local_endpoint(secret, EndpointMode::LocalOnly, Some(port))
+        .await
+        .expect("bounded retry should recover once the lingering clone drops");
+    assert!(rebound.addr().ip_addrs().any(|address| {
+        matches!(
+            address,
+            SocketAddr::V4(address)
+                if address.ip() == &Ipv4Addr::LOCALHOST && address.port() == port.get()
+        )
+    }));
+
+    rebound.close().await;
+    release.await.unwrap();
+}
+
+#[tokio::test]
+async fn local_endpoint_rebind_fails_typed_when_the_port_stays_occupied() {
+    let occupied = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = NonZeroU16::new(occupied.local_addr().unwrap().port()).unwrap();
+
+    let error = bind_local_endpoint(
+        IrohSecretKey::from_bytes(&[0x9b; 32]),
+        EndpointMode::LocalOnly,
+        Some(port),
+    )
+    .await
+    .expect_err("a port held by an unrelated, still-open socket must not bind");
+    assert!(matches!(error, LocalDeviceBindError::Bind(_)));
+    drop(occupied);
+}
+
+#[tokio::test]
 async fn password_device_unlock_binds_the_persisted_endpoint_identity() {
     let directory = tempfile::tempdir().unwrap();
     let app = HubApp::open(Some(directory.path())).unwrap();

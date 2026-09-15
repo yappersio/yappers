@@ -352,6 +352,80 @@ pub enum AccountPairingApprovalError {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn approve_pairing_survives_transient_activation_candidate_changed() {
+        use hub_core::pairing_code::decode_pairing_qr;
+        use hub_net::{EndpointConfig, EndpointMode};
+        use iroh::SecretKey;
+
+        use crate::{DefaultMailboxRoute, HubApp, InitialVaultProtector, PendingDevicePairing};
+
+        const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
+            abandon abandon abandon about";
+
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let approver_directory = tempfile::tempdir().unwrap();
+            let joiner_directory = tempfile::tempdir().unwrap();
+            let approver = Arc::new(HubApp::open(Some(approver_directory.path())).unwrap());
+            approver
+                .import_account(MNEMONIC, InitialVaultProtector::WindowsUser)
+                .unwrap();
+            let account_id = approver
+                .store()
+                .local_identity()
+                .unwrap()
+                .unwrap()
+                .account_id();
+            let mailbox =
+                EndpointConfig::new(SecretKey::from_bytes(&[0x9c; 32]), EndpointMode::LocalOnly)
+                    .bind()
+                    .await
+                    .unwrap();
+            let mailbox_route = DefaultMailboxRoute::from_endpoint_addr(mailbox.addr()).unwrap();
+            let mut supervisor = AccountNetworkSupervisor::start(
+                Arc::clone(&approver),
+                EndpointMode::LocalOnly,
+                mailbox_route,
+            )
+            .await
+            .unwrap();
+
+            let joiner = Arc::new(HubApp::open(Some(joiner_directory.path())).unwrap());
+            let pending = PendingDevicePairing::start(Arc::clone(&joiner), EndpointMode::LocalOnly)
+                .await
+                .unwrap();
+            let qr = decode_pairing_qr(pending.pairing_code()).unwrap();
+            let joiner_task = tokio::spawn(pending.complete());
+
+            // Force exactly one transient CAS conflict during activation's
+            // account-view rebuild -- the same shape a concurrent account-view
+            // writer produces racing `activate_local_account()` inside
+            // `approve_pairing`'s blocking task. Before the bounded retry in
+            // `rebuild_account_view_with_candidate_retry`, this surfaced as a
+            // fatal `PairingAuthorizationStageError::Activation`, which
+            // `approve_pairing` then wrapped in
+            // `AccountPairingApprovalError::ActivationRefreshFailed` once the
+            // recovery restart also completed.
+            let _forced =
+                crate::account_initialization::force_activation_candidate_changed(account_id, 1);
+
+            let approved = supervisor.approve_pairing(&qr).await.unwrap();
+            assert!(matches!(
+                approved.network_refresh,
+                AccountNetworkRefresh::Restarted { .. }
+            ));
+
+            let joined = joiner_task.await.unwrap().unwrap();
+            assert_eq!(joined.identity.account_id(), account_id);
+
+            supervisor.shutdown().await.unwrap();
+            mailbox.close().await;
+        })
+        .await
+        .expect("pairing approval with a transient activation CAS conflict must not hang");
+    }
+
     #[test]
     fn bootstrap_retries_only_transport_failures() {
         assert!(retryable_bootstrap_error(&PairingApprovalError::Network(

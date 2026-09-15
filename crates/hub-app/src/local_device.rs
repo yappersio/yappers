@@ -3,6 +3,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroU16,
     sync::Arc,
+    time::Duration,
 };
 
 use hub_core::{
@@ -24,6 +25,21 @@ use hub_store::{DeviceRouteSelector, LocalIdentity, StoreError, VaultAccessError
 use crate::{HubApp, LocalAccountActivationError, ManifestAuthorityError};
 
 const DEVICE_ROUTE_LIFETIME_MS: u64 = 600_000;
+
+/// A restart that reuses a durable loopback port (see `local_restart_port`
+/// below) races the just-shut-down endpoint's own socket release. Awaiting
+/// `Endpoint::close()` (as every shutdown path here does, transitively
+/// through `AccountNetworkRuntime::shutdown` -> `AccountProtocolServer::shutdown`
+/// -> `HubRouter::shutdown`) only guarantees the QUIC-level close handshake
+/// has completed; per iroh 1.1.0's `Endpoint::close` documentation, "the
+/// underlying UDP sockets are only closed once all clones of the respective
+/// Endpoint are dropped" -- a clone captured by some in-flight task can still
+/// be draining at the instant `close().await` resolves. Retry the rebind a
+/// few times with a short backoff instead of surfacing a transient
+/// WSAEADDRINUSE/EADDRINUSE as fatal. A cold start (no persisted port) binds
+/// ephemerally and never hits this race, so it gets a single attempt.
+const LOCAL_PORT_REBIND_RETRY_ATTEMPTS: usize = 5;
+const LOCAL_PORT_REBIND_RETRY_DELAY: Duration = Duration::from_millis(20);
 
 pub struct UnlockedLocalDevice {
     identity: LocalIdentity,
@@ -65,11 +81,7 @@ impl UnlockedLocalDevice {
     ) -> Result<LocalDeviceNode, LocalDeviceBindError> {
         let (device, endpoint_secret) = self.vault.into_parts();
         let secret = iroh_secret(&endpoint_secret);
-        let mut config = EndpointConfig::new(secret, mode);
-        if let Some(port) = local_port {
-            config = config.local_port(port);
-        }
-        let endpoint = config.bind().await?;
+        let endpoint = bind_local_endpoint(secret, mode, local_port).await?;
         let actual = IrohEndpointId::from_bytes(*endpoint.id().as_bytes());
         if actual != self.identity.iroh_endpoint_id() {
             endpoint.close().await;
@@ -81,6 +93,44 @@ impl UnlockedLocalDevice {
             endpoint,
         })
     }
+}
+
+/// Binds one Hub device endpoint, retrying a bounded number of times when a
+/// pinned `local_port` rebind hits a transient address-in-use conflict. See
+/// `LOCAL_PORT_REBIND_RETRY_ATTEMPTS` for why this race is expected and
+/// bounded rather than papered over with an unbounded loop.
+async fn bind_local_endpoint(
+    secret: IrohSecretKey,
+    mode: EndpointMode,
+    local_port: Option<NonZeroU16>,
+) -> Result<IrohEndpoint, LocalDeviceBindError> {
+    let attempts = if local_port.is_some() {
+        LOCAL_PORT_REBIND_RETRY_ATTEMPTS
+    } else {
+        1
+    };
+    for attempt in 0..attempts {
+        let mut config = EndpointConfig::new(secret.clone(), mode);
+        if let Some(port) = local_port {
+            config = config.local_port(port);
+        }
+        match config.bind().await {
+            Ok(endpoint) => return Ok(endpoint),
+            Err(error) if attempt + 1 < attempts && is_transient_local_port_conflict(&error) => {
+                tokio::time::sleep(LOCAL_PORT_REBIND_RETRY_DELAY).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    unreachable!("bounded local endpoint rebind loop always returns on its final attempt")
+}
+
+fn is_transient_local_port_conflict(error: &hub_net::EndpointBindError) -> bool {
+    matches!(
+        error,
+        hub_net::EndpointBindError::Sockets { source, .. }
+            if source.kind() == std::io::ErrorKind::AddrInUse
+    )
 }
 
 impl fmt::Debug for UnlockedLocalDevice {

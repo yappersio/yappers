@@ -8,11 +8,21 @@ use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret, OsEntropy,
     PendingPlatformVaultRecord, VaultError, VaultPassword, VaultRecord,
 };
-use hub_store::{InitialIdentity, LocalIdentity, StoreError};
+use hub_store::{AccountViewCheckpointStoreError, InitialIdentity, LocalIdentity, StoreError};
 use hub_viewbase::ExternalContactEvidenceCatalog;
 use zeroize::Zeroizing;
 
 use crate::{AccountCoreRecoveryError, HubAccountRebuildError, HubApp, RebuildAccountViewError};
+
+/// A concurrent account-view writer (another activation, a route rebuild, an
+/// authoring call) can lose a compare-and-swap race against the checkpoint
+/// activation is about to publish. That race is transient by construction:
+/// the loser simply reloads the new candidate and republishes. Bound the
+/// retries the same way `MAX_ROUTE_REBUILD_RACE_ATTEMPTS`
+/// (`account_network_runtime.rs`) and `MAX_SOURCE_HEAD_RETRIES` (several
+/// authoring modules) bound theirs, so a real, persistent conflict still
+/// fails typed instead of looping forever.
+const MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS: usize = 4;
 
 #[derive(Clone, Copy, Debug)]
 pub enum InitialVaultProtector<'password> {
@@ -357,7 +367,7 @@ impl HubApp {
         self.recover_pending_relationship_publications_for_activation(account_id)?;
         run_after_relationship_publication_preflight_hook(self, account_id);
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
-        self.rebuild_account_view(account_id)?;
+        self.rebuild_account_view_with_candidate_retry(account_id)?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
         self.rebuild_account(account_id, &[], &ExternalContactEvidenceCatalog::empty())?;
         self.ensure_no_pending_relationship_publications_for_activation(account_id)?;
@@ -366,6 +376,108 @@ impl HubApp {
             .map_err(|_| crate::RelationshipPublicationActivationRecoveryError::OwnerUnavailable)?;
         Ok(())
     }
+
+    /// Rebuilds the account-view checkpoint during activation, retrying a
+    /// bounded number of times when a concurrent writer loses (or wins) the
+    /// compare-and-swap race and reports `CandidateChanged`. See
+    /// `MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS`.
+    fn rebuild_account_view_with_candidate_retry(
+        &self,
+        account_id: AccountId,
+    ) -> Result<hub_core::account_view::AccountViewCheckpoint, RebuildAccountViewError> {
+        for attempt in 0..MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS {
+            #[cfg(test)]
+            let result = if consume_forced_activation_candidate_changed(account_id) {
+                Err(activation_candidate_changed_view_error())
+            } else {
+                self.rebuild_account_view(account_id)
+            };
+            #[cfg(not(test))]
+            let result = self.rebuild_account_view(account_id);
+            match result {
+                Err(RebuildAccountViewError::Store(
+                    AccountViewCheckpointStoreError::CandidateChanged,
+                )) if attempt + 1 < MAX_ACTIVATION_VIEW_REBUILD_ATTEMPTS => {
+                    continue;
+                }
+                result => return result,
+            }
+        }
+        unreachable!(
+            "bounded account-view activation retry loop always returns on its final attempt"
+        )
+    }
+}
+
+#[cfg(test)]
+static FORCED_ACTIVATION_CANDIDATE_CHANGED_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(test)]
+static FORCED_ACTIVATION_CANDIDATE_CHANGED_STATE: std::sync::Mutex<
+    ForcedActivationCandidateChangedState,
+> = std::sync::Mutex::new(ForcedActivationCandidateChangedState {
+    account_id: None,
+    remaining: 0,
+});
+
+#[cfg(test)]
+struct ForcedActivationCandidateChangedState {
+    account_id: Option<AccountId>,
+    remaining: usize,
+}
+
+#[cfg(test)]
+pub(crate) struct ForcedActivationCandidateChangedGuard {
+    _lock: std::sync::MutexGuard<'static, ()>,
+}
+
+#[cfg(test)]
+impl Drop for ForcedActivationCandidateChangedGuard {
+    fn drop(&mut self) {
+        let mut state = FORCED_ACTIVATION_CANDIDATE_CHANGED_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.account_id = None;
+        state.remaining = 0;
+    }
+}
+
+/// Forces the next `times` account-view rebuilds performed by
+/// `rebuild_account_view_with_candidate_retry` for `account_id` to fail with
+/// a CAS `CandidateChanged` conflict, exactly like a concurrent account-view
+/// writer would. Scoped to one account at a time; the guard clears the force
+/// on drop.
+#[cfg(test)]
+pub(crate) fn force_activation_candidate_changed(
+    account_id: AccountId,
+    times: usize,
+) -> ForcedActivationCandidateChangedGuard {
+    let lock = FORCED_ACTIVATION_CANDIDATE_CHANGED_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = FORCED_ACTIVATION_CANDIDATE_CHANGED_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.account_id = Some(account_id);
+    state.remaining = times;
+    drop(state);
+    ForcedActivationCandidateChangedGuard { _lock: lock }
+}
+
+#[cfg(test)]
+fn consume_forced_activation_candidate_changed(account_id: AccountId) -> bool {
+    let mut state = FORCED_ACTIVATION_CANDIDATE_CHANGED_STATE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.account_id != Some(account_id) || state.remaining == 0 {
+        return false;
+    }
+    state.remaining -= 1;
+    true
+}
+
+#[cfg(test)]
+fn activation_candidate_changed_view_error() -> RebuildAccountViewError {
+    RebuildAccountViewError::Store(AccountViewCheckpointStoreError::CandidateChanged)
 }
 
 struct InitialAccountMaterial {
