@@ -589,14 +589,6 @@ pub(crate) fn require_current_peer_manifest_authority(
         }
         None => match unknown_authority {
             UnknownPeerAuthority::Permit => proved_entry.clone(),
-            UnknownPeerAuthority::FriendRequestBootstrap
-                if peer_is_genuinely_unknown(store, local_account, peer_account)? =>
-            {
-                proved_entry.clone()
-            }
-            UnknownPeerAuthority::FriendRequestBootstrap | UnknownPeerAuthority::Reject => {
-                return Err(FriendIngressError::PeerAuthorityUnavailable);
-            }
         },
     };
     if authenticated_peer.is_some_and(|endpoint_id| current_entry.iroh_endpoint_id != endpoint_id) {
@@ -607,66 +599,7 @@ pub(crate) fn require_current_peer_manifest_authority(
 
 #[derive(Clone, Copy)]
 pub(crate) enum UnknownPeerAuthority {
-    Reject,
-    FriendRequestBootstrap,
     Permit,
-}
-
-fn peer_is_genuinely_unknown(
-    store: &hub_store::Store,
-    local_account: hub_core::ids::AccountId,
-    peer_account: hub_core::ids::AccountId,
-) -> Result<bool, FriendIngressError> {
-    let checkpoint = store
-        .account_views()
-        .load_current_checkpoint(local_account)
-        .map_err(|_| FriendIngressError::PeerAuthorityUnavailable)?
-        .ok_or(FriendIngressError::PeerAuthorityUnavailable)?;
-    checkpoint
-        .validate_integrity()
-        .map_err(|_| FriendIngressError::PeerAuthorityUnavailable)?;
-    if checkpoint
-        .snapshot
-        .id_body
-        .contacts
-        .as_slice()
-        .iter()
-        .any(|contact| contact.peer_account == peer_account)
-    {
-        return Ok(false);
-    }
-    Ok(!peer_has_retained_relationship_authority(
-        checkpoint.snapshot.id_body.contacts.as_slice(),
-        checkpoint.snapshot.id_body.relationship_heads.as_slice(),
-        checkpoint.frontier.documents.as_slice(),
-        local_account,
-        peer_account,
-    ))
-}
-
-fn peer_has_retained_relationship_authority(
-    contacts: &[hub_core::view::ContactView],
-    relationship_heads: &[hub_core::view::TrustedRelationshipLaneHead],
-    documents: &[hub_core::account_view::AccountDocumentFrontier],
-    local_account: hub_core::ids::AccountId,
-    peer_account: hub_core::ids::AccountId,
-) -> bool {
-    contacts
-        .iter()
-        .any(|contact| contact.peer_account == peer_account)
-        || relationship_heads
-            .iter()
-            .any(|head| head.event_account == peer_account || head.peer_account == peer_account)
-        || documents.iter().any(|document| {
-            document
-                .descriptor
-                .relationship
-                .as_ref()
-                .is_some_and(|relationship| {
-                    relationship.owner_account == local_account
-                        && relationship.peer_account == peer_account
-                })
-        })
 }
 
 #[derive(Clone, Copy)]
@@ -920,13 +853,7 @@ impl FriendIngressError {
 
 #[cfg(test)]
 mod tests {
-    use hub_core::{
-        ids::AccountId,
-        view::ContactView,
-        wire::{ContactState, WireVersion},
-    };
-
-    use super::{build_staging, peer_has_retained_relationship_authority};
+    use super::build_staging;
 
     #[test]
     fn staging_builder_accepts_only_a_sealed_governance_closure() {
@@ -939,35 +866,6 @@ mod tests {
         assert!(builder.contains("governance.operation_ids()"));
         assert!(builder.contains("governance.operations().to_vec()"));
         let _ = build_staging;
-    }
-
-    #[test]
-    fn known_contact_cannot_use_unknown_request_bootstrap() {
-        let local_account = AccountId::from_bytes([1; 32]);
-        let peer_account = AccountId::from_bytes([2; 32]);
-        for state in [
-            ContactState::PENDING,
-            ContactState::ACCEPTED,
-            ContactState::BLOCKED,
-            ContactState::IGNORED,
-        ] {
-            let contacts = [ContactView {
-                version: WireVersion::new(),
-                peer_account,
-                state,
-                request_id: None,
-                requested: None,
-                accepted: None,
-                private_policy_operation_id: None,
-            }];
-            assert!(peer_has_retained_relationship_authority(
-                &contacts,
-                &[],
-                &[],
-                local_account,
-                peer_account,
-            ));
-        }
     }
 
     #[test]

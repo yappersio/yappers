@@ -13,32 +13,19 @@ use super::super::{
 use super::{DeliveryFixture, PatternEntropy, counting_send_hook, stalled_send_hook};
 use crate::{FriendRequestIngress, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 use hub_core::{
-    bounded::BoundedBytes,
     codec::encode_canonical_body,
-    friend::{
-        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
-    },
+    friend::FriendDisplayName,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls,
     },
-    relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
-        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
-        derive_relationship_event_id,
-    },
-    relationship_proof::RelationshipLaneProofCarrier,
-    wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
-        WireVersion,
-    },
+    wire::{ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, WireVersion},
 };
 use hub_crypto::{
-    AccountMnemonic, DeviceKeyBundle, PacketMetadata, RootSigningKey, encrypt_packet,
-    encrypt_packet_with_nonce,
+    AccountMnemonic, DeviceKeyBundle, PacketMetadata, RootSigningKey, encrypt_packet_with_nonce,
 };
 use hub_net::{EndpointConfig, EndpointMode, FriendControlBody, IrohEndpointAddr, IrohSecretKey};
 use hub_store::{OutboxMailboxCopyState, OutboxState, SenderSelector};

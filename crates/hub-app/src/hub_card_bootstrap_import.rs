@@ -250,39 +250,6 @@ impl HubApp {
         )
     }
 
-    pub(crate) async fn adopt_accepted_contact_hub_card(
-        &self,
-        endpoint: &IrohEndpoint,
-        local_account: AccountId,
-        card: &HubCard,
-        observed_now_ms: u64,
-        local_authority: &hub_viewbase::GovernanceAuthoritySnapshot,
-        local_route_token: &hub_store::DeviceRouteCommitToken,
-        local_endpoint_id: hub_core::ids::IrohEndpointId,
-    ) -> Result<hub_store::AcceptedContactManifestAdoption, AcceptedContactHubCardAdoptionError>
-    {
-        let (validated_manifest, verified_card, governance) = self
-            .validate_accepted_contact_hub_card(endpoint, local_account, card)
-            .await?;
-        let adopted = self
-            .store()
-            .adopt_accepted_contact_manifest_for_publication(
-                local_account,
-                card.unsigned.account_id,
-                &governance,
-                &validated_manifest,
-                &verified_card,
-                observed_now_ms,
-                local_authority,
-                local_route_token,
-                local_endpoint_id,
-            )
-            .map_err(AcceptedContactHubCardAdoptionError::adoption)?;
-        self.rebuild_account_view(local_account)
-            .map_err(AcceptedContactHubCardAdoptionError::account_view_rebuild)?;
-        Ok(adopted)
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn adopt_accepted_contact_hub_card_with_detached_route(
         &self,

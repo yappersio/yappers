@@ -8,32 +8,20 @@ use std::{
 };
 
 use hub_core::{
-    bounded::BoundedBytes,
     codec::encode_canonical_body,
-    friend::{
-        FRIEND_REQUEST_CONTENT_TYPE, FriendDisplayName, FriendRequestBody, FriendRequestPayload,
-    },
+    friend::FriendDisplayName,
     governance::GovernanceRefs,
     hub_card::HubCardUnsigned,
-    ids::{AccountId, DeliveryId, FriendRequestId, IrohEndpointId, MailboxInboxId},
+    ids::{AccountId, IrohEndpointId, MailboxInboxId},
     manifest::{
         DirectAddresses, GovernanceProofOperations, ManifestGovernanceProof, ManifestProofBytes,
         RelayUrls,
     },
-    relationship::{
-        RelationshipCausalParents, RelationshipContactRequested, RelationshipEventIdBody,
-        RelationshipEventUnsigned, RelationshipLaneEvents, RelationshipLaneProof,
-        derive_relationship_event_id,
-    },
-    relationship_proof::RelationshipLaneProofCarrier,
-    wire::{
-        ContentType, FriendSubmissionSecret, PacketKind, PayloadClass, RelationshipEventKind,
-        WireVersion,
-    },
+    wire::{ContentType, FriendSubmissionSecret, WireVersion},
 };
 use hub_crypto::{
     AccountMnemonic, DeviceKeyBundle, EntropyError, EntropySource, IrohEndpointSecret,
-    PacketMetadata, RootSigningKey, VaultPassword, VaultRecord, encrypt_packet,
+    RootSigningKey, VaultPassword, VaultRecord,
 };
 use hub_net::{
     EndpointConfig, EndpointMode, FriendControlBody, HubConnection, HubProtocol,
