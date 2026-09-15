@@ -96,7 +96,7 @@ async fn missing_attachment_keeps_content_runtime_and_repair_clears_degradation(
         .unwrap();
     let device = state.app.unlock_local_device_platform_user().await.unwrap();
     let authored = finalize
-        .finalize_attachment_message(device.signing_device())
+        .finalize_attachment_message(&write, device.signing_device())
         .map_err(|failure| failure.into_parts().0)
         .unwrap();
     device.lock();
