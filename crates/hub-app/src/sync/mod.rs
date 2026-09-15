@@ -33,6 +33,7 @@ mod room_outbox_tests;
 mod room_provider;
 #[cfg(test)]
 mod room_provider_tests;
+mod room_recovery_budget;
 mod room_registry;
 #[cfg(test)]
 mod room_registry_tests;
@@ -158,6 +159,7 @@ pub(crate) use room_provider::{
     room_provider_routes, room_sibling_authority_route,
 };
 pub use room_provider::{RoomProviderLifecycleError, RoomProviderRoute};
+pub use room_recovery_budget::RoomRecoveryBusy;
 pub use room_registry::{
     AcceptedRoomDocument, PersistedRoomDocument, RoomDocumentCommit, RoomDocumentRegistry,
     RoomDocumentRegistryError,
