@@ -4,10 +4,7 @@ use hub_app::{ConversationHistoryPage, ConversationMessage};
 use hub_crypto::LocalMessageDirection;
 use serde::Serialize;
 
-use super::{
-    DesktopState, DesktopStateError, StartupAccount, encode_id, map_device_unlock_error,
-    parse_account_id,
-};
+use super::{DesktopState, DesktopStateError, StartupAccount, encode_id, parse_account_id};
 
 const CONVERSATION_PAGE_MESSAGES: usize = 50;
 
@@ -78,18 +75,17 @@ impl DesktopState {
         let before_seq = before_seq
             .map(|value| parse_archive_sequence(&value))
             .transpose()?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let _operation = self.operations.lock().await;
-        let StartupAccount::Ready(identity) = self.ready_account()? else {
-            unreachable!("ready_account returned a non-ready account")
-        };
-        let device = self
-            .app
-            .unlock_local_device_platform_user()
-            .await
-            .map_err(map_device_unlock_error)?;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::MessageHistory);
+        }
         let page = self.app.message_history().page(
             device.signing_device(),
-            identity.account_id(),
+            device.identity().account_id(),
             peer_account_id,
             before_seq,
             CONVERSATION_PAGE_MESSAGES,

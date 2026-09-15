@@ -77,6 +77,7 @@ mod attachment_selections;
 use attachment_selections::AttachmentSelectionRegistry;
 mod device;
 pub use device::DeviceRevokeResponse;
+mod device_unlock;
 mod profile;
 mod rooms;
 mod space_projection_diagnostic;
@@ -149,6 +150,8 @@ pub struct DesktopState {
     joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
     embedded_mailbox_publication_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
+    #[cfg(test)]
+    device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
@@ -1274,6 +1277,8 @@ impl DesktopState {
             joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             embedded_mailbox_publication_gate: AsyncMutex::new(None),
+            #[cfg(test)]
+            device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
@@ -3157,6 +3162,9 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
     encoded
 }
 
+#[cfg(test)]
+#[path = "state/device_unlock_lock_tests.rs"]
+mod device_unlock_lock_tests;
 #[cfg(test)]
 #[path = "state/friend_control_tests.rs"]
 mod friend_control_tests;

@@ -42,8 +42,14 @@ impl DesktopState {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
-        let _operation = self.operations.lock().await;
-        let account = self.ready_account()?;
+        // Binding captured under a short `self.operations` acquisition, released
+        // before the root import - a platform prompt on Linux/macOS that can
+        // block indefinitely - runs with no lock held. See
+        // `DesktopState::unlock_device_outside_operations` for the same pattern
+        // applied to the device (rather than root) vault.
+        let binding = self
+            .capture_device_unlock_binding(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         match self
             .app
             .import_local_root_platform_user(words.as_str())
@@ -63,6 +69,11 @@ impl DesktopState {
             }
             Err(_) => return Err(DesktopStateError::DeviceAdminImport),
         }
+        let _operation = self.operations.lock().await;
+        if !self.device_unlock_binding_is_current(&binding) {
+            return Err(DesktopStateError::DeviceAdminUnavailable);
+        }
+        let account = self.ready_account()?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(account, revision)
     }

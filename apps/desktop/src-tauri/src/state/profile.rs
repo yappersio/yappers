@@ -4,9 +4,7 @@ use hub_core::{
     limits::{ABOUT_STATUS_BYTES, DISPLAY_NAME_BYTES},
 };
 
-use super::{
-    DesktopState, DesktopStateError, map_device_unlock_error, map_profile_authoring_error, now_ms,
-};
+use super::{DesktopState, DesktopStateError, map_profile_authoring_error, now_ms};
 
 impl DesktopState {
     pub async fn update_profile(
@@ -16,12 +14,14 @@ impl DesktopState {
         status: String,
     ) -> Result<super::AppSnapshot, DesktopStateError> {
         let update = validate_profile(display_name, about, status)?;
+        let (device, binding) = self
+            .unlock_device_outside_operations(DesktopStateError::DeviceUnlock)
+            .await?;
         let _operation = self.operations.lock().await;
-        let device = self
-            .app
-            .unlock_local_device_platform_user()
-            .await
-            .map_err(map_device_unlock_error)?;
+        if !self.device_binding_is_current(&binding, &device) {
+            device.lock();
+            return Err(DesktopStateError::ProfileUpdate);
+        }
         let result =
             self.app
                 .profile_authoring()
