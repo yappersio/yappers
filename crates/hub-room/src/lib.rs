@@ -251,7 +251,8 @@ pub use scoped_log_staging::{
     RoomScopedLogStagingSnapshot,
 };
 pub use scoped_writer_index::{
-    RoomScopedWriterIndexError, RoomScopedWriterIndexSnapshot, RoomScopedWriterIndexStagingDocument,
+    RoomScopedWriterFrontier, RoomScopedWriterFrontierTip, RoomScopedWriterIndexError,
+    RoomScopedWriterIndexSnapshot, RoomScopedWriterIndexStagingDocument,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
