@@ -5,8 +5,10 @@ use hub_store::{StoreError, VaultAccessError};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+use super::enter_network_operation_gate;
 use super::{
-    AppSnapshot, DesktopState, DesktopStateError, MAX_SEED_INPUT_BYTES, encode_id,
+    AppSnapshot, DesktopState, DesktopStateError, MAX_SEED_INPUT_BYTES, StartupAccount, encode_id,
     map_platform_vault_error,
 };
 
@@ -65,40 +67,85 @@ impl DesktopState {
         self.build_snapshot(account, revision)
     }
 
+    /// Revokes a device. Root unlock (a platform prompt) and the network
+    /// refresh both run without holding `self.operations`, so other
+    /// commands - including queries - are never blocked behind them.
+    ///
+    /// `prepare_revoke` still runs before the unlock, under the same short
+    /// `self.operations` acquisition used to capture the network operation
+    /// context: it is a pure local validation (no platform prompt, no
+    /// network access), and running it first preserves the existing
+    /// fail-fast contract for a doomed revoke (the running local device, an
+    /// unknown/inactive device generation) without ever unlocking the root
+    /// vault for it.
     pub async fn revoke_device(
         &self,
         device_id: String,
         device_generation: u32,
     ) -> Result<DeviceRevokeResponse, DesktopStateError> {
         let device_id = parse_device_id(&device_id)?;
-        let _operation = self.operations.lock().await;
-        let account = self.ready_account()?;
-        let prepared = self
-            .app
-            .devices()
-            .prepare_revoke(device_id, device_generation)
-            .map_err(map_prepare_error)?;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::DeviceAdminUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::DeviceAdminUnavailable)
+            .await?;
+        let prepared = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                return Err(DesktopStateError::DeviceAdminUnavailable);
+            }
+            self.app
+                .devices()
+                .prepare_revoke(device_id, device_generation)
+                .map_err(map_prepare_error)?
+        };
         let root = self
             .app
             .unlock_local_root_platform_user()
             .await
             .map_err(map_root_unlock_error)?;
-        let report = self
-            .app
-            .devices()
-            .commit_revoke(root, prepared)
-            .map_err(map_commit_error)?;
 
-        *self
-            .friend_invite
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)? = None;
-        let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let refresh_revision = self.refresh_network_after_mutation().await;
+        let (report, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                root.lock();
+                return Err(DesktopStateError::DeviceAdminUnavailable);
+            }
+            let report = self
+                .app
+                .devices()
+                .commit_revoke(root, prepared)
+                .map_err(map_commit_error)?;
+            *self
+                .friend_invite
+                .lock()
+                .map_err(|_| DesktopStateError::StateUnavailable)? = None;
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (report, mutation_revision)
+        };
+
+        #[cfg(test)]
+        enter_network_operation_gate(&self.device_revoke_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
+        let refresh_revision = self
+            .refresh_network_after_mutation_for_generation(context.network_generation)
+            .await;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.device_revoke_gates, |gates| {
+            gates.before_commit.clone()
+        })
+        .await;
+        let _operation = self.operations.lock().await;
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::DeviceAdminUnavailable);
+        }
         let revision = refresh_revision.unwrap_or(mutation_revision);
         let network_refresh_failed =
             matches!(self.network_condition().status, super::NetworkStatus::Error);
-        let snapshot = self.build_snapshot(account, revision);
+        let snapshot = self.build_snapshot(StartupAccount::Ready(context.identity), revision);
         let snapshot_refresh_failed = snapshot.is_err();
         Ok(DeviceRevokeResponse {
             revision,

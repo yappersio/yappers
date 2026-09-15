@@ -142,7 +142,7 @@ fn pending_request_id(state: &DesktopState) -> String {
         .to_owned()
 }
 
-fn assert_contact_state(state: &DesktopState, expected: &str) {
+pub(super) fn assert_contact_state(state: &DesktopState, expected: &str) {
     let AccountSnapshot::Ready(account) = state.snapshot().unwrap().account else {
         panic!("friend command account should remain ready");
     };

@@ -10,7 +10,8 @@ use super::{
     AccountSnapshot, DesktopNetworkConfig, DesktopState, DesktopStateError,
     NetworkOperationTestGate, NetworkOperationTestGates,
     friend_control_tests::{
-        COMMAND_WAIT, FriendPair, SHORT_WAIT, assert_operations_queries_progress,
+        COMMAND_WAIT, FriendPair, SHORT_WAIT, assert_contact_state,
+        assert_operations_queries_progress,
     },
 };
 
@@ -374,4 +375,272 @@ async fn stale_pairing_approval_result_does_not_publish_state() {
     })
     .await
     .expect("stale pairing approval test must not hang");
+}
+
+#[tokio::test]
+async fn contact_ignore_and_block_release_operations_during_network_refresh() {
+    timeout(Duration::from_secs(60), async {
+        let pair = FriendPair::open().await;
+
+        let requested = pair
+            .state_a
+            .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
+            .await
+            .unwrap();
+        assert_contact_state(&pair.state_b, "pending");
+
+        let ignore_gate = NetworkOperationTestGate::default();
+        *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(ignore_gate.clone()),
+            before_commit: None,
+        };
+        let ignore_state = Arc::clone(&pair.state_b);
+        let request_id = requested.request_id.clone();
+        let peer = pair.account_a_id.clone();
+        let ignore =
+            tokio::spawn(async move { ignore_state.ignore_contact(peer, request_id).await });
+        timeout(SHORT_WAIT, ignore_gate.wait_until_entered())
+            .await
+            .expect("contact ignore must reach its network gate");
+        assert_account_queries_progress(&pair.state_b).await;
+        assert!(!ignore.is_finished());
+        ignore_gate.release();
+        timeout(COMMAND_WAIT, ignore)
+            .await
+            .expect("contact ignore must finish after gate release")
+            .unwrap()
+            .unwrap();
+        assert_contact_state(&pair.state_b, "ignored");
+
+        // `block` accepts a transition out of `ignored`, so the same peer
+        // (no fresh request) exercises the block command's lock extraction
+        // without needing a second friend request.
+        let block_gate = NetworkOperationTestGate::default();
+        *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(block_gate.clone()),
+            before_commit: None,
+        };
+        let block_state = Arc::clone(&pair.state_b);
+        let peer = pair.account_a_id.clone();
+        let block = tokio::spawn(async move { block_state.block_contact(peer).await });
+        timeout(SHORT_WAIT, block_gate.wait_until_entered())
+            .await
+            .expect("contact block must reach its network gate");
+        assert_account_queries_progress(&pair.state_b).await;
+        assert!(!block.is_finished());
+        block_gate.release();
+        timeout(COMMAND_WAIT, block)
+            .await
+            .expect("contact block must finish after gate release")
+            .unwrap()
+            .unwrap();
+        assert_contact_state(&pair.state_b, "blocked");
+
+        *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates::default();
+        pair.shutdown().await;
+    })
+    .await
+    .expect("contact mutation lock extraction test must not hang");
+}
+
+#[tokio::test]
+async fn stale_contact_mutation_result_does_not_publish_state() {
+    timeout(Duration::from_secs(60), async {
+        let pair = FriendPair::open().await;
+
+        let requested = pair
+            .state_a
+            .request_friend(pair.friend_invite_b.clone(), "Account A".to_owned())
+            .await
+            .unwrap();
+
+        let ignore_gate = NetworkOperationTestGate::default();
+        *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates {
+            before_network: None,
+            before_commit: Some(ignore_gate.clone()),
+        };
+        let ignore_state = Arc::clone(&pair.state_b);
+        let request_id = requested.request_id.clone();
+        let peer = pair.account_a_id.clone();
+        let ignore =
+            tokio::spawn(async move { ignore_state.ignore_contact(peer, request_id).await });
+        timeout(COMMAND_WAIT, ignore_gate.wait_until_entered())
+            .await
+            .expect("contact ignore must reach its commit gate");
+        let ignore_operation = pair.state_b.operations.lock().await;
+        pair.state_b.begin_network_generation();
+        let ignore_revision = pair.state_b.revision();
+        let ignore_condition = pair.state_b.network_diagnostic_condition();
+        ignore_gate.release();
+        assert!(!ignore.is_finished());
+        drop(ignore_operation);
+        assert!(matches!(
+            timeout(COMMAND_WAIT, ignore)
+                .await
+                .expect("stale contact ignore must finish")
+                .unwrap(),
+            Err(DesktopStateError::FriendNetworkUnavailable)
+        ));
+        assert_eq!(pair.state_b.revision(), ignore_revision);
+        assert_eq!(
+            pair.state_b.network_diagnostic_condition(),
+            ignore_condition
+        );
+        // The durable local decision already stands even though this call
+        // reported the stale rejection, matching the friendship/delivery/
+        // pairing command contract.
+        assert_contact_state(&pair.state_b, "ignored");
+
+        let block_gate = NetworkOperationTestGate::default();
+        *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates {
+            before_network: None,
+            before_commit: Some(block_gate.clone()),
+        };
+        let block_state = Arc::clone(&pair.state_b);
+        let peer = pair.account_a_id.clone();
+        let block = tokio::spawn(async move { block_state.block_contact(peer).await });
+        timeout(COMMAND_WAIT, block_gate.wait_until_entered())
+            .await
+            .expect("contact block must reach its commit gate");
+        let block_operation = pair.state_b.operations.lock().await;
+        pair.state_b.begin_network_generation();
+        let block_revision = pair.state_b.revision();
+        let block_condition = pair.state_b.network_diagnostic_condition();
+        block_gate.release();
+        assert!(!block.is_finished());
+        drop(block_operation);
+        assert!(matches!(
+            timeout(COMMAND_WAIT, block)
+                .await
+                .expect("stale contact block must finish")
+                .unwrap(),
+            Err(DesktopStateError::FriendNetworkUnavailable)
+        ));
+        assert_eq!(pair.state_b.revision(), block_revision);
+        assert_eq!(pair.state_b.network_diagnostic_condition(), block_condition);
+        assert_contact_state(&pair.state_b, "blocked");
+
+        *pair.state_b.contact_mutation_gates.lock().await = NetworkOperationTestGates::default();
+        pair.shutdown().await;
+    })
+    .await
+    .expect("contact mutation stale-result test must not hang");
+}
+
+#[tokio::test]
+async fn device_revoke_releases_operations_during_network_refresh() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open().await;
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        let joined = fixture.wait_for_joiner_ready().await;
+        assert_eq!(approved.paired_device_id, joined.device_id);
+
+        let gate = NetworkOperationTestGate::default();
+        *fixture.owner.device_revoke_gates.lock().await = NetworkOperationTestGates {
+            before_network: Some(gate.clone()),
+            before_commit: None,
+        };
+        let owner = Arc::clone(&fixture.owner);
+        let device_id = approved.paired_device_id.clone();
+        let device_generation = approved.paired_device_generation;
+        let revoke =
+            tokio::spawn(async move { owner.revoke_device(device_id, device_generation).await });
+        timeout(SHORT_WAIT, gate.wait_until_entered())
+            .await
+            .expect("device revoke must reach its network gate");
+        assert_account_queries_progress(&fixture.owner).await;
+        assert!(!revoke.is_finished());
+        gate.release();
+        let revoked = timeout(COMMAND_WAIT, revoke)
+            .await
+            .expect("device revoke must finish after gate release")
+            .unwrap()
+            .unwrap();
+        let revoked_value = serde_json::to_value(&revoked).unwrap();
+        assert_eq!(revoked_value["deviceId"], approved.paired_device_id);
+        assert!(
+            revoked_value["snapshot"]["account"]["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|device| {
+                    device["deviceId"] == approved.paired_device_id && device["status"] == "revoked"
+                })
+        );
+
+        *fixture.owner.device_revoke_gates.lock().await = NetworkOperationTestGates::default();
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("device revoke lock extraction test must not hang");
+}
+
+#[tokio::test]
+async fn stale_device_revoke_result_does_not_publish_state() {
+    timeout(Duration::from_secs(60), async {
+        let fixture = PairingFixture::open().await;
+        let approved = fixture
+            .owner
+            .approve_pairing(fixture.pairing_code.clone())
+            .await
+            .unwrap();
+        let joined = fixture.wait_for_joiner_ready().await;
+        assert_eq!(approved.paired_device_id, joined.device_id);
+
+        let gate = NetworkOperationTestGate::default();
+        *fixture.owner.device_revoke_gates.lock().await = NetworkOperationTestGates {
+            before_network: None,
+            before_commit: Some(gate.clone()),
+        };
+        let owner = Arc::clone(&fixture.owner);
+        let device_id = approved.paired_device_id.clone();
+        let device_generation = approved.paired_device_generation;
+        let revoke =
+            tokio::spawn(async move { owner.revoke_device(device_id, device_generation).await });
+        timeout(COMMAND_WAIT, gate.wait_until_entered())
+            .await
+            .expect("device revoke must reach its commit gate");
+        let operation = fixture.owner.operations.lock().await;
+        fixture.owner.begin_network_generation();
+        let revision = fixture.owner.revision();
+        let condition = fixture.owner.network_diagnostic_condition();
+        gate.release();
+        assert!(!revoke.is_finished());
+        drop(operation);
+        assert!(matches!(
+            timeout(COMMAND_WAIT, revoke)
+                .await
+                .expect("stale device revoke must finish")
+                .unwrap(),
+            Err(DesktopStateError::DeviceAdminUnavailable)
+        ));
+        assert_eq!(fixture.owner.revision(), revision);
+        assert_eq!(fixture.owner.network_diagnostic_condition(), condition);
+
+        // The durable revoke already stands even though this call reported
+        // the stale rejection.
+        let snapshot = fixture.owner.snapshot().unwrap();
+        let AccountSnapshot::Ready(account) = snapshot.account else {
+            panic!("owner account should remain ready");
+        };
+        let account = serde_json::to_value(account).unwrap();
+        assert!(
+            account["devices"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|device| {
+                    device["deviceId"] == approved.paired_device_id && device["status"] == "revoked"
+                })
+        );
+
+        *fixture.owner.device_revoke_gates.lock().await = NetworkOperationTestGates::default();
+        fixture.shutdown().await;
+    })
+    .await
+    .expect("stale device revoke test must not hang");
 }

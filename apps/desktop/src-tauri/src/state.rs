@@ -142,6 +142,10 @@ pub struct DesktopState {
     #[cfg(test)]
     pairing_approval_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
+    contact_mutation_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
+    device_revoke_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
     embedded_mailbox_publication_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
@@ -1257,6 +1261,10 @@ impl DesktopState {
             #[cfg(test)]
             pairing_approval_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
+            contact_mutation_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            device_revoke_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
             embedded_mailbox_publication_gate: AsyncMutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
@@ -2051,15 +2059,30 @@ impl DesktopState {
         );
     }
 
-    async fn refresh_network_after_mutation(&self) -> Option<u64> {
+    /// Refreshes the network condition after a durable local mutation (a
+    /// contact decision or a device revoke) whose caller released
+    /// `self.operations` before running this. The resulting condition is
+    /// attributed to `generation` (via the generation-scoped setter) rather
+    /// than "whatever generation happens to be active now", so a result
+    /// raced by a newer network generation is dropped instead of clobbering
+    /// a fresher condition. Runs under `network_owner_transition` ->
+    /// `network`, matching every other transport command's lock order.
+    ///
+    /// Shared by `ignore_contact`, `block_contact` (via
+    /// `commit_contact_mutation`) and `device::revoke_device`.
+    async fn refresh_network_after_mutation_for_generation(&self, generation: u64) -> Option<u64> {
+        let _transition = self.network_owner_transition.lock().await;
         let mut network = self.network.lock().await;
         if !network.is_configured() {
-            return self.set_network_condition_if_active(NetworkCondition::healthy(
-                NetworkStatus::Unconfigured,
-            ));
+            return self.set_network_condition_for_generation(
+                generation,
+                NetworkCondition::healthy(NetworkStatus::Unconfigured),
+            );
         }
-        let mut revision = self
-            .set_network_condition_if_active(NetworkCondition::healthy(NetworkStatus::Starting));
+        let mut revision = self.set_network_condition_for_generation(
+            generation,
+            NetworkCondition::healthy(NetworkStatus::Starting),
+        );
         let condition = match network.refresh_after_mutation(Arc::clone(&self.app)).await {
             Ok(true) => NetworkCondition::healthy(NetworkStatus::Ready),
             Ok(false) => NetworkCondition::healthy(NetworkStatus::Unconfigured),
@@ -2067,7 +2090,9 @@ impl DesktopState {
                 NetworkCondition::failed(DesktopNetworkFailure::Supervisor(error.failure_class()))
             }
         };
-        revision = self.set_network_condition_if_active(condition).or(revision);
+        revision = self
+            .set_network_condition_for_generation(generation, condition)
+            .or(revision);
         revision
     }
 
@@ -2097,23 +2122,34 @@ impl DesktopState {
     ) -> Result<AppSnapshot, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
         let request_id = parse_request_id(&request_id)?;
-        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let device = self
             .app
             .unlock_local_device_platform_user()
             .await
             .map_err(map_device_unlock_error)?;
-        let result = self.app.friend_private_decisions().ignore(
-            device.signing_device(),
-            peer_account,
-            request_id,
-            now_ms()?,
-        );
-        device.lock();
-        if let Err(error) = result {
-            return Err(self.fail_contact_mutation(error).await);
-        }
-        self.snapshot_after_contact_mutation().await
+        let (result, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                device.lock();
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            let result = self
+                .app
+                .friend_private_decisions()
+                .ignore(device.signing_device(), peer_account, request_id, now_ms()?)
+                .map(|_| ());
+            device.lock();
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (result, mutation_revision)
+        };
+        self.commit_contact_mutation(context, result, mutation_revision)
+            .await
     }
 
     pub async fn block_contact(
@@ -2121,22 +2157,34 @@ impl DesktopState {
         peer_account_id: String,
     ) -> Result<AppSnapshot, DesktopStateError> {
         let peer_account = parse_account_id(&peer_account_id)?;
-        let _operation = self.operations.lock().await;
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        let context = self
+            .capture_network_operation_context(DesktopStateError::FriendNetworkUnavailable)
+            .await?;
         let device = self
             .app
             .unlock_local_device_platform_user()
             .await
             .map_err(map_device_unlock_error)?;
-        let result = self.app.friend_private_decisions().block(
-            device.signing_device(),
-            peer_account,
-            now_ms()?,
-        );
-        device.lock();
-        if let Err(error) = result {
-            return Err(self.fail_contact_mutation(error).await);
-        }
-        self.snapshot_after_contact_mutation().await
+        let (result, mutation_revision) = {
+            let _operation = self.operations.lock().await;
+            if !self.network_operation_is_current(context) {
+                device.lock();
+                return Err(DesktopStateError::FriendNetworkUnavailable);
+            }
+            let result = self
+                .app
+                .friend_private_decisions()
+                .block(device.signing_device(), peer_account, now_ms()?)
+                .map(|_| ());
+            device.lock();
+            let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+            (result, mutation_revision)
+        };
+        self.commit_contact_mutation(context, result, mutation_revision)
+            .await
     }
 
     pub async fn approve_pairing(
@@ -2226,23 +2274,44 @@ impl DesktopState {
         })
     }
 
-    async fn fail_contact_mutation(&self, error: FriendPrivateDecisionError) -> DesktopStateError {
-        self.revision.fetch_add(1, Ordering::AcqRel);
-        let _ = self.refresh_network_after_mutation().await;
-        map_friend_decision_error(error)
-    }
-
-    async fn snapshot_after_contact_mutation(&self) -> Result<AppSnapshot, DesktopStateError> {
-        let mutation_revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
-        let revision = self
-            .refresh_network_after_mutation()
-            .await
-            .unwrap_or(mutation_revision);
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        self.build_snapshot(account, revision)
+    /// Finishes an `ignore_contact`/`block_contact` call after its durable
+    /// local mutation has already been attempted (and, on success, already
+    /// stands) under a short `self.operations` acquisition. Runs the network
+    /// refresh outside `self.operations`, then revalidates `context` under a
+    /// fresh, final `self.operations` acquisition before publishing a
+    /// revision or snapshot. A stale `context` at that point rejects the
+    /// result without undoing the mutation, matching the friendship/delivery
+    /// command contract: the durable local effect already stands.
+    async fn commit_contact_mutation(
+        &self,
+        context: NetworkOperationContext,
+        result: Result<(), FriendPrivateDecisionError>,
+        mutation_revision: u64,
+    ) -> Result<AppSnapshot, DesktopStateError> {
+        #[cfg(test)]
+        enter_network_operation_gate(&self.contact_mutation_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
+        let refresh_revision = self
+            .refresh_network_after_mutation_for_generation(context.network_generation)
+            .await;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.contact_mutation_gates, |gates| {
+            gates.before_commit.clone()
+        })
+        .await;
+        let _operation = self.operations.lock().await;
+        if !self.network_operation_is_current(context) {
+            return Err(DesktopStateError::FriendNetworkUnavailable);
+        }
+        match result {
+            Err(error) => Err(map_friend_decision_error(error)),
+            Ok(()) => {
+                let revision = refresh_revision.unwrap_or(mutation_revision);
+                self.build_snapshot(StartupAccount::Ready(context.identity), revision)
+            }
+        }
     }
 
     pub async fn apply_state_invalidation(
@@ -2590,16 +2659,6 @@ impl DesktopState {
         let Ok(mut current) = self.network_condition.lock() else {
             return None;
         };
-        self.commit_network_condition(&mut current, next)
-    }
-
-    fn set_network_condition_if_active(&self, next: NetworkCondition) -> Option<u64> {
-        let Ok(mut current) = self.network_condition.lock() else {
-            return None;
-        };
-        if self.shutting_down.load(Ordering::Acquire) {
-            return None;
-        }
         self.commit_network_condition(&mut current, next)
     }
 
