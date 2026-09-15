@@ -14,6 +14,10 @@ pub(crate) const ROOM_SUPPORT_TREE_BRANCHES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_tree_branches");
 pub(crate) const ROOM_SUPPORT_TREE_LEAVES: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_support_tree_leaves");
+pub(crate) const ROOM_SCOPED_CHECKPOINT_ACCEPTED: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_checkpoint_accepted");
+pub(crate) const ROOM_SCOPED_CHECKPOINT_TIPS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_checkpoint_tips");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -311,7 +315,9 @@ pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8
 pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
+    ROOM_SCOPED_CHECKPOINT_ACCEPTED,
+    ROOM_SCOPED_CHECKPOINT_TIPS,
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -343,7 +349,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 29] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 163] = [
+pub(crate) const TABLE_NAMES: [&str; 165] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -351,6 +357,8 @@ pub(crate) const TABLE_NAMES: [&str; 163] = [
     "room_support_pages",
     "room_support_tree_branches",
     "room_support_tree_leaves",
+    "room_scoped_checkpoint_accepted",
+    "room_scoped_checkpoint_tips",
     "meta",
     "local_source_log",
     "local_source_heads",

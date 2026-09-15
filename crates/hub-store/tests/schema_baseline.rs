@@ -79,7 +79,7 @@ fn schema_snapshot(data_dir: &std::path::Path) -> SchemaSnapshot {
     }
 }
 
-const EXPECTED_TABLES: [&str; 163] = [
+const EXPECTED_TABLES: [&str; 165] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -87,6 +87,8 @@ const EXPECTED_TABLES: [&str; 163] = [
     "room_support_pages",
     "room_support_tree_branches",
     "room_support_tree_leaves",
+    "room_scoped_checkpoint_accepted",
+    "room_scoped_checkpoint_tips",
     "meta",
     "local_source_log",
     "local_source_heads",
@@ -247,7 +249,7 @@ const EXPECTED_TABLES: [&str; 163] = [
 
 #[test]
 fn fresh_baseline_reopens_with_plain_table_names() {
-    assert_eq!(CURRENT_SCHEMA_VERSION, 52);
+    assert_eq!(CURRENT_SCHEMA_VERSION, 53);
     let temp = tempfile::tempdir().unwrap();
     let store = Store::open(Some(temp.path())).unwrap();
     assert_eq!(store.schema_version().unwrap(), CURRENT_SCHEMA_VERSION);
@@ -601,6 +603,45 @@ fn baseline_fifty_one_without_writer_segment_kind_preserves_database_and_vault()
     ));
     assert_eq!(schema_snapshot(temp.path()), before);
     assert_eq!(std::fs::read(vault).unwrap(), b"schema51-test-vault");
+}
+
+#[test]
+fn baseline_fifty_two_without_scoped_checkpoint_acceptance_preserves_database_and_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(temp.path())).unwrap();
+    let path = store.database_path();
+    drop(store);
+    std::fs::create_dir_all(temp.path().join("vault")).unwrap();
+    let vault = temp.path().join("vault/device.vault");
+    std::fs::write(&vault, b"schema52-test-vault").unwrap();
+    let database = redb::Database::open(path).unwrap();
+    let write = database.begin_write().unwrap();
+    write
+        .open_table(TableDefinition::<&str, u64>::new("meta"))
+        .unwrap()
+        .insert("schema_version", 52)
+        .unwrap();
+    // Schema 52 predates durable accepted scoped-checkpoint persistence and
+    // its tip index; a genuine schema-52 database has neither table.
+    for name in [
+        "room_scoped_checkpoint_accepted",
+        "room_scoped_checkpoint_tips",
+    ] {
+        assert!(
+            write
+                .delete_table(TableDefinition::<&[u8], &[u8]>::new(name))
+                .unwrap()
+        );
+    }
+    write.commit().unwrap();
+    drop(database);
+    let before = schema_snapshot(temp.path());
+    assert!(matches!(
+        Store::open(Some(temp.path())),
+        Err(StoreError::TableSetMismatch)
+    ));
+    assert_eq!(schema_snapshot(temp.path()), before);
+    assert_eq!(std::fs::read(vault).unwrap(), b"schema52-test-vault");
 }
 
 fn brace_bounded_function<'a>(source: &'a str, signature: &str) -> &'a str {
