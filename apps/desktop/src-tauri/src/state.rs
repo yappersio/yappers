@@ -112,6 +112,7 @@ pub struct DesktopState {
     joiner_pairing: Mutex<JoinerPairingState>,
     joiner_pairing_task: Mutex<Option<joiner_pairing::JoinerPairingTaskSlot>>,
     next_pairing_attempt: AtomicU64,
+    account_lifecycle: Mutex<AccountLifecycleState>,
     network: AsyncMutex<DesktopNetwork>,
     embedded_mailbox: AsyncMutex<Option<MailboxService>>,
     embedded_mailbox_config: Option<EmbeddedMailboxConfig>,
@@ -152,6 +153,8 @@ pub struct DesktopState {
     embedded_mailbox_publication_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     #[cfg(test)]
     device_unlock_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
+    account_lifecycle_gates: AsyncMutex<NetworkOperationTestGates>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
 }
@@ -177,6 +180,22 @@ impl Drop for ShutdownCancellationGuard<'_> {
         let _ = self
             .state
             .record_shutdown_failure(DesktopNetworkFailure::ShutdownInterrupted, true);
+    }
+}
+
+/// Releases an `account_lifecycle` reservation back to `Idle` when dropped -
+/// on every return path of the command that installed it (success, a mapped
+/// vault error, an early `?`, or a panic unwind), so a reservation can never
+/// outlive its command. See `DesktopState::reserve_account_lifecycle`.
+struct AccountLifecycleReservation<'a> {
+    state: &'a DesktopState,
+}
+
+impl Drop for AccountLifecycleReservation<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut lifecycle) = self.state.account_lifecycle.lock() {
+            *lifecycle = AccountLifecycleState::Idle;
+        }
     }
 }
 
@@ -238,6 +257,33 @@ enum StartupAccount {
     Ready(LocalIdentity),
     Recovering(LocalIdentity),
     RecoveryRequired(Option<LocalIdentity>),
+}
+
+/// Which account-lifecycle command installed the current `account_lifecycle`
+/// reservation (see `DesktopState::reserve_account_lifecycle`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AccountLifecycleKind {
+    Create,
+    Import,
+    BackupResume,
+    BackupConfirm,
+}
+
+/// Mutual-exclusion state for the four account-lifecycle commands
+/// (`create_account`, `import_account`, `resume_account_backup`,
+/// `confirm_account_backup`), each of which calls a platform vault function
+/// that can block indefinitely on an OS prompt (Secret Service / Keychain).
+/// A reservation is installed under a short `operations` acquisition,
+/// `operations` is released for the vault call itself, and the reservation
+/// is released (back to `Idle`) once the command finishes - see
+/// `AccountLifecycleReservation`. `joiner_pairing`'s `Starting` reservation
+/// checks this too (`require_account_lifecycle_idle`), and this checks
+/// `require_joiner_pairing_inactive`/`require_uninitialized_account`-style
+/// account state, so a pairing start and an account create/import can never
+/// both be mid-flight at once.
+enum AccountLifecycleState {
+    Idle,
+    Reserved(AccountLifecycleKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1236,6 +1282,7 @@ impl DesktopState {
             joiner_pairing: Mutex::new(joiner_pairing),
             joiner_pairing_task: Mutex::new(None),
             next_pairing_attempt: AtomicU64::new(0),
+            account_lifecycle: Mutex::new(AccountLifecycleState::Idle),
             network: AsyncMutex::new(DesktopNetwork::new(network_config, session_id)),
             embedded_mailbox: AsyncMutex::new(None),
             embedded_mailbox_config: None,
@@ -1279,6 +1326,8 @@ impl DesktopState {
             embedded_mailbox_publication_gate: AsyncMutex::new(None),
             #[cfg(test)]
             device_unlock_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            account_lifecycle_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             content_storage_degraded: AtomicBool::new(false),
             shutting_down: AtomicBool::new(false),
         })
@@ -1564,16 +1613,98 @@ impl DesktopState {
         Some((Arc::clone(&self.app), blobs, account_id))
     }
 
-    pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
-        let _operation = self.operations.lock().await;
-        self.require_joiner_pairing_inactive()?;
+    /// True when no `create_account`/`import_account`/`resume_account_backup`/
+    /// `confirm_account_backup` call currently holds the `account_lifecycle`
+    /// reservation. Called by `joiner_pairing`'s `reserve_fresh_pairing_start`
+    /// / `reserve_recovery_pairing_start` (under the same short `operations`
+    /// acquisition those use for their own checks) so a pairing start and an
+    /// account create/import can never both be mid-flight: whichever installs
+    /// its reservation first under `operations` wins, and the loser sees
+    /// `AccountExists` - the same error it would see once the winner commits
+    /// and `self.account` stops being `Uninitialized`.
+    fn require_account_lifecycle_idle(&self) -> Result<(), DesktopStateError> {
+        match *self
+            .account_lifecycle
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?
         {
-            let account = self
-                .account
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
-            require_uninitialized(*account)?;
+            AccountLifecycleState::Idle => Ok(()),
+            AccountLifecycleState::Reserved(_) => Err(DesktopStateError::AccountExists),
         }
+    }
+
+    /// Installs an `account_lifecycle` reservation under a short `operations`
+    /// acquisition, performing every pre-check the following platform vault
+    /// call relied on today: joiner-pairing inactivity and an uninitialized
+    /// account for `Create`/`Import`, or an existing local (pending-backup)
+    /// account for `BackupResume`/`BackupConfirm`. `operations` is released
+    /// as soon as this returns - the caller runs its vault call with no lock
+    /// held - and the reservation itself is released back to `Idle` when the
+    /// returned guard drops (i.e. whenever the command returns, by any
+    /// path), mirroring `ShutdownCancellationGuard`'s always-runs-on-drop
+    /// shape. A collision with another reservation (of any kind) reuses the
+    /// error the affected state would already report once the winner
+    /// commits, so no new error surface is introduced: `AccountExists` for
+    /// `Create`/`Import` (matching `require_uninitialized`), and
+    /// `BackupNotPending` for `BackupResume`/`BackupConfirm` (matching
+    /// `require_local_account`).
+    ///
+    /// Behavior change from before this reservation existed: a second
+    /// `resume_account_backup`/`confirm_account_backup` that arrives while
+    /// one is already in flight used to simply queue behind the single
+    /// `operations` lock and run once the first finished. It now fails fast
+    /// with `BackupNotPending` instead of serializing, the same as a second
+    /// `create_account`/`import_account` already did. This is intentional:
+    /// serializing would require holding `operations` (or another lock)
+    /// across the unlocked vault call, defeating the point of this slice.
+    async fn reserve_account_lifecycle(
+        &self,
+        kind: AccountLifecycleKind,
+    ) -> Result<AccountLifecycleReservation<'_>, DesktopStateError> {
+        let _operation = self.operations.lock().await;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        match kind {
+            AccountLifecycleKind::Create | AccountLifecycleKind::Import => {
+                self.require_joiner_pairing_inactive()?;
+                require_uninitialized(account)?;
+            }
+            AccountLifecycleKind::BackupResume | AccountLifecycleKind::BackupConfirm => {
+                require_local_account(account)?;
+            }
+        }
+        let mut lifecycle = self
+            .account_lifecycle
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
+        match *lifecycle {
+            AccountLifecycleState::Idle => {
+                *lifecycle = AccountLifecycleState::Reserved(kind);
+                drop(lifecycle);
+                Ok(AccountLifecycleReservation { state: self })
+            }
+            AccountLifecycleState::Reserved(existing) => Err(match existing {
+                AccountLifecycleKind::Create | AccountLifecycleKind::Import => {
+                    DesktopStateError::AccountExists
+                }
+                AccountLifecycleKind::BackupResume | AccountLifecycleKind::BackupConfirm => {
+                    DesktopStateError::BackupNotPending
+                }
+            }),
+        }
+    }
+
+    pub async fn create_account(&self) -> Result<AccountBackupResponse, DesktopStateError> {
+        let _reservation = self
+            .reserve_account_lifecycle(AccountLifecycleKind::Create)
+            .await?;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.account_lifecycle_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
         let outcome = self
             .app
             .create_account_platform_user()
@@ -1585,6 +1716,17 @@ impl DesktopState {
             .map(str::to_owned)
             .map(Zeroizing::new)
             .ok_or(DesktopStateError::BackupUnavailable)?;
+        // `create_account_platform_user` is durable once it returns `Ok`: the
+        // account now exists in the store/vault regardless of what happens
+        // below. Committing the in-memory projection here never starts any
+        // new live resource (no task, no network generation), so - unlike
+        // `joiner_pairing`'s `Starting` reservation, which must not install
+        // `Active` after shutdown began - there is nothing unsafe about
+        // completing this step even if `shutting_down` flipped true while
+        // the vault call was outstanding. Skipping it would lose the created
+        // account's in-memory projection for a session that is still
+        // current, which rule 2 forbids, so it always runs.
+        let _operation = self.operations.lock().await;
         let account = {
             let mut account = self
                 .account
@@ -1603,17 +1745,32 @@ impl DesktopState {
     }
 
     pub async fn resume_account_backup(&self) -> Result<AccountBackupResponse, DesktopStateError> {
+        let _reservation = self
+            .reserve_account_lifecycle(AccountLifecycleKind::BackupResume)
+            .await?;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.account_lifecycle_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
+        let result = self.app.reveal_pending_backup_platform_user().await;
+        // Unlike `confirm`, revealing backup words changes nothing durable:
+        // it only returns secret material. Revalidate under the lock that
+        // will hand it back - shutdown began, or the account left the
+        // pending-backup state while the vault call ran unlocked - and if
+        // stale, scrub whatever was revealed (`result`'s `Zeroizing` payload
+        // zeroizes on drop) instead of returning it to a session that can no
+        // longer be trusted with it.
         let _operation = self.operations.lock().await;
         let account = *self
             .account
             .lock()
             .map_err(|_| DesktopStateError::StateUnavailable)?;
-        require_local_account(account)?;
-        let backup_words = self
-            .app
-            .reveal_pending_backup_platform_user()
-            .await
-            .map_err(map_backup_resume_error)?;
+        if self.shutting_down.load(Ordering::Acquire) || require_local_account(account).is_err() {
+            drop(result);
+            return Err(DesktopStateError::BackupNotPending);
+        }
+        let backup_words = result.map_err(map_backup_resume_error)?;
         Ok(AccountBackupResponse {
             snapshot: self.build_snapshot(account, self.revision())?,
             verification_positions: BACKUP_VERIFICATION_POSITIONS,
@@ -1633,12 +1790,14 @@ impl DesktopState {
             return Err(DesktopStateError::BackupInputInvalid);
         }
         let verification_words = Zeroizing::new(verification_words);
-        let _operation = self.operations.lock().await;
-        let account = *self
-            .account
-            .lock()
-            .map_err(|_| DesktopStateError::StateUnavailable)?;
-        require_local_account(account)?;
+        let _reservation = self
+            .reserve_account_lifecycle(AccountLifecycleKind::BackupConfirm)
+            .await?;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.account_lifecycle_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
         self.app
             .confirm_pending_backup_platform_user([
                 verification_words[0].as_str(),
@@ -1647,6 +1806,17 @@ impl DesktopState {
             ])
             .await
             .map_err(map_backup_confirmation_error)?;
+        // Durable once `confirm_pending_backup_platform_user` returns `Ok`,
+        // exactly like `create`/`import` above: the store write already
+        // committed, so the in-memory projection below always runs rather
+        // than pretending the confirmation didn't happen - it starts no new
+        // live resource, so nothing is unsafe about running it after
+        // shutdown began.
+        let _operation = self.operations.lock().await;
+        let account = *self
+            .account
+            .lock()
+            .map_err(|_| DesktopStateError::StateUnavailable)?;
         let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
         self.build_snapshot(account, revision)
     }
@@ -1656,20 +1826,23 @@ impl DesktopState {
             return Err(DesktopStateError::SeedInputTooLong);
         }
         let words = Zeroizing::new(words);
-        let _operation = self.operations.lock().await;
-        self.require_joiner_pairing_inactive()?;
-        {
-            let account = self
-                .account
-                .lock()
-                .map_err(|_| DesktopStateError::StateUnavailable)?;
-            require_uninitialized(*account)?;
-        }
+        let _reservation = self
+            .reserve_account_lifecycle(AccountLifecycleKind::Import)
+            .await?;
+        #[cfg(test)]
+        enter_network_operation_gate(&self.account_lifecycle_gates, |gates| {
+            gates.before_network.clone()
+        })
+        .await;
         let outcome = self
             .app
             .import_account_platform_user(words.as_str())
             .await
             .map_err(map_initialization_error)?;
+        // Durable once `import_account_platform_user` returns `Ok`; see the
+        // comment in `create_account` above - the same reasoning applies
+        // unchanged.
+        let _operation = self.operations.lock().await;
         let account = {
             let mut account = self
                 .account
@@ -3162,6 +3335,9 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
     encoded
 }
 
+#[cfg(test)]
+#[path = "state/account_lifecycle_lock_tests.rs"]
+mod account_lifecycle_lock_tests;
 #[cfg(test)]
 #[path = "state/device_unlock_lock_tests.rs"]
 mod device_unlock_lock_tests;

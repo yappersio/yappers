@@ -380,6 +380,10 @@ impl DesktopState {
             return Err(DesktopStateError::PairingStart);
         }
         self.require_uninitialized_account()?;
+        // An account create/import that installed its own reservation first
+        // (see `reserve_account_lifecycle`) takes priority; report the same
+        // `AccountExists` its commit will produce rather than racing it.
+        self.require_account_lifecycle_idle()?;
         self.require_fresh_pairing_allowed()?;
         self.reap_pairing_task().await?;
         let mode = self.network.lock().await.endpoint_mode();
@@ -412,6 +416,9 @@ impl DesktopState {
             return Err(DesktopStateError::PairingRecovery);
         }
         self.require_uninitialized_account()?;
+        // See `reserve_fresh_pairing_start`: an in-flight account create/
+        // import wins over a recovery start too.
+        self.require_account_lifecycle_idle()?;
         self.reap_pairing_task().await?;
         let mode = self.network.lock().await.endpoint_mode();
         let attempt_id = self.next_pairing_attempt.fetch_add(1, Ordering::AcqRel) + 1;
