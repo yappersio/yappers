@@ -26,7 +26,7 @@ use hub_viewbase::validate_complete_governance;
 
 use super::TIMEOUT;
 
-pub(super) async fn seed_attempt(
+pub(in crate::state) async fn seed_attempt(
     directory: &Path,
     marker: u8,
     journal: bool,
@@ -152,7 +152,7 @@ pub(super) async fn seed_attempt(
     session_id
 }
 
-pub(super) fn device_vault_path(directory: &Path) -> std::path::PathBuf {
+pub(in crate::state) fn device_vault_path(directory: &Path) -> std::path::PathBuf {
     std::fs::read_dir(directory.join("vault"))
         .unwrap()
         .map(|entry| entry.unwrap().path())

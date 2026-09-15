@@ -6,7 +6,7 @@ use hub_store::PairingBootstrapStage;
 use serde::{Serialize, Serializer};
 use zeroize::Zeroizing;
 
-use super::{ActivePairingStage, JoinerPairingState};
+use super::{ActivePairingStage, JoinerPairingState, StartingKind};
 
 impl JoinerPairingState {
     pub(in crate::state) fn from_recovery(status: Option<PairingRecoveryStatus>) -> Self {
@@ -36,6 +36,10 @@ impl JoinerPairingState {
     pub(super) fn session_id(&self) -> Option<PairingSessionId> {
         match self {
             Self::Idle => None,
+            Self::Starting(starting) => match &starting.kind {
+                StartingKind::Fresh => None,
+                StartingKind::Recovery { session_id, .. } => Some(*session_id),
+            },
             Self::Active(active) => Some(active.session_id),
             Self::Recovery { session_id, .. }
             | Self::DiscardRequired { session_id, .. }
@@ -61,6 +65,21 @@ impl JoinerPairingState {
                 ActivePairingStage::Installing => JoinerPairingSnapshot::Installing { session_id },
                 ActivePairingStage::Cancelling => JoinerPairingSnapshot::Cancelling { session_id },
             },
+            // Fresh starting reservations short-circuit above via
+            // `self.session_id()? == None`, matching today's "no waiting
+            // code yet" rendering. A starting recovery keeps rendering its
+            // prior recovery snapshot fields while it starts in the
+            // background.
+            Self::Starting(starting) => {
+                let StartingKind::Recovery { stage, reason, .. } = &starting.kind else {
+                    unreachable!("fresh starting has no session id to reach this arm")
+                };
+                JoinerPairingSnapshot::Recovery {
+                    session_id,
+                    history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),
+                    reason: *reason,
+                }
+            }
             Self::Recovery { stage, reason, .. } => JoinerPairingSnapshot::Recovery {
                 session_id,
                 history_unavailable: *stage == Some(PairingBootstrapStage::HistoryUnavailable),

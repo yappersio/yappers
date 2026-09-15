@@ -3,8 +3,8 @@ use std::sync::{Arc, atomic::Ordering};
 use hub_core::ids::PairingSessionId;
 
 use super::{
-    ActivePairingStage, DesktopState, DesktopStateError, JoinerPairingAction, JoinerPairingAttempt,
-    JoinerPairingState,
+    ActivePairingStage, CancelReason, DesktopState, DesktopStateError, JoinerPairingAction,
+    JoinerPairingAttempt, JoinerPairingState,
 };
 
 pub(super) fn parse_session_id(value: &str) -> Result<PairingSessionId, DesktopStateError> {
@@ -53,6 +53,25 @@ impl DesktopState {
                     active.pairing_code = None;
                     active.stage = ActivePairingStage::Cancelling;
                 }
+                drop(pairing);
+                let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
+                return self.build_snapshot(account, revision).map(|snapshot| {
+                    JoinerPairingAction::Snapshot {
+                        snapshot,
+                        account_ready: false,
+                    }
+                });
+            }
+            // A starting recovery already has a known session id (it is
+            // seeded from the prior `Recovery` state at reservation time).
+            // Marking this a `User` cancel makes the in-flight `start()`
+            // call, once it reaches its final revalidation, destructively
+            // discard itself through the normal cancel path — matching
+            // cancelling an `Active` recovery today — rather than the
+            // resumability-preserving path shutdown uses. The rendered
+            // snapshot keeps showing the same recovery fields until then.
+            if let JoinerPairingState::Starting(starting) = &mut *pairing {
+                starting.cancelled = Some(CancelReason::User);
                 drop(pairing);
                 let revision = self.revision.fetch_add(1, Ordering::AcqRel) + 1;
                 return self.build_snapshot(account, revision).map(|snapshot| {

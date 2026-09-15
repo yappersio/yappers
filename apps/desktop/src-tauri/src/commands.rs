@@ -2162,10 +2162,13 @@ pub async fn start_device_pairing(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let started = state
-        .prepare_joiner_pairing()
-        .await
-        .map_err(CommandError::from)?;
+    let started = match state.prepare_joiner_pairing().await {
+        Ok(started) => started,
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            return Err(error.into());
+        }
+    };
     Ok(spawn_joiner_pairing(app, started))
 }
 
@@ -2175,10 +2178,13 @@ pub async fn resume_device_pairing(
     app: AppHandle,
     state: State<'_, DesktopState>,
 ) -> Result<AppSnapshot, CommandError> {
-    let action = state
-        .prepare_pairing_recovery(&session_id)
-        .await
-        .map_err(CommandError::from)?;
+    let action = match state.prepare_pairing_recovery(&session_id).await {
+        Ok(action) => action,
+        Err(error) => {
+            emit_revision(&app, state.revision());
+            return Err(error.into());
+        }
+    };
     Ok(finish_pairing_action(app, action))
 }
 

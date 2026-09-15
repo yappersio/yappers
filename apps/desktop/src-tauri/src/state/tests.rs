@@ -1820,8 +1820,15 @@ async fn queued_joiner_pairing_cannot_start_after_shutdown_begins() {
     }
     drop(operation);
 
-    assert!(matches!(start.await, Err(DesktopStateError::PairingStart)));
-    let _ = shutdown.await;
+    // `prepare_joiner_pairing` now only holds `operations` for its brief
+    // reservation step, not across the whole start; awaiting `start` first,
+    // sequentially, would starve `shutdown` of any polls and let the
+    // reservation win the race instead of observing the shutdown flag. Poll
+    // both concurrently so shutdown's flag is set before the reservation's
+    // final commit check, matching the "cannot start after shutdown begins"
+    // contract.
+    let (start_result, _shutdown_result) = tokio::join!(start, shutdown);
+    assert!(matches!(start_result, Err(DesktopStateError::PairingStart)));
 }
 
 #[cfg(windows)]

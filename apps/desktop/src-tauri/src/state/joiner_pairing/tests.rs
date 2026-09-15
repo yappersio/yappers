@@ -7,7 +7,7 @@ use std::{
 
 use hub_core::ids::PairingSessionId;
 
-mod fixture;
+pub(in crate::state) mod fixture;
 use fixture::{device_vault_path, seed_attempt};
 
 use super::{DesktopState, JoinerPairingAction, JoinerPairingAttemptError, StartedJoinerPairing};

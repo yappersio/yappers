@@ -146,6 +146,8 @@ pub struct DesktopState {
     #[cfg(test)]
     device_revoke_gates: AsyncMutex<NetworkOperationTestGates>,
     #[cfg(test)]
+    joiner_pairing_start_gates: AsyncMutex<NetworkOperationTestGates>,
+    #[cfg(test)]
     embedded_mailbox_publication_gate: AsyncMutex<Option<NetworkOperationTestGate>>,
     content_storage_degraded: AtomicBool,
     shutting_down: AtomicBool,
@@ -282,6 +284,9 @@ enum DesktopNetworkFailure {
     MailboxShutdown,
     ShutdownInterrupted,
     ContentShutdown,
+    /// A `Starting` joiner-pairing reservation did not resolve (discard or
+    /// restore) within `JOINER_PAIRING_START_DRAIN_TIMEOUT` during shutdown.
+    JoinerPairingShutdown,
 }
 
 impl DesktopNetworkFailure {
@@ -299,6 +304,7 @@ impl DesktopNetworkFailure {
             Self::MailboxShutdown => "mailbox_shutdown",
             Self::ShutdownInterrupted => "shutdown_interrupted",
             Self::ContentShutdown => "content_shutdown",
+            Self::JoinerPairingShutdown => "joiner_pairing_shutdown",
         }
     }
 }
@@ -1264,6 +1270,8 @@ impl DesktopState {
             contact_mutation_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             device_revoke_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
+            #[cfg(test)]
+            joiner_pairing_start_gates: AsyncMutex::new(NetworkOperationTestGates::default()),
             #[cfg(test)]
             embedded_mailbox_publication_gate: AsyncMutex::new(None),
             content_storage_degraded: AtomicBool::new(false),
@@ -2379,7 +2387,10 @@ impl DesktopState {
             state: self,
             armed: true,
         };
-        self.shutdown_joiner_pairing().await;
+        if !self.shutdown_joiner_pairing().await {
+            let _ =
+                self.record_shutdown_failure(DesktopNetworkFailure::JoinerPairingShutdown, false);
+        }
 
         let content_operations_drained = self
             .app
@@ -2754,7 +2765,7 @@ const fn shutdown_failure_priority(failure: DesktopNetworkFailure) -> u8 {
         DesktopNetworkFailure::Supervisor(_) | DesktopNetworkFailure::NetworkShutdown => 4,
         DesktopNetworkFailure::MailboxShutdown => 3,
         DesktopNetworkFailure::ShutdownInterrupted => 2,
-        DesktopNetworkFailure::ContentShutdown => 1,
+        DesktopNetworkFailure::ContentShutdown | DesktopNetworkFailure::JoinerPairingShutdown => 1,
         _ => 4,
     }
 }
@@ -3149,6 +3160,9 @@ pub(crate) fn encode_id(bytes: &[u8]) -> String {
 #[cfg(test)]
 #[path = "state/friend_control_tests.rs"]
 mod friend_control_tests;
+#[cfg(test)]
+#[path = "state/joiner_pairing_lock_tests.rs"]
+mod joiner_pairing_lock_tests;
 #[cfg(test)]
 #[path = "state/network_operation_lock_tests.rs"]
 mod network_operation_lock_tests;
