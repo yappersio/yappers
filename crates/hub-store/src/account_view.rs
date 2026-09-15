@@ -484,7 +484,6 @@ impl UntrustedAccountViewEvidence {
         Ok(prepared)
     }
 
-    #[allow(dead_code)] // Consumed by the upcoming pairing-ready composite preparation.
     pub(crate) fn prepared_account_cas(&self) -> Option<&PreparedAccountEvidenceCas> {
         self.prepared_cas.as_ref()
     }
@@ -1558,7 +1557,6 @@ fn load_evidence_in_write(
     Ok(evidence)
 }
 
-#[allow(dead_code)] // Consumed by the upcoming pairing-ready composite writer.
 pub(crate) fn check_prepared_account_evidence_in_write(
     write: &redb::WriteTransaction,
     prepared: &PreparedAccountEvidenceCas,
@@ -2154,7 +2152,6 @@ fn check_prepared_current_sibling_room_intent_in_read(
     Ok(())
 }
 
-#[allow(dead_code)] // Consumed by the sibling-room closure installer slice.
 pub(crate) fn check_prepared_current_sibling_room_intent_in_write(
     write: &redb::WriteTransaction,
     prepared: &PreparedCurrentSiblingRoomIntent,

@@ -309,6 +309,7 @@ fn duplicate_prepared_in_read(
     )))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn insert_in_write(
     write: &redb::WriteTransaction,
@@ -333,6 +334,7 @@ pub(crate) fn insert_in_write(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn insert_in_write_with_limits(
     write: &redb::WriteTransaction,
@@ -516,6 +518,7 @@ fn validate_admission(
     Ok(peer)
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn duplicate_outcome(
     write: &redb::WriteTransaction,

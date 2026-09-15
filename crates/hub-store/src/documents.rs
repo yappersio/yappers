@@ -1238,7 +1238,6 @@ pub(crate) fn create_document_in_transaction(
     })
 }
 
-#[allow(dead_code)] // Used by the composite relationship publication transaction.
 pub(crate) fn replace_relationship_document_in_transaction(
     write: &redb::WriteTransaction,
     descriptor: &RelationshipDocumentDescriptor,

@@ -159,13 +159,6 @@ pub(crate) fn prepare_in_read(
     Ok(transition)
 }
 
-pub(crate) fn apply_in_write(
-    write: &redb::WriteTransaction,
-    prepared: &PreparedPairingReadyTransition,
-) -> Result<PairingReadyState, PairingCatchUpStoreError> {
-    apply_in_write_inner(write, prepared, false)
-}
-
 pub(crate) fn verify_prepared(
     prepared: &PreparedPairingReadyTransition,
 ) -> Result<(), PairingCatchUpStoreError> {
@@ -174,19 +167,9 @@ pub(crate) fn verify_prepared(
         .map_err(|_| PairingCatchUpStoreError::PreparedStateChanged)
 }
 
-#[cfg(test)]
-#[allow(dead_code)] // Used by pairing-ready atomic-abort integration coverage.
-pub(crate) fn apply_with_injected_fault(
+pub(crate) fn apply_in_write(
     write: &redb::WriteTransaction,
     prepared: &PreparedPairingReadyTransition,
-) -> Result<PairingReadyState, PairingCatchUpStoreError> {
-    apply_in_write_inner(write, prepared, true)
-}
-
-fn apply_in_write_inner(
-    write: &redb::WriteTransaction,
-    prepared: &PreparedPairingReadyTransition,
-    inject_fault: bool,
 ) -> Result<PairingReadyState, PairingCatchUpStoreError> {
     #[cfg(test)]
     let _activity = crate::peer_governance::begin_prepared_writer_activity();
@@ -222,9 +205,6 @@ fn apply_in_write_inner(
         &prepared.checkpoint,
     )?;
     apply_raw_mutation(write, schema::ACTIVITY_RETENTION_READY, &prepared.retention)?;
-    if inject_fault {
-        return Err(PairingCatchUpStoreError::InjectedWriteFault);
-    }
     Ok(prepared.ready)
 }
 

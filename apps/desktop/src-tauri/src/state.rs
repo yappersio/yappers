@@ -213,16 +213,19 @@ impl DesktopShutdownOutcome {
         self.clean
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn revision(self) -> Option<u64> {
         self.revision
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn content_operations_drained(self) -> bool {
         self.content_operations_drained
     }
 
+    #[cfg(test)]
     #[must_use]
     pub const fn content_cleanup_drained(self) -> bool {
         self.content_cleanup_drained
@@ -2796,6 +2799,7 @@ impl DesktopState {
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn network_failure_code(&self) -> Option<&'static str> {
         self.network_condition()
             .failure
@@ -2875,10 +2879,12 @@ impl DesktopState {
         self.commit_network_condition(&mut current, condition);
     }
 
+    #[cfg(test)]
     fn set_network_error(&self, failure: DesktopNetworkFailure) -> Option<u64> {
         self.set_network_condition(NetworkCondition::failed(failure))
     }
 
+    #[cfg(test)]
     fn set_network_condition(&self, next: NetworkCondition) -> Option<u64> {
         let Ok(mut current) = self.network_condition.lock() else {
             return None;

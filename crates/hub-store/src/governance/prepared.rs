@@ -111,7 +111,6 @@ pub(crate) struct PreparedFullClosure {
     _seal: PreparedFullClosureSeal,
 }
 
-#[allow(dead_code)] // Consumed by the upcoming same-account adoption composite.
 impl PreparedFullClosure {
     pub(crate) fn authority(&self) -> &GovernanceAuthoritySnapshot {
         &self.delta.validated_authority
@@ -125,16 +124,13 @@ impl PreparedFullClosure {
 struct AppliedGovernanceAuthoritySeal;
 
 /// Proof that exact prepared governance authority was checked and applied in this write.
-#[allow(dead_code)] // Consumed by the upcoming same-account adoption composite.
 pub(crate) struct AppliedGovernanceAuthority<'prepared, 'write> {
     write: &'write WriteTransaction,
     authority: &'prepared GovernanceAuthoritySnapshot,
     outcome: GovernanceDeltaApplyOutcome,
-    digest: &'prepared [u8; 32],
     _seal: AppliedGovernanceAuthoritySeal,
 }
 
-#[allow(dead_code)] // Consumed by the upcoming same-account adoption composite.
 impl<'prepared, 'write> AppliedGovernanceAuthority<'prepared, 'write> {
     pub(crate) const fn write(&self) -> &'write WriteTransaction {
         self.write
@@ -146,10 +142,6 @@ impl<'prepared, 'write> AppliedGovernanceAuthority<'prepared, 'write> {
 
     pub(crate) const fn outcome(&self) -> GovernanceDeltaApplyOutcome {
         self.outcome
-    }
-
-    pub(crate) const fn digest(&self) -> &'prepared [u8; 32] {
-        self.digest
     }
 }
 
@@ -543,7 +535,6 @@ fn prepare_in_read(
     Ok(prepared)
 }
 
-#[allow(dead_code)] // Consumed by the upcoming same-account adoption composite.
 pub(crate) fn apply_prepared_full_closure_in_write<'prepared, 'write>(
     write: &'write WriteTransaction,
     prepared: &'prepared PreparedFullClosure,
@@ -556,7 +547,6 @@ pub(crate) fn apply_prepared_full_closure_in_write<'prepared, 'write>(
         write,
         authority: &prepared.delta.validated_authority,
         outcome,
-        digest: &prepared.digest,
         _seal: AppliedGovernanceAuthoritySeal,
     })
 }

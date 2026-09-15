@@ -343,7 +343,6 @@ fn exact_full_closure_capability_is_already_current_with_exact_authority() {
             GovernanceDeltaApplyOutcome::AlreadyCurrent
         );
         assert_eq!(applied.authority(), &expected_authority);
-        assert_eq!(applied.digest(), prepared.digest());
     }
     write.commit().unwrap();
 }
@@ -365,7 +364,6 @@ fn advanced_full_closure_capability_is_applied_with_exact_authority() {
         assert!(std::ptr::eq(applied.write(), &write));
         assert_eq!(applied.outcome(), GovernanceDeltaApplyOutcome::Applied);
         assert_eq!(applied.authority(), &expected_authority);
-        assert_eq!(applied.digest(), prepared.digest());
     }
     write.commit().unwrap();
     assert_eq!(

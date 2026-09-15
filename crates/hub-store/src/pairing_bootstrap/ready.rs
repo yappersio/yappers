@@ -6,7 +6,6 @@ use hub_core::{
     pairing_bootstrap::PairingBootstrapBundle,
 };
 use hub_viewbase::validate_complete_governance;
-use redb::ReadableTable;
 
 use crate::{StoreError, schema};
 
@@ -86,7 +85,7 @@ impl PreparedWriterManifestTransition {
         self.target_manifest_id
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) const fn outcome(&self) -> PairingWriterManifestOutcome {
         self.outcome
     }

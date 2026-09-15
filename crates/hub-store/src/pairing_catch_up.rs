@@ -973,8 +973,6 @@ pub enum PairingCatchUpStoreError {
     QuotaExceeded,
     #[error("pairing readiness state changed after preparation")]
     PreparedStateChanged,
-    #[error("injected pairing-ready write fault")]
-    InjectedWriteFault,
     #[error("pairing catch-up storage is corrupt: {0}")]
     Corrupt(&'static str),
     #[error(transparent)]
