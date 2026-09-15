@@ -40,6 +40,8 @@ mod pairing_catch_up;
 mod peer_destination;
 mod peer_governance;
 mod peer_governance_refresh;
+mod room_scoped_durable;
+pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
 mod room_support_staging;
 pub use room_support_staging::{
     AcceptedRoomScopedCheckpoint, PredecessorEvidenceMismatch, RoomScopedCheckpointAcceptanceError,

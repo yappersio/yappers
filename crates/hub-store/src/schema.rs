@@ -18,6 +18,12 @@ pub(crate) const ROOM_SCOPED_CHECKPOINT_ACCEPTED: TableDefinition<&[u8], &[u8]> 
     TableDefinition::new("room_scoped_checkpoint_accepted");
 pub(crate) const ROOM_SCOPED_CHECKPOINT_TIPS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_checkpoint_tips");
+pub(crate) const ROOM_SCOPED_DURABLE_OPERATIONS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_durable_operations");
+pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_durable_documents");
+pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENT_INDEX: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_durable_document_index");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -315,7 +321,10 @@ pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8
 pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+    ROOM_SCOPED_DURABLE_OPERATIONS,
+    ROOM_SCOPED_DURABLE_DOCUMENTS,
+    ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
     ROOM_SCOPED_CHECKPOINT_ACCEPTED,
     ROOM_SCOPED_CHECKPOINT_TIPS,
     MANIFEST_STATE,
@@ -349,7 +358,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 31] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 165] = [
+pub(crate) const TABLE_NAMES: [&str; 168] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -359,6 +368,9 @@ pub(crate) const TABLE_NAMES: [&str; 165] = [
     "room_support_tree_leaves",
     "room_scoped_checkpoint_accepted",
     "room_scoped_checkpoint_tips",
+    "room_scoped_durable_operations",
+    "room_scoped_durable_documents",
+    "room_scoped_durable_document_index",
     "meta",
     "local_source_log",
     "local_source_heads",
