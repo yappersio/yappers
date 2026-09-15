@@ -65,6 +65,7 @@ mod retention_recovery;
 mod room_metadata;
 mod scoped_log_staging;
 mod scoped_writer_index;
+mod scoped_writer_segment;
 mod segment_admission;
 #[cfg(test)]
 mod segment_admission_tests;
@@ -253,6 +254,10 @@ pub use scoped_log_staging::{
 pub use scoped_writer_index::{
     RoomScopedWriterFrontier, RoomScopedWriterFrontierTip, RoomScopedWriterIndexError,
     RoomScopedWriterIndexSnapshot, RoomScopedWriterIndexStagingDocument,
+};
+pub use scoped_writer_segment::{
+    MAX_SCOPED_WRITER_SEGMENT_ACTIONS, RoomScopedWriterSegmentError,
+    RoomScopedWriterSegmentSnapshot, RoomScopedWriterSegmentStagingDocument,
 };
 pub use segment_admission::{
     AcceptedRoomSegmentCandidate, RoomSegmentAdmissionError, RoomSegmentAdmissionInput,
