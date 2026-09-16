@@ -52,11 +52,13 @@ pub use room_support_staging::{
     RoomScopedSupportGenerationEvidence, RoomScopedSupportGenerationOutcome,
     RoomScopedSupportIntakeError, RoomScopedSupportIntakeGenerationEvidence,
     RoomScopedSupportIntakeLimits, RoomScopedSupportIntakePredecessorEvidence,
-    RoomScopedSupportIntakeTarget, RoomScopedWriterTransitionAdmissionError,
-    RoomSupportCausalClosureError, RoomSupportCausalClosureSummary, RoomSupportDependencyError,
-    RoomSupportDocumentLookup, RoomSupportDocumentSlot, RoomSupportFrontierError,
-    RoomSupportOperationLookup, RoomSupportStagingError, RoomSupportStagingStatus,
-    StagedRoomSupportDocumentError, StagedRoomSupportSignatureError, VerifiedRoomScopedCheckpoint,
+    RoomScopedSupportIntakeTarget, RoomScopedSupportManifestBuild,
+    RoomScopedSupportManifestBuilderError, RoomScopedSupportProductionResponder,
+    RoomScopedWriterTransitionAdmissionError, RoomSupportCausalClosureError,
+    RoomSupportCausalClosureSummary, RoomSupportDependencyError, RoomSupportDocumentLookup,
+    RoomSupportDocumentSlot, RoomSupportFrontierError, RoomSupportOperationLookup,
+    RoomSupportStagingError, RoomSupportStagingStatus, StagedRoomSupportDocumentError,
+    StagedRoomSupportSignatureError, VerifiedRoomScopedCheckpoint,
     VerifiedRoomScopedWriterTransition,
 };
 mod physical_blobs;
