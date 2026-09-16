@@ -168,8 +168,13 @@ fn genesis_generation_id(scope_id: RoomScopeId) -> Result<RoomScopeGenerationId,
 // Variant order fixes the postcard enum discriminant; mirrors
 // `room_support_staging::documents::StoredSupportDocument`'s shape and
 // bounds, but this type does not depend on that staging-namespace code.
+//
+// `pub(crate)`: `room_support_staging::recovery_commit` builds and passes
+// this type opaquely (never naming its variants) so it can reuse
+// [`commit_document_row_in_transaction`] inside its own already-open write
+// transaction (ADR 0055, "Owner decisions" item 9, promotion slice).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum StoredDurableDocument {
+pub(crate) enum StoredDurableDocument {
     WriterIndex {
         commitment: RoomScopedSnapshotCommitment,
         bytes: BoundedBytes<MAX_ROOM_CHANNEL_INDEX_DOCUMENT_BYTES>,
@@ -248,7 +253,10 @@ fn validate_document_row(row: &StoredDurableDocument) -> Result<(), StoreError> 
     Ok(())
 }
 
-fn encode_document_row(row: &StoredDurableDocument) -> Result<Vec<u8>, StoreError> {
+/// `pub(crate)`: `room_support_staging::recovery_commit` uses this to compute
+/// the exact bytes it intends to promote, for its post-write stable re-read
+/// (owner option B; ADR 0055, "Owner decisions" item 9, promotion slice).
+pub(crate) fn encode_document_row(row: &StoredDurableDocument) -> Result<Vec<u8>, StoreError> {
     validate_document_row(row)?;
     let encoded = postcard::to_allocvec(row).map_err(|_| corrupt())?;
     if encoded.len() > MAX_DURABLE_DOCUMENT_ROW_BYTES {
@@ -283,6 +291,37 @@ fn commit_durable_document(
     scope_id: RoomScopeId,
     row: StoredDurableDocument,
 ) -> Result<(), RoomScopedDurableStoreError> {
+    let mut write = store.database().begin_write().map_err(StoreError::from)?;
+    write
+        .set_durability(redb::Durability::Immediate)
+        .map_err(StoreError::from)?;
+    match commit_document_row_in_transaction(&write, scope_id, &row) {
+        Ok(()) => {
+            write.commit().map_err(StoreError::from)?;
+            Ok(())
+        }
+        Err(error) => {
+            write.abort().map_err(StoreError::from)?;
+            Err(error)
+        }
+    }
+}
+
+/// In-transaction core of [`commit_durable_document`]: writes (or confirms
+/// the byte-identical idempotent presence of) `row`'s document and
+/// generation-index rows, without ever calling `write.commit()`/
+/// `write.abort()` itself -- the caller finalizes the whole transaction.
+///
+/// `pub(crate)`: reused verbatim by
+/// `room_support_staging::recovery_commit::commit_scoped_recovery_result`
+/// inside its own already-open write transaction, so promotion and the
+/// accepted-checkpoint write it also performs commit or abort together
+/// (ADR 0055, "Owner decisions" item 9, promotion slice).
+pub(crate) fn commit_document_row_in_transaction(
+    write: &redb::WriteTransaction,
+    scope_id: RoomScopeId,
+    row: &StoredDurableDocument,
+) -> Result<(), RoomScopedDurableStoreError> {
     let commitment = row.commitment().clone();
     if derive_room_scope_id(&commitment.document.scope).map_err(|_| corrupt())? != scope_id {
         return Err(corrupt().into());
@@ -291,14 +330,9 @@ fn commit_durable_document(
     let generation_id =
         derive_room_scope_generation_id(&commitment.document.generation).map_err(|_| corrupt())?;
     let kind = row.kind();
-    let encoded = encode_document_row(&row)?;
+    let encoded = encode_document_row(row)?;
     let doc_key = document_key(scope_id, digest);
     let index_key = document_index_key(scope_id, generation_id, kind);
-
-    let mut write = store.database().begin_write().map_err(StoreError::from)?;
-    write
-        .set_durability(redb::Durability::Immediate)
-        .map_err(StoreError::from)?;
 
     let existing_doc: Option<Vec<u8>> = {
         let table = write
@@ -312,7 +346,6 @@ fn commit_durable_document(
     match existing_doc {
         Some(existing_bytes) if existing_bytes == encoded => {}
         Some(_) => {
-            write.abort().map_err(StoreError::from)?;
             return Err(corrupt().into());
         }
         None => {
@@ -338,7 +371,6 @@ fn commit_durable_document(
     match existing_index {
         Some(existing_digest) if existing_digest == digest => {}
         Some(_) => {
-            write.abort().map_err(StoreError::from)?;
             return Err(RoomScopedDurableStoreError::DocumentIndexConflict {
                 scope_id,
                 generation_id,
@@ -355,8 +387,172 @@ fn commit_durable_document(
         }
     }
 
-    write.commit().map_err(StoreError::from)?;
     Ok(())
+}
+
+/// Re-runs the same signature/record verification
+/// `stage_room_support_operation` runs, with the record selector derived
+/// directly from `operation` since this store has no staged manifest to bind
+/// against, and returns the exact `(scope_id, operation_id, encoded_bytes)`
+/// [`commit_operation_row_in_transaction`] needs. Performs no I/O of its own.
+///
+/// `pub(crate)`: reused verbatim by
+/// `room_support_staging::recovery_commit::commit_scoped_recovery_result` so
+/// staged-operation promotion re-verifies through this exact same path
+/// (ADR 0055, "Owner decisions" item 9, promotion slice).
+pub(crate) fn verify_and_stage_operation_row(
+    operation: &SignedRoomScopedOperation,
+    authority: &AcceptedRoomAccountAuthority,
+) -> Result<(RoomScopeId, RoomOperationId, Vec<u8>), RoomScopedDurableStoreError> {
+    let record = RoomScopedSupportOperation {
+        version: WireVersion::new(),
+        scope: operation.unsigned.id_body.scope,
+        operation_id: operation.unsigned.operation_id,
+    };
+    verify_scoped_support_signature(&record, operation, authority)?;
+
+    let scope_id =
+        derive_room_scope_id(&operation.unsigned.id_body.scope).map_err(|_| corrupt())?;
+    let operation_id = operation.unsigned.operation_id;
+    let encoded = encode_canonical_body(operation).map_err(|_| corrupt())?;
+    Ok((scope_id, operation_id, encoded))
+}
+
+/// In-transaction core of operation persistence: writes (or confirms the
+/// byte-identical idempotent presence of) one durable operation row, without
+/// ever calling `write.commit()`/`write.abort()` itself -- the caller
+/// finalizes the whole transaction.
+///
+/// `pub(crate)`: reused verbatim by
+/// `room_support_staging::recovery_commit::commit_scoped_recovery_result`
+/// inside its own already-open write transaction (ADR 0055, "Owner
+/// decisions" item 9, promotion slice).
+pub(crate) fn commit_operation_row_in_transaction(
+    write: &redb::WriteTransaction,
+    scope_id: RoomScopeId,
+    operation_id: RoomOperationId,
+    encoded: &[u8],
+) -> Result<(), RoomScopedDurableStoreError> {
+    let key = operation_key(scope_id, operation_id);
+    let existing: Option<Vec<u8>> = {
+        let table = write
+            .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
+            .map_err(StoreError::from)?;
+        table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value().to_vec())
+    };
+    if let Some(existing_bytes) = existing {
+        if existing_bytes == encoded {
+            return Ok(());
+        }
+        return Err(RoomScopedDurableStoreError::OperationConflict {
+            scope_id,
+            operation_id,
+        });
+    }
+    let mut table = write
+        .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
+        .map_err(StoreError::from)?;
+    table
+        .insert(key.as_slice(), encoded)
+        .map_err(StoreError::from)?;
+    Ok(())
+}
+
+/// Re-runs the same verification `insert_verified_room_scoped_writer_index`
+/// does and returns the derived scope ID plus the row to persist. Performs
+/// no I/O of its own.
+///
+/// `pub(crate)`: reused by `room_support_staging::recovery_commit` (ADR
+/// 0055, "Owner decisions" item 9, promotion slice).
+pub(crate) fn verify_and_stage_writer_index_row(
+    snapshot: &RoomScopedWriterIndexSnapshot,
+    authority: &AcceptedRoomAccountAuthority,
+) -> Result<(RoomScopeId, StoredDurableDocument), RoomScopedDurableStoreError> {
+    if snapshot.commitment.document.kind != RoomScopedDocumentKind::WRITER_INDEX {
+        return Err(RoomScopedDurableStoreError::UnsupportedDocumentKind);
+    }
+    if snapshot.commitment.heads.len() > MAX_WRITER_INDEX_HEADS {
+        return Err(RoomScopedWriterIndexError::Limit.into());
+    }
+    let parsed = RoomScopedWriterIndexStagingDocument::load(
+        &snapshot.commitment,
+        snapshot.bytes.as_slice(),
+    )?;
+    parsed.verify_historical_signatures(authority)?;
+
+    let scope_id =
+        derive_room_scope_id(&snapshot.commitment.document.scope).map_err(|_| corrupt())?;
+    let row = StoredDurableDocument::WriterIndex {
+        commitment: snapshot.commitment.clone(),
+        bytes: BoundedBytes::new(snapshot.bytes.clone())
+            .map_err(|_| RoomScopedWriterIndexError::Limit)?,
+    };
+    Ok((scope_id, row))
+}
+
+/// Re-runs the same verification `insert_verified_room_scoped_scope_log`
+/// does and returns the derived scope ID plus the row to persist. Performs
+/// no I/O of its own.
+///
+/// `pub(crate)`: reused by `room_support_staging::recovery_commit` (ADR
+/// 0055, "Owner decisions" item 9, promotion slice).
+pub(crate) fn verify_and_stage_scope_log_row(
+    snapshot: &RoomScopedLogStagingSnapshot,
+    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+) -> Result<(RoomScopeId, StoredDurableDocument), RoomScopedDurableStoreError> {
+    if snapshot.commitment.document.kind != RoomScopedDocumentKind::SCOPE_LOG {
+        return Err(RoomScopedDurableStoreError::UnsupportedDocumentKind);
+    }
+    if snapshot.commitment.heads.len() > DOCUMENT_SYNC_HEADS {
+        return Err(RoomScopedLogStagingError::Limit.into());
+    }
+    let parsed = RoomScopedLogStagingDocument::load(&snapshot.commitment, &snapshot.bytes)?;
+    parsed.verify_historical_signatures(authorities)?;
+
+    let scope_id =
+        derive_room_scope_id(&snapshot.commitment.document.scope).map_err(|_| corrupt())?;
+    let row = StoredDurableDocument::ScopeLog {
+        commitment: snapshot.commitment.clone(),
+        bytes: BoundedBytes::new(snapshot.bytes.clone())
+            .map_err(|_| RoomScopedLogStagingError::Limit)?,
+    };
+    Ok((scope_id, row))
+}
+
+/// Re-runs the same verification `insert_verified_room_scoped_writer_segment`
+/// does and returns the derived scope ID plus the row to persist. Performs
+/// no I/O of its own.
+///
+/// `pub(crate)`: reused by `room_support_staging::recovery_commit` (ADR
+/// 0055, "Owner decisions" item 9, promotion slice).
+pub(crate) fn verify_and_stage_writer_segment_row(
+    snapshot: &RoomScopedWriterSegmentSnapshot,
+    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+) -> Result<(RoomScopeId, StoredDurableDocument), RoomScopedDurableStoreError> {
+    if snapshot.commitment.document.kind != RoomScopedDocumentKind::WRITER_SEGMENT {
+        return Err(RoomScopedDurableStoreError::UnsupportedDocumentKind);
+    }
+    if snapshot.commitment.heads.as_slice().is_empty() {
+        return Err(RoomScopedWriterSegmentError::EmptySealedSegment.into());
+    }
+    if snapshot.commitment.heads.len() > DOCUMENT_SYNC_HEADS {
+        return Err(RoomScopedWriterSegmentError::Limit.into());
+    }
+    let parsed =
+        RoomScopedWriterSegmentStagingDocument::load(&snapshot.commitment, &snapshot.bytes)?;
+    parsed.verify_historical_signatures(authorities)?;
+
+    let scope_id =
+        derive_room_scope_id(&snapshot.commitment.document.scope).map_err(|_| corrupt())?;
+    let row = StoredDurableDocument::WriterSegment {
+        commitment: snapshot.commitment.clone(),
+        bytes: BoundedBytes::new(snapshot.bytes.clone())
+            .map_err(|_| RoomScopedWriterSegmentError::Limit)?,
+    };
+    Ok((scope_id, row))
 }
 
 impl Store {
@@ -372,52 +568,22 @@ impl Store {
         operation: &SignedRoomScopedOperation,
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), RoomScopedDurableStoreError> {
-        let record = RoomScopedSupportOperation {
-            version: WireVersion::new(),
-            scope: operation.unsigned.id_body.scope,
-            operation_id: operation.unsigned.operation_id,
-        };
-        verify_scoped_support_signature(&record, operation, authority)?;
-
-        let scope_id =
-            derive_room_scope_id(&operation.unsigned.id_body.scope).map_err(|_| corrupt())?;
-        let operation_id = operation.unsigned.operation_id;
-        let encoded = encode_canonical_body(operation).map_err(|_| corrupt())?;
-        let key = operation_key(scope_id, operation_id);
-
+        let (scope_id, operation_id, encoded) =
+            verify_and_stage_operation_row(operation, authority)?;
         let mut write = self.database().begin_write().map_err(StoreError::from)?;
         write
             .set_durability(redb::Durability::Immediate)
             .map_err(StoreError::from)?;
-        let existing: Option<Vec<u8>> = {
-            let table = write
-                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                .map_err(StoreError::from)?;
-            table
-                .get(key.as_slice())
-                .map_err(StoreError::from)?
-                .map(|value| value.value().to_vec())
-        };
-        if let Some(existing_bytes) = existing {
-            write.abort().map_err(StoreError::from)?;
-            if existing_bytes == encoded {
-                return Ok(());
+        match commit_operation_row_in_transaction(&write, scope_id, operation_id, &encoded) {
+            Ok(()) => {
+                write.commit().map_err(StoreError::from)?;
+                Ok(())
             }
-            return Err(RoomScopedDurableStoreError::OperationConflict {
-                scope_id,
-                operation_id,
-            });
+            Err(error) => {
+                write.abort().map_err(StoreError::from)?;
+                Err(error)
+            }
         }
-        {
-            let mut table = write
-                .open_table(schema::ROOM_SCOPED_DURABLE_OPERATIONS)
-                .map_err(StoreError::from)?;
-            table
-                .insert(key.as_slice(), encoded.as_slice())
-                .map_err(StoreError::from)?;
-        }
-        write.commit().map_err(StoreError::from)?;
-        Ok(())
     }
 
     /// Reads one durable operation. The row decodes canonically, re-encodes
@@ -451,25 +617,7 @@ impl Store {
         snapshot: &RoomScopedWriterIndexSnapshot,
         authority: &AcceptedRoomAccountAuthority,
     ) -> Result<(), RoomScopedDurableStoreError> {
-        if snapshot.commitment.document.kind != RoomScopedDocumentKind::WRITER_INDEX {
-            return Err(RoomScopedDurableStoreError::UnsupportedDocumentKind);
-        }
-        if snapshot.commitment.heads.len() > MAX_WRITER_INDEX_HEADS {
-            return Err(RoomScopedWriterIndexError::Limit.into());
-        }
-        let parsed = RoomScopedWriterIndexStagingDocument::load(
-            &snapshot.commitment,
-            snapshot.bytes.as_slice(),
-        )?;
-        parsed.verify_historical_signatures(authority)?;
-
-        let scope_id =
-            derive_room_scope_id(&snapshot.commitment.document.scope).map_err(|_| corrupt())?;
-        let row = StoredDurableDocument::WriterIndex {
-            commitment: snapshot.commitment.clone(),
-            bytes: BoundedBytes::new(snapshot.bytes.clone())
-                .map_err(|_| RoomScopedWriterIndexError::Limit)?,
-        };
+        let (scope_id, row) = verify_and_stage_writer_index_row(snapshot, authority)?;
         commit_durable_document(self, scope_id, row)
     }
 
@@ -483,22 +631,7 @@ impl Store {
         snapshot: &RoomScopedLogStagingSnapshot,
         authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     ) -> Result<(), RoomScopedDurableStoreError> {
-        if snapshot.commitment.document.kind != RoomScopedDocumentKind::SCOPE_LOG {
-            return Err(RoomScopedDurableStoreError::UnsupportedDocumentKind);
-        }
-        if snapshot.commitment.heads.len() > DOCUMENT_SYNC_HEADS {
-            return Err(RoomScopedLogStagingError::Limit.into());
-        }
-        let parsed = RoomScopedLogStagingDocument::load(&snapshot.commitment, &snapshot.bytes)?;
-        parsed.verify_historical_signatures(authorities)?;
-
-        let scope_id =
-            derive_room_scope_id(&snapshot.commitment.document.scope).map_err(|_| corrupt())?;
-        let row = StoredDurableDocument::ScopeLog {
-            commitment: snapshot.commitment.clone(),
-            bytes: BoundedBytes::new(snapshot.bytes.clone())
-                .map_err(|_| RoomScopedLogStagingError::Limit)?,
-        };
+        let (scope_id, row) = verify_and_stage_scope_log_row(snapshot, authorities)?;
         commit_durable_document(self, scope_id, row)
     }
 
@@ -512,26 +645,7 @@ impl Store {
         snapshot: &RoomScopedWriterSegmentSnapshot,
         authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
     ) -> Result<(), RoomScopedDurableStoreError> {
-        if snapshot.commitment.document.kind != RoomScopedDocumentKind::WRITER_SEGMENT {
-            return Err(RoomScopedDurableStoreError::UnsupportedDocumentKind);
-        }
-        if snapshot.commitment.heads.as_slice().is_empty() {
-            return Err(RoomScopedWriterSegmentError::EmptySealedSegment.into());
-        }
-        if snapshot.commitment.heads.len() > DOCUMENT_SYNC_HEADS {
-            return Err(RoomScopedWriterSegmentError::Limit.into());
-        }
-        let parsed =
-            RoomScopedWriterSegmentStagingDocument::load(&snapshot.commitment, &snapshot.bytes)?;
-        parsed.verify_historical_signatures(authorities)?;
-
-        let scope_id =
-            derive_room_scope_id(&snapshot.commitment.document.scope).map_err(|_| corrupt())?;
-        let row = StoredDurableDocument::WriterSegment {
-            commitment: snapshot.commitment.clone(),
-            bytes: BoundedBytes::new(snapshot.bytes.clone())
-                .map_err(|_| RoomScopedWriterSegmentError::Limit)?,
-        };
+        let (scope_id, row) = verify_and_stage_writer_segment_row(snapshot, authorities)?;
         commit_durable_document(self, scope_id, row)
     }
 
