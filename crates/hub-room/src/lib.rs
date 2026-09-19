@@ -64,6 +64,7 @@ mod retention_evidence;
 mod retention_recovery;
 mod room_metadata;
 mod scoped_log_staging;
+mod scoped_space;
 mod scoped_writer_index;
 mod scoped_writer_segment;
 mod segment_admission;
@@ -250,6 +251,11 @@ pub use room_metadata::{
 pub use scoped_log_staging::{
     MAX_SCOPED_LOG_ACTIONS, RoomScopedLogStagingDocument, RoomScopedLogStagingError,
     RoomScopedLogStagingSnapshot,
+};
+pub use scoped_space::{
+    MAX_SCOPED_SPACE_OPERATIONS, ScopedAuthorization, ScopedRejectReason, ScopedSpaceChannel,
+    ScopedSpaceError, ScopedSpaceGenesis, ScopedSpaceInvite, ScopedSpaceState,
+    authorize_scoped_operation, reduce_scoped_space,
 };
 pub use scoped_writer_index::{
     RoomScopedWriterFrontier, RoomScopedWriterFrontierTip, RoomScopedWriterIndexError,
