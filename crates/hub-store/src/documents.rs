@@ -2682,7 +2682,17 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(Some(temp.path())).unwrap();
         let account = AccountId::from_bytes([76; 32]);
-        let retired = account_descriptor(account, DocumentKind::ACTIVITY);
+        let retired = DocumentDescriptor::new(
+            account,
+            DocumentIdBody {
+                version: WireVersion::new(),
+                scope_id: derive_scope_id(&ScopeIdBody::account(account)).unwrap(),
+                document_kind: DocumentKind::ACTIVITY,
+                partition: 200_001,
+                generation: 1,
+            },
+        )
+        .unwrap();
         crate::activity_retention::put_ready_for_test(
             &store,
             &ActivityRetentionReady {
@@ -2705,7 +2715,7 @@ mod tests {
             account_id: account,
             selected: Some(hub_core::view::ActivityRetentionView {
                 checkpoint_operation_id: hub_core::ids::OperationId::from_bytes([2; 32]),
-                minimum_partition: 2,
+                minimum_partition: 200_002,
                 minimum_generation: 1,
             }),
             account_view_id: hub_core::ids::AccountViewCheckpointId::from_bytes([2; 32]),
