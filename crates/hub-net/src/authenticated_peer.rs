@@ -18,6 +18,15 @@ impl AuthenticatedTransportPeer {
             endpoint_id: IrohEndpointId::from_bytes(*connection.remote_id().as_bytes()),
         }
     }
+
+    /// Wraps an endpoint identity authenticated by a transport seam that has
+    /// no `HubConnection`, such as the scoped-protocol Iroh link (which is
+    /// not resource-bounded through `HubProtocol`) or its in-memory double.
+    #[must_use]
+    pub const fn from_endpoint_id(endpoint_id: IrohEndpointId) -> Self {
+        Self { endpoint_id }
+    }
+
     #[must_use]
     pub const fn endpoint_id(self) -> IrohEndpointId {
         self.endpoint_id

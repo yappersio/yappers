@@ -6,6 +6,7 @@ use hub_core::{
     message::MessageType,
 };
 use iroh::endpoint::{ReadExactError, RecvStream, SendStream, VarInt, WriteError};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
 
 use crate::{AuthorityExchangeDeadline, AuthorityTransferPermit, ProtocolResourceError};
@@ -499,6 +500,82 @@ pub async fn write_wire_body<T: WireBody>(
     write_frame(send, T::MESSAGE_TYPE, &body, deadline).await
 }
 
+/// Reads exactly one frame from a generic transport stream.
+///
+/// This reuses the same wire encoding and per-type body limits as
+/// [`read_frame`], for transports that are not Iroh-typed (for example the
+/// scoped-protocol in-memory link). Unlike [`read_frame`], there is no
+/// stream-abort side effect on failure: a generic `AsyncRead` has no `stop`
+/// primitive, so callers rely on dropping the stream to signal the peer.
+/// Errors are reported through [`GenericFrameIoError`] rather than
+/// [`FrameIoError`], since a generic stream cannot produce Iroh-typed read
+/// or write errors.
+pub async fn read_frame_generic<R>(
+    recv: &mut R,
+    allowed: &[MessageType],
+    deadline: Duration,
+) -> Result<OwnedFrame, GenericFrameIoError>
+where
+    R: AsyncRead + Unpin + Send,
+{
+    let result = timeout(deadline, async {
+        let mut header_bytes = [0_u8; FRAME_HEADER_LEN];
+        recv.read_exact(&mut header_bytes)
+            .await
+            .map_err(GenericFrameIoError::Io)?;
+        let header = FrameHeader::decode(&header_bytes).map_err(GenericFrameIoError::Frame)?;
+        if !allowed.contains(&header.message_type()) {
+            return Err(GenericFrameIoError::UnexpectedMessageType {
+                actual: header.message_type(),
+            });
+        }
+        let body_len = usize::try_from(header.body_len()).map_err(|_| {
+            GenericFrameIoError::Frame(FrameError::BodyLengthOverflow {
+                actual: header.body_len() as usize,
+            })
+        })?;
+        let mut body = vec![0_u8; body_len];
+        recv.read_exact(&mut body)
+            .await
+            .map_err(GenericFrameIoError::Io)?;
+        Ok(OwnedFrame { header, body })
+    })
+    .await;
+    match result {
+        Ok(frame) => frame,
+        Err(_) => Err(GenericFrameIoError::ReadTimeout),
+    }
+}
+
+/// Writes exactly one frame to a generic transport stream.
+///
+/// This reuses the same wire encoding and per-type body limits as
+/// [`write_frame`], for transports that are not Iroh-typed. See
+/// [`read_frame_generic`] for why there is no stream-abort side effect and
+/// why errors are reported through [`GenericFrameIoError`].
+pub async fn write_frame_generic<W>(
+    send: &mut W,
+    message_type: MessageType,
+    body: &[u8],
+    deadline: Duration,
+) -> Result<(), GenericFrameIoError>
+where
+    W: AsyncWrite + Unpin + Send,
+{
+    let header = FrameHeader::new(message_type, body.len()).map_err(GenericFrameIoError::Frame)?;
+    let result = timeout(deadline, async {
+        send.write_all(&header.encode())
+            .await
+            .map_err(GenericFrameIoError::Io)?;
+        send.write_all(body).await.map_err(GenericFrameIoError::Io)
+    })
+    .await;
+    match result {
+        Ok(written) => written,
+        Err(_) => Err(GenericFrameIoError::WriteTimeout),
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum FrameIoError {
     #[error("frame read deadline elapsed")]
@@ -519,6 +596,28 @@ pub enum FrameIoError {
     Frame(FrameError),
     #[error(transparent)]
     Canonical(CanonicalWireError),
+}
+
+/// Failure modes for [`read_frame_generic`] and [`write_frame_generic`].
+///
+/// Kept separate from [`FrameIoError`] because those two functions run over
+/// a generic `AsyncRead`/`AsyncWrite` stream rather than an Iroh
+/// [`RecvStream`]/[`SendStream`], so they can only ever produce a generic
+/// [`std::io::Error`], never the Iroh-typed [`ReadExactError`] or
+/// [`WriteError`]. Adding a variant to `FrameIoError` instead would break
+/// every exhaustive match already written against it.
+#[derive(Debug, thiserror::Error)]
+pub enum GenericFrameIoError {
+    #[error("frame read deadline elapsed")]
+    ReadTimeout,
+    #[error("frame write deadline elapsed")]
+    WriteTimeout,
+    #[error("unexpected message type on this protocol: {actual:?}")]
+    UnexpectedMessageType { actual: MessageType },
+    #[error(transparent)]
+    Frame(FrameError),
+    #[error("generic stream io failed: {0}")]
+    Io(std::io::Error),
 }
 
 fn frame_abort_code() -> VarInt {
