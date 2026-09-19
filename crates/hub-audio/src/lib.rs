@@ -12,6 +12,7 @@ mod lifecycle;
 mod live_codec;
 mod media;
 mod playout;
+mod processing;
 mod recorded;
 mod session;
 
@@ -35,6 +36,10 @@ pub use media::{
     MediaDatagram, MediaDatagramError, decode_media_datagram, encode_media_datagram,
 };
 pub use playout::{DecodedPlayout, LivePlayoutEngine, LivePlayoutError, PlayoutSource};
+pub use processing::{
+    NoiseSuppressionLevel, OpusFrameAssembler, PROCESSING_BLOCK_SAMPLES, VoiceProcessingConfig,
+    VoiceProcessingError, VoiceProcessor,
+};
 
 pub use recorded::{
     AudioChannels, DecodedRecordedAudio, FRAME_DURATION_MS, FRAME_SAMPLES_PER_CHANNEL,
