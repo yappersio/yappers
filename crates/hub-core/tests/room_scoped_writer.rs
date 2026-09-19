@@ -368,7 +368,7 @@ fn scoped_writer_bodies_reject_unknown_version_kind_trailing_noncanonical_and_ov
         RoomOperationKind::from_code(7).unwrap(),
         RoomOperationKind::WRITER_LANE_CONTROL
     );
-    assert!(RoomOperationKind::from_code(8).is_err());
+    assert!(RoomOperationKind::from_code(9).is_err());
     #[derive(serde::Serialize)]
     struct UnboundedSegment {
         version: WireVersion,
