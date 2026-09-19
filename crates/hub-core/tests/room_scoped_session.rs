@@ -1,0 +1,653 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_object::{
+        ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, derive_channel_object_id,
+    },
+    channel_object_grant::{
+        ChannelObjectKeyGrant, ChannelObjectKeyGrantAad, ChannelObjectKeyGrantUnsigned,
+    },
+    codec::{decode_canonical_body, encode_canonical_body},
+    content::{
+        CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
+    },
+    ids::{
+        AccountId, ChannelObjectCommitmentDigest, CiphertextBlobHash, ContentId, DeviceId,
+        EncryptionKeyId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+    },
+    limits::{ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
+    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_recovery::RoomScopedRecoveryTarget,
+    room_scoped_session::*,
+    room_scoped_support_fetch::{
+        RoomScopedSupportFetchRefusal, RoomScopedSupportFetchRequest,
+        RoomScopedSupportFetchRequestKind, RoomScopedSupportFetchResponse,
+        RoomScopedSupportFetchResponseKind,
+    },
+    room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
+    wire::{
+        ContentKeyCiphertext, Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
+        RoomScopedSessionExporterBinding, RoomScopedSessionNonce, WireVersion,
+    },
+};
+
+fn bytes(source: &str, name: &str) -> Vec<u8> {
+    let hex = source
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+        })
+        .unwrap();
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+// ---- A validly-shaped, independently vectored signed scoped operation,
+// reused verbatim from `room_scoped_recovery.rs`'s own fixture: this module
+// only checks integrity/shape, never the signature, so the placeholder
+// signature there is fine here too. ----
+fn anchor() -> SignedRoomScopedOperation {
+    SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned: decode_canonical_body(&bytes(
+            include_str!("../../../testdata/wire-v1/channel-publication-vectors.txt"),
+            "create.unsigned",
+        ))
+        .unwrap(),
+        device_signature: Ed25519Signature::from_bytes([1; 64]),
+    }
+}
+
+fn writer_scope() -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::WRITER_LANE,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: Some(RoomChannelId::from_bytes([2; 32])),
+        subject_account_id: Some(AccountId::from_bytes([3; 32])),
+        authority_grant_id: Some(RoomOperationId::from_bytes([4; 32])),
+    }
+}
+
+fn object_identity() -> ChannelObjectIdentity {
+    ChannelObjectIdentity {
+        version: WireVersion::new(),
+        scope: writer_scope(),
+        kind: ChannelObjectKind::ATTACHMENT,
+        author_account_id: AccountId::from_bytes([3; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        object_nonce: [6; 32],
+        message: None,
+    }
+}
+
+fn object_commitment(ciphertext_bytes: u64) -> ChannelObjectCommitment {
+    let identity = object_identity();
+    ChannelObjectCommitment {
+        version: WireVersion::new(),
+        identity,
+        binding: ContentDescriptorBinding {
+            version: WireVersion::new(),
+            content_id: derive_channel_object_id(&identity).unwrap(),
+            content_kind: ContentKind::FILE,
+            container_version: CONTENT_CONTAINER_VERSION,
+            cipher_suite: CONTENT_CIPHER_SUITE,
+            key_wrap_suite: KeyWrapSuite::new(),
+            revision: 1,
+            ciphertext_blob_hash: CiphertextBlobHash::from_bytes([13; 32]),
+            ciphertext_bytes,
+            expires_at_ms: None,
+        },
+    }
+}
+
+fn object_push(len: usize) -> RoomScopedObjectPush {
+    RoomScopedObjectPush {
+        commitment: object_commitment(len as u64),
+        ciphertext: BoundedBytes::new(vec![9_u8; len]).unwrap(),
+    }
+}
+
+fn key_grant(sequence: u64) -> ChannelObjectKeyGrant {
+    ChannelObjectKeyGrant {
+        version: WireVersion::new(),
+        unsigned: ChannelObjectKeyGrantUnsigned {
+            version: WireVersion::new(),
+            aad: ChannelObjectKeyGrantAad {
+                version: WireVersion::new(),
+                object_commitment_digest: ChannelObjectCommitmentDigest::from_bytes([1; 32]),
+                origin_publication_operation_id: RoomOperationId::from_bytes([2; 32]),
+                reference_publication_operation_id: RoomOperationId::from_bytes([3; 32]),
+                grantor_account_id: AccountId::from_bytes([4; 32]),
+                grantor_device_id: DeviceId::from_bytes([5; 32]),
+                grantor_device_generation: 1,
+                grantor_manifest_id: ManifestId::from_bytes([6; 32]),
+                target_account_id: AccountId::from_bytes([7; 32]),
+                target_device_id: DeviceId::from_bytes([8; 32]),
+                target_device_generation: 1,
+                target_manifest_id: ManifestId::from_bytes([9; 32]),
+                target_encryption_key_id: EncryptionKeyId::from_bytes([10; 32]),
+                recipient_access_grant_operation_id: RoomOperationId::from_bytes([11; 32]),
+                grant_sequence: sequence,
+            },
+            hpke_enc: HpkeEncapsulation::from_bytes([12; 32]),
+            wrapped_content_key: ContentKeyCiphertext::from_bytes([13; 48]),
+        },
+        device_signature: Ed25519Signature::from_bytes([14; 64]),
+    }
+}
+
+fn join_request() -> SignedRoomTargetJoinRequest {
+    SignedRoomTargetJoinRequest {
+        version: WireVersion::new(),
+        unsigned: RoomTargetJoinRequestUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            invite_operation_id: RoomOperationId::from_bytes([2; 32]),
+            requester_account_id: AccountId::from_bytes([3; 32]),
+            requester_device_id: DeviceId::from_bytes([5; 32]),
+            requester_device_generation: 1,
+            requester_manifest_id: ManifestId::from_bytes([4; 32]),
+            request_nonce: [6; 32],
+            requested_at_ms: 1_000,
+        },
+        device_signature: Ed25519Signature::from_bytes([7; 64]),
+    }
+}
+
+fn scopes() -> RoomScopedSessionScopes {
+    let space = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: RoomId::from_bytes([1; 32]),
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    BoundedVec::new(vec![space]).unwrap()
+}
+
+fn hello(account: u8, device: u8, nonce: u8) -> RoomScopedHello {
+    RoomScopedHello {
+        version: WireVersion::new(),
+        room_id: RoomId::from_bytes([1; 32]),
+        account_id: AccountId::from_bytes([account; 32]),
+        device_id: DeviceId::from_bytes([device; 32]),
+        device_generation: 1,
+        manifest_id: ManifestId::from_bytes([20; 32]),
+        device_signing_public_key: Ed25519PublicKey::from_bytes([21; 32]),
+        requested_scopes: scopes(),
+        nonce: RoomScopedSessionNonce::from_bytes([nonce; 32]),
+        issued_at_ms: 1_000,
+        expires_at_ms: 1_000 + hub_core::limits::ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
+    }
+}
+
+fn transcript() -> RoomScopedTranscript {
+    RoomScopedTranscript {
+        version: WireVersion::new(),
+        initiator: hello(30, 31, 40),
+        responder: hello(32, 33, 41),
+    }
+}
+
+fn proof_unsigned(role: RoomScopedSessionRole) -> RoomScopedProofUnsigned {
+    RoomScopedProofUnsigned {
+        version: WireVersion::new(),
+        role,
+        transcript_digest: derive_room_scoped_session_transcript_digest(&transcript()).unwrap(),
+        exporter_binding: RoomScopedSessionExporterBinding::from_bytes([50; 32]),
+    }
+}
+
+fn recovery_target() -> RoomScopedRecoveryTarget {
+    let scope = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: RoomId::from_bytes([9; 32]),
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    RoomScopedRecoveryTarget {
+        version: WireVersion::new(),
+        scope,
+        generation: RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [3; 32],
+        },
+        required_operation_id: RoomOperationId::from_bytes([4; 32]),
+    }
+}
+
+fn support_fetch_request() -> RoomScopedSupportFetchRequest {
+    RoomScopedSupportFetchRequest {
+        version: WireVersion::new(),
+        target: recovery_target(),
+        manifest_digest: None,
+        kind: RoomScopedSupportFetchRequestKind::Manifest,
+    }
+}
+
+fn support_fetch_response() -> RoomScopedSupportFetchResponse {
+    RoomScopedSupportFetchResponse {
+        version: WireVersion::new(),
+        target: recovery_target(),
+        kind: RoomScopedSupportFetchResponseKind::Refused(RoomScopedSupportFetchRefusal::BUSY),
+    }
+}
+
+fn frame(kind: RoomScopedFrameKind) -> RoomScopedFrame {
+    RoomScopedFrame {
+        version: WireVersion::new(),
+        kind,
+    }
+}
+
+fn heads_kind() -> RoomScopedFrameKind {
+    let scope = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: RoomId::from_bytes([9; 32]),
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    RoomScopedFrameKind::Heads {
+        generation: RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [5; 32],
+        },
+        scope,
+        heads: RoomScopedHeadsList::new(vec![
+            RoomOperationId::from_bytes([1; 32]),
+            RoomOperationId::from_bytes([2; 32]),
+        ])
+        .unwrap(),
+        page: 0,
+    }
+}
+
+fn ops_push_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::OpsPush {
+        ops: RoomScopedOpsList::new(vec![anchor()]).unwrap(),
+        objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
+        key_grants: RoomScopedKeyGrantBatch::new(vec![key_grant(1)]).unwrap(),
+    }
+}
+
+fn want_ops_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(vec![
+            RoomOperationId::from_bytes([1; 32]),
+            RoomOperationId::from_bytes([2; 32]),
+        ])
+        .unwrap(),
+    }
+}
+
+fn object_fetch_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::ObjectFetch {
+        object_ids: RoomScopedObjectFetchList::new(vec![
+            ContentId::from_bytes([1; 32]),
+            ContentId::from_bytes([2; 32]),
+        ])
+        .unwrap(),
+    }
+}
+
+fn objects_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::Objects {
+        objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
+    }
+}
+
+fn join_request_kind() -> RoomScopedFrameKind {
+    let request = join_request();
+    RoomScopedFrameKind::JoinRequest(request, request.unsigned.invite_operation_id)
+}
+
+fn join_accepted_kind() -> RoomScopedFrameKind {
+    RoomScopedFrameKind::JoinAccepted(anchor())
+}
+
+// ---------------------------------------------------------------------------
+// Round trips.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn handshake_carriers_round_trip() {
+    let initiator = hello(30, 31, 40);
+    initiator.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&initiator).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomScopedHello>(&encoded).unwrap(),
+        initiator
+    );
+
+    let transcript = transcript();
+    transcript.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&transcript).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomScopedTranscript>(&encoded).unwrap(),
+        transcript
+    );
+
+    for role in [
+        RoomScopedSessionRole::INITIATOR,
+        RoomScopedSessionRole::RESPONDER,
+    ] {
+        let unsigned = proof_unsigned(role);
+        unsigned.validate_shape().unwrap();
+        let encoded = encode_canonical_body(&unsigned).unwrap();
+        assert_eq!(
+            decode_canonical_body::<RoomScopedProofUnsigned>(&encoded).unwrap(),
+            unsigned
+        );
+
+        let signed = SignedRoomScopedProof {
+            version: WireVersion::new(),
+            unsigned: unsigned.clone(),
+            device_signature: Ed25519Signature::from_bytes([60; 64]),
+        };
+        signed.validate_shape().unwrap();
+        let encoded = encode_canonical_body(&signed).unwrap();
+        assert_eq!(
+            decode_canonical_body::<SignedRoomScopedProof>(&encoded).unwrap(),
+            signed
+        );
+    }
+
+    let ready = RoomScopedReady {
+        version: WireVersion::new(),
+        transcript_digest: derive_room_scoped_session_transcript_digest(&transcript).unwrap(),
+    };
+    ready.validate_shape().unwrap();
+    let encoded = encode_canonical_body(&ready).unwrap();
+    assert_eq!(
+        decode_canonical_body::<RoomScopedReady>(&encoded).unwrap(),
+        ready
+    );
+}
+
+#[test]
+fn frame_round_trips_every_tag() {
+    let kinds = vec![
+        heads_kind(),
+        ops_push_kind(),
+        want_ops_kind(),
+        RoomScopedFrameKind::SupportFetchRequest(support_fetch_request()),
+        RoomScopedFrameKind::SupportFetchResponse(support_fetch_response()),
+        object_fetch_kind(),
+        objects_kind(),
+        join_request_kind(),
+        join_accepted_kind(),
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::DONE,
+            retry_after_ms: None,
+        },
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: Some(1_000),
+        },
+    ];
+    for kind in kinds {
+        let value = frame(kind);
+        value.validate_shape().unwrap();
+        let encoded = encode_canonical_body(&value).unwrap();
+        assert!(encoded.len() <= ROOM_SCOPED_SESSION_FRAME_BYTES);
+        assert_eq!(
+            decode_canonical_body::<RoomScopedFrame>(&encoded).unwrap(),
+            value
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shape rejections.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn frame_rejects_unknown_tag_and_trailing_bytes() {
+    let value = frame(RoomScopedFrameKind::Close {
+        code: RoomScopedCloseCode::DONE,
+        retry_after_ms: None,
+    });
+    let encoded = encode_canonical_body(&value).unwrap();
+
+    // `version` is the first byte; the frame-kind tag is the next one.
+    let mut unknown_tag = encoded.clone();
+    unknown_tag[1] = 99;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&unknown_tag).is_err());
+
+    let mut trailing = encoded;
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomScopedFrame>(&trailing).is_err());
+}
+
+#[test]
+fn frame_rejects_version_mismatch() {
+    let value = frame(RoomScopedFrameKind::Close {
+        code: RoomScopedCloseCode::DONE,
+        retry_after_ms: None,
+    });
+    let mut encoded = encode_canonical_body(&value).unwrap();
+    encoded[0] = 2;
+    assert!(decode_canonical_body::<RoomScopedFrame>(&encoded).is_err());
+}
+
+#[test]
+fn support_fetch_rejects_version_mismatch() {
+    let request = support_fetch_request();
+    request.validate_shape().unwrap();
+    let mut encoded = encode_canonical_body(&request).unwrap();
+    encoded[0] = 2;
+    assert!(decode_canonical_body::<RoomScopedSupportFetchRequest>(&encoded).is_err());
+
+    let response = support_fetch_response();
+    response.validate_shape().unwrap();
+    let mut encoded = encode_canonical_body(&response).unwrap();
+    encoded[0] = 2;
+    assert!(decode_canonical_body::<RoomScopedSupportFetchResponse>(&encoded).is_err());
+}
+
+#[test]
+fn close_busy_requires_bounded_retry_after() {
+    for value in [250_u32, 5_000] {
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: Some(value),
+        }
+        .validate_shape()
+        .unwrap();
+    }
+    for value in [0_u32, 249, 5_001, u32::MAX] {
+        assert!(matches!(
+            RoomScopedFrameKind::Close {
+                code: RoomScopedCloseCode::BUSY,
+                retry_after_ms: Some(value),
+            }
+            .validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidCloseRetryAfter)
+        ));
+    }
+    assert!(matches!(
+        RoomScopedFrameKind::Close {
+            code: RoomScopedCloseCode::BUSY,
+            retry_after_ms: None,
+        }
+        .validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidCloseRetryAfter)
+    ));
+}
+
+#[test]
+fn close_non_busy_forbids_retry_after() {
+    for code in [
+        RoomScopedCloseCode::DONE,
+        RoomScopedCloseCode::UNAUTHORIZED,
+        RoomScopedCloseCode::LIMIT,
+        RoomScopedCloseCode::PROTOCOL,
+        RoomScopedCloseCode::VERSION,
+    ] {
+        RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms: None,
+        }
+        .validate_shape()
+        .unwrap();
+        assert!(matches!(
+            RoomScopedFrameKind::Close {
+                code,
+                retry_after_ms: Some(1_000),
+            }
+            .validate_shape(),
+            Err(RoomScopedSessionShapeError::InvalidCloseRetryAfter)
+        ));
+    }
+}
+
+#[test]
+fn heads_must_be_sorted_unique_nonzero_and_bounded() {
+    let ok = heads_kind();
+    ok.validate_shape().unwrap();
+    let RoomScopedFrameKind::Heads {
+        scope, generation, ..
+    } = ok
+    else {
+        unreachable!("heads_kind always builds a Heads variant")
+    };
+
+    let zero = RoomScopedFrameKind::Heads {
+        scope,
+        generation,
+        heads: RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([0; 32])]).unwrap(),
+        page: 0,
+    };
+    assert!(matches!(
+        zero.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidHeads)
+    ));
+
+    let unsorted = RoomScopedFrameKind::Heads {
+        scope,
+        generation,
+        heads: RoomScopedHeadsList::new(vec![
+            RoomOperationId::from_bytes([2; 32]),
+            RoomOperationId::from_bytes([1; 32]),
+        ])
+        .unwrap(),
+        page: 0,
+    };
+    assert!(matches!(
+        unsorted.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidHeads)
+    ));
+
+    let duplicate = RoomScopedFrameKind::Heads {
+        scope,
+        generation,
+        heads: RoomScopedHeadsList::new(vec![
+            RoomOperationId::from_bytes([1; 32]),
+            RoomOperationId::from_bytes([1; 32]),
+        ])
+        .unwrap(),
+        page: 0,
+    };
+    assert!(matches!(
+        duplicate.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidHeads)
+    ));
+
+    let mut wrong_generation = generation;
+    wrong_generation.scope_id = RoomScopeId::from_bytes([99; 32]);
+    let mismatched = RoomScopedFrameKind::Heads {
+        scope,
+        generation: wrong_generation,
+        heads: RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([1; 32])]).unwrap(),
+        page: 0,
+    };
+    assert!(matches!(
+        mismatched.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidScope)
+    ));
+
+    // Bound: 128 heads succeed; 129 fail at construction.
+    RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([1; 32]); 128]).unwrap();
+    assert!(RoomScopedHeadsList::new(vec![RoomOperationId::from_bytes([1; 32]); 129]).is_err());
+}
+
+#[test]
+fn ops_push_and_want_respect_bounds() {
+    let op = anchor();
+    RoomScopedOpsList::new(vec![op.clone(); 32]).unwrap();
+    assert!(RoomScopedOpsList::new(vec![op.clone(); 33]).is_err());
+
+    let ok = RoomScopedFrameKind::OpsPush {
+        ops: RoomScopedOpsList::new(vec![op; 32]).unwrap(),
+        objects: RoomScopedObjectBatch::new(vec![object_push(2000)]).unwrap(),
+        key_grants: RoomScopedKeyGrantBatch::new(vec![key_grant(1)]).unwrap(),
+    };
+    ok.validate_shape().unwrap();
+
+    RoomScopedWantOpsList::new(vec![RoomOperationId::from_bytes([1; 32]); 64]).unwrap();
+    assert!(RoomScopedWantOpsList::new(vec![RoomOperationId::from_bytes([1; 32]); 65]).is_err());
+
+    let empty = RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(vec![]).unwrap(),
+    };
+    assert!(matches!(
+        empty.validate_shape(),
+        Err(RoomScopedSessionShapeError::EmptySelector)
+    ));
+
+    let unsorted = RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(vec![
+            RoomOperationId::from_bytes([2; 32]),
+            RoomOperationId::from_bytes([1; 32]),
+        ])
+        .unwrap(),
+    };
+    assert!(matches!(
+        unsorted.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidSelector)
+    ));
+
+    let zero = RoomScopedFrameKind::WantOps {
+        operation_ids: RoomScopedWantOpsList::new(vec![RoomOperationId::from_bytes([0; 32])])
+            .unwrap(),
+    };
+    assert!(matches!(
+        zero.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidSelector)
+    ));
+}
+
+#[test]
+fn objects_reject_oversized_ciphertext() {
+    let ok = object_push(2000);
+    ok.validate_shape().unwrap();
+
+    // Oversized ciphertext is rejected at construction, before any shape check.
+    assert!(
+        BoundedBytes::<ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES>::new(vec![9_u8; 16_385])
+            .is_err()
+    );
+
+    // A ciphertext whose length disagrees with the commitment's own declared
+    // length is rejected, even though it fits the 16 KiB bound.
+    let mismatched = RoomScopedObjectPush {
+        commitment: object_commitment(2000),
+        ciphertext: BoundedBytes::new(vec![9_u8; 2001]).unwrap(),
+    };
+    assert!(matches!(
+        mismatched.validate_shape(),
+        Err(RoomScopedSessionShapeError::ObjectCiphertextLengthMismatch)
+    ));
+}

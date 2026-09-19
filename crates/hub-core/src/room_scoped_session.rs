@@ -1,0 +1,947 @@
+//! Canonical carriers for one authenticated scoped room session (ADR 0055
+//! "Scoped room session carriers"): ALPN `/hub/room-scoped/1`, the
+//! Hello/Proof/Ready handshake, and the post-handshake `RoomScopedFrame`.
+//!
+//! Shape and bounds only. No session driver, transport binding, live-push
+//! scheduling, anti-entropy or admission exists here; a decoded frame proves
+//! nothing about signature, current permission, causal closure or accepted
+//! membership. This mirrors the non-claims `room_scoped_support_fetch`
+//! already states for its own request/response carriers, which this module
+//! wraps unmodified as two of its frame tags.
+
+use std::fmt;
+
+use serde::{
+    Deserialize, Deserializer, Serialize, Serializer,
+    de::{self, SeqAccess, Visitor},
+    ser::SerializeTuple,
+};
+
+use crate::{
+    bounded::{BoundedBytes, BoundedVec},
+    channel_object::ChannelObjectCommitment,
+    channel_object_grant::{CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS, ChannelObjectKeyGrant},
+    codec::{
+        CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
+        private,
+    },
+    ids::{AccountId, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId},
+    limits::{
+        ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
+        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
+        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
+        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
+        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+    },
+    message::MessageType,
+    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_operation::SignedRoomScopedOperation,
+    room_scoped_support_fetch::{
+        RoomScopedSupportFetchError, RoomScopedSupportFetchRequest, RoomScopedSupportFetchResponse,
+    },
+    room_target_join::SignedRoomTargetJoinRequest,
+    wire::{
+        Ed25519PublicKey, Ed25519Signature, RoomScopedSessionExporterBinding,
+        RoomScopedSessionNonce, RoomScopedSessionTranscriptDigest, WireVersion,
+    },
+};
+
+/// See how other ALPNs are declared (`crate::ALPN_*`); this re-exports the
+/// same value under the name the implementation plan uses.
+pub use crate::ALPN_ROOM_SCOPED_SESSION as ROOM_SCOPED_SESSION_ALPN;
+
+pub type RoomScopedSessionScopes =
+    BoundedVec<RoomScopeIdBody, ROOM_SCOPED_SESSION_REQUESTED_SCOPES>;
+pub type RoomScopedHeadsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_HEADS_PER_PAGE>;
+pub type RoomScopedOpsList =
+    BoundedVec<SignedRoomScopedOperation, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS>;
+pub type RoomScopedObjectBatch =
+    BoundedVec<RoomScopedObjectPush, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH>;
+pub type RoomScopedKeyGrantBatch =
+    BoundedVec<ChannelObjectKeyGrant, CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS>;
+pub type RoomScopedWantOpsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_WANT_OPERATIONS>;
+pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS>;
+
+/// One detached-object push: a commitment plus its exact inline ciphertext.
+/// Up to 16 KiB per owner decision item 10 ("the author grants keys to every
+/// current authorized device"); this carrier proves neither authority to
+/// publish nor that any device actually holds the matching content key.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedObjectPush {
+    pub commitment: ChannelObjectCommitment,
+    pub ciphertext: BoundedBytes<ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES>,
+}
+
+impl RoomScopedObjectPush {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        self.commitment
+            .validate_shape()
+            .map_err(|_| RoomScopedSessionShapeError::InvalidObject)?;
+        if self.ciphertext.len() as u64 != self.commitment.binding.ciphertext_bytes {
+            return Err(RoomScopedSessionShapeError::ObjectCiphertextLengthMismatch);
+        }
+        Ok(())
+    }
+}
+
+/// Handshake role, exactly as `room_session::RoomSessionRole` already binds
+/// one signature domain per side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomScopedSessionRole(u16);
+
+impl RoomScopedSessionRole {
+    pub const INITIATOR: Self = Self(1);
+    pub const RESPONDER: Self = Self(2);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
+        match code {
+            1 => Ok(Self::INITIATOR),
+            2 => Ok(Self::RESPONDER),
+            _ => Err(RoomScopedSessionShapeError::UnknownRole),
+        }
+    }
+}
+
+impl Serialize for RoomScopedSessionRole {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedSessionRole {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// Closed session-close registry. `6` is reserved and unassigned; `BUSY`
+/// stays numerically aligned with `RoomScopedSupportFetchRefusal::BUSY`
+/// (owner decisions items 7 and 12).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct RoomScopedCloseCode(u16);
+
+impl RoomScopedCloseCode {
+    pub const DONE: Self = Self(1);
+    pub const UNAUTHORIZED: Self = Self(2);
+    pub const LIMIT: Self = Self(3);
+    pub const PROTOCOL: Self = Self(4);
+    pub const VERSION: Self = Self(5);
+    pub const BUSY: Self = Self(7);
+
+    #[must_use]
+    pub const fn code(self) -> u16 {
+        self.0
+    }
+
+    pub const fn from_code(code: u16) -> Result<Self, RoomScopedSessionShapeError> {
+        match code {
+            1 | 2 | 3 | 4 | 5 | 7 => Ok(Self(code)),
+            _ => Err(RoomScopedSessionShapeError::UnknownCloseCode),
+        }
+    }
+}
+
+impl Serialize for RoomScopedCloseCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u16(self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedCloseCode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_code(u16::deserialize(deserializer)?).map_err(de::Error::custom)
+    }
+}
+
+/// Lower/upper bound for `Close`'s `retry_after_ms` when `code == BUSY`
+/// (ADR 0055 owner decision item 12 / gap G14).
+pub const ROOM_SCOPED_SESSION_CLOSE_RETRY_AFTER_MS: std::ops::RangeInclusive<u32> = 250..=5_000;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedHello {
+    pub version: WireVersion,
+    pub room_id: RoomId,
+    pub account_id: AccountId,
+    pub device_id: DeviceId,
+    pub device_generation: u32,
+    pub manifest_id: ManifestId,
+    pub device_signing_public_key: Ed25519PublicKey,
+    /// The scopes the sender wants to synchronize in this room session.
+    /// Manifest authority itself is exchanged separately through the
+    /// existing manifest-authority pages (owner decision "Authority
+    /// exchange" -- G11), not embedded here.
+    pub requested_scopes: RoomScopedSessionScopes,
+    pub nonce: RoomScopedSessionNonce,
+    pub issued_at_ms: u64,
+    pub expires_at_ms: u64,
+}
+
+impl RoomScopedHello {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(RoomScopedSessionShapeError::VersionMismatch);
+        }
+        if all_zero(self.room_id.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroRoomId);
+        }
+        if all_zero(self.account_id.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroAccountId);
+        }
+        if all_zero(self.device_id.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroDeviceId);
+        }
+        if self.device_generation == 0 {
+            return Err(RoomScopedSessionShapeError::ZeroDeviceGeneration);
+        }
+        if all_zero(self.manifest_id.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroManifestId);
+        }
+        if all_zero(self.device_signing_public_key.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroSigningKey);
+        }
+        if self.requested_scopes.is_empty()
+            || self
+                .requested_scopes
+                .as_slice()
+                .iter()
+                .any(|scope| scope.validate_shape().is_err() || scope.room_id != self.room_id)
+        {
+            return Err(RoomScopedSessionShapeError::InvalidRequestedScopes);
+        }
+        if all_zero(self.nonce.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroNonce);
+        }
+        if self.issued_at_ms == 0
+            || self.expires_at_ms <= self.issued_at_ms
+            || self.expires_at_ms - self.issued_at_ms > ROOM_SCOPED_SESSION_CONTROL_TTL_MS
+        {
+            return Err(RoomScopedSessionShapeError::InvalidLifetime);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedTranscript {
+    pub version: WireVersion,
+    pub initiator: RoomScopedHello,
+    pub responder: RoomScopedHello,
+}
+
+impl RoomScopedTranscript {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(RoomScopedSessionShapeError::VersionMismatch);
+        }
+        self.initiator.validate_shape()?;
+        self.responder.validate_shape()?;
+        if self.initiator.room_id != self.responder.room_id {
+            return Err(RoomScopedSessionShapeError::RoomMismatch);
+        }
+        if self.initiator.nonce == self.responder.nonce {
+            return Err(RoomScopedSessionShapeError::NonceReuse);
+        }
+        if (
+            self.initiator.account_id,
+            self.initiator.device_id,
+            self.initiator.device_generation,
+        ) == (
+            self.responder.account_id,
+            self.responder.device_id,
+            self.responder.device_generation,
+        ) {
+            return Err(RoomScopedSessionShapeError::DeviceReuse);
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn hello(&self, role: RoomScopedSessionRole) -> &RoomScopedHello {
+        if role == RoomScopedSessionRole::INITIATOR {
+            &self.initiator
+        } else {
+            &self.responder
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedProofUnsigned {
+    pub version: WireVersion,
+    pub role: RoomScopedSessionRole,
+    pub transcript_digest: RoomScopedSessionTranscriptDigest,
+    pub exporter_binding: RoomScopedSessionExporterBinding,
+}
+
+impl RoomScopedProofUnsigned {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(RoomScopedSessionShapeError::VersionMismatch);
+        }
+        if all_zero(self.transcript_digest.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroTranscriptDigest);
+        }
+        if all_zero(self.exporter_binding.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroExporterBinding);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedRoomScopedProof {
+    pub version: WireVersion,
+    pub unsigned: RoomScopedProofUnsigned,
+    pub device_signature: Ed25519Signature,
+}
+
+impl SignedRoomScopedProof {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(RoomScopedSessionShapeError::VersionMismatch);
+        }
+        self.unsigned.validate_shape()?;
+        if all_zero(self.device_signature.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroSignature);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedReady {
+    pub version: WireVersion,
+    pub transcript_digest: RoomScopedSessionTranscriptDigest,
+}
+
+impl RoomScopedReady {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(RoomScopedSessionShapeError::VersionMismatch);
+        }
+        if all_zero(self.transcript_digest.as_bytes()) {
+            return Err(RoomScopedSessionShapeError::ZeroTranscriptDigest);
+        }
+        Ok(())
+    }
+}
+
+pub fn derive_room_scoped_session_transcript_digest(
+    transcript: &RoomScopedTranscript,
+) -> Result<RoomScopedSessionTranscriptDigest, CanonicalWireError> {
+    let canonical = encode_canonical_body(transcript)?;
+    Ok(RoomScopedSessionTranscriptDigest::from_bytes(
+        blake3::derive_key("hub.room-scoped-session-transcript-digest.v1", &canonical),
+    ))
+}
+
+fn all_zero(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
+fn validate_operation_id_selector(
+    ids: &[RoomOperationId],
+) -> Result<(), RoomScopedSessionShapeError> {
+    if ids.is_empty() {
+        return Err(RoomScopedSessionShapeError::EmptySelector);
+    }
+    if ids.iter().any(|id| all_zero(id.as_bytes())) || ids.windows(2).any(|pair| pair[0] >= pair[1])
+    {
+        return Err(RoomScopedSessionShapeError::InvalidSelector);
+    }
+    Ok(())
+}
+
+/// Closed session-frame tags. Unknown tags are rejected; Serde enum ordinals
+/// are never relied on -- the manual tagged-tuple encoding below matches the
+/// one `room_scoped_support_fetch`'s request/response kinds already use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RoomScopedFrameKind {
+    Heads {
+        scope: RoomScopeIdBody,
+        generation: RoomScopeGenerationIdBody,
+        heads: RoomScopedHeadsList,
+        page: u16,
+    },
+    OpsPush {
+        ops: RoomScopedOpsList,
+        objects: RoomScopedObjectBatch,
+        key_grants: RoomScopedKeyGrantBatch,
+    },
+    WantOps {
+        operation_ids: RoomScopedWantOpsList,
+    },
+    SupportFetchRequest(RoomScopedSupportFetchRequest),
+    SupportFetchResponse(RoomScopedSupportFetchResponse),
+    ObjectFetch {
+        object_ids: RoomScopedObjectFetchList,
+    },
+    Objects {
+        objects: RoomScopedObjectBatch,
+    },
+    JoinRequest(SignedRoomTargetJoinRequest, RoomOperationId),
+    JoinAccepted(SignedRoomScopedOperation),
+    Close {
+        code: RoomScopedCloseCode,
+        retry_after_ms: Option<u32>,
+    },
+}
+
+impl RoomScopedFrameKind {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        match self {
+            Self::Heads {
+                scope,
+                generation,
+                heads,
+                page: _,
+            } => {
+                scope
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
+                generation
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?;
+                if generation.scope_id
+                    != derive_room_scope_id(scope)
+                        .map_err(|_| RoomScopedSessionShapeError::InvalidScope)?
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidScope);
+                }
+                if heads.as_slice().iter().any(|id| all_zero(id.as_bytes()))
+                    || heads.as_slice().windows(2).any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidHeads);
+                }
+                Ok(())
+            }
+            Self::OpsPush {
+                ops,
+                objects,
+                key_grants,
+            } => {
+                for op in ops.as_slice() {
+                    op.validate_integrity()
+                        .map_err(|_| RoomScopedSessionShapeError::InvalidOperation)?;
+                }
+                for object in objects.as_slice() {
+                    object.validate_shape()?;
+                }
+                for grant in key_grants.as_slice() {
+                    grant
+                        .validate_shape()
+                        .map_err(|_| RoomScopedSessionShapeError::InvalidKeyGrant)?;
+                }
+                Ok(())
+            }
+            Self::WantOps { operation_ids } => {
+                validate_operation_id_selector(operation_ids.as_slice())
+            }
+            Self::SupportFetchRequest(request) => request
+                .validate_shape()
+                .map_err(RoomScopedSessionShapeError::SupportFetch),
+            Self::SupportFetchResponse(response) => response
+                .validate_shape()
+                .map_err(RoomScopedSessionShapeError::SupportFetch),
+            Self::ObjectFetch { object_ids } => {
+                if object_ids.is_empty() {
+                    return Err(RoomScopedSessionShapeError::EmptySelector);
+                }
+                if object_ids
+                    .as_slice()
+                    .iter()
+                    .any(|id| all_zero(id.as_bytes()))
+                    || object_ids
+                        .as_slice()
+                        .windows(2)
+                        .any(|pair| pair[0] >= pair[1])
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidSelector);
+                }
+                Ok(())
+            }
+            Self::Objects { objects } => {
+                for object in objects.as_slice() {
+                    object.validate_shape()?;
+                }
+                Ok(())
+            }
+            Self::JoinRequest(request, invite_operation_id) => {
+                request
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidJoinRequest)?;
+                if all_zero(invite_operation_id.as_bytes())
+                    || request.unsigned.invite_operation_id != *invite_operation_id
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidJoinRequest);
+                }
+                Ok(())
+            }
+            Self::JoinAccepted(operation) => operation
+                .validate_integrity()
+                .map_err(|_| RoomScopedSessionShapeError::InvalidJoinAcceptance),
+            Self::Close {
+                code,
+                retry_after_ms,
+            } => match (*code == RoomScopedCloseCode::BUSY, retry_after_ms) {
+                (true, Some(value)) if ROOM_SCOPED_SESSION_CLOSE_RETRY_AFTER_MS.contains(value) => {
+                    Ok(())
+                }
+                (true, _) => Err(RoomScopedSessionShapeError::InvalidCloseRetryAfter),
+                (false, None) => Ok(()),
+                (false, Some(_)) => Err(RoomScopedSessionShapeError::InvalidCloseRetryAfter),
+            },
+        }
+    }
+}
+
+// Manual tagged encoding: every variant is a uniform (tag, slot0..slot3)
+// 5-tuple so decoding never depends on Serde's own enum ordinal; unused
+// slots for a variant carry a zero-byte unit, exactly as
+// `room_scoped_support_fetch`'s request/response kinds already pad theirs.
+impl Serialize for RoomScopedFrameKind {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut tuple = serializer.serialize_tuple(5)?;
+        match self {
+            Self::Heads {
+                scope,
+                generation,
+                heads,
+                page,
+            } => {
+                tuple.serialize_element(&1_u16)?;
+                tuple.serialize_element(scope)?;
+                tuple.serialize_element(generation)?;
+                tuple.serialize_element(heads)?;
+                tuple.serialize_element(page)?;
+            }
+            Self::OpsPush {
+                ops,
+                objects,
+                key_grants,
+            } => {
+                tuple.serialize_element(&2_u16)?;
+                tuple.serialize_element(ops)?;
+                tuple.serialize_element(objects)?;
+                tuple.serialize_element(key_grants)?;
+                tuple.serialize_element(&())?;
+            }
+            Self::WantOps { operation_ids } => {
+                tuple.serialize_element(&3_u16)?;
+                tuple.serialize_element(operation_ids)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::SupportFetchRequest(request) => {
+                tuple.serialize_element(&4_u16)?;
+                tuple.serialize_element(request)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::SupportFetchResponse(response) => {
+                tuple.serialize_element(&5_u16)?;
+                tuple.serialize_element(response)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::ObjectFetch { object_ids } => {
+                tuple.serialize_element(&6_u16)?;
+                tuple.serialize_element(object_ids)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Objects { objects } => {
+                tuple.serialize_element(&7_u16)?;
+                tuple.serialize_element(objects)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::JoinRequest(request, invite_operation_id) => {
+                tuple.serialize_element(&8_u16)?;
+                tuple.serialize_element(request)?;
+                tuple.serialize_element(invite_operation_id)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::JoinAccepted(operation) => {
+                tuple.serialize_element(&9_u16)?;
+                tuple.serialize_element(operation)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+            Self::Close {
+                code,
+                retry_after_ms,
+            } => {
+                tuple.serialize_element(&10_u16)?;
+                tuple.serialize_element(code)?;
+                tuple.serialize_element(retry_after_ms)?;
+                tuple.serialize_element(&())?;
+                tuple.serialize_element(&())?;
+            }
+        }
+        tuple.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for RoomScopedFrameKind {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct KindVisitor;
+        impl<'de> Visitor<'de> for KindVisitor {
+            type Value = RoomScopedFrameKind;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a tagged scoped room session frame kind")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut sequence: A,
+            ) -> Result<Self::Value, A::Error> {
+                let tag = sequence
+                    .next_element::<u16>()?
+                    .ok_or_else(|| de::Error::invalid_length(0, &self))?;
+                let value = match tag {
+                    1 => {
+                        let scope = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let generation = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let heads = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        let page = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::Heads {
+                            scope,
+                            generation,
+                            heads,
+                            page,
+                        }
+                    }
+                    2 => {
+                        let ops = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let objects = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let key_grants = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::OpsPush {
+                            ops,
+                            objects,
+                            key_grants,
+                        }
+                    }
+                    3 => {
+                        let operation_ids = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::WantOps { operation_ids }
+                    }
+                    4 => {
+                        let request = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::SupportFetchRequest(request)
+                    }
+                    5 => {
+                        let response = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::SupportFetchResponse(response)
+                    }
+                    6 => {
+                        let object_ids = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::ObjectFetch { object_ids }
+                    }
+                    7 => {
+                        let objects = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::Objects { objects }
+                    }
+                    8 => {
+                        let request = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let invite_operation_id = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::JoinRequest(request, invite_operation_id)
+                    }
+                    9 => {
+                        let operation = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::JoinAccepted(operation)
+                    }
+                    10 => {
+                        let code = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let retry_after_ms = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        sequence
+                            .next_element::<()>()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::Close {
+                            code,
+                            retry_after_ms,
+                        }
+                    }
+                    _ => return Err(de::Error::custom("unknown room scoped frame tag")),
+                };
+                Ok(value)
+            }
+        }
+        deserializer.deserialize_tuple(5, KindVisitor)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedFrame {
+    pub version: WireVersion,
+    pub kind: RoomScopedFrameKind,
+}
+
+impl RoomScopedFrame {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedSessionShapeError> {
+        if self.version.code() != WireVersion::new().code() {
+            return Err(RoomScopedSessionShapeError::VersionMismatch);
+        }
+        self.kind.validate_shape()
+    }
+}
+
+impl private::Sealed for RoomScopedHello {}
+impl CanonicalBody for RoomScopedHello {
+    const BODY_NAME: &'static str = "room-scoped-hello-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomScopedHello::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room scoped hello"))
+    }
+}
+
+impl private::Sealed for RoomScopedTranscript {}
+impl CanonicalBody for RoomScopedTranscript {
+    const BODY_NAME: &'static str = "room-scoped-transcript-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomScopedTranscript::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room scoped transcript"))
+    }
+}
+
+impl private::Sealed for RoomScopedProofUnsigned {}
+impl CanonicalBody for RoomScopedProofUnsigned {
+    const BODY_NAME: &'static str = "room-scoped-proof-unsigned-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomScopedProofUnsigned::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room scoped proof"))
+    }
+}
+
+impl private::Sealed for SignedRoomScopedProof {}
+impl CanonicalBody for SignedRoomScopedProof {
+    const BODY_NAME: &'static str = "room-scoped-proof-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        SignedRoomScopedProof::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid signed room scoped proof"))
+    }
+}
+
+impl private::Sealed for RoomScopedReady {}
+impl CanonicalBody for RoomScopedReady {
+    const BODY_NAME: &'static str = "room-scoped-ready-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_PROOF_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomScopedReady::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room scoped ready"))
+    }
+}
+
+impl private::Sealed for RoomScopedFrame {}
+impl CanonicalBody for RoomScopedFrame {
+    const BODY_NAME: &'static str = "room-scoped-frame-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_BYTES;
+
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        RoomScopedFrame::validate_shape(self)
+            .map_err(|_| CanonicalShapeError::new("invalid room scoped frame"))
+    }
+}
+
+impl WireBody for RoomScopedHello {
+    const MESSAGE_TYPE: MessageType = MessageType::RoomScoped;
+}
+
+impl WireBody for SignedRoomScopedProof {
+    const MESSAGE_TYPE: MessageType = MessageType::RoomScoped;
+}
+
+impl WireBody for RoomScopedReady {
+    const MESSAGE_TYPE: MessageType = MessageType::RoomScoped;
+}
+
+impl WireBody for RoomScopedFrame {
+    const MESSAGE_TYPE: MessageType = MessageType::RoomScoped;
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomScopedSessionShapeError {
+    #[error("room scoped session carrier version does not match the current wire version")]
+    VersionMismatch,
+    #[error("room scoped session role code is unknown")]
+    UnknownRole,
+    #[error("room scoped session close code is unknown")]
+    UnknownCloseCode,
+    #[error("room scoped hello room id must not be zero")]
+    ZeroRoomId,
+    #[error("room scoped hello account id must not be zero")]
+    ZeroAccountId,
+    #[error("room scoped hello device id must not be zero")]
+    ZeroDeviceId,
+    #[error("room scoped hello device generation must be nonzero")]
+    ZeroDeviceGeneration,
+    #[error("room scoped hello manifest id must not be zero")]
+    ZeroManifestId,
+    #[error("room scoped hello device signing key must not be zero")]
+    ZeroSigningKey,
+    #[error("room scoped hello requested scopes must be nonempty, valid, and within this room")]
+    InvalidRequestedScopes,
+    #[error("room scoped hello nonce must not be zero")]
+    ZeroNonce,
+    #[error("room scoped hello issued/expiry window is invalid")]
+    InvalidLifetime,
+    #[error("room scoped session peers selected different rooms")]
+    RoomMismatch,
+    #[error("room scoped session peers reused one nonce")]
+    NonceReuse,
+    #[error("room scoped session peers reused one account/device/generation")]
+    DeviceReuse,
+    #[error("room scoped session transcript digest must not be zero")]
+    ZeroTranscriptDigest,
+    #[error("room scoped session exporter binding must not be zero")]
+    ZeroExporterBinding,
+    #[error("room scoped session proof signature must not be zero")]
+    ZeroSignature,
+    #[error("room scoped heads scope or generation is invalid or does not match")]
+    InvalidScope,
+    #[error("room scoped heads must be nonzero, strictly sorted and bounded")]
+    InvalidHeads,
+    #[error("room scoped operation push entry failed integrity checks")]
+    InvalidOperation,
+    #[error("room scoped object push entry is invalid")]
+    InvalidObject,
+    #[error("room scoped object push ciphertext length does not match its commitment")]
+    ObjectCiphertextLengthMismatch,
+    #[error("room scoped detached key grant is invalid")]
+    InvalidKeyGrant,
+    #[error("room scoped id selector must not be empty")]
+    EmptySelector,
+    #[error("room scoped id selector must be nonzero and strictly sorted")]
+    InvalidSelector,
+    #[error("room scoped join request is invalid or does not match its invite reference")]
+    InvalidJoinRequest,
+    #[error("room scoped join acceptance failed integrity checks")]
+    InvalidJoinAcceptance,
+    #[error("room scoped close retry-after is invalid for its code")]
+    InvalidCloseRetryAfter,
+    #[error(transparent)]
+    SupportFetch(#[from] RoomScopedSupportFetchError),
+}

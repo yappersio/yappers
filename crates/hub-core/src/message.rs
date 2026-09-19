@@ -41,6 +41,7 @@ pub enum MessageType {
     SpaceBlobPreflight = 0x001e,
     ArtifactAuthority = 0x0020,
     RoomJoin = 0x001f,
+    RoomScoped = 0x0021,
 }
 
 impl MessageType {
@@ -80,6 +81,7 @@ impl MessageType {
             0x001e => Some(Self::SpaceBlobPreflight),
             0x0020 => Some(Self::ArtifactAuthority),
             0x001f => Some(Self::RoomJoin),
+            0x0021 => Some(Self::RoomScoped),
             _ => None,
         }
     }

@@ -248,6 +248,83 @@ pub const ROOM_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SESSION_HELLO_BYTES
 pub const ROOM_SESSION_PROOF_BYTES: usize = 192;
 pub const ROOM_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 pub const ROOM_SESSION_CLOCK_SKEW_MS: u64 = 5_000;
+
+/// Bound on the scopes one `RoomScopedHello` may request in a single Space
+/// (space governance plus a handful of channel/writer scopes), not a
+/// retained-membership limit.
+pub const ROOM_SCOPED_SESSION_REQUESTED_SCOPES: usize = 8;
+pub const ROOM_SCOPED_SESSION_SCOPES_BYTES: usize = ROOM_SCOPE_BODY_BYTES
+    .checked_mul(ROOM_SCOPED_SESSION_REQUESTED_SCOPES)
+    .expect("room scoped session requested-scopes byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_HELLO_BYTES: usize = ROOM_SCOPED_SESSION_SCOPES_BYTES
+    .checked_add(512)
+    .expect("room scoped session hello byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELLO_BYTES
+    .checked_mul(2)
+    .expect("room scoped session transcript byte budget overflowed")
+    .checked_add(64)
+    .expect("room scoped session transcript byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192;
+pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
+
+/// Canonical sorted head-page bound for one `Heads` frame; matches the
+/// existing frontier per-page bound so one page always fits one wire record.
+pub const ROOM_SCOPED_SESSION_HEADS_PER_PAGE: usize = ROOM_SCOPE_FRONTIER_PAGE_HEADS;
+/// `OpsPush` batches at most this many signed operations per frame (ADR 0055
+/// "Scoped room session carriers").
+pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS: usize = 32;
+/// `WantOps` names at most this many missing operation ids per frame.
+pub const ROOM_SCOPED_SESSION_WANT_OPERATIONS: usize = 64;
+/// `ObjectFetch` names at most this many object ids per frame.
+pub const ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS: usize = 64;
+/// `Objects`/`OpsPush.objects` carry at most this many object pushes per frame.
+pub const ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH: usize = 32;
+/// Per-object inline ciphertext ceiling (ADR 0055 owner decision item 10:
+/// "Up to 16 KiB inline").
+pub const ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES: usize = 16 * 1_024;
+
+pub const ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES: usize = CHANNEL_OBJECT_COMMITMENT_BYTES
+    .checked_add(ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES)
+    .expect("room scoped object-push byte budget overflowed")
+    .checked_add(64)
+    .expect("room scoped object-push byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES: usize = ROOM_SCOPED_SESSION_OBJECT_PUSH_BYTES
+    .checked_mul(ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH)
+    .expect("room scoped objects-batch byte budget overflowed")
+    .checked_add(64)
+    .expect("room scoped objects-batch byte budget overflowed");
+// Reuses the existing detached key-grant page ceiling: `OpsPush.key_grants`
+// is bounded the same way an existing `ChannelObjectKeyGrantPage` already is.
+pub const ROOM_SCOPED_SESSION_KEY_GRANTS_BATCH_BYTES: usize =
+    crate::channel_object_grant::CHANNEL_OBJECT_KEY_GRANT_PAGE_BYTES;
+pub const ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES: usize = SIGNED_ROOM_OPERATION_BYTES
+    .checked_mul(ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS)
+    .expect("room scoped ops-push operations byte budget overflowed")
+    .checked_add(64)
+    .expect("room scoped ops-push operations byte budget overflowed");
+/// Dominant `RoomScopedFrameKind` variant: up to 32 maximum-size signed
+/// operations plus their companion objects and detached key grants in one
+/// push. This is a worst-case safety ceiling, comfortably inside
+/// `PEAK_FRAME_HEAP_BYTES`, not a typical single-message push size.
+pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_OPS_BYTES
+    .checked_add(ROOM_SCOPED_SESSION_OBJECTS_BATCH_BYTES)
+    .expect("room scoped ops-push byte budget overflowed")
+    .checked_add(ROOM_SCOPED_SESSION_KEY_GRANTS_BATCH_BYTES)
+    .expect("room scoped ops-push byte budget overflowed")
+    .checked_add(128)
+    .expect("room scoped ops-push byte budget overflowed");
+/// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
+/// (`Heads`, `WantOps`, `ObjectFetch`, `Objects`, `JoinRequest`,
+/// `JoinAccepted`, `Close`, and the support-fetch wrappers, whose own
+/// ceilings are all far smaller), plus slack for the manual tag/padding
+/// framing shared by every variant.
+pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
+    .checked_add(256)
+    .expect("room scoped frame-kind byte budget overflowed");
+pub const ROOM_SCOPED_SESSION_FRAME_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_KIND_BYTES
+    .checked_add(64)
+    .expect("room scoped frame byte budget overflowed");
+
 pub const SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES: usize =
     ROOM_SESSION_AUTHORITY_SUBJECT_BYTES
         .checked_add(crate::space_blob_get::SPACE_BLOB_GET_INTENT_BYTES)
@@ -543,5 +620,6 @@ pub const fn max_body_bytes(message_type: MessageType) -> usize {
         MessageType::RoomJoin => ROOM_JOIN_CONTROL_BYTES,
         MessageType::RoomTerminalGovernance => ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE_RECEIPT_BYTES,
         MessageType::SpaceBlobPreflight => SPACE_BLOB_PREFLIGHT_HELLO_BYTES,
+        MessageType::RoomScoped => ROOM_SCOPED_SESSION_FRAME_BYTES,
     }
 }

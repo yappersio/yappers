@@ -95,6 +95,7 @@ pub mod room_scoped_document;
 pub mod room_scoped_document_change;
 pub mod room_scoped_operation;
 pub mod room_scoped_recovery;
+pub mod room_scoped_session;
 pub mod room_scoped_support;
 pub mod room_scoped_support_fetch;
 pub mod room_scoped_writer;
@@ -141,6 +142,7 @@ pub const ALPN_ROOM_TERMINAL_GOVERNANCE_ACCEPTANCE: &[u8] =
 pub const ALPN_SPACE_BLOB_PREFLIGHT: &[u8] = b"/hub/space-blob-preflight/1";
 pub const ALPN_BYTE_STREAM: &[u8] = b"/hub/byte-stream/1";
 pub const ALPN_LIVE_AUDIO: &[u8] = b"/hub/live-audio/1";
+pub const ALPN_ROOM_SCOPED_SESSION: &[u8] = b"/hub/room-scoped/1";
 
 pub const MVP_ALPNS: [&[u8]; 8] = [
     ALPN_FRIEND_REQUEST,

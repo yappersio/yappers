@@ -228,6 +228,7 @@ fn closed_u16_registries_accept_only_frozen_codes() {
         DeviceSyncErrorCode::PROTOCOL => 4,
         DeviceSyncErrorCode::CONFLICT => 5,
         DeviceSyncErrorCode::INTERNAL => 6,
+        DeviceSyncErrorCode::BUSY => 7,
     ]);
     assert_registry!(PairingCarrierKind, [
         PairingCarrierKind::PRE_AUTHORIZATION => 1,

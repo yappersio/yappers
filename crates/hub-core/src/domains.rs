@@ -56,6 +56,8 @@ pub enum SignatureDomain {
     RoomTerminalGovernanceAcceptanceReceipt,
     RoomSessionInitiatorProof,
     RoomSessionResponderProof,
+    RoomScopedSessionInitiatorProof,
+    RoomScopedSessionResponderProof,
     RoomJoinRequesterSessionProof,
     RoomJoinProviderSessionProof,
     RoomJoinRequesterSubmitProof,
@@ -132,6 +134,12 @@ impl SignatureDomain {
             }
             Self::RoomSessionInitiatorProof => b"hub.room-session-initiator-proof-signature.v1",
             Self::RoomSessionResponderProof => b"hub.room-session-responder-proof-signature.v1",
+            Self::RoomScopedSessionInitiatorProof => {
+                b"hub.room-scoped-session-initiator-proof-signature.v1"
+            }
+            Self::RoomScopedSessionResponderProof => {
+                b"hub.room-scoped-session-responder-proof-signature.v1"
+            }
             Self::RoomJoinRequesterSessionProof => {
                 b"hub.room-join.requester-session-proof-signature.v1"
             }
@@ -216,6 +224,9 @@ impl SignatureDomain {
             }
             Self::RoomSessionInitiatorProof | Self::RoomSessionResponderProof => {
                 MessageType::RoomSession
+            }
+            Self::RoomScopedSessionInitiatorProof | Self::RoomScopedSessionResponderProof => {
+                MessageType::RoomScoped
             }
             Self::RoomJoinRequesterSessionProof
             | Self::RoomJoinProviderSessionProof

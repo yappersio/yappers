@@ -397,6 +397,21 @@ fixed_wire_bytes!(
     SparseMerkleRoot,
     32
 );
+fixed_wire_bytes!(
+    /// Fresh public nonce contributed by one authenticated scoped room-session peer.
+    RoomScopedSessionNonce,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated digest of one canonical scoped room-session transcript.
+    RoomScopedSessionTranscriptDigest,
+    32
+);
+fixed_wire_bytes!(
+    /// Domain-separated binding to one scoped room-session transcript and Iroh TLS exporter.
+    RoomScopedSessionExporterBinding,
+    32
+);
 
 #[must_use]
 pub fn derive_encryption_key_id(public_key: &X25519PublicKey) -> EncryptionKeyId {
@@ -917,7 +932,9 @@ closed_u16_registry!(
     HubCardGovernanceBootstrapPurpose { HUB_CARD_IMPORT = 1 }
 );
 closed_u16_registry!(
-    /// Device-sync session error registry.
+    /// Device-sync session error registry. `LIMIT_EXCEEDED` keeps its
+    /// permanent-limit meaning; `BUSY` is a separate, retryable refusal
+    /// (ADR 0055 owner decisions items 7 and 12).
     DeviceSyncErrorCode {
         INVALID_OPEN = 1,
         UNAUTHORIZED = 2,
@@ -925,6 +942,7 @@ closed_u16_registry!(
         PROTOCOL = 4,
         CONFLICT = 5,
         INTERNAL = 6,
+        BUSY = 7,
     }
 );
 closed_u16_registry!(
