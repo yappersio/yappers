@@ -1,0 +1,319 @@
+//! Pure and store-only helpers shared by every scoped-room authoring and
+//! import path in [`super`] (ADR 0055 plan slice S6): partition/scope
+//! identity builders, genesis-generation proof construction, per-scope
+//! author-chain and causal-parent derivation, and channel-membership
+//! enumeration. Nothing here signs, authorizes or commits an operation --
+//! that stays in `mod.rs`, next to the per-action shape it produces.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use hub_core::{
+    ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId},
+    room_permissions::RoomPermissions,
+    room_scope::{
+        RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_generation_id,
+        derive_room_scope_id,
+    },
+    room_scope_frontier::{build_room_scope_frontier, derive_room_scope_frontier_commitment},
+    room_scoped_control::{DecodedRoomScopedControlAction, decode_room_scoped_control_action},
+    room_scoped_operation::{
+        RoomScopeProofReference, RoomScopedGrantKind, RoomScopedGrantReference,
+        RoomScopedOperationAuthority, SignedRoomScopedOperation,
+    },
+    wire::WireVersion,
+};
+use hub_room::ScopedSpaceState;
+use hub_store::Store;
+
+use super::ScopedRoomError;
+
+/// Every read this module performs against the durable admission store uses
+/// this bound, matching `hub_room::MAX_SCOPED_LOG_ACTIONS`: the S3 reducer's
+/// own per-`reduce_scoped_space`-call operation ceiling. A read this module
+/// issues can never legitimately need more than what one such call could
+/// ever have admitted for a room in the first place.
+pub(super) const SCOPED_ROOM_WORK_LIMIT: u64 = hub_room::MAX_SCOPED_LOG_ACTIONS as u64;
+
+/// G5: members get view plus send until RBAC (M05) adds assignable roles.
+/// Computed at compile time so an invalid bit pattern is a build failure,
+/// never a runtime `Result` this authoring code would otherwise have to
+/// thread through every genesis call for a combination that can never
+/// actually be wrong.
+pub(super) const DEFAULT_MEMBER_PERMISSIONS: RoomPermissions = match RoomPermissions::from_bits(
+    RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
+) {
+    Ok(permissions) => permissions,
+    Err(_) => panic!("default scoped member permission bits must be valid"),
+};
+
+pub(super) fn space_scope(room_id: RoomId) -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id,
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    }
+}
+
+pub(super) fn channel_scope(room_id: RoomId, channel_id: RoomChannelId) -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        room_id,
+        channel_id: Some(channel_id),
+        subject_account_id: None,
+        authority_grant_id: None,
+    }
+}
+
+pub(super) fn writer_scope(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    account_id: AccountId,
+    grant_operation_id: RoomOperationId,
+) -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::WRITER_LANE,
+        room_id,
+        channel_id: Some(channel_id),
+        subject_account_id: Some(account_id),
+        authority_grant_id: Some(grant_operation_id),
+    }
+}
+
+/// The scope's canonical genesis-generation frontier proof: the empty
+/// frontier's own manifest commitment, exactly as `hub_room`'s durable
+/// admission store computes it for a genesis-only scope (this slice's own
+/// bound, G6). Duplicated with public `hub-core` functions rather than
+/// exposed from `hub-store`, matching how every other module in this
+/// codebase that needs this derivation (for example
+/// `room_support_staging::checkpoint_acceptance`) keeps its own copy of the
+/// same small, ADR-specified formula.
+pub(super) fn genesis_scope_proof(
+    scope: RoomScopeIdBody,
+) -> Result<RoomScopeProofReference, ScopedRoomError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let generation = genesis_generation_body(scope_id)?;
+    Ok(RoomScopeProofReference { scope, generation })
+}
+
+fn genesis_generation_body(
+    scope_id: RoomScopeId,
+) -> Result<RoomScopeGenerationIdBody, ScopedRoomError> {
+    let (manifest, _pages) = build_room_scope_frontier(scope_id, &[])?;
+    let frontier_commitment = derive_room_scope_frontier_commitment(&manifest)?;
+    Ok(RoomScopeGenerationIdBody {
+        version: WireVersion::new(),
+        scope_id,
+        frontier_commitment,
+    })
+}
+
+pub(super) fn genesis_generation_id(
+    scope_id: RoomScopeId,
+) -> Result<hub_core::ids::RoomScopeGenerationId, ScopedRoomError> {
+    let body = genesis_generation_body(scope_id)?;
+    Ok(derive_room_scope_generation_id(&body)?)
+}
+
+/// Authority for every `SPACE_GOVERNANCE`-scope governance action in this
+/// slice (`SPACE_CREATED`, target invite create/accept, and, reused as-is,
+/// `CHANNEL_CREATED`'s own genesis operation, which carries no channel proof
+/// yet). `authorizing_grant` stays the placeholder `PUBLIC_GENESIS` tag: the
+/// S3 reducer decides admission from folded state
+/// (`ScopedSpaceState::permission_of`), not from this reference, exactly as
+/// the reducer's own test fixtures do (see the S6 report).
+pub(super) fn space_authority(
+    room_id: RoomId,
+) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
+    Ok(RoomScopedOperationAuthority {
+        space_proof: genesis_scope_proof(space_scope(room_id))?,
+        channel_proof: None,
+        authorizing_grant: RoomScopedGrantReference {
+            kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+            operation_id: None,
+        },
+    })
+}
+
+/// Authority for a `CHANNEL_AUTHORITY`-scope action issued after the
+/// channel's own genesis (today, only `CHANNEL_ACCESS_GRANTED`): unlike the
+/// channel's founding operation, this one must carry a channel proof or
+/// `decode_room_scoped_control_action` rejects it.
+pub(super) fn channel_grant_authority(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
+    Ok(RoomScopedOperationAuthority {
+        space_proof: genesis_scope_proof(space_scope(room_id))?,
+        channel_proof: Some(genesis_scope_proof(channel_scope(room_id, channel_id))?),
+        authorizing_grant: RoomScopedGrantReference {
+            kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+            operation_id: None,
+        },
+    })
+}
+
+/// Authority for a `WRITER_LANE`-scope action (`WRITER_LANE_CONTROL` OPENED,
+/// `MESSAGE`). Unlike the two authorities above, hub-core's own shape
+/// validator requires exactly this `CHANNEL_OPERATION` grant naming the
+/// writer scope's own `authority_grant_id`.
+pub(super) fn writer_authority(
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+    grant_operation_id: RoomOperationId,
+) -> Result<RoomScopedOperationAuthority, ScopedRoomError> {
+    Ok(RoomScopedOperationAuthority {
+        space_proof: genesis_scope_proof(space_scope(room_id))?,
+        channel_proof: Some(genesis_scope_proof(channel_scope(room_id, channel_id))?),
+        authorizing_grant: RoomScopedGrantReference {
+            kind: RoomScopedGrantKind::CHANNEL_OPERATION,
+            operation_id: Some(grant_operation_id),
+        },
+    })
+}
+
+/// The exact durable closure `hub_store::Store::room_scoped_admission_operations`
+/// already reports for this scope's genesis generation: empty when nothing
+/// has ever been admitted for it.
+pub(super) fn fetch_scope_operations(
+    store: &Store,
+    scope: RoomScopeIdBody,
+) -> Result<Vec<SignedRoomScopedOperation>, ScopedRoomError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let generation_id = genesis_generation_id(scope_id)?;
+    Ok(store.room_scoped_admission_operations(scope_id, generation_id, SCOPED_ROOM_WORK_LIMIT)?)
+}
+
+/// Folds every admitted operation across `scopes` into one
+/// [`ScopedSpaceState`], the exact input `hub_room::authorize_scoped_operation`
+/// needs to decide a candidate operation touching any of them. Callers name
+/// only the scopes relevant to the action they are about to author or
+/// import; see each call site for which scopes that is.
+pub(super) fn fetch_state(
+    store: &Store,
+    room_id: RoomId,
+    scopes: &[RoomScopeIdBody],
+) -> Result<ScopedSpaceState, ScopedRoomError> {
+    let mut by_id: BTreeMap<RoomOperationId, SignedRoomScopedOperation> = BTreeMap::new();
+    for scope in scopes {
+        for operation in fetch_scope_operations(store, *scope)? {
+            by_id
+                .entry(operation.unsigned.operation_id)
+                .or_insert(operation);
+        }
+    }
+    let operations: Vec<_> = by_id.into_values().collect();
+    Ok(hub_room::reduce_scoped_space(room_id, &operations)?)
+}
+
+/// This device's next `author_seq`/`previous_operation_id` pair for `scope`:
+/// `(1, None)` if it has never authored anything admitted there, else
+/// `(highest + 1, Some(that operation's id))`. Scoped per (scope, account,
+/// device, device generation), matching how the S3 reducer's own writer-lane
+/// dependency check resolves a `previous_operation_id` reference (same
+/// scope, `author_seq + 1`) and how governance-scope fixtures in
+/// `hub-room`'s own tests restart this count at 1 in every new scope a
+/// device participates in.
+pub(super) fn next_author_step(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    account_id: AccountId,
+    device_id: DeviceId,
+    device_generation: u32,
+) -> Result<(u64, Option<RoomOperationId>), ScopedRoomError> {
+    let operations = fetch_scope_operations(store, scope)?;
+    let last = operations
+        .iter()
+        .filter(|operation| {
+            let body = &operation.unsigned.id_body;
+            body.author_account_id == account_id
+                && body.author_device_id == device_id
+                && body.author_device_generation == device_generation
+        })
+        .max_by_key(|operation| operation.unsigned.id_body.author_seq);
+    Ok(match last {
+        Some(operation) => (
+            operation
+                .unsigned
+                .id_body
+                .author_seq
+                .checked_add(1)
+                .ok_or(ScopedRoomError::AuthorSequenceExhausted)?,
+            Some(operation.unsigned.operation_id),
+        ),
+        None => (1, None),
+    })
+}
+
+/// `scope`'s current heads (from `Store::room_scoped_heads`) minus
+/// `previous`, the exact "causal_parents = heads - previous" rule this
+/// slice uses for every authored operation: together with `previous` itself
+/// the operation ends up depending on the scope's complete current
+/// frontier, never a strict subset of it.
+pub(super) fn causal_parents_excluding(
+    store: &Store,
+    scope: RoomScopeIdBody,
+    previous: Option<RoomOperationId>,
+) -> Result<hub_core::room_operation::RoomOperationCausalParents, ScopedRoomError> {
+    let scope_id = derive_room_scope_id(&scope)?;
+    let generation_id = genesis_generation_id(scope_id)?;
+    let mut heads = store.room_scoped_heads(scope_id, generation_id)?;
+    if let Some(previous) = previous {
+        heads.retain(|head| *head != previous);
+    }
+    heads.sort_unstable();
+    heads.dedup();
+    Ok(hub_core::bounded::BoundedVec::new(heads)?)
+}
+
+/// Every account with a currently admitted `CHANNEL_ACCESS_GRANTED` for
+/// `channel_id`, decoded directly from the channel scope's own durable
+/// operations. This slice's reducer never revokes a channel-access grant
+/// (revocation is `Unsupported`/rejected, M05 territory), so "appears here"
+/// and "is a current member" coincide; a later slice that adds revocation
+/// must stop relying on that coincidence. This sidesteps a real gap:
+/// `ScopedSpaceState` folds exactly this membership internally but exposes
+/// no accessor to enumerate it (only a single `(channel, account)` lookup),
+/// so recipient-device resolution (G10) cannot be read back out of the
+/// reducer's own state and is recomputed here instead. See the S6 report.
+pub(super) fn channel_member_accounts(
+    store: &Store,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> Result<BTreeSet<AccountId>, ScopedRoomError> {
+    let mut members = BTreeSet::new();
+    for operation in fetch_scope_operations(store, channel_scope(room_id, channel_id))? {
+        if let Ok(DecodedRoomScopedControlAction::ChannelAccessGranted(action)) =
+            decode_room_scoped_control_action(&operation)
+        {
+            members.insert(action.subject_account_id);
+        }
+    }
+    Ok(members)
+}
+
+/// The scopes an already-signed operation itself names: its own scope, the
+/// space-governance scope its `space_proof` always carries, and the
+/// channel-authority scope its `channel_proof` carries when present. Used by
+/// `import_operations`, which (unlike every authoring method in `mod.rs`)
+/// does not already know which scopes a caller-supplied operation touches
+/// ahead of time; every one of those scopes is fully self-described by the
+/// operation's own envelope, so no store lookup is needed to discover them.
+pub(super) fn relevant_scopes_for_operation(
+    operation: &SignedRoomScopedOperation,
+) -> Result<Vec<RoomScopeIdBody>, ScopedRoomError> {
+    let body = &operation.unsigned.id_body;
+    let mut by_scope_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
+    let mut candidates = vec![body.authority.space_proof.scope, body.scope];
+    if let Some(channel_proof) = body.authority.channel_proof {
+        candidates.push(channel_proof.scope);
+    }
+    for scope in candidates {
+        by_scope_id.insert(derive_room_scope_id(&scope)?, scope);
+    }
+    Ok(by_scope_id.into_values().collect())
+}

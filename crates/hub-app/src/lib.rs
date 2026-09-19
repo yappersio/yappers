@@ -111,6 +111,7 @@ mod rooms;
 #[cfg(test)]
 mod rooms_tests;
 mod route_publication_runtime;
+mod scoped_room;
 mod search;
 #[cfg(test)]
 mod space_attachment_acceptance_tests;
@@ -557,6 +558,10 @@ pub use route_publication_runtime::{
     ROUTE_PUBLICATION_SHUTDOWN_DEADLINE, RoutePublicationReport, RoutePublicationRuntimeConfig,
     RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
 };
+pub use scoped_room::{
+    ScopedImportRejection, ScopedImportReport, ScopedInviteEndpointHint, ScopedInviteTicket,
+    ScopedMessageSent, ScopedRoomError, ScopedRoomUseCases, ScopedSpaceCreated,
+};
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{
     SpaceAttachmentFetchError, SpaceAttachmentFetchOutcome, fetch_space_attachment_ciphertext,
@@ -694,6 +699,7 @@ pub struct HubApp {
     metadata_session_correlation: metadata_session_correlation::MetadataSessionCorrelationTrace,
     #[cfg(debug_assertions)]
     first_message_correlation: first_message_correlation::FirstMessageCorrelationTrace,
+    scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime,
 }
 
 pub(crate) struct PhysicalBlobOperationPermit<'a> {
@@ -1033,6 +1039,7 @@ impl HubApp {
             #[cfg(debug_assertions)]
             first_message_correlation: first_message_correlation::FirstMessageCorrelationTrace::new(
             ),
+            scoped_room_runtime: scoped_room::registry::ScopedRoomRuntime::default(),
         }
     }
 
@@ -1658,6 +1665,15 @@ impl HubApp {
     #[must_use]
     pub fn account_sync(self: &Arc<Self>) -> AccountSyncUseCases {
         AccountSyncUseCases::new(Arc::clone(self))
+    }
+
+    /// Scoped-room authoring and in-process admission use cases (ADR 0055
+    /// plan slice S6): create a Space and channel, invite and accept a
+    /// target, open a writer lane, send text, and move already-signed
+    /// scoped operations between stores without a network session.
+    #[must_use]
+    pub fn scoped_rooms(self: &Arc<Self>) -> scoped_room::ScopedRoomUseCases {
+        scoped_room::ScopedRoomUseCases::new(Arc::clone(self))
     }
 
     pub fn open_document_sync_session(
