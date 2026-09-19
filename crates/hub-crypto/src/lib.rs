@@ -34,6 +34,7 @@ pub mod profile_card;
 pub mod recovery;
 pub mod room_join_session;
 pub mod room_member_profile_card;
+pub mod room_scoped_session;
 pub mod room_session;
 pub mod room_sibling_session;
 pub mod root;
@@ -136,6 +137,11 @@ pub use room_join_session::{
 pub use room_member_profile_card::{
     CryptographicallyVerifiedRoomMemberProfileCard, verify_room_member_profile_card,
 };
+pub use room_scoped_session::{
+    ROOM_SCOPED_SESSION_EXPORTER_LABEL, RoomScopedSessionExporterSecret,
+    room_scoped_session_exporter_context, sign_room_scoped_proof,
+    verify_room_scoped_proof_signature,
+};
 pub use room_session::{
     ROOM_SESSION_EXPORTER_LABEL, RoomSessionExporterSecret, create_room_session_proof,
     room_session_exporter_context, verify_room_session_proof_signature_only,
@@ -172,8 +178,9 @@ pub use signing::{
     verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature, verify_room_open_join_request_signature,
     verify_room_operation_signature, verify_room_provider_hint_signature,
-    verify_room_scoped_operation_signature, verify_room_session_proof_signature,
-    verify_room_sibling_proof_signature, verify_room_target_join_request_signature,
+    verify_room_scoped_operation_signature, verify_room_scoped_session_proof_signature,
+    verify_room_session_proof_signature, verify_room_sibling_proof_signature,
+    verify_room_target_join_request_signature,
     verify_room_terminal_governance_acceptance_receipt_for_manifest,
     verify_room_terminal_governance_acceptance_receipt_signature, verify_root_governance,
     verify_space_attachment_key_grant_signature, verify_space_blob_preflight_proof_signature,

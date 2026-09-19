@@ -10,11 +10,18 @@ use hub_core::{
     content::{
         CONTENT_CIPHER_SUITE, CONTENT_CONTAINER_VERSION, ContentDescriptorBinding, ContentKind,
     },
+    governance::{
+        DeviceAuthorizedPayload, GovernanceOpIdBody, GovernanceRefs, RootGovernanceEnvelope,
+        RootGovernanceUnsigned, derive_governance_op_id,
+    },
     ids::{
         AccountId, ChannelObjectCommitmentDigest, CiphertextBlobHash, ContentId, DeviceId,
-        EncryptionKeyId, ManifestId, RoomChannelId, RoomId, RoomOperationId, RoomScopeId,
+        EncryptionKeyId, GovernanceOpId, IrohEndpointId, MailboxInboxId,
+        ManifestAuthorityEvidenceSetHash, ManifestId, RoomChannelId, RoomId, RoomOperationId,
+        RoomScopeId,
     },
     limits::{ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES},
+    manifest_authority::ManifestAuthorityCommitment,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
     room_scoped_recovery::RoomScopedRecoveryTarget,
@@ -26,8 +33,9 @@ use hub_core::{
     },
     room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
     wire::{
-        ContentKeyCiphertext, Ed25519PublicKey, Ed25519Signature, HpkeEncapsulation, KeyWrapSuite,
-        RoomScopedSessionExporterBinding, RoomScopedSessionNonce, WireVersion,
+        ContentKeyCiphertext, Ed25519PublicKey, Ed25519Signature, GovernanceActionKind,
+        HpkeEncapsulation, KeyWrapSuite, RoomScopedSessionExporterBinding, RoomScopedSessionNonce,
+        WireVersion, X25519PublicKey,
     },
 };
 
@@ -317,6 +325,72 @@ fn join_accepted_kind() -> RoomScopedFrameKind {
     RoomScopedFrameKind::JoinAccepted(anchor())
 }
 
+// ---- G11 peer account-authority exchange fixtures. ----
+
+fn root_envelope(account_id: AccountId, device_id: DeviceId, nonce: u8) -> RootGovernanceEnvelope {
+    let authorized = DeviceAuthorizedPayload {
+        version: WireVersion::new(),
+        device_id,
+        device_generation: 1,
+        signing_public_key: Ed25519PublicKey::from_bytes([nonce; 32]),
+        encryption_public_key: X25519PublicKey::from_bytes([nonce; 32]),
+        iroh_endpoint_id: IrohEndpointId::from_bytes([nonce; 32]),
+        mailbox_inbox_id: MailboxInboxId::from_bytes([nonce; 32]),
+    };
+    let id_body = GovernanceOpIdBody {
+        version: WireVersion::new(),
+        account_id,
+        parents: BoundedVec::new(Vec::new()).unwrap(),
+        logical_height: 0,
+        action_kind: GovernanceActionKind::AUTHORIZE,
+        action_schema_version: 1,
+        action_payload: BoundedBytes::new(encode_canonical_body(&authorized).unwrap()).unwrap(),
+    };
+    RootGovernanceEnvelope {
+        version: WireVersion::new(),
+        unsigned: RootGovernanceUnsigned {
+            version: WireVersion::new(),
+            governance_op_id: derive_governance_op_id(&id_body).unwrap(),
+            id_body,
+        },
+        root_signature: Ed25519Signature::from_bytes([nonce; 64]),
+    }
+}
+
+/// A structurally valid commitment. This module checks only per-page shape
+/// (see `RoomScopedFrameKind::AuthorityPage`'s own doc comment); it never
+/// checks that a page's envelopes are the commitment's exact closure --
+/// that full-closure check (`ManifestAuthorityCommitment::validate_envelopes`)
+/// is the receiving app layer's job once every page has been accumulated.
+fn authority_commitment(account_id: AccountId) -> ManifestAuthorityCommitment {
+    ManifestAuthorityCommitment {
+        version: WireVersion::new(),
+        account_id,
+        target_manifest_id: ManifestId::from_bytes([70; 32]),
+        target_manifest_generation: 1,
+        target_governance_heads: GovernanceRefs::new(vec![GovernanceOpId::from_bytes([80; 32])])
+            .unwrap(),
+        evidence_set_hash: ManifestAuthorityEvidenceSetHash::from_bytes([81; 32]),
+        operation_count: 1,
+        aggregate_closure_byte_count: 100,
+    }
+}
+
+fn authority_page_kind() -> RoomScopedFrameKind {
+    let account_id = AccountId::from_bytes([35; 32]);
+    RoomScopedFrameKind::AuthorityPage {
+        commitment: authority_commitment(account_id),
+        envelopes: RoomScopedAuthorityEnvelopes::new(vec![root_envelope(
+            account_id,
+            DeviceId::from_bytes([36; 32]),
+            37,
+        )])
+        .unwrap(),
+        page_index: 0,
+        last: true,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Round trips.
 // ---------------------------------------------------------------------------
@@ -388,6 +462,7 @@ fn frame_round_trips_every_tag() {
         objects_kind(),
         join_request_kind(),
         join_accepted_kind(),
+        authority_page_kind(),
         RoomScopedFrameKind::Close {
             code: RoomScopedCloseCode::DONE,
             retry_after_ms: None,
@@ -649,5 +724,69 @@ fn objects_reject_oversized_ciphertext() {
     assert!(matches!(
         mismatched.validate_shape(),
         Err(RoomScopedSessionShapeError::ObjectCiphertextLengthMismatch)
+    ));
+}
+
+#[test]
+fn authority_page_round_trips_and_rejects_malformed_pages() {
+    let ok = authority_page_kind();
+    ok.validate_shape().unwrap();
+    let RoomScopedFrameKind::AuthorityPage { commitment, .. } = ok.clone() else {
+        unreachable!("authority_page_kind always builds an AuthorityPage variant")
+    };
+
+    // Empty page.
+    let empty = RoomScopedFrameKind::AuthorityPage {
+        commitment: commitment.clone(),
+        envelopes: RoomScopedAuthorityEnvelopes::new(vec![]).unwrap(),
+        page_index: 0,
+        last: true,
+    };
+    assert!(matches!(
+        empty.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes)
+    ));
+
+    // Envelopes not strictly sorted by governance_op_id.
+    let device_id = DeviceId::from_bytes([36; 32]);
+    let first = root_envelope(commitment.account_id, device_id, 37);
+    let second = root_envelope(commitment.account_id, device_id, 38);
+    let unsorted = RoomScopedFrameKind::AuthorityPage {
+        commitment: commitment.clone(),
+        envelopes: RoomScopedAuthorityEnvelopes::new(vec![second.clone(), first.clone()]).unwrap(),
+        page_index: 0,
+        last: true,
+    };
+    assert!(matches!(
+        unsorted.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes)
+    ));
+
+    // An envelope authored by another account than the commitment names.
+    let other_account = root_envelope(AccountId::from_bytes([99; 32]), device_id, 39);
+    let wrong_account = RoomScopedFrameKind::AuthorityPage {
+        commitment: commitment.clone(),
+        envelopes: RoomScopedAuthorityEnvelopes::new(vec![other_account]).unwrap(),
+        page_index: 0,
+        last: true,
+    };
+    assert!(matches!(
+        wrong_account.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes)
+    ));
+
+    // A structurally invalid commitment (zero account id) fails independently
+    // of its envelopes.
+    let mut invalid_commitment = commitment;
+    invalid_commitment.account_id = AccountId::from_bytes([0; 32]);
+    let bad_commitment = RoomScopedFrameKind::AuthorityPage {
+        commitment: invalid_commitment,
+        envelopes: RoomScopedAuthorityEnvelopes::new(vec![first]).unwrap(),
+        page_index: 0,
+        last: true,
+    };
+    assert!(matches!(
+        bad_commitment.validate_shape(),
+        Err(RoomScopedSessionShapeError::InvalidAuthorityCommitment)
     ));
 }

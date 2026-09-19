@@ -279,6 +279,19 @@ pub const ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES: usize = ROOM_SCOPED_SESSION_HELL
 pub const ROOM_SCOPED_SESSION_PROOF_BYTES: usize = 192;
 pub const ROOM_SCOPED_SESSION_CONTROL_TTL_MS: u64 = 30_000;
 
+/// `AuthorityPage` bounds one page of the S11a peer account-authority
+/// exchange (owner decision/gap G11): root-governance envelopes for one
+/// exchanged account. Reuses the existing 512-envelope/262,000-byte
+/// governance-page convention already established for peer-governance and
+/// manifest-refresh pages (`MAX_PEER_GOVERNANCE_PAGE_ENVELOPES`/
+/// `MAX_PEER_GOVERNANCE_SELECTED_BODY_BYTES`,
+/// `MAX_MANIFEST_REFRESH_PAGE_ENVELOPES`/`MAX_MANIFEST_REFRESH_SELECTED_BODY_BYTES`)
+/// rather than inventing a new page-size convention.
+pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES: usize = 512;
+pub const ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES: usize = 262_000_usize
+    .checked_add(1_024)
+    .expect("room scoped authority-page byte budget overflowed");
+
 /// Canonical sorted head-page bound for one `Heads` frame; matches the
 /// existing frontier per-page bound so one page always fits one wire record.
 pub const ROOM_SCOPED_SESSION_HEADS_PER_PAGE: usize = ROOM_SCOPE_FRONTIER_PAGE_HEADS;
@@ -327,15 +340,19 @@ pub const ROOM_SCOPED_SESSION_OPS_PUSH_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PU
     .expect("room scoped ops-push byte budget overflowed");
 /// `RoomScopedFrameKind` ceiling: `OpsPush` dominates every other variant
 /// (`Heads`, `WantOps`, `ObjectFetch`, `Objects`, `JoinRequest`,
-/// `JoinAccepted`, `Close`, and the support-fetch wrappers, whose own
-/// ceilings are all far smaller), plus slack for the manual tag/padding
-/// framing shared by every variant.
+/// `JoinAccepted`, `Close`, `AuthorityPage`, and the support-fetch wrappers,
+/// whose own ceilings are all far smaller), plus slack for the manual
+/// tag/padding framing shared by every variant.
 pub const ROOM_SCOPED_SESSION_FRAME_KIND_BYTES: usize = ROOM_SCOPED_SESSION_OPS_PUSH_BYTES
     .checked_add(256)
     .expect("room scoped frame-kind byte budget overflowed");
 pub const ROOM_SCOPED_SESSION_FRAME_BYTES: usize = ROOM_SCOPED_SESSION_FRAME_KIND_BYTES
     .checked_add(64)
     .expect("room scoped frame byte budget overflowed");
+const _: () = assert!(
+    ROOM_SCOPED_SESSION_AUTHORITY_PAGE_BYTES <= ROOM_SCOPED_SESSION_FRAME_KIND_BYTES,
+    "room scoped authority-page bound must fit inside the dominant frame-kind ceiling"
+);
 
 pub const SPACE_BLOB_PREFLIGHT_AUTHORITY_SUBJECT_BYTES: usize =
     ROOM_SESSION_AUTHORITY_SUBJECT_BYTES

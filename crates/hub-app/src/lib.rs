@@ -559,11 +559,14 @@ pub use route_publication_runtime::{
     RoutePublicationRuntimeError, RoutePublicationSnapshot, RoutePublicationTrigger,
 };
 pub use scoped_room::{
-    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedImportRejection,
+    EstablishedScopedSession, MAX_SCOPED_MESSAGE_PAGE_MESSAGES,
+    SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT,
+    SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT, ScopedChannelSummary, ScopedImportRejection,
     ScopedImportReport, ScopedInviteEndpointHint, ScopedInviteTicket, ScopedMessageContent,
     ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageSent,
     ScopedMessageView, ScopedProjectionError, ScopedRoomError, ScopedRoomUseCases,
-    ScopedSpaceCreated, ScopedSpaceSummary,
+    ScopedSessionError, ScopedSessionVisibility, ScopedSpaceCreated, ScopedSpaceSummary,
+    scoped_session_accept, scoped_session_initiate,
 };
 pub use search::{AuthoredProfileCard, KnownProfile, ProfileSearchError, ProfileSearchUseCases};
 pub use space_attachment_fetch::{

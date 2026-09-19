@@ -1,0 +1,823 @@
+//! ADR 0055 plan slice S11a: the scoped session handshake and account
+//! authority exchange over a [`hub_net::ScopedLink`] (S9's transport seam).
+//! No sync loop (heads/ops exchange is S11b) and no production ALPN
+//! registration (S11c) live here; this module only establishes one
+//! authenticated, authority-checked session and hands back a small
+//! [`EstablishedScopedSession`] describing it.
+//!
+//! ## Handshake transcript
+//!
+//! `RoomScopedHello` (initiator) <-> `RoomScopedHello` (responder) ->
+//! `RoomScopedTranscript` -> `SignedRoomScopedProof` (initiator) <->
+//! `SignedRoomScopedProof` (responder) -> `AuthorityPage`* (initiator) <->
+//! `AuthorityPage`* (responder) -> `RoomScopedReady` (responder only). Every
+//! read/write in that sequence happens on the one bidirectional stream
+//! [`ScopedLink::open_bi`]/[`ScopedLink::accept_bi`] returns; nothing here
+//! opens a second stream. The initiator always writes before it reads within
+//! one phase and the responder always reads before it writes, so the
+//! sequence above is safe over any transport buffer size, exactly like the
+//! existing legacy `room_session_transport` handshake this mirrors.
+//!
+//! The exporter label is [`hub_crypto::ROOM_SCOPED_SESSION_EXPORTER_LABEL`]
+//! and the exporter context is
+//! [`hub_crypto::room_scoped_session_exporter_context`] applied to the full
+//! two-Hello transcript (`ScopedLink::export_secret(label, context)`), so a
+//! proof is bound to this exact transcript on this exact link -- replaying
+//! it on a different link or against a different peer's Hello fails to
+//! verify. A device's proof cannot be checked as *authorized* until the
+//! authority exchange resolves its account's current manifest; this module
+//! therefore verifies the raw signature immediately after the Proof frame
+//! (self-consistent against the signing key the peer's own Hello claims),
+//! then, once authority pages resolve an `AcceptedRoomAccountAuthority`,
+//! separately cross-checks that claimed key against the authority's current
+//! manifest's active-device entry for that exact device id/generation. Only
+//! after both checks pass is the peer's identity trusted.
+//!
+//! ## Authority exchange carrier and bounds
+//!
+//! `RoomScopedFrameKind::AuthorityPage` (added in `hub-core`'s
+//! `room_scoped_session` for this slice) carries one page of the sender's
+//! own complete root-governance closure, bound to a `ManifestAuthorityCommitment`
+//! (whose own `account_id` names the exchanged account). Pages are chunked
+//! at `ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES` (512) envelopes each; a
+//! real account's closure is small enough today that one page (`last =
+//! true`) is the common case, but this module pages regardless. A receiver
+//! accumulates pages by strictly increasing `page_index` until `last`, then
+//! builds `hub_room::AcceptedRoomAccountAuthority` from the concatenated
+//! envelopes -- the same full-closure validation
+//! (`ManifestAuthorityCommitment::validate_envelopes`, complete-governance
+//! replay, current-manifest derivation) [`ScopedRoomUseCases::local_account_authority`]
+//! already runs for the local account. [`SCOPED_SESSION_MAX_AUTHORITY_PAGES`]
+//! bounds the number of pages one handshake will ever read from a peer,
+//! independent of each page's own bound, so a misbehaving peer cannot force
+//! an unbounded read loop.
+//!
+//! ## Visibility (G12)
+//!
+//! [`classify_visibility`] folds the room's `SPACE_GOVERNANCE` scope through
+//! the existing S3 reducer (`hub_room::reduce_scoped_space`, via
+//! `authoring::fetch_state`) over local state only -- never the peer's own
+//! claims. The acceptor admits a peer's session as [`ScopedSessionVisibility::Member`]
+//! when the reducer's `ScopedSpaceState::is_member` says so. A non-member is
+//! classified [`ScopedSessionVisibility::Invitee`] only when the room's
+//! genesis is locally known *and* [`has_active_invite`] finds a locally
+//! admitted `TARGET_INVITE_CREATED` addressed to the peer's account that no
+//! admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED` has resolved
+//! and that has not expired. `RoomScopedHello` carries no invite-ticket
+//! reference of its own (G3/G15's signed join request travels only in the
+//! post-handshake `JoinRequest` frame, a later slice's session driver), so
+//! this slice cannot have the peer *present* its ticket at handshake time;
+//! instead the acceptor looks the invite up itself, the same way
+//! `authoring::channel_member_accounts`'s own doc comment already records
+//! doing for channel membership -- `ScopedSpaceState` folds exactly this
+//! internally but exposes lookup only by exact invite operation id, never by
+//! target account, so [`has_active_invite`] recomputes it directly from the
+//! scope's own admitted operations. Every other case -- an unknown room, or
+//! a non-member with no active invite -- closes with `UNAUTHORIZED`. The
+//! initiator applies the same classification to its own account against its
+//! own local state purely for the informational
+//! `EstablishedScopedSession::visibility` it returns (never a gate on
+//! itself); if that local lookup fails outright (for example, a first-time
+//! joiner with no local room state yet), it defaults to `Invitee` rather
+//! than failing an otherwise-successful handshake.
+//!
+//! ## Timeouts
+//!
+//! Every read uses [`tokio::time::timeout`] (via `hub_net::read_frame_generic`)
+//! bounded by [`SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT`] for Hello/Proof/Ready
+//! and [`SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT`] for each `AuthorityPage`
+//! frame (larger, since one page can carry up to 512 envelopes); writes use
+//! [`SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT`]. No step in this module ever
+//! awaits a peer without one of these bounds.
+//!
+//! ## Close-code mapping
+//!
+//! A frame whose leading `WireVersion` does not match the current wire
+//! version closes with `VERSION`; a proof that fails cryptographic or
+//! current-manifest-device-key verification, or a peer the visibility check
+//! rejects, closes with `UNAUTHORIZED`; any other structural violation
+//! (invalid transcript, out-of-order or inconsistent authority pages, an
+//! unexpected frame where a specific one was required) closes with
+//! `PROTOCOL`. `RoomScopedFrame::Close` shares `RoomScoped`'s message type
+//! with every handshake body and Postcard carries no outer type tag, so
+//! [`read_expected`] always tries the peer's intended type first and only
+//! falls back to interpreting the same bytes as a `Close` frame on failure.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Duration,
+};
+
+use hub_core::{
+    bounded::LimitError,
+    codec::{CanonicalWireError, WireBody, decode_canonical_body, encode_canonical_body},
+    governance::RootGovernanceEnvelope,
+    ids::{AccountId, DeviceId, ManifestId, RoomId, RoomOperationId},
+    limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES,
+    manifest_authority::ManifestAuthorityCommitment,
+    message::MessageType,
+    room_scope::{RoomScopeIdBody, RoomScopeKind},
+    room_scoped_control::{
+        DecodedRoomScopedControlAction, RoomTargetInviteAction, decode_room_scoped_control_action,
+    },
+    room_scoped_session::{
+        RoomScopedAuthorityEnvelopes, RoomScopedCloseCode, RoomScopedFrame, RoomScopedFrameKind,
+        RoomScopedHello, RoomScopedReady, RoomScopedSessionRole, RoomScopedSessionScopes,
+        RoomScopedTranscript, SignedRoomScopedProof, derive_room_scoped_session_transcript_digest,
+    },
+    wire::{Ed25519PublicKey, RoomScopedSessionNonce, WireVersion},
+};
+use hub_crypto::{
+    CryptoError, DeviceKeyBundle, EntropyError, EntropySource, OsEntropy,
+    ROOM_SCOPED_SESSION_EXPORTER_LABEL, RoomScopedSessionExporterSecret,
+    room_scoped_session_exporter_context, sign_room_scoped_proof,
+    verify_room_scoped_proof_signature,
+};
+use hub_net::{
+    GenericFrameIoError, ScopedLink, ScopedLinkError, ScopedRecvStream, ScopedSendStream,
+};
+use hub_room::{AcceptedRoomAccountAuthority, RoomAccountAuthorityError};
+
+use crate::HubApp;
+
+use super::{ScopedRoomError, authoring};
+
+/// Bound on reading each Hello/Proof/Ready frame during the handshake.
+/// Generous for a slow peer or a disk-bound local store read, far below
+/// anything a user would perceive as a hang.
+pub const SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound on writing each handshake frame.
+pub const SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Bound on reading or writing one G11 `AuthorityPage` frame. Larger than
+/// the plain handshake bound because one page can carry up to
+/// [`hub_core::limits::ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES`]
+/// governance envelopes.
+pub const SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT: Duration = Duration::from_secs(20);
+/// Hard ceiling on the number of `AuthorityPage` frames one handshake will
+/// read from a peer, independent of each page's own bounded envelope count:
+/// bounds a misbehaving peer's page count even though every individual page
+/// is itself bounded.
+const SCOPED_SESSION_MAX_AUTHORITY_PAGES: u32 = 64;
+/// `RoomScopedHello.issued_at_ms`/`expires_at_ms` window this module issues
+/// its own Hellos with. Bounded well inside the carrier's own
+/// `ROOM_SCOPED_SESSION_CONTROL_TTL_MS` (30s) so a slow peer still has time
+/// to complete the handshake within the Hello's own stated lifetime.
+const SCOPED_SESSION_HELLO_TTL_MS: u64 = 20_000;
+
+/// Coarse admission class a completed handshake settles into (owner
+/// decision/gap G12). See the module doc for exactly how each side decides.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScopedSessionVisibility {
+    /// The peer is a current member of the Space per local reducer state.
+    Member,
+    /// The peer is not yet a member; this slice allows the session to exist
+    /// only so a later slice's session driver can carry join frames over it.
+    Invitee,
+}
+
+/// One established, authority-checked scoped room session. No sync loop or
+/// live frame routing exists yet (S11b); this is the handshake's own result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EstablishedScopedSession {
+    pub room_id: RoomId,
+    pub local_role: RoomScopedSessionRole,
+    pub peer_account_id: AccountId,
+    pub peer_device_id: DeviceId,
+    pub peer_device_generation: u32,
+    pub peer_manifest_id: ManifestId,
+    pub visibility: ScopedSessionVisibility,
+    pub transcript: RoomScopedTranscript,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ScopedSessionError {
+    #[error(transparent)]
+    App(#[from] ScopedRoomError),
+    #[error(transparent)]
+    Link(#[from] ScopedLinkError),
+    #[error(transparent)]
+    Frame(#[from] GenericFrameIoError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+    #[error(transparent)]
+    Crypto(#[from] CryptoError),
+    #[error(transparent)]
+    Entropy(#[from] EntropyError),
+    #[error(transparent)]
+    Authority(#[from] RoomAccountAuthorityError),
+    #[error(transparent)]
+    Limit(#[from] LimitError),
+    /// The peer closed the handshake with a typed `RoomScopedFrame::Close`.
+    #[error("scoped session peer closed with code {code} (retry_after_ms {retry_after_ms:?})")]
+    ClosedByPeer {
+        code: u16,
+        retry_after_ms: Option<u32>,
+    },
+    /// A frame's leading `WireVersion` did not match this wire version.
+    #[error("scoped session frame version mismatch")]
+    VersionMismatch,
+    /// A structural handshake violation other than a version mismatch.
+    #[error("scoped session protocol violation: {0}")]
+    Protocol(&'static str),
+    /// The peer failed proof or visibility authorization.
+    #[error("peer is not authorized to establish this scoped session")]
+    Unauthorized,
+}
+
+/// Initiates a scoped session for `room_id` as `device`, over an already
+/// established `link`. See the module doc for the full transcript and
+/// close-code mapping.
+pub async fn scoped_session_initiate(
+    app: &Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    room_id: RoomId,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+) -> Result<EstablishedScopedSession, ScopedSessionError> {
+    let use_cases = app.scoped_rooms();
+    let local_authority = use_cases.local_account_authority(room_id)?;
+    let local_account_id = local_authority.account_id();
+    let local_manifest_id = local_authority.current_manifest().manifest_id;
+
+    let initiator_hello =
+        build_hello(room_id, device, local_account_id, local_manifest_id, now_ms)?;
+
+    let (mut send, mut recv) = link.open_bi().await?;
+
+    write_body(
+        &mut send,
+        &initiator_hello,
+        SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    )
+    .await?;
+    let responder_hello: RoomScopedHello =
+        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+
+    let transcript = RoomScopedTranscript {
+        version: WireVersion::new(),
+        initiator: initiator_hello.clone(),
+        responder: responder_hello.clone(),
+    };
+    if transcript.validate_shape().is_err() {
+        let error = ScopedSessionError::Protocol("invalid scoped session transcript");
+        return Err(abort(&mut send, error).await);
+    }
+
+    let exporter = derive_exporter(&link, &transcript)?;
+
+    let own_proof = sign_room_scoped_proof(
+        device,
+        &transcript,
+        RoomScopedSessionRole::INITIATOR,
+        &exporter,
+    )?;
+    write_body(
+        &mut send,
+        &own_proof,
+        SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    )
+    .await?;
+
+    let responder_proof: SignedRoomScopedProof =
+        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+    if verify_room_scoped_proof_signature(
+        &transcript,
+        RoomScopedSessionRole::RESPONDER,
+        &exporter,
+        responder_hello.device_signing_public_key,
+        &responder_proof,
+    )
+    .is_err()
+    {
+        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    }
+
+    write_authority_pages(
+        &mut send,
+        local_authority.commitment(),
+        local_authority.governance_envelopes(),
+        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+    )
+    .await?;
+    let (peer_commitment, peer_envelopes) =
+        match read_authority_pages(&mut recv, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+    if peer_commitment.account_id != responder_hello.account_id {
+        let error = ScopedSessionError::Protocol(
+            "authority page commitment account does not match the peer hello",
+        );
+        return Err(abort(&mut send, error).await);
+    }
+
+    let peer_authority = match AcceptedRoomAccountAuthority::new(
+        room_id,
+        responder_hello.account_id,
+        peer_commitment,
+        peer_envelopes,
+        Vec::new(),
+    ) {
+        Ok(authority) => authority,
+        Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
+    };
+    if verify_peer_device_key(
+        &peer_authority,
+        responder_hello.device_id,
+        responder_hello.device_generation,
+        responder_hello.device_signing_public_key,
+    )
+    .is_err()
+    {
+        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    }
+    use_cases.persist_peer_account_authority(&peer_authority)?;
+
+    let ready: RoomScopedReady =
+        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+    let expected_digest = derive_room_scoped_session_transcript_digest(&transcript)?;
+    if ready.transcript_digest != expected_digest {
+        let error = ScopedSessionError::Protocol("ready frame transcript digest mismatch");
+        return Err(abort(&mut send, error).await);
+    }
+
+    let visibility = classify_visibility(app, room_id, local_account_id, now_ms)
+        .unwrap_or(ScopedSessionVisibility::Invitee);
+
+    Ok(EstablishedScopedSession {
+        room_id,
+        local_role: RoomScopedSessionRole::INITIATOR,
+        peer_account_id: responder_hello.account_id,
+        peer_device_id: responder_hello.device_id,
+        peer_device_generation: responder_hello.device_generation,
+        peer_manifest_id: responder_hello.manifest_id,
+        visibility,
+        transcript,
+    })
+}
+
+/// Accepts one inbound scoped session as `device`, over an already
+/// established `link`. See the module doc, especially "Visibility", for the
+/// admission rule this enforces before any authority is exchanged.
+pub async fn scoped_session_accept(
+    app: &Arc<HubApp>,
+    link: Arc<dyn ScopedLink>,
+    device: &DeviceKeyBundle,
+    now_ms: u64,
+) -> Result<EstablishedScopedSession, ScopedSessionError> {
+    let (mut send, mut recv) = link.accept_bi().await?;
+
+    let initiator_hello: RoomScopedHello =
+        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+    let room_id = initiator_hello.room_id;
+
+    let visibility = match classify_visibility(app, room_id, initiator_hello.account_id, now_ms) {
+        Ok(visibility) => visibility,
+        Err(error) => return Err(abort(&mut send, error).await),
+    };
+
+    let use_cases = app.scoped_rooms();
+    let local_authority = use_cases.local_account_authority(room_id)?;
+    let local_account_id = local_authority.account_id();
+    let local_manifest_id = local_authority.current_manifest().manifest_id;
+    let responder_hello =
+        build_hello(room_id, device, local_account_id, local_manifest_id, now_ms)?;
+
+    let transcript = RoomScopedTranscript {
+        version: WireVersion::new(),
+        initiator: initiator_hello.clone(),
+        responder: responder_hello.clone(),
+    };
+    if transcript.validate_shape().is_err() {
+        let error = ScopedSessionError::Protocol("invalid scoped session transcript");
+        return Err(abort(&mut send, error).await);
+    }
+
+    write_body(
+        &mut send,
+        &responder_hello,
+        SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    )
+    .await?;
+
+    let initiator_proof: SignedRoomScopedProof =
+        match read_expected(&mut recv, SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+
+    let exporter = derive_exporter(&link, &transcript)?;
+    if verify_room_scoped_proof_signature(
+        &transcript,
+        RoomScopedSessionRole::INITIATOR,
+        &exporter,
+        initiator_hello.device_signing_public_key,
+        &initiator_proof,
+    )
+    .is_err()
+    {
+        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    }
+
+    let own_proof = sign_room_scoped_proof(
+        device,
+        &transcript,
+        RoomScopedSessionRole::RESPONDER,
+        &exporter,
+    )?;
+    write_body(
+        &mut send,
+        &own_proof,
+        SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    )
+    .await?;
+
+    write_authority_pages(
+        &mut send,
+        local_authority.commitment(),
+        local_authority.governance_envelopes(),
+        SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+    )
+    .await?;
+    let (peer_commitment, peer_envelopes) =
+        match read_authority_pages(&mut recv, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT).await {
+            Ok(value) => value,
+            Err(error) => return Err(abort(&mut send, error).await),
+        };
+    if peer_commitment.account_id != initiator_hello.account_id {
+        let error = ScopedSessionError::Protocol(
+            "authority page commitment account does not match the peer hello",
+        );
+        return Err(abort(&mut send, error).await);
+    }
+
+    let peer_authority = match AcceptedRoomAccountAuthority::new(
+        room_id,
+        initiator_hello.account_id,
+        peer_commitment,
+        peer_envelopes,
+        Vec::new(),
+    ) {
+        Ok(authority) => authority,
+        Err(error) => return Err(abort(&mut send, ScopedSessionError::Authority(error)).await),
+    };
+    if verify_peer_device_key(
+        &peer_authority,
+        initiator_hello.device_id,
+        initiator_hello.device_generation,
+        initiator_hello.device_signing_public_key,
+    )
+    .is_err()
+    {
+        return Err(abort(&mut send, ScopedSessionError::Unauthorized).await);
+    }
+    use_cases.persist_peer_account_authority(&peer_authority)?;
+
+    let ready = RoomScopedReady {
+        version: WireVersion::new(),
+        transcript_digest: derive_room_scoped_session_transcript_digest(&transcript)?,
+    };
+    write_body(&mut send, &ready, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT).await?;
+
+    Ok(EstablishedScopedSession {
+        room_id,
+        local_role: RoomScopedSessionRole::RESPONDER,
+        peer_account_id: initiator_hello.account_id,
+        peer_device_id: initiator_hello.device_id,
+        peer_device_generation: initiator_hello.device_generation,
+        peer_manifest_id: initiator_hello.manifest_id,
+        visibility,
+        transcript,
+    })
+}
+
+/// The acceptor's own visibility gate (G12): local-state-only, never the
+/// peer's own claims. See the module doc for the exact rule.
+fn classify_visibility(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    now_ms: u64,
+) -> Result<ScopedSessionVisibility, ScopedSessionError> {
+    let space_scope = authoring::space_scope(room_id);
+    let state = authoring::fetch_state(app.store(), room_id, &[space_scope])?;
+    if state.is_member(peer_account_id) {
+        return Ok(ScopedSessionVisibility::Member);
+    }
+    if state.genesis_operation_id().is_some()
+        && has_active_invite(app, room_id, peer_account_id, now_ms)?
+    {
+        Ok(ScopedSessionVisibility::Invitee)
+    } else {
+        Err(ScopedSessionError::Unauthorized)
+    }
+}
+
+/// Whether `peer_account_id` holds a currently active target invite in
+/// `room_id`'s local Space-governance state: a locally admitted
+/// `TARGET_INVITE_CREATED` addressed to that account, not yet resolved by any
+/// locally admitted `TARGET_INVITE_ACCEPTED`/`TARGET_INVITE_CANCELLED`
+/// naming its exact operation id, and not expired as of `now_ms`. See the
+/// module doc's "Visibility" section for why this recomputes the check
+/// directly from admitted operations rather than widening
+/// `hub_room::ScopedSpaceState`'s own public surface.
+fn has_active_invite(
+    app: &Arc<HubApp>,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+    now_ms: u64,
+) -> Result<bool, ScopedSessionError> {
+    let operations =
+        authoring::fetch_scope_operations(app.store(), authoring::space_scope(room_id))?;
+    let mut resolved: BTreeSet<RoomOperationId> = BTreeSet::new();
+    let mut created: BTreeMap<RoomOperationId, RoomTargetInviteAction> = BTreeMap::new();
+    for operation in &operations {
+        match decode_room_scoped_control_action(operation) {
+            Ok(DecodedRoomScopedControlAction::TargetInviteCreated(action)) => {
+                created.insert(operation.unsigned.operation_id, action);
+            }
+            Ok(DecodedRoomScopedControlAction::TargetInviteAccepted(action)) => {
+                resolved.insert(action.invite_operation_id);
+            }
+            Ok(DecodedRoomScopedControlAction::TargetInviteCancelled(action)) => {
+                resolved.insert(action.invite_operation_id);
+            }
+            _ => {}
+        }
+    }
+    Ok(created.into_iter().any(|(operation_id, action)| {
+        !resolved.contains(&operation_id)
+            && action.target_account_id == peer_account_id
+            && action.expires_at_ms > now_ms
+    }))
+}
+
+/// Cross-checks a peer's claimed `device_signing_public_key` (from its Hello
+/// and proof) against its own accepted authority's *current* manifest active
+/// device entry for that exact device id/generation. This is the deferred
+/// half of "verifies the proof signature against the peer's current
+/// manifest device key": `verify_room_scoped_proof_signature` alone only
+/// proves the signer held the private key matching the Hello's claimed
+/// public key, never that key's current standing.
+fn verify_peer_device_key(
+    authority: &AcceptedRoomAccountAuthority,
+    peer_device_id: DeviceId,
+    peer_device_generation: u32,
+    claimed_signing_public_key: Ed25519PublicKey,
+) -> Result<(), ScopedSessionError> {
+    let entry = authority
+        .current_manifest()
+        .id_body
+        .active_devices
+        .as_slice()
+        .iter()
+        .find(|entry| {
+            entry.device_id == peer_device_id && entry.device_generation == peer_device_generation
+        })
+        .ok_or(ScopedSessionError::Unauthorized)?;
+    if entry.signing_public_key != claimed_signing_public_key {
+        return Err(ScopedSessionError::Unauthorized);
+    }
+    Ok(())
+}
+
+fn build_hello(
+    room_id: RoomId,
+    device: &DeviceKeyBundle,
+    account_id: AccountId,
+    manifest_id: ManifestId,
+    now_ms: u64,
+) -> Result<RoomScopedHello, ScopedSessionError> {
+    let mut entropy = OsEntropy;
+    let mut nonce_bytes = [0_u8; 32];
+    entropy.fill(&mut nonce_bytes)?;
+    let scope = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::SPACE_GOVERNANCE,
+        room_id,
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let expires_at_ms = now_ms
+        .checked_add(SCOPED_SESSION_HELLO_TTL_MS)
+        .ok_or(ScopedSessionError::Protocol("hello expiry overflowed"))?;
+    Ok(RoomScopedHello {
+        version: WireVersion::new(),
+        room_id,
+        account_id,
+        device_id: device.device_id(),
+        device_generation: device.generation(),
+        manifest_id,
+        device_signing_public_key: device.signing_key().public_key(),
+        requested_scopes: RoomScopedSessionScopes::new(vec![scope])?,
+        nonce: RoomScopedSessionNonce::from_bytes(nonce_bytes),
+        issued_at_ms: now_ms,
+        expires_at_ms,
+    })
+}
+
+fn derive_exporter(
+    link: &Arc<dyn ScopedLink>,
+    transcript: &RoomScopedTranscript,
+) -> Result<RoomScopedSessionExporterSecret, ScopedSessionError> {
+    let context = room_scoped_session_exporter_context(transcript)?;
+    let bytes = link.export_secret(ROOM_SCOPED_SESSION_EXPORTER_LABEL, &context)?;
+    Ok(RoomScopedSessionExporterSecret::try_from_bytes(bytes)?)
+}
+
+async fn write_body<T: WireBody>(
+    send: &mut ScopedSendStream,
+    value: &T,
+    deadline: Duration,
+) -> Result<(), ScopedSessionError> {
+    let body = encode_canonical_body(value)?;
+    hub_net::write_frame_generic(send, T::MESSAGE_TYPE, &body, deadline).await?;
+    Ok(())
+}
+
+/// Reads one frame within `deadline` and decodes it as `T`. See the module
+/// doc's "Close-code mapping" for why a decode failure is not immediately
+/// fatal: the same bytes are tried as a `RoomScopedFrame::Close` before
+/// giving up, since every carrier here shares one wire message type.
+async fn read_expected<T: WireBody>(
+    recv: &mut ScopedRecvStream,
+    deadline: Duration,
+) -> Result<T, ScopedSessionError> {
+    let frame = hub_net::read_frame_generic(recv, &[MessageType::RoomScoped], deadline).await?;
+    match decode_canonical_body::<T>(frame.body()) {
+        Ok(value) => Ok(value),
+        Err(primary) => {
+            if peek_wire_version_mismatch(frame.body()) {
+                return Err(ScopedSessionError::VersionMismatch);
+            }
+            match decode_canonical_body::<RoomScopedFrame>(frame.body()) {
+                Ok(RoomScopedFrame {
+                    kind:
+                        RoomScopedFrameKind::Close {
+                            code,
+                            retry_after_ms,
+                        },
+                    ..
+                }) => Err(ScopedSessionError::ClosedByPeer {
+                    code: code.code(),
+                    retry_after_ms,
+                }),
+                _ => Err(ScopedSessionError::Canonical(primary)),
+            }
+        }
+    }
+}
+
+/// Peeks just the leading `WireVersion` field every carrier in this module
+/// starts with, without running full canonical shape validation. `WireVersion`
+/// itself rejects any other code at `Deserialize` time (defense in depth,
+/// see `hub-core`'s own note on this), so a full decode can never surface a
+/// version mismatch as a distinct, typed reason once wrapped in
+/// `CanonicalWireError` -- this peek is what lets [`read_expected`] tell a
+/// version mismatch apart from any other malformed body.
+fn peek_wire_version_mismatch(body: &[u8]) -> bool {
+    match postcard::take_from_bytes::<u16>(body) {
+        Ok((code, _)) => code != WireVersion::new().code(),
+        Err(_) => false,
+    }
+}
+
+async fn write_close(
+    send: &mut ScopedSendStream,
+    code: RoomScopedCloseCode,
+    deadline: Duration,
+) -> Result<(), ScopedSessionError> {
+    let frame = RoomScopedFrame {
+        version: WireVersion::new(),
+        kind: RoomScopedFrameKind::Close {
+            code,
+            retry_after_ms: None,
+        },
+    };
+    write_body(send, &frame, deadline).await
+}
+
+fn close_code_for(error: &ScopedSessionError) -> Option<RoomScopedCloseCode> {
+    match error {
+        ScopedSessionError::VersionMismatch => Some(RoomScopedCloseCode::VERSION),
+        ScopedSessionError::Unauthorized => Some(RoomScopedCloseCode::UNAUTHORIZED),
+        ScopedSessionError::Protocol(_) => Some(RoomScopedCloseCode::PROTOCOL),
+        _ => None,
+    }
+}
+
+/// Sends the close frame `error` maps to (if any), then returns `error`
+/// unchanged so every call site can `return Err(abort(&mut send, error).await);`.
+/// A failure to write the close frame itself is not this function's problem
+/// to report: the original `error` is what the caller asked about.
+async fn abort(send: &mut ScopedSendStream, error: ScopedSessionError) -> ScopedSessionError {
+    if let Some(code) = close_code_for(&error) {
+        let _ = write_close(send, code, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT).await;
+    }
+    error
+}
+
+async fn write_authority_pages(
+    send: &mut ScopedSendStream,
+    commitment: &ManifestAuthorityCommitment,
+    envelopes: &[RootGovernanceEnvelope],
+    deadline: Duration,
+) -> Result<(), ScopedSessionError> {
+    if envelopes.is_empty() {
+        return Err(ScopedSessionError::Protocol(
+            "local account authority has no governance envelopes to exchange",
+        ));
+    }
+    let chunks: Vec<&[RootGovernanceEnvelope]> = envelopes
+        .chunks(ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES)
+        .collect();
+    let last_index = chunks.len().saturating_sub(1);
+    for (index, chunk) in chunks.into_iter().enumerate() {
+        let page_index = u32::try_from(index)
+            .map_err(|_| ScopedSessionError::Protocol("authority page index overflowed"))?;
+        let frame = RoomScopedFrame {
+            version: WireVersion::new(),
+            kind: RoomScopedFrameKind::AuthorityPage {
+                commitment: commitment.clone(),
+                envelopes: RoomScopedAuthorityEnvelopes::new(chunk.to_vec())?,
+                page_index,
+                last: index == last_index,
+            },
+        };
+        write_body(send, &frame, deadline).await?;
+    }
+    Ok(())
+}
+
+async fn read_authority_pages(
+    recv: &mut ScopedRecvStream,
+    deadline: Duration,
+) -> Result<(ManifestAuthorityCommitment, Vec<RootGovernanceEnvelope>), ScopedSessionError> {
+    let mut commitment: Option<ManifestAuthorityCommitment> = None;
+    let mut envelopes = Vec::new();
+    let mut expected_index: u32 = 0;
+    loop {
+        let frame: RoomScopedFrame = read_expected(recv, deadline).await?;
+        let RoomScopedFrameKind::AuthorityPage {
+            commitment: page_commitment,
+            envelopes: page_envelopes,
+            page_index,
+            last,
+        } = frame.kind
+        else {
+            return Err(ScopedSessionError::Protocol(
+                "expected an authority-page frame",
+            ));
+        };
+        if page_index != expected_index {
+            return Err(ScopedSessionError::Protocol(
+                "authority page arrived out of order",
+            ));
+        }
+        match &commitment {
+            None => commitment = Some(page_commitment),
+            Some(existing) => {
+                if existing.account_id != page_commitment.account_id
+                    || existing.target_manifest_id != page_commitment.target_manifest_id
+                    || existing.operation_count != page_commitment.operation_count
+                {
+                    return Err(ScopedSessionError::Protocol(
+                        "authority page commitment changed mid-exchange",
+                    ));
+                }
+            }
+        }
+        envelopes.extend(page_envelopes.into_inner());
+        expected_index = expected_index
+            .checked_add(1)
+            .ok_or(ScopedSessionError::Protocol(
+                "authority page count overflowed",
+            ))?;
+        if last {
+            break;
+        }
+        if expected_index >= SCOPED_SESSION_MAX_AUTHORITY_PAGES {
+            return Err(ScopedSessionError::Protocol(
+                "authority page count exceeded this handshake's bound",
+            ));
+        }
+    }
+    let commitment = commitment.ok_or(ScopedSessionError::Protocol(
+        "no authority pages were received",
+    ))?;
+    Ok((commitment, envelopes))
+}

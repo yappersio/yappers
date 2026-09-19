@@ -25,15 +25,18 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, WireBody, encode_canonical_body,
         private,
     },
+    governance::RootGovernanceEnvelope,
     ids::{AccountId, ContentId, DeviceId, ManifestId, RoomId, RoomOperationId},
     limits::{
-        ROOM_SCOPED_SESSION_CONTROL_TTL_MS, ROOM_SCOPED_SESSION_FRAME_BYTES,
-        ROOM_SCOPED_SESSION_HEADS_PER_PAGE, ROOM_SCOPED_SESSION_HELLO_BYTES,
-        ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS,
-        ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH, ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS,
-        ROOM_SCOPED_SESSION_PROOF_BYTES, ROOM_SCOPED_SESSION_REQUESTED_SCOPES,
-        ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES, ROOM_SCOPED_SESSION_WANT_OPERATIONS,
+        ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES, ROOM_SCOPED_SESSION_CONTROL_TTL_MS,
+        ROOM_SCOPED_SESSION_FRAME_BYTES, ROOM_SCOPED_SESSION_HEADS_PER_PAGE,
+        ROOM_SCOPED_SESSION_HELLO_BYTES, ROOM_SCOPED_SESSION_OBJECT_CIPHERTEXT_BYTES,
+        ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS, ROOM_SCOPED_SESSION_OBJECTS_PER_BATCH,
+        ROOM_SCOPED_SESSION_OPS_PUSH_OPERATIONS, ROOM_SCOPED_SESSION_PROOF_BYTES,
+        ROOM_SCOPED_SESSION_REQUESTED_SCOPES, ROOM_SCOPED_SESSION_TRANSCRIPT_BYTES,
+        ROOM_SCOPED_SESSION_WANT_OPERATIONS,
     },
+    manifest_authority::ManifestAuthorityCommitment,
     message::MessageType,
     room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, derive_room_scope_id},
     room_scoped_operation::SignedRoomScopedOperation,
@@ -62,6 +65,10 @@ pub type RoomScopedKeyGrantBatch =
     BoundedVec<ChannelObjectKeyGrant, CHANNEL_OBJECT_KEY_GRANT_PAGE_ITEMS>;
 pub type RoomScopedWantOpsList = BoundedVec<RoomOperationId, ROOM_SCOPED_SESSION_WANT_OPERATIONS>;
 pub type RoomScopedObjectFetchList = BoundedVec<ContentId, ROOM_SCOPED_SESSION_OBJECT_FETCH_IDS>;
+/// One bounded page of the G11 peer account-authority exchange (see
+/// `AuthorityPage` on [`RoomScopedFrameKind`]).
+pub type RoomScopedAuthorityEnvelopes =
+    BoundedVec<RootGovernanceEnvelope, ROOM_SCOPED_SESSION_AUTHORITY_PAGE_ENVELOPES>;
 
 /// One detached-object push: a commitment plus its exact inline ciphertext.
 /// Up to 16 KiB per owner decision item 10 ("the author grants keys to every
@@ -391,6 +398,25 @@ pub enum RoomScopedFrameKind {
         code: RoomScopedCloseCode,
         retry_after_ms: Option<u32>,
     },
+    /// One page of the S11a peer account-authority exchange (owner
+    /// decision/gap G11): a page of the exchanged account's root-governance
+    /// closure, bound to `commitment` (whose own `account_id` names the
+    /// exchanged account, so it is not repeated as a separate field). A
+    /// receiver accumulates every page up to and including the one with
+    /// `last == true`, then validates the concatenated envelopes against
+    /// `commitment` (`ManifestAuthorityCommitment::validate_envelopes`) and
+    /// the peer's current manifest before constructing
+    /// `hub_room::AcceptedRoomAccountAuthority`. This frame proves shape
+    /// only: per-envelope integrity and account binding, and that
+    /// `commitment` is itself well-formed -- never that the accumulated
+    /// closure matches `commitment`, that `commitment` is authentic, or that
+    /// any authority is granted.
+    AuthorityPage {
+        commitment: ManifestAuthorityCommitment,
+        envelopes: RoomScopedAuthorityEnvelopes,
+        page_index: u32,
+        last: bool,
+    },
 }
 
 impl RoomScopedFrameKind {
@@ -497,6 +523,29 @@ impl RoomScopedFrameKind {
                 (false, None) => Ok(()),
                 (false, Some(_)) => Err(RoomScopedSessionShapeError::InvalidCloseRetryAfter),
             },
+            Self::AuthorityPage {
+                commitment,
+                envelopes,
+                page_index: _,
+                last: _,
+            } => {
+                commitment
+                    .validate_shape()
+                    .map_err(|_| RoomScopedSessionShapeError::InvalidAuthorityCommitment)?;
+                let envelopes = envelopes.as_slice();
+                if envelopes.is_empty()
+                    || envelopes.windows(2).any(|pair| {
+                        pair[0].unsigned.governance_op_id >= pair[1].unsigned.governance_op_id
+                    })
+                    || envelopes.iter().any(|envelope| {
+                        envelope.unsigned.id_body.account_id != commitment.account_id
+                            || envelope.validate_integrity().is_err()
+                    })
+                {
+                    return Err(RoomScopedSessionShapeError::InvalidAuthorityEnvelopes);
+                }
+                Ok(())
+            }
         }
     }
 }
@@ -590,6 +639,18 @@ impl Serialize for RoomScopedFrameKind {
                 tuple.serialize_element(retry_after_ms)?;
                 tuple.serialize_element(&())?;
                 tuple.serialize_element(&())?;
+            }
+            Self::AuthorityPage {
+                commitment,
+                envelopes,
+                page_index,
+                last,
+            } => {
+                tuple.serialize_element(&11_u16)?;
+                tuple.serialize_element(commitment)?;
+                tuple.serialize_element(envelopes)?;
+                tuple.serialize_element(page_index)?;
+                tuple.serialize_element(last)?;
             }
         }
         tuple.end()
@@ -776,6 +837,26 @@ impl<'de> Deserialize<'de> for RoomScopedFrameKind {
                             retry_after_ms,
                         }
                     }
+                    11 => {
+                        let commitment = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(1, &self))?;
+                        let envelopes = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(2, &self))?;
+                        let page_index = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(3, &self))?;
+                        let last = sequence
+                            .next_element()?
+                            .ok_or_else(|| de::Error::invalid_length(4, &self))?;
+                        RoomScopedFrameKind::AuthorityPage {
+                            commitment,
+                            envelopes,
+                            page_index,
+                            last,
+                        }
+                    }
                     _ => return Err(de::Error::custom("unknown room scoped frame tag")),
                 };
                 Ok(value)
@@ -942,6 +1023,10 @@ pub enum RoomScopedSessionShapeError {
     InvalidJoinAcceptance,
     #[error("room scoped close retry-after is invalid for its code")]
     InvalidCloseRetryAfter,
+    #[error("room scoped authority-page commitment is malformed")]
+    InvalidAuthorityCommitment,
+    #[error("room scoped authority-page envelopes are invalid, empty, or not strictly sorted")]
+    InvalidAuthorityEnvelopes,
     #[error(transparent)]
     SupportFetch(#[from] RoomScopedSupportFetchError),
 }

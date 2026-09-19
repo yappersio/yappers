@@ -94,6 +94,7 @@ use hub_core::{
     room_open_join::{RoomOpenJoinRequestUnsigned, SignedRoomOpenJoinRequest},
     room_operation::{RoomOperationUnsigned, SignedRoomOperation},
     room_scoped_operation::{RoomScopedOperationUnsigned, SignedRoomScopedOperation},
+    room_scoped_session::{RoomScopedProofUnsigned, RoomScopedSessionRole, SignedRoomScopedProof},
     room_session::{RoomSessionProofUnsigned, SignedRoomSessionProof},
     room_sibling_session::{RoomSiblingProofUnsigned, SignedRoomSiblingProof},
     room_terminal_governance::{
@@ -1182,6 +1183,50 @@ pub fn verify_room_session_proof_signature(
         SignatureDomain::RoomSessionInitiatorProof
     } else {
         SignatureDomain::RoomSessionResponderProof
+    };
+    verify_canonical(
+        signing_public_key,
+        domain,
+        &proof.unsigned,
+        proof.device_signature,
+    )
+}
+
+pub(crate) fn sign_room_scoped_session_proof(
+    signing_key: &SigningSecret,
+    unsigned: RoomScopedProofUnsigned,
+) -> Result<SignedRoomScopedProof, CryptoError> {
+    unsigned
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if unsigned.role == RoomScopedSessionRole::INITIATOR {
+        SignatureDomain::RoomScopedSessionInitiatorProof
+    } else {
+        SignatureDomain::RoomScopedSessionResponderProof
+    };
+    let device_signature = sign_canonical(signing_key, domain, &unsigned)?;
+    Ok(SignedRoomScopedProof {
+        version: WireVersion::new(),
+        unsigned,
+        device_signature,
+    })
+}
+
+/// Verifies one scoped room-session proof against a supplied device key only.
+///
+/// Current manifest and room membership/visibility authority remain separate
+/// checks.
+pub fn verify_room_scoped_session_proof_signature(
+    signing_public_key: Ed25519PublicKey,
+    proof: &SignedRoomScopedProof,
+) -> Result<(), CryptoError> {
+    proof
+        .validate_shape()
+        .map_err(|_| CryptoError::InvalidProtocolBody)?;
+    let domain = if proof.unsigned.role == RoomScopedSessionRole::INITIATOR {
+        SignatureDomain::RoomScopedSessionInitiatorProof
+    } else {
+        SignatureDomain::RoomScopedSessionResponderProof
     };
     verify_canonical(
         signing_public_key,

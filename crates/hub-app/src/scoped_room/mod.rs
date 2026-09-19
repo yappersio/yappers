@@ -28,6 +28,9 @@ mod projection_tests;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
+mod session;
+#[cfg(test)]
+mod session_tests;
 #[cfg(test)]
 mod tests;
 
@@ -35,6 +38,11 @@ pub use projection::{
     MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedMessageContent,
     ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
     ScopedProjectionError, ScopedSpaceSummary,
+};
+pub use session::{
+    EstablishedScopedSession, SCOPED_SESSION_AUTHORITY_PAGE_TIMEOUT,
+    SCOPED_SESSION_HANDSHAKE_READ_TIMEOUT, SCOPED_SESSION_HANDSHAKE_WRITE_TIMEOUT,
+    ScopedSessionError, ScopedSessionVisibility, scoped_session_accept, scoped_session_initiate,
 };
 
 use std::{
@@ -184,6 +192,10 @@ pub enum ScopedRoomError {
     PendingBufferOverflow { room_id: RoomId },
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
+    #[error(transparent)]
+    PeerGovernance(#[from] hub_store::PeerGovernanceStoreError),
+    #[error(transparent)]
+    Manifest(#[from] hub_store::ManifestStoreError),
     #[error(transparent)]
     Admission(#[from] hub_store::RoomScopedAdmissionError),
     #[error(transparent)]
@@ -1051,8 +1063,15 @@ impl ScopedRoomUseCases {
     }
 
     /// Resolves `account_id`'s accepted authority for `room_id`: freshly for
-    /// the local account, else from the registered cache (see
-    /// [`Self::register_account_authority`]).
+    /// the local account; else durably, from the peer-governance/manifest
+    /// stores a completed S11a session handshake persists (see
+    /// [`Self::persist_peer_account_authority`]); else, only as a fallback
+    /// for tests and any caller that has not gone through a real handshake,
+    /// from the process-local registered cache (see
+    /// [`Self::register_account_authority`]). A restart never loses a
+    /// durably persisted peer authority, because the first two paths read
+    /// straight from the durable store; the registry cache is process-local
+    /// and does not survive one.
     fn resolve_authority(
         &self,
         room_id: RoomId,
@@ -1067,6 +1086,11 @@ impl ScopedRoomUseCases {
         if account_id == local_account_id {
             return self.local_account_authority(room_id);
         }
+        if let Some(authority) =
+            self.durable_peer_account_authority(room_id, local_account_id, account_id)?
+        {
+            return Ok(authority);
+        }
         self.app
             .scoped_room_runtime
             .rebuild(room_id, account_id)?
@@ -1074,6 +1098,105 @@ impl ScopedRoomUseCases {
                 room_id,
                 account_id,
             })
+    }
+
+    /// Reassembles `peer_account_id`'s accepted authority for `room_id` from
+    /// the durable peer-governance closure and trusted manifest rows a prior
+    /// [`Self::persist_peer_account_authority`] call wrote, the same way
+    /// [`Self::local_account_authority`] reassembles the local account's own
+    /// authority from durable governance. Returns `Ok(None)` when no durable
+    /// peer-governance snapshot exists yet for this pair, so the caller can
+    /// fall back to the process-local registry.
+    fn durable_peer_account_authority(
+        &self,
+        room_id: RoomId,
+        local_account_id: AccountId,
+        peer_account_id: AccountId,
+    ) -> Result<Option<AcceptedRoomAccountAuthority>, ScopedRoomError> {
+        let store = self.app.store();
+        let Some(snapshot) = store
+            .peer_governance()
+            .snapshot(local_account_id, peer_account_id)?
+        else {
+            return Ok(None);
+        };
+        let governance =
+            hub_viewbase::validate_complete_governance(peer_account_id, &snapshot.operations)
+                .map_err(|_| ScopedRoomError::AccountAuthorityUnavailable)?;
+        let manifest = governance
+            .reduction()
+            .manifest
+            .clone()
+            .map_err(|_| ScopedRoomError::AccountAuthorityUnavailable)?;
+        let commitment = ManifestAuthorityCommitment::from_manifest_and_envelopes(
+            &manifest,
+            &snapshot.operations,
+        )
+        .map_err(|_| ScopedRoomError::AccountAuthorityUnavailable)?;
+        let mut historical_manifests = Vec::new();
+        let mut cursor = None;
+        loop {
+            let page = store.manifests().list_trusted_page(
+                peer_account_id,
+                cursor,
+                hub_store::MAX_MANIFEST_PAGE_RECORDS,
+            )?;
+            for candidate in page.manifests {
+                if candidate.manifest_id != manifest.manifest_id {
+                    historical_manifests.push(candidate);
+                }
+            }
+            cursor = page.next_manifest_id;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(Some(AcceptedRoomAccountAuthority::new(
+            room_id,
+            peer_account_id,
+            commitment,
+            snapshot.operations,
+            historical_manifests,
+        )?))
+    }
+
+    /// Persists a peer's validated [`AcceptedRoomAccountAuthority`] (from a
+    /// completed S11a session handshake, `session::scoped_session_initiate`/
+    /// `scoped_session_accept`) into the same durable stores contact and
+    /// friendship code already uses for another account's governance: the
+    /// peer-governance closure (`Store::peer_governance`) and every manifest
+    /// the accepted authority's own `ManifestCatalog` validated -- current
+    /// plus retained historical -- as trusted rows (`Store::manifests`).
+    /// [`Self::resolve_authority`] reads this same durable state back, so a
+    /// process restart does not lose a previously exchanged peer authority.
+    pub(super) fn persist_peer_account_authority(
+        &self,
+        authority: &AcceptedRoomAccountAuthority,
+    ) -> Result<(), ScopedRoomError> {
+        let store = self.app.store();
+        let local_account_id = store
+            .local_identity()?
+            .ok_or(ScopedRoomError::AccountNotInitialized)?
+            .account_id();
+        store.peer_governance().merge_verified_closure(
+            local_account_id,
+            authority.account_id(),
+            authority.governance_envelopes(),
+        )?;
+        let catalog = authority.manifests();
+        let manifest_ids = std::iter::once(authority.current_manifest().manifest_id).chain(
+            authority
+                .historical_manifests()
+                .iter()
+                .map(|manifest| manifest.manifest_id),
+        );
+        for manifest_id in manifest_ids {
+            let validated = catalog
+                .validated_manifest(manifest_id)
+                .ok_or(ScopedRoomError::AccountAuthorityUnavailable)?;
+            store.manifests().put_trusted(&validated)?;
+        }
+        Ok(())
     }
 
     fn room_owner(&self, room_id: RoomId) -> Result<Arc<std::sync::Mutex<()>>, ScopedRoomError> {
