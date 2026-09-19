@@ -13,6 +13,7 @@ use super::super::{
 use super::{DeliveryFixture, PatternEntropy, counting_send_hook, stalled_send_hook};
 use crate::{FriendRequestIngress, HubApp, RelationshipDeliveryClosed, RelationshipDeliveryKey};
 use hub_core::{
+    audio::AUDIO_STOP_CONTENT_TYPE,
     codec::encode_canonical_body,
     friend::FriendDisplayName,
     governance::GovernanceRefs,
@@ -121,17 +122,17 @@ fn finalized_authority(
     sequence.finalize().unwrap()
 }
 
-struct AcceptedDeliveryFixture {
-    app: Arc<HubApp>,
+pub(super) struct AcceptedDeliveryFixture {
+    pub(super) app: Arc<HubApp>,
     _directory: tempfile::TempDir,
-    local_account: AccountId,
-    peer_account: AccountId,
-    local_device: Arc<DeviceKeyBundle>,
+    pub(super) local_account: AccountId,
+    pub(super) peer_account: AccountId,
+    pub(super) local_device: Arc<DeviceKeyBundle>,
     local_endpoint_secret: IrohSecretKey,
 }
 
 impl AcceptedDeliveryFixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let peer = RelationshipAccountFixture::new(PEER_MNEMONIC, 81);
         let local = RelationshipAccountFixture::new(LOCAL_MNEMONIC, 101);
         let local_account = local.root.account_id();
@@ -197,7 +198,7 @@ impl AcceptedDeliveryFixture {
         }
     }
 
-    fn enqueue_generic(&self, entropy: u8) -> hub_store::OutboxDelivery {
+    pub(super) fn enqueue_generic(&self, entropy: u8) -> hub_store::OutboxDelivery {
         let authority = self
             .app
             .current_manifest_authority(self.local_account)
@@ -212,6 +213,88 @@ impl AcceptedDeliveryFixture {
                 b"delivery retry accepted generic",
                 3_000,
                 &mut PatternEntropy(entropy),
+            )
+            .unwrap()
+    }
+
+    /// Enqueues a `GENERIC` packet with caller-chosen payload class and
+    /// expiry, mirroring `DeliveryFixture::enqueue` but against an account
+    /// pair that already has a real accepted-contact relationship. Used by
+    /// tests that need to control `PayloadClass`/`expires_at_ms` directly
+    /// (e.g. session-control expiry) which the higher-level
+    /// `friend_packet_authoring` API does not expose.
+    ///
+    /// Only `PayloadClass::SESSION_CONTROL` is currently exercised, so the
+    /// content type is fixed to `AUDIO_STOP_CONTENT_TYPE`: the delivery-retry
+    /// flush path validates every `GENERIC` packet's `(content_type,
+    /// schema_version, payload_class)` triple against the closed registry in
+    /// `crate::supported_friend_content::SupportedFriendPacketContent`
+    /// (`delivery_retry.rs`'s `validate_final_friend_packet_content`) before
+    /// it ever reaches the session-control expiry check, and plain
+    /// `application/octet-stream` (`Opaque`) only maps to
+    /// `PayloadClass::INLINE`, not `SESSION_CONTROL` — using it here would
+    /// make the flush classify the packet as unsupported and skip it,
+    /// leaving it `Pending` forever instead of expiring it.
+    pub(super) fn enqueue_generic_expiring(
+        &self,
+        payload_class: PayloadClass,
+        expires_at_ms: Option<u64>,
+        entropy: u8,
+    ) -> hub_store::OutboxDelivery {
+        let local_manifest = self
+            .app
+            .current_manifest_authority(self.local_account)
+            .unwrap()
+            .manifest()
+            .clone();
+        let peer_manifest = self
+            .app
+            .store()
+            .hub_cards()
+            .current(self.peer_account)
+            .unwrap()
+            .unwrap()
+            .manifest()
+            .clone();
+        self.app
+            .deliveries()
+            .enqueue(
+                SenderSelector {
+                    account_id: self.local_account,
+                    device_id: self.local_device.device_id(),
+                    device_generation: self.local_device.generation(),
+                },
+                self.peer_account,
+                &mut PatternEntropy(entropy),
+                |allocation, entropy| {
+                    encrypt_packet_with_nonce(
+                        self.local_device.as_ref(),
+                        &local_manifest,
+                        &peer_manifest,
+                        PacketMetadata {
+                            delivery_id: allocation.delivery_id,
+                            delivery_revision: allocation.delivery_revision,
+                            packet_seq: allocation.packet_seq,
+                            // `created_at_ms` must not exceed a caller-supplied
+                            // `expires_at_ms` (see `PacketAad::validate_shape`'s
+                            // `ExpirationBeforeCreation` check), so this stays
+                            // at the same low, fixed value the plain
+                            // `DeliveryFixture::enqueue` uses rather than the
+                            // `3_001` used by `enqueue_control` (which never
+                            // sets an expiry).
+                            created_at_ms: 1,
+                            expires_at_ms,
+                            kind: PacketKind::GENERIC,
+                            content_type: ContentType::new(AUDIO_STOP_CONTENT_TYPE.to_owned())
+                                .unwrap(),
+                            schema_version: 1,
+                            payload_class,
+                        },
+                        allocation.nonce,
+                        b"delivery retry expiring generic",
+                        entropy,
+                    )
+                },
             )
             .unwrap()
     }

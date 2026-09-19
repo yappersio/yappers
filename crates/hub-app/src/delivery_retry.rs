@@ -3818,6 +3818,8 @@ mod tests {
 
     mod relationship_fence_tests;
 
+    use relationship_fence_tests::AcceptedDeliveryFixture;
+
     struct FixedEntropy(u64);
 
     impl EntropySource for FixedEntropy {
@@ -4469,22 +4471,35 @@ mod tests {
 
     #[tokio::test]
     async fn expired_session_control_never_attempts_network() {
-        let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(
-            PacketKind::GENERIC,
-            PayloadClass::SESSION_CONTROL,
-            Some(10),
-            90,
-        );
+        // GENERIC packets require a real accepted contact in the sender's
+        // account view (see `require_accepted_contact` in
+        // hub-store/src/outbox/repository.rs), so this uses
+        // `AcceptedDeliveryFixture` rather than the plain `DeliveryFixture`.
+        let fixture = Arc::new(AcceptedDeliveryFixture::new());
+        let delivery =
+            fixture.enqueue_generic_expiring(PayloadClass::SESSION_CONTROL, Some(10), 90);
         let endpoint = test_endpoint(71).await;
+        let destination = endpoint.addr();
         let sends = Arc::new(AtomicUsize::new(0));
 
-        let report = flush_with_hook(
-            Arc::clone(&fixture),
-            endpoint.clone(),
-            counting_send_hook(Arc::clone(&sends)),
-        )
-        .await;
+        let report = fixture
+            .app
+            .delivery_retry()
+            .with_direct_send_hook(counting_send_hook(Arc::clone(&sends)))
+            .flush_route_after_recovery(
+                &endpoint,
+                DeliveryRetryTarget {
+                    destination: &destination,
+                    mailbox: None,
+                    local_device: fixture.local_device.as_ref(),
+                    local_account: fixture.local_account,
+                    peer_account: fixture.peer_account,
+                },
+                10,
+                100,
+            )
+            .await
+            .unwrap();
 
         assert_eq!(report.attempted, 0);
         assert_eq!(report.mailbox_acknowledged, 0);
@@ -4604,8 +4619,12 @@ mod tests {
 
     #[tokio::test]
     async fn exact_friend_packet_failure_retains_redacted_stage_and_code() {
-        let fixture = Arc::new(DeliveryFixture::new());
-        let delivery = fixture.enqueue(PacketKind::GENERIC, PayloadClass::INLINE, None, 111);
+        // GENERIC packets require a real accepted contact in the sender's
+        // account view (see `require_accepted_contact` in
+        // hub-store/src/outbox/repository.rs), so this uses
+        // `AcceptedDeliveryFixture` rather than the plain `DeliveryFixture`.
+        let fixture = Arc::new(AcceptedDeliveryFixture::new());
+        let delivery = fixture.enqueue_generic(111);
         let endpoint = test_endpoint(74).await;
         let destination = endpoint.addr();
         let report = fixture
@@ -4618,9 +4637,9 @@ mod tests {
                 DeliveryRetryTarget {
                     destination: &destination,
                     mailbox: None,
-                    local_device: &fixture.sender,
-                    local_account: fixture.sender_account,
-                    peer_account: fixture.recipient_account,
+                    local_device: fixture.local_device.as_ref(),
+                    local_account: fixture.local_account,
+                    peer_account: fixture.peer_account,
                 },
                 None,
                 DeliveryRetryBatch::delivery(20, delivery.envelope.delivery_id),
