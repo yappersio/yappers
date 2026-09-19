@@ -24,6 +24,18 @@ pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENTS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_durable_documents");
 pub(crate) const ROOM_SCOPED_DURABLE_DOCUMENT_INDEX: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("room_scoped_durable_document_index");
+pub(crate) const ROOM_SCOPED_ADMISSION_SCOPES: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_scopes");
+pub(crate) const ROOM_SCOPED_ADMISSION_HEADS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_heads");
+pub(crate) const ROOM_SCOPED_ADMISSION_OBJECTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_objects");
+pub(crate) const ROOM_SCOPED_ADMISSION_KEY_GRANTS: TableDefinition<&[u8], &[u8]> =
+    TableDefinition::new("room_scoped_admission_key_grants");
+pub(crate) const ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE: TableDefinition<&[u8], u64> =
+    TableDefinition::new("room_scoped_admission_grant_sequence");
+pub(crate) const ROOM_SCOPED_ADMISSION_REVISION: TableDefinition<&[u8], u64> =
+    TableDefinition::new("room_scoped_admission_revision");
 
 pub(crate) const META: TableDefinition<&str, u64> = TableDefinition::new("meta");
 pub(crate) const LOCAL_SOURCE_LOG: TableDefinition<&[u8], &[u8]> =
@@ -321,12 +333,16 @@ pub(crate) const SPACE_ATTACHMENT_PUBLICATION_PREPARATIONS: TableDefinition<&[u8
 pub(crate) const SPACE_ATTACHMENT_RECOVERY_CURSORS: TableDefinition<&[u8], &[u8]> =
     TableDefinition::new("space_attachment_recovery_cursors");
 
-pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
+pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 38] = [
     ROOM_SCOPED_DURABLE_OPERATIONS,
     ROOM_SCOPED_DURABLE_DOCUMENTS,
     ROOM_SCOPED_DURABLE_DOCUMENT_INDEX,
     ROOM_SCOPED_CHECKPOINT_ACCEPTED,
     ROOM_SCOPED_CHECKPOINT_TIPS,
+    ROOM_SCOPED_ADMISSION_SCOPES,
+    ROOM_SCOPED_ADMISSION_HEADS,
+    ROOM_SCOPED_ADMISSION_OBJECTS,
+    ROOM_SCOPED_ADMISSION_KEY_GRANTS,
     MANIFEST_STATE,
     MANIFEST_CANDIDATE_STATE,
     DOCUMENT_ACCOUNT_STATE,
@@ -358,7 +374,7 @@ pub(crate) const REPOSITORY_TABLES: [TableDefinition<&[u8], &[u8]>; 34] = [
     ROOM_DEVICE_ROUTES,
 ];
 
-pub(crate) const TABLE_NAMES: [&str; 168] = [
+pub(crate) const TABLE_NAMES: [&str; 174] = [
     "room_support_documents",
     "room_support_selectors",
     "room_support_operations",
@@ -371,6 +387,12 @@ pub(crate) const TABLE_NAMES: [&str; 168] = [
     "room_scoped_durable_operations",
     "room_scoped_durable_documents",
     "room_scoped_durable_document_index",
+    "room_scoped_admission_scopes",
+    "room_scoped_admission_heads",
+    "room_scoped_admission_objects",
+    "room_scoped_admission_key_grants",
+    "room_scoped_admission_grant_sequence",
+    "room_scoped_admission_revision",
     "meta",
     "local_source_log",
     "local_source_heads",

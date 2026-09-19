@@ -136,7 +136,11 @@ fn decode_operation_row(
 /// signature-verified at insert time, so this traversal reads only
 /// already-trusted rows and never reverifies a signature against a supplied
 /// authority.
-fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
+///
+/// `pub(crate)`: reused verbatim by `room_scoped_admission`'s durable
+/// admission batch to know which operation IDs a newly admitted operation
+/// retires from a scope's current head set (ADR 0055, plan slice S4).
+pub(crate) fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperationId> {
     let body = &operation.unsigned.id_body;
     let mut dependencies = body.causal_parents.as_slice().to_vec();
     if let Some(previous) = body.previous_operation_id {
@@ -154,7 +158,13 @@ fn direct_dependencies(operation: &SignedRoomScopedOperation) -> Vec<RoomOperati
 /// the formula is a small, ADR-specified derivation (not a protocol
 /// invention). Genesis is never itself stored as an accepted checkpoint or a
 /// durable document generation.
-fn genesis_generation_id(scope_id: RoomScopeId) -> Result<RoomScopeGenerationId, StoreError> {
+///
+/// `pub(crate)`: reused verbatim by `room_scoped_admission`, which tracks
+/// heads for genesis-generation scopes only (ADR 0055, plan slice S4; G6
+/// restricts this slice to genesis generation).
+pub(crate) fn genesis_generation_id(
+    scope_id: RoomScopeId,
+) -> Result<RoomScopeGenerationId, StoreError> {
     let (manifest, _) = build_room_scope_frontier(scope_id, &[]).map_err(|_| corrupt())?;
     let commitment = derive_room_scope_frontier_commitment(&manifest).map_err(|_| corrupt())?;
     derive_room_scope_generation_id(&RoomScopeGenerationIdBody {

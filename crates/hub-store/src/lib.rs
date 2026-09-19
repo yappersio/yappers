@@ -40,6 +40,13 @@ mod pairing_catch_up;
 mod peer_destination;
 mod peer_governance;
 mod peer_governance_refresh;
+mod room_scoped_admission;
+pub use room_scoped_admission::{
+    MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS, MAX_ROOM_SCOPED_ADMISSION_OBJECTS,
+    MAX_ROOM_SCOPED_ADMISSION_OPERATIONS, RoomScopedAdmissionBatch, RoomScopedAdmissionError,
+    RoomScopedAdmissionItem, RoomScopedAdmissionObject, RoomScopedAdmissionOutcome,
+    RoomScopedAdmissionScopeHeads,
+};
 mod room_scoped_durable;
 pub use room_scoped_durable::{RoomScopedDurableDocument, RoomScopedDurableStoreError};
 mod room_support_staging;
