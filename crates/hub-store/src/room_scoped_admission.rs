@@ -552,6 +552,24 @@ fn commit_room_scoped_admission_inner(
     }
 }
 
+/// `pub(crate)`: reused verbatim by
+/// `room_support_staging::recovery_commit`'s open-generation promotion
+/// (ADR 0055, plan slice S5) so it shares this exact head-retirement and
+/// per-room revision-bump core inside its own already-open write
+/// transaction, rather than duplicating it -- open-generation promotion
+/// must end with precisely the heads and revision the same operations
+/// would have produced through ordinary live admission. Always runs the
+/// fault-injectable core with [`AdmissionFault::None`], the same as the
+/// public [`Store::commit_room_scoped_admission`] entry point above; fault
+/// injection stays reachable only from this module's own unit tests.
+pub(crate) fn commit_room_scoped_admission_batch_in_transaction(
+    write: &redb::WriteTransaction,
+    batch: &RoomScopedAdmissionBatch,
+    authorities: &BTreeMap<(RoomId, AccountId), AcceptedRoomAccountAuthority>,
+) -> Result<RoomScopedAdmissionOutcome, RoomScopedAdmissionError> {
+    commit_batch_in_transaction(write, batch, authorities, AdmissionFault::None)
+}
+
 fn commit_batch_in_transaction(
     write: &redb::WriteTransaction,
     batch: &RoomScopedAdmissionBatch,
