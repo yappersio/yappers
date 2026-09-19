@@ -29,6 +29,10 @@ fn vector(name: &str) -> Vec<u8> {
         .collect()
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 struct FixedEntropy;
 impl EntropySource for FixedEntropy {
     fn fill(&mut self, destination: &mut [u8]) -> Result<(), EntropyError> {
@@ -85,20 +89,20 @@ fn target_invite_decision_signatures_and_linked_request_bind_exact_context() {
     let (key, invite) = signed("invite");
     let (_, acceptance) = signed("invite_accept");
     let (_, cancellation) = signed("invite_cancel");
-    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
-        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+    let DecodedRoomScopedControlAction::TargetInviteAccepted(accepted) =
+        decode_room_scoped_control_action(&acceptance).unwrap()
+    else {
+        panic!("acceptance vector");
+    };
     let request_key = hub_core::wire::Ed25519PublicKey::from_bytes(
         ed25519_dalek::SigningKey::from_bytes(&[7; 32])
             .verifying_key()
             .to_bytes(),
     );
-    hub_crypto::verify_room_target_join_request_signature(request_key, &request).unwrap();
-    hub_core::room_scoped_control::validate_target_invite_acceptance_context(
-        &invite,
-        &request,
-        &acceptance,
-    )
-    .unwrap();
+    // The acceptance now carries the complete signed join request inline.
+    hub_crypto::verify_room_target_join_request_signature(request_key, &accepted.request).unwrap();
+    hub_core::room_scoped_control::validate_target_invite_acceptance_context(&invite, &acceptance)
+        .unwrap();
     hub_core::room_scoped_control::validate_target_invite_cancellation_context(
         &invite,
         &cancellation,
@@ -111,9 +115,12 @@ fn target_invite_decision_signatures_and_linked_request_bind_exact_context() {
                 DecodedRoomScopedControlAction::TargetInviteAccepted(mut body) => {
                     match field {
                         0 => body.invite_operation_id = RoomOperationId::from_bytes([22; 32]),
+                        // A tampered field inside the inline request: still a
+                        // shape-valid signed request, but no longer the one
+                        // the target actually signed, so the binding fails.
                         1 => {
-                            body.request_digest =
-                                hub_core::ids::RoomTargetJoinRequestDigest::from_bytes([22; 32])
+                            body.request.unsigned.requester_account_id =
+                                AccountId::from_bytes([22; 32])
                         }
                         2 => body.target_account_id = AccountId::from_bytes([22; 32]),
                         _ => changed.unsigned.id_body.created_at_ms += 1,
@@ -316,6 +323,10 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                 | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
+                DecodedRoomScopedControlAction::SpaceCreated(_)
+                | DecodedRoomScopedControlAction::ChannelCreated(_) => {
+                    unreachable!("this regression selects only denial vectors")
+                }
             };
             let mut rebound = signed.clone();
             rebound.unsigned.id_body.operation_body =
@@ -330,4 +341,100 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
             );
         }
     }
+}
+
+/// Regenerates the `invite_accept.*` lines for the shared vectors file after
+/// `RoomTargetInviteAcceptanceAction` moved from a request digest to the
+/// complete inline signed join request. Every input below except the inline
+/// request itself is hard-coded from the retired `invite_accept.unsigned`
+/// and `invite_accept.payload` vectors (same actor, device, manifest,
+/// generation, causal parent, grant and `created_at_ms` as before) rather
+/// than read from those lines, since this generator must still work once
+/// they are overwritten with this test's own output.
+#[test]
+#[ignore = "vector generator: run with --ignored --exact --nocapture and paste its output over the invite_accept.* lines"]
+fn generate_invite_accept_vectors() {
+    let invite_operation_id = RoomOperationId::from_bytes([
+        0x15, 0xed, 0xef, 0xa6, 0xab, 0xa7, 0x45, 0x5f, 0x9f, 0xc7, 0x54, 0x47, 0x15, 0xe7, 0x2b,
+        0x8a, 0xfd, 0xe0, 0x01, 0xac, 0xb3, 0x14, 0x27, 0x44, 0x91, 0x76, 0x36, 0x2b, 0x71, 0x88,
+        0x50, 0x68,
+    ]);
+    let target_account_id = AccountId::from_bytes([8; 32]);
+    let request: hub_core::room_target_join::SignedRoomTargetJoinRequest =
+        decode_canonical_body(&vector("invite_request.signed")).unwrap();
+
+    let accepted = hub_core::room_scoped_control::RoomTargetInviteAcceptanceAction {
+        version: hub_core::wire::WireVersion::new(),
+        invite_operation_id,
+        target_account_id,
+        request,
+    };
+    let action = RoomScopedControlAction::target_invite_accepted(&accepted).unwrap();
+    let payload_hex = hex(&encode_canonical_body(&accepted).unwrap());
+    let wrapper_bytes = encode_canonical_body(&action).unwrap();
+    let wrapper_hex = hex(&wrapper_bytes);
+
+    let scope = hub_core::room_scope::RoomScopeIdBody {
+        version: hub_core::wire::WireVersion::new(),
+        kind: hub_core::room_scope::RoomScopeKind::SPACE_GOVERNANCE,
+        room_id: hub_core::ids::RoomId::from_bytes([1; 32]),
+        channel_id: None,
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let space_proof = hub_core::room_scoped_operation::RoomScopeProofReference {
+        scope,
+        generation: hub_core::room_scope::RoomScopeGenerationIdBody {
+            version: hub_core::wire::WireVersion::new(),
+            scope_id: hub_core::room_scope::derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [7; 32],
+        },
+    };
+    let id_body = hub_core::room_scoped_operation::RoomScopedOperationIdBody {
+        version: hub_core::wire::WireVersion::new(),
+        scope,
+        author_account_id: AccountId::from_bytes([12; 32]),
+        author_device_id: hub_core::ids::DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: hub_core::ids::ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: hub_core::bounded::BoundedVec::new(vec![invite_operation_id]).unwrap(),
+        authority: hub_core::room_scoped_operation::RoomScopedOperationAuthority {
+            space_proof,
+            channel_proof: None,
+            authorizing_grant: hub_core::room_scoped_operation::RoomScopedGrantReference {
+                kind: hub_core::room_scoped_operation::RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: Some(RoomOperationId::from_bytes([14; 32])),
+            },
+        },
+        created_at_ms: 1002,
+        operation_kind: hub_core::room_operation::RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(wrapper_bytes).unwrap(),
+    };
+    let body_hex = hex(&encode_canonical_body(&id_body).unwrap());
+    let operation_id = derive_room_scoped_operation_id(&id_body).unwrap();
+    let unsigned = RoomScopedOperationUnsigned {
+        version: hub_core::wire::WireVersion::new(),
+        operation_id,
+        id_body,
+    };
+    let unsigned_bytes = encode_canonical_body(&unsigned).unwrap();
+    let unsigned_hex = hex(&unsigned_bytes);
+    let transcript_hex =
+        hex(&signature_preimage(SignatureDomain::RoomScopedOperation, &unsigned_bytes).unwrap());
+    let device = DeviceKeyBundle::generate(1, &mut FixedEntropy).unwrap();
+    let signed = device.sign_room_scoped_operation(unsigned).unwrap();
+    let signature_hex = hex(signed.device_signature.as_bytes());
+
+    println!("invite_accept.payload={payload_hex}");
+    println!("invite_accept.wrapper={wrapper_hex}");
+    println!("invite_accept.body={body_hex}");
+    println!(
+        "invite_accept.operation_id={}",
+        hex(operation_id.as_bytes())
+    );
+    println!("invite_accept.unsigned={unsigned_hex}");
+    println!("invite_accept.transcript={transcript_hex}");
+    println!("invite_accept.signature={signature_hex}");
 }

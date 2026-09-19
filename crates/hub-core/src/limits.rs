@@ -14,7 +14,8 @@ pub const ROOM_TARGET_JOIN_REQUEST_UNSIGNED_BYTES: usize = 208;
 pub const ROOM_TARGET_JOIN_REQUEST_SIGNED_BYTES: usize = 273;
 pub const ROOM_TARGET_JOIN_REQUEST_CLOCK_SKEW_MS: u64 = 120_000;
 pub const ROOM_TARGET_INVITE_BODY_BYTES: usize = 75;
-pub const ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES: usize = 97;
+/// V1 byte + two fixed 32-byte selectors + the complete inline signed join request.
+pub const ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES: usize = 338;
 pub const ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES: usize = 33;
 pub const ROOM_SCOPED_MESSAGE_ID_BODY_BYTES: usize = 129;
 pub const CHANNEL_OBJECT_IDENTITY_BYTES: usize = 366;
@@ -96,6 +97,12 @@ pub const ROOM_SCOPE_PROOF_REF_BYTES: usize = 144;
 pub const ROOM_SCOPED_AUTHORITY_BYTES: usize = 280;
 pub const ROOM_SCOPED_CONTROL_BODY_BYTES: usize = 8 * 1024;
 pub const ROOM_SCOPED_OBSERVED_BANS: usize = 128;
+/// V1 byte + two fixed 32-byte selectors + maximum u32 varint + 32-byte nonce.
+pub const ROOM_SCOPED_GENESIS_ID_BODY_BYTES: usize = 102;
+/// V1 byte + kind byte + genesis id body + bounded Space name + permission mask.
+pub const ROOM_SPACE_CREATED_ACTION_BYTES: usize = 237;
+/// V1 byte + kind byte + fixed channel id body + bounded channel name.
+pub const ROOM_CHANNEL_CREATED_ACTION_BYTES: usize = 168;
 pub const ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE: usize = ROOM_CORE_CHECKPOINT_PAGE_RECORDS;
 pub const ROOM_SCOPED_CUTOFF_PAGES: usize =
     ROOM_LANE_MAP_HEADS.div_ceil(ROOM_SCOPED_CUTOFF_HEADS_PER_PAGE);

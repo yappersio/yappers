@@ -9,20 +9,23 @@ use crate::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
     },
-    ids::{AccountId, RoomOperationId, RoomTargetJoinRequestDigest},
+    domains::IdentifierDomain,
+    ids::{AccountId, DeviceId, RoomId, RoomOperationId},
     limits::{
-        ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
-        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES,
+        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
+        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
+        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
+        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
+    room::RoomName,
+    room_channel::RoomChannelName,
+    room_document::{RoomChannelIdBody, derive_room_channel_id},
     room_operation::RoomOperationKind,
-    room_permissions::RoomHistoryEntitlement,
+    room_permissions::{RoomHistoryEntitlement, RoomPermissions},
     room_scope::RoomScopeKind,
-    room_scoped_operation::SignedRoomScopedOperation,
-    room_target_join::{
-        RoomTargetJoinRequestError, SignedRoomTargetJoinRequest,
-        derive_room_target_join_request_digest,
-    },
+    room_scoped_operation::{RoomScopedGrantKind, SignedRoomScopedOperation},
+    room_target_join::SignedRoomTargetJoinRequest,
     wire::{SparseMerkleRoot, WireVersion},
 };
 
@@ -56,9 +59,15 @@ closed_kind!(
     CHANNEL_ACCESS_GRANTED = 4,
     TARGET_INVITE_CREATED = 5,
     TARGET_INVITE_ACCEPTED = 6,
-    TARGET_INVITE_CANCELLED = 7
+    TARGET_INVITE_CANCELLED = 7,
+    SPACE_CREATED = 8,
+    CHANNEL_CREATED = 9
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
+// Single closed variant today; a future authority scheme gets its own code
+// without a wire-breaking change to the enclosing action.
+closed_kind!(RoomSpaceCreatedKind, GENESIS = 1);
+closed_kind!(RoomChannelCreatedKind, GENESIS = 1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedCutoffCommitment {
@@ -134,22 +143,27 @@ pub fn default_room_target_invite_expiry(issued_at_ms: u64) -> Option<u64> {
 
 /// Signed accepted_at_ms is the enclosing public operation's created_at_ms.
 /// This carrier does not resolve competing consumes or grant membership itself.
+/// The inline request lets every replica verify requester identity and
+/// signature without a side channel; `target_account_id` is denormalized so
+/// admission can filter without decoding the nested signed request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomTargetInviteAcceptanceAction {
     pub version: WireVersion,
     pub invite_operation_id: RoomOperationId,
-    pub request_digest: RoomTargetJoinRequestDigest,
     pub target_account_id: AccountId,
+    pub request: SignedRoomTargetJoinRequest,
 }
 
 impl RoomTargetInviteAcceptanceAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         if self.invite_operation_id.as_bytes() == &[0; 32]
-            || self.request_digest.as_bytes() == &[0; 32]
             || self.target_account_id.as_bytes() == &[0; 32]
         {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
         }
+        self.request
+            .validate_shape()
+            .map_err(|_| RoomScopedControlShapeError::InvalidJoinRequest)?;
         Ok(())
     }
 }
@@ -164,6 +178,87 @@ impl RoomTargetInviteCancellationAction {
     pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
         if self.invite_operation_id.as_bytes() == &[0; 32] {
             return Err(RoomScopedControlShapeError::ZeroIdentifier);
+        }
+        Ok(())
+    }
+}
+
+/// Immutable Space identity. Derived from the creator's account, device and
+/// device generation plus a random nonce, so no other account can squat it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomScopedGenesisIdBody {
+    pub version: WireVersion,
+    pub creator_account_id: AccountId,
+    pub creator_device_id: DeviceId,
+    pub creator_device_generation: u32,
+    pub nonce: [u8; 32],
+}
+
+impl RoomScopedGenesisIdBody {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        if self.creator_account_id.as_bytes() == &[0; 32]
+            || self.creator_device_id.as_bytes() == &[0; 32]
+            || self.creator_device_generation == 0
+            || self.nonce == [0; 32]
+        {
+            return Err(RoomScopedControlShapeError::InvalidGenesis);
+        }
+        Ok(())
+    }
+}
+
+/// Domain-separated so the derived room ID cannot collide with the legacy
+/// unscoped `derive_room_id` identity space.
+pub fn derive_room_scoped_room_id(
+    body: &RoomScopedGenesisIdBody,
+) -> Result<RoomId, CanonicalWireError> {
+    Ok(RoomId::from_bytes(blake3::derive_key(
+        IdentifierDomain::RoomScopedRoomId.as_str(),
+        &encode_canonical_body(body)?,
+    )))
+}
+
+/// The Space's founding record. This payload alone proves only a well-formed
+/// identity; its context checker binds it to the exact genesis operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomSpaceCreatedAction {
+    pub version: WireVersion,
+    pub kind: RoomSpaceCreatedKind,
+    pub genesis: RoomScopedGenesisIdBody,
+    pub name: RoomName,
+    /// Owner-only actions (`appoint_admin`, `transfer_ownership`) have no bit
+    /// in `RoomPermissions`, so this mask cannot misassign them.
+    pub default_member_permissions: RoomPermissions,
+}
+
+impl RoomSpaceCreatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.genesis.validate_shape()?;
+        let name = self.name.as_str();
+        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+            return Err(RoomScopedControlShapeError::InvalidDisplayName);
+        }
+        Ok(())
+    }
+}
+
+/// The channel's founding record; its context checker binds it to a fresh
+/// channel-authority scope carrying no existing channel proof.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomChannelCreatedAction {
+    pub version: WireVersion,
+    pub kind: RoomChannelCreatedKind,
+    pub channel: RoomChannelIdBody,
+    pub name: RoomChannelName,
+}
+
+impl RoomChannelCreatedAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        RoomChannelIdBody::validate_shape(self.channel)
+            .map_err(|_| RoomScopedControlShapeError::InvalidChannel)?;
+        let name = self.name.as_str();
+        if name.is_empty() || name.trim() != name || name.chars().any(char::is_control) {
+            return Err(RoomScopedControlShapeError::InvalidDisplayName);
         }
         Ok(())
     }
@@ -185,6 +280,8 @@ pub enum DecodedRoomScopedControlAction {
     TargetInviteCreated(RoomTargetInviteAction),
     TargetInviteAccepted(RoomTargetInviteAcceptanceAction),
     TargetInviteCancelled(RoomTargetInviteCancellationAction),
+    SpaceCreated(RoomSpaceCreatedAction),
+    ChannelCreated(RoomChannelCreatedAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -290,6 +387,12 @@ impl RoomScopedControlAction {
     ) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::PUBLIC_DENIAL_CUTOFF, body)
     }
+    pub fn space_created(body: &RoomSpaceCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::SPACE_CREATED, body)
+    }
+    pub fn channel_created(body: &RoomChannelCreatedAction) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_CREATED, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -334,6 +437,10 @@ impl RoomScopedControlAction {
                 decode_canonical_body(self.body.as_slice())
                     .map(DecodedRoomScopedControlAction::TargetInviteCancelled)
             }
+            RoomScopedControlKind::SPACE_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::SpaceCreated),
+            RoomScopedControlKind::CHANNEL_CREATED => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelCreated),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -356,8 +463,8 @@ pub fn decode_room_scoped_control_action(
         decode_canonical_body::<RoomScopedControlAction>(operation.operation_body.as_slice())?;
     let decoded = wrapper.decode()?;
     let public = operation.scope.kind == RoomScopeKind::SPACE_GOVERNANCE;
-    let channel = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY
-        && operation.authority.channel_proof.is_some();
+    let channel_scope = operation.scope.kind == RoomScopeKind::CHANNEL_AUTHORITY;
+    let channel = channel_scope && operation.authority.channel_proof.is_some();
     let allowed = match &decoded {
         DecodedRoomScopedControlAction::Denial(body) => {
             public || (channel && body.kind == RoomScopedDenialKind::GRANT_REVOKED)
@@ -368,6 +475,11 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::TargetInviteCreated(_) => public,
         DecodedRoomScopedControlAction::TargetInviteAccepted(_)
         | DecodedRoomScopedControlAction::TargetInviteCancelled(_) => public,
+        DecodedRoomScopedControlAction::SpaceCreated(_) => public,
+        // The first operation of a channel scope carries no channel proof yet.
+        DecodedRoomScopedControlAction::ChannelCreated(_) => {
+            channel_scope && operation.authority.channel_proof.is_none()
+        }
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -402,11 +514,12 @@ pub fn validate_target_invite_acceptance_time(
 }
 
 /// Cross-carrier shape, selector and signed acceptance-time consistency only.
-/// Intake skew is checked separately on arrival, not against acceptance time.
-/// Does not verify any signature, authority closure, cancellation or consumption.
+/// The acceptance's inline request removes the need for a side-channel
+/// request; intake skew is checked separately on arrival, not against
+/// acceptance time. Does not verify any signature, authority closure,
+/// cancellation or consumption.
 pub fn validate_target_invite_acceptance_context(
     invitation: &SignedRoomScopedOperation,
-    request: &SignedRoomTargetJoinRequest,
     acceptance: &SignedRoomScopedOperation,
 ) -> Result<(), RoomTargetInviteContextError> {
     let DecodedRoomScopedControlAction::TargetInviteCreated(invite) =
@@ -419,14 +532,13 @@ pub fn validate_target_invite_acceptance_context(
     else {
         return Err(RoomTargetInviteContextError::WrongAction);
     };
-    request.validate_shape()?;
-    if invitation.unsigned.id_body.scope.room_id != request.unsigned.room_id
-        || acceptance.unsigned.id_body.scope.room_id != request.unsigned.room_id
-        || invitation.unsigned.operation_id != request.unsigned.invite_operation_id
+    let request = &accepted.request.unsigned;
+    if invitation.unsigned.id_body.scope.room_id != request.room_id
+        || acceptance.unsigned.id_body.scope.room_id != request.room_id
+        || invitation.unsigned.operation_id != request.invite_operation_id
         || accepted.invite_operation_id != invitation.unsigned.operation_id
         || accepted.target_account_id != invite.target_account_id
-        || accepted.target_account_id != request.unsigned.requester_account_id
-        || accepted.request_digest != derive_room_target_join_request_digest(&request.unsigned)?
+        || accepted.target_account_id != request.requester_account_id
     {
         return Err(RoomTargetInviteContextError::BindingMismatch);
     }
@@ -456,6 +568,53 @@ pub fn validate_target_invite_cancellation_context(
         || invitation.unsigned.operation_id != cancelled.invite_operation_id
     {
         return Err(RoomTargetInviteContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only; does not verify the device signature, issuer permission or
+/// that this genesis is the Space's still-current authority.
+pub fn validate_space_created_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomSpaceCreatedContextError> {
+    let DecodedRoomScopedControlAction::SpaceCreated(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomSpaceCreatedContextError::WrongAction);
+    };
+    let body = &operation.unsigned.id_body;
+    let expected_room_id = derive_room_scoped_room_id(&action.genesis)?;
+    if body.author_seq != 1
+        || body.previous_operation_id.is_some()
+        || !body.causal_parents.is_empty()
+        || body.authority.authorizing_grant.kind != RoomScopedGrantKind::PUBLIC_GENESIS
+        || body.author_account_id != action.genesis.creator_account_id
+        || body.author_device_id != action.genesis.creator_device_id
+        || body.author_device_generation != action.genesis.creator_device_generation
+        || body.scope.room_id != expected_room_id
+    {
+        return Err(RoomSpaceCreatedContextError::BindingMismatch);
+    }
+    Ok(())
+}
+
+/// Binding only; does not verify the device signature, issuer permission or
+/// that this is the channel's still-current founding operation.
+pub fn validate_channel_created_context(
+    operation: &SignedRoomScopedOperation,
+) -> Result<(), RoomChannelCreatedContextError> {
+    let DecodedRoomScopedControlAction::ChannelCreated(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(RoomChannelCreatedContextError::WrongAction);
+    };
+    let body = &operation.unsigned.id_body;
+    let expected_channel_id = derive_room_channel_id(&action.channel)?;
+    if body.scope.channel_id != Some(expected_channel_id)
+        || action.channel.room_id != body.scope.room_id
+        || body.authority.channel_proof.is_some()
+    {
+        return Err(RoomChannelCreatedContextError::BindingMismatch);
     }
     Ok(())
 }
@@ -515,6 +674,33 @@ canonical!(
     RoomPublicDenialCutoffAction,
     "room-public-denial-cutoff-action-v1"
 );
+impl private::Sealed for RoomScopedGenesisIdBody {}
+impl CanonicalBody for RoomScopedGenesisIdBody {
+    const BODY_NAME: &'static str = "room-scoped-genesis-id-body-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SCOPED_GENESIS_ID_BODY_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid space genesis id body"))
+    }
+}
+impl private::Sealed for RoomSpaceCreatedAction {}
+impl CanonicalBody for RoomSpaceCreatedAction {
+    const BODY_NAME: &'static str = "room-space-created-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_SPACE_CREATED_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid space created action"))
+    }
+}
+impl private::Sealed for RoomChannelCreatedAction {}
+impl CanonicalBody for RoomChannelCreatedAction {
+    const BODY_NAME: &'static str = "room-channel-created-action-v1";
+    const MAX_BODY_BYTES: usize = ROOM_CHANNEL_CREATED_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel created action"))
+    }
+}
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -540,6 +726,14 @@ pub enum RoomScopedControlShapeError {
     InvalidObservedBans,
     #[error("target invite expiry must be nonzero")]
     InvalidInviteExpiry,
+    #[error("space genesis creator selectors or nonce are zero")]
+    InvalidGenesis,
+    #[error("bounded display name is empty or malformed")]
+    InvalidDisplayName,
+    #[error("channel id body is invalid")]
+    InvalidChannel,
+    #[error("inline signed target join request is invalid")]
+    InvalidJoinRequest,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -575,9 +769,29 @@ pub enum RoomTargetInviteContextError {
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]
-    Request(#[from] RoomTargetJoinRequestError),
-    #[error(transparent)]
     Time(#[from] RoomTargetInviteTimeError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomSpaceCreatedContextError {
+    #[error("space genesis context has the wrong control action")]
+    WrongAction,
+    #[error("space genesis operation, grant or room binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RoomChannelCreatedContextError {
+    #[error("channel created context has the wrong control action")]
+    WrongAction,
+    #[error("channel scope, channel id or channel proof binding does not match")]
+    BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]
     Canonical(#[from] CanonicalWireError),
 }

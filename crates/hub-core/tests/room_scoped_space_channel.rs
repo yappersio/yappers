@@ -1,0 +1,487 @@
+use hub_core::{
+    bounded::{BoundedBytes, BoundedVec},
+    codec::{decode_canonical_body, encode_canonical_body},
+    ids::{AccountId, DeviceId, ManifestId, RoomChannelId, RoomId, RoomOperationId},
+    limits::{ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_SPACE_CREATED_ACTION_BYTES},
+    room::RoomName,
+    room_channel::RoomChannelName,
+    room_document::{RoomChannelIdBody, derive_room_channel_id},
+    room_operation::RoomOperationKind,
+    room_permissions::RoomPermissions,
+    room_scope::{RoomScopeGenerationIdBody, RoomScopeIdBody, RoomScopeKind, derive_room_scope_id},
+    room_scoped_control::*,
+    room_scoped_operation::*,
+    room_target_join::{RoomTargetJoinRequestUnsigned, SignedRoomTargetJoinRequest},
+    wire::{Ed25519Signature, WireVersion},
+};
+
+fn scope(
+    kind: RoomScopeKind,
+    room_id: RoomId,
+    channel_id: Option<RoomChannelId>,
+) -> RoomScopeIdBody {
+    RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind,
+        room_id,
+        channel_id,
+        subject_account_id: None,
+        authority_grant_id: None,
+    }
+}
+
+fn proof(scope: RoomScopeIdBody) -> RoomScopeProofReference {
+    RoomScopeProofReference {
+        scope,
+        generation: RoomScopeGenerationIdBody {
+            version: WireVersion::new(),
+            scope_id: derive_room_scope_id(&scope).unwrap(),
+            frontier_commitment: [7; 32],
+        },
+    }
+}
+
+// Zero signature is intentional: these fixtures exercise shape and context
+// binding, not admission or signature verification.
+fn signed(body: RoomScopedOperationIdBody) -> SignedRoomScopedOperation {
+    SignedRoomScopedOperation {
+        version: WireVersion::new(),
+        unsigned: RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+            id_body: body,
+        },
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    }
+}
+
+fn genesis_body() -> RoomScopedGenesisIdBody {
+    RoomScopedGenesisIdBody {
+        version: WireVersion::new(),
+        creator_account_id: AccountId::from_bytes([2; 32]),
+        creator_device_id: DeviceId::from_bytes([5; 32]),
+        creator_device_generation: 1,
+        nonce: [9; 32],
+    }
+}
+
+fn space_action() -> RoomSpaceCreatedAction {
+    RoomSpaceCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomSpaceCreatedKind::GENESIS,
+        genesis: genesis_body(),
+        name: RoomName::new("Test Space".to_string()).unwrap(),
+        default_member_permissions: RoomPermissions::from_bits(
+            RoomPermissions::VIEW_CHANNEL.bits() | RoomPermissions::SEND_MESSAGE.bits(),
+        )
+        .unwrap(),
+    }
+}
+
+fn space_created_operation(
+    action: &RoomSpaceCreatedAction,
+    room_id: RoomId,
+) -> SignedRoomScopedOperation {
+    let control = RoomScopedControlAction::space_created(action).unwrap();
+    let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
+    signed(RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: space_scope,
+        author_account_id: action.genesis.creator_account_id,
+        author_device_id: action.genesis.creator_device_id,
+        author_device_generation: action.genesis.creator_device_generation,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(vec![]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(space_scope),
+            channel_proof: None,
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+        },
+        created_at_ms: 1000,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+    })
+}
+
+#[test]
+fn space_created_round_trips_and_binds_room_id() {
+    let action = space_action();
+    let bytes = encode_canonical_body(&action).unwrap();
+    assert!(bytes.len() <= ROOM_SPACE_CREATED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomSpaceCreatedAction>(&bytes).unwrap(),
+        action
+    );
+
+    let room_id = derive_room_scoped_room_id(&action.genesis).unwrap();
+    let operation = space_created_operation(&action, room_id);
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::SpaceCreated(action.clone())
+    );
+    validate_space_created_context(&operation).unwrap();
+
+    // A different genesis nonce derives a different, non-colliding room ID.
+    let mut other_genesis = action.genesis;
+    other_genesis.nonce = [10; 32];
+    assert_ne!(derive_room_scoped_room_id(&other_genesis).unwrap(), room_id);
+}
+
+#[test]
+fn space_created_rejects_wrong_scope_author_grant_or_room() {
+    let action = space_action();
+    let room_id = derive_room_scoped_room_id(&action.genesis).unwrap();
+    let valid = space_created_operation(&action, room_id);
+    validate_space_created_context(&valid).unwrap();
+
+    // SPACE_CREATED cannot appear at all outside public governance.
+    let mut wrong_scope = valid.clone();
+    wrong_scope.unsigned.id_body.scope = scope(
+        RoomScopeKind::CHANNEL_AUTHORITY,
+        room_id,
+        Some(RoomChannelId::from_bytes([6; 32])),
+    );
+    wrong_scope.unsigned.operation_id =
+        derive_room_scoped_operation_id(&wrong_scope.unsigned.id_body).unwrap();
+    assert!(matches!(
+        validate_space_created_context(&wrong_scope),
+        Err(RoomSpaceCreatedContextError::Control(_))
+    ));
+
+    let mutations: [fn(&mut SignedRoomScopedOperation); 5] = [
+        |op| op.unsigned.id_body.author_account_id = AccountId::from_bytes([99; 32]),
+        |op| {
+            op.unsigned.id_body.authority.authorizing_grant = RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: Some(RoomOperationId::from_bytes([1; 32])),
+            };
+        },
+        |op| {
+            // Keep the space proof's scope consistent with the mutated scope
+            // so this fails on the room-id binding, not general operation shape.
+            op.unsigned.id_body.scope.room_id = RoomId::from_bytes([1; 32]);
+            op.unsigned.id_body.authority.space_proof = proof(op.unsigned.id_body.scope);
+        },
+        |op| {
+            op.unsigned.id_body.author_seq = 2;
+            op.unsigned.id_body.previous_operation_id = Some(RoomOperationId::from_bytes([1; 32]));
+        },
+        |op| {
+            op.unsigned.id_body.causal_parents =
+                BoundedVec::new(vec![RoomOperationId::from_bytes([1; 32])]).unwrap();
+        },
+    ];
+    for mutate in mutations {
+        let mut other = valid.clone();
+        mutate(&mut other);
+        other.unsigned.operation_id =
+            derive_room_scoped_operation_id(&other.unsigned.id_body).unwrap();
+        assert!(matches!(
+            validate_space_created_context(&other),
+            Err(RoomSpaceCreatedContextError::BindingMismatch)
+        ));
+    }
+}
+
+#[test]
+fn space_created_rejects_zero_nonce_and_trailing_bytes() {
+    let action = space_action();
+    let bytes = encode_canonical_body(&action).unwrap();
+
+    let mut zero_nonce = action.clone();
+    zero_nonce.genesis.nonce = [0; 32];
+    assert!(encode_canonical_body(&zero_nonce).is_err());
+
+    let mut zero_account = action.clone();
+    zero_account.genesis.creator_account_id = AccountId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&zero_account).is_err());
+
+    let mut zero_device = action.clone();
+    zero_device.genesis.creator_device_id = DeviceId::from_bytes([0; 32]);
+    assert!(encode_canonical_body(&zero_device).is_err());
+
+    let mut zero_generation = action.clone();
+    zero_generation.genesis.creator_device_generation = 0;
+    assert!(encode_canonical_body(&zero_generation).is_err());
+
+    let mut empty_name = action.clone();
+    empty_name.name = RoomName::new(String::new()).unwrap();
+    assert!(encode_canonical_body(&empty_name).is_err());
+
+    for version in [0, 2] {
+        let mut invalid = bytes.clone();
+        invalid[0] = version;
+        assert!(decode_canonical_body::<RoomSpaceCreatedAction>(&invalid).is_err());
+    }
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert!(decode_canonical_body::<RoomSpaceCreatedAction>(&trailing).is_err());
+    assert!(decode_canonical_body::<RoomSpaceCreatedAction>(&bytes[..bytes.len() - 1]).is_err());
+}
+
+fn channel_body(room_id: RoomId, nonce: [u8; 32]) -> RoomChannelIdBody {
+    RoomChannelIdBody {
+        version: WireVersion::new(),
+        room_id,
+        nonce,
+    }
+}
+
+fn channel_action(channel: RoomChannelIdBody) -> RoomChannelCreatedAction {
+    RoomChannelCreatedAction {
+        version: WireVersion::new(),
+        kind: RoomChannelCreatedKind::GENESIS,
+        channel,
+        name: RoomChannelName::new("general".to_string()).unwrap(),
+    }
+}
+
+fn channel_created_operation(
+    action: &RoomChannelCreatedAction,
+    room_id: RoomId,
+    channel_id: RoomChannelId,
+) -> SignedRoomScopedOperation {
+    let control = RoomScopedControlAction::channel_created(action).unwrap();
+    let space_scope = scope(RoomScopeKind::SPACE_GOVERNANCE, room_id, None);
+    let channel_scope = scope(RoomScopeKind::CHANNEL_AUTHORITY, room_id, Some(channel_id));
+    signed(RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: channel_scope,
+        author_account_id: AccountId::from_bytes([2; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(vec![]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(space_scope),
+            channel_proof: None,
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+        },
+        created_at_ms: 1000,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap(),
+    })
+}
+
+#[test]
+fn channel_created_round_trips_and_binds_channel_scope() {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let channel = channel_body(room_id, [4; 32]);
+    let action = channel_action(channel);
+    let bytes = encode_canonical_body(&action).unwrap();
+    assert!(bytes.len() <= ROOM_CHANNEL_CREATED_ACTION_BYTES);
+    assert_eq!(
+        decode_canonical_body::<RoomChannelCreatedAction>(&bytes).unwrap(),
+        action
+    );
+
+    let channel_id = derive_room_channel_id(&channel).unwrap();
+    let operation = channel_created_operation(&action, room_id, channel_id);
+    assert_eq!(
+        decode_room_scoped_control_action(&operation).unwrap(),
+        DecodedRoomScopedControlAction::ChannelCreated(action.clone())
+    );
+    validate_channel_created_context(&operation).unwrap();
+}
+
+#[test]
+fn channel_created_rejects_channel_proof_and_foreign_room() {
+    let room_id = RoomId::from_bytes([1; 32]);
+    let channel = channel_body(room_id, [4; 32]);
+    let action = channel_action(channel);
+    let channel_id = derive_room_channel_id(&channel).unwrap();
+    let valid = channel_created_operation(&action, room_id, channel_id);
+    validate_channel_created_context(&valid).unwrap();
+
+    // A channel proof means this is not the channel's first operation. The
+    // scoped allow-list already gates CHANNEL_CREATED on its absence, so
+    // this surfaces as a decode-level rejection rather than a binding one;
+    // the context checker's own redundant check is defense in depth for a
+    // caller that skips that allow-list.
+    let mut with_proof = valid.clone();
+    let channel_scope = with_proof.unsigned.id_body.scope;
+    with_proof.unsigned.id_body.authority.channel_proof = Some(proof(channel_scope));
+    with_proof.unsigned.operation_id =
+        derive_room_scoped_operation_id(&with_proof.unsigned.id_body).unwrap();
+    assert!(matches!(
+        validate_channel_created_context(&with_proof),
+        Err(RoomChannelCreatedContextError::Control(_))
+    ));
+
+    // The carried channel body names a different room than the enclosing scope.
+    let foreign_action = channel_action(channel_body(RoomId::from_bytes([9; 32]), [4; 32]));
+    let mut foreign = valid.clone();
+    let control = RoomScopedControlAction::channel_created(&foreign_action).unwrap();
+    foreign.unsigned.id_body.operation_body =
+        BoundedBytes::new(encode_canonical_body(&control).unwrap()).unwrap();
+    foreign.unsigned.operation_id =
+        derive_room_scoped_operation_id(&foreign.unsigned.id_body).unwrap();
+    assert!(matches!(
+        validate_channel_created_context(&foreign),
+        Err(RoomChannelCreatedContextError::BindingMismatch)
+    ));
+
+    // The scope's channel id no longer matches the one derived from the body.
+    let mut wrong_channel_id = valid.clone();
+    wrong_channel_id.unsigned.id_body.scope.channel_id = Some(RoomChannelId::from_bytes([8; 32]));
+    wrong_channel_id.unsigned.operation_id =
+        derive_room_scoped_operation_id(&wrong_channel_id.unsigned.id_body).unwrap();
+    assert!(matches!(
+        validate_channel_created_context(&wrong_channel_id),
+        Err(RoomChannelCreatedContextError::BindingMismatch)
+    ));
+}
+
+fn invite_operation() -> SignedRoomScopedOperation {
+    let action = RoomScopedControlAction::target_invite_created(&RoomTargetInviteAction {
+        version: WireVersion::new(),
+        target_account_id: AccountId::from_bytes([8; 32]),
+        invite_nonce: [9; 32],
+        expires_at_ms: default_room_target_invite_expiry(1000).unwrap(),
+    })
+    .unwrap();
+    let space_scope = scope(
+        RoomScopeKind::SPACE_GOVERNANCE,
+        RoomId::from_bytes([1; 32]),
+        None,
+    );
+    signed(RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: space_scope,
+        author_account_id: AccountId::from_bytes([2; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 1,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(vec![]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(space_scope),
+            channel_proof: None,
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_GENESIS,
+                operation_id: None,
+            },
+        },
+        created_at_ms: 1000,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap(),
+    })
+}
+
+fn join_request(invite_operation_id: RoomOperationId) -> SignedRoomTargetJoinRequest {
+    SignedRoomTargetJoinRequest {
+        version: WireVersion::new(),
+        unsigned: RoomTargetJoinRequestUnsigned {
+            version: WireVersion::new(),
+            room_id: RoomId::from_bytes([1; 32]),
+            invite_operation_id,
+            requester_account_id: AccountId::from_bytes([8; 32]),
+            requester_device_id: DeviceId::from_bytes([7; 32]),
+            requester_device_generation: 1,
+            requester_manifest_id: ManifestId::from_bytes([10; 32]),
+            request_nonce: [11; 32],
+            requested_at_ms: 1001,
+        },
+        device_signature: Ed25519Signature::from_bytes([0; 64]),
+    }
+}
+
+fn acceptance_operation(
+    request: SignedRoomTargetJoinRequest,
+    invite_operation_id: RoomOperationId,
+) -> SignedRoomScopedOperation {
+    let accepted = RoomTargetInviteAcceptanceAction {
+        version: WireVersion::new(),
+        invite_operation_id,
+        target_account_id: AccountId::from_bytes([8; 32]),
+        request,
+    };
+    let action = RoomScopedControlAction::target_invite_accepted(&accepted).unwrap();
+    let space_scope = scope(
+        RoomScopeKind::SPACE_GOVERNANCE,
+        RoomId::from_bytes([1; 32]),
+        None,
+    );
+    signed(RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope: space_scope,
+        author_account_id: AccountId::from_bytes([12; 32]),
+        author_device_id: DeviceId::from_bytes([5; 32]),
+        author_device_generation: 1,
+        author_manifest_id: ManifestId::from_bytes([3; 32]),
+        author_seq: 2,
+        previous_operation_id: Some(RoomOperationId::from_bytes([20; 32])),
+        causal_parents: BoundedVec::new(vec![invite_operation_id]).unwrap(),
+        authority: RoomScopedOperationAuthority {
+            space_proof: proof(space_scope),
+            channel_proof: None,
+            authorizing_grant: RoomScopedGrantReference {
+                kind: RoomScopedGrantKind::PUBLIC_OPERATION,
+                operation_id: Some(RoomOperationId::from_bytes([14; 32])),
+            },
+        },
+        created_at_ms: 1002,
+        operation_kind: RoomOperationKind::GOVERNANCE,
+        operation_body: BoundedBytes::new(encode_canonical_body(&action).unwrap()).unwrap(),
+    })
+}
+
+#[test]
+fn acceptance_carries_inline_join_request_and_checks_binding() {
+    let invite = invite_operation();
+    let request = join_request(invite.unsigned.operation_id);
+    let acceptance = acceptance_operation(request, invite.unsigned.operation_id);
+    validate_target_invite_acceptance_context(&invite, &acceptance).unwrap();
+
+    let DecodedRoomScopedControlAction::TargetInviteAccepted(accepted) =
+        decode_room_scoped_control_action(&acceptance).unwrap()
+    else {
+        panic!("acceptance");
+    };
+    assert_eq!(accepted.request, request);
+}
+
+#[test]
+fn acceptance_rejects_mismatched_inline_request() {
+    let invite = invite_operation();
+    let valid_request = join_request(invite.unsigned.operation_id);
+    let valid = acceptance_operation(valid_request, invite.unsigned.operation_id);
+    validate_target_invite_acceptance_context(&invite, &valid).unwrap();
+
+    // Wrong invite id inside the inline request.
+    let wrong_invite = join_request(RoomOperationId::from_bytes([99; 32]));
+    let bad = acceptance_operation(wrong_invite, invite.unsigned.operation_id);
+    assert!(matches!(
+        validate_target_invite_acceptance_context(&invite, &bad),
+        Err(RoomTargetInviteContextError::BindingMismatch)
+    ));
+
+    // Wrong requester account inside the inline request.
+    let mut mismatched_requester = valid_request;
+    mismatched_requester.unsigned.requester_account_id = AccountId::from_bytes([50; 32]);
+    let bad = acceptance_operation(mismatched_requester, invite.unsigned.operation_id);
+    assert!(matches!(
+        validate_target_invite_acceptance_context(&invite, &bad),
+        Err(RoomTargetInviteContextError::BindingMismatch)
+    ));
+
+    // Wrong room id inside the inline request.
+    let mut foreign_room = valid_request;
+    foreign_room.unsigned.room_id = RoomId::from_bytes([77; 32]);
+    let bad = acceptance_operation(foreign_room, invite.unsigned.operation_id);
+    assert!(matches!(
+        validate_target_invite_acceptance_context(&invite, &bad),
+        Err(RoomTargetInviteContextError::BindingMismatch)
+    ));
+}
