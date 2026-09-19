@@ -6,6 +6,7 @@
 pub mod account_governance;
 pub mod account_view;
 pub mod audio;
+pub mod audio_media;
 pub mod audio_session;
 pub mod bounded;
 pub mod channel_object;

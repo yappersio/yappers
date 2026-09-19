@@ -62,6 +62,8 @@ pub enum CryptoError {
     RecipientSlotNotFound,
     #[error("manifest proof contains no signed governance evidence")]
     MissingGovernanceEvidence,
+    #[error("live-audio media key-grant lease has expired")]
+    MediaKeyGrantExpired,
 }
 
 impl From<EntropyError> for CryptoError {

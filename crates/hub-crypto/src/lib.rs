@@ -4,6 +4,7 @@
 //! redacted errors.
 
 pub mod account_governance;
+pub mod audio_media;
 pub mod audio_session;
 pub mod channel_object;
 pub mod channel_object_grant;
@@ -47,6 +48,10 @@ pub mod vault;
 pub use account_governance::{
     CryptographicallyVerifiedAccountGovernanceClosure, verify_account_governance_pages,
     verify_account_governance_pages_for_bootstrap,
+};
+pub use audio_media::{
+    MediaFrameError, MediaFrameKey, MediaFrameOpener, MediaFrameSealer, open_media_key_grant,
+    seal_media_key_grant,
 };
 pub use audio_session::{
     AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret, audio_session_exporter_context,
@@ -154,15 +159,16 @@ pub use signing::{
     verify_hub_card_governance_bootstrap_page_signature, verify_mailbox_device_command_signature,
     verify_manifest_authority_binding_signature, verify_manifest_checkpoint,
     verify_manifest_refresh_page_signature, verify_manifest_refresh_request_signature,
-    verify_media_admission_lease_signature, verify_packet_signature,
-    verify_pairing_recovery_bootstrap_signature, verify_pairing_stable_device_proof,
-    verify_peer_governance_page_signature, verify_peer_governance_request_signature,
-    verify_receipt_for_manifest, verify_relationship_event_signature,
-    verify_room_approval_join_admission_signature, verify_room_approval_join_denial_signature,
-    verify_room_approval_join_request_signature, verify_room_approval_join_secret_proof,
-    verify_room_approval_join_secret_proof_signature, verify_room_approval_join_status_signature,
-    verify_room_branding_provider_claim_signature, verify_room_durability_claim_signature,
-    verify_room_join_session_proof_signature, verify_room_join_session_request_proof_signature,
+    verify_media_admission_lease_signature, verify_media_key_grant_signature,
+    verify_packet_signature, verify_pairing_recovery_bootstrap_signature,
+    verify_pairing_stable_device_proof, verify_peer_governance_page_signature,
+    verify_peer_governance_request_signature, verify_receipt_for_manifest,
+    verify_relationship_event_signature, verify_room_approval_join_admission_signature,
+    verify_room_approval_join_denial_signature, verify_room_approval_join_request_signature,
+    verify_room_approval_join_secret_proof, verify_room_approval_join_secret_proof_signature,
+    verify_room_approval_join_status_signature, verify_room_branding_provider_claim_signature,
+    verify_room_durability_claim_signature, verify_room_join_session_proof_signature,
+    verify_room_join_session_request_proof_signature,
     verify_room_metadata_acceptance_receipt_for_manifest,
     verify_room_metadata_acceptance_receipt_signature, verify_room_open_join_request_signature,
     verify_room_operation_signature, verify_room_provider_hint_signature,

@@ -537,6 +537,21 @@ impl DeviceKeyBundle {
         crate::signing::sign_channel_object_key_grant(&self.signing_key.0, unsigned)
     }
 
+    pub(crate) fn sign_media_key_grant(
+        &self,
+        unsigned: hub_core::audio_media::MediaKeyGrantUnsigned,
+    ) -> Result<hub_core::audio_media::SignedMediaKeyGrant, CryptoError> {
+        unsigned
+            .validate_shape()
+            .map_err(|_| CryptoError::InvalidProtocolBody)?;
+        if unsigned.aad.sender_device_id != self.device_id()
+            || unsigned.aad.sender_device_generation != self.generation()
+        {
+            return Err(CryptoError::SigningIdentityMismatch);
+        }
+        crate::signing::sign_media_key_grant(&self.signing_key.0, unsigned)
+    }
+
     pub(crate) fn sign_space_attachment_key_grant(
         &self,
         unsigned: SpaceAttachmentKeyGrantUnsigned,

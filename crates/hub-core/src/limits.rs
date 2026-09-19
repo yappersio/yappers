@@ -26,6 +26,18 @@ pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254;
 pub const MEDIA_ADMISSION_LEASE_SIGNED_BYTES: usize = 319;
 pub const MEDIA_ADMISSION_LEASE_LIFETIME_MS: u64 = 60_000;
 pub const MEDIA_ADMISSION_LEASE_RENEW_AFTER_MS: u64 = 30_000;
+/// Signed selectors for one live-audio media-frame key grant (ADR 0055 3.7).
+pub const MEDIA_KEY_GRANT_AAD_BYTES: usize = 286;
+/// Selectors plus HPKE encapsulation and wrapped 32-byte key.
+pub const MEDIA_KEY_GRANT_UNSIGNED_BYTES: usize = 367;
+/// Unsigned envelope plus the device signature.
+pub const MEDIA_KEY_GRANT_SIGNED_BYTES: usize = 432;
+/// Short lease: one key-rotation epoch (60 s) plus clock-skew/delivery slack.
+pub const MEDIA_KEY_GRANT_LIFETIME_MS: u64 = 90_000;
+/// Associated data authenticated with every encrypted live-audio media frame.
+pub const MEDIA_FRAME_AAD_BYTES: usize = 163;
+/// Sliding replay window width, in frames, per accepted media-frame key.
+pub const MEDIA_FRAME_REPLAY_WINDOW_FRAMES: usize = 256;
 // Friend request and decision bodies have identical outer constituents.
 pub const FRIEND_DECISION_BODY_BYTES: usize = FRIEND_REQUEST_BODY_BYTES;
 pub const DEVICE_MANIFEST_BODY_BYTES: usize = 262_144;

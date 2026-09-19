@@ -389,6 +389,11 @@ fn signature_domain_registry_is_exact() {
             b"hub.channel-object-key-grant-signature.v1".as_slice(),
             MessageType::RoomSync,
         ),
+        (
+            SignatureDomain::MediaKeyGrant,
+            b"hub.media-key-grant-signature.v1".as_slice(),
+            MessageType::LiveAudio,
+        ),
     ];
 
     for (domain, expected_bytes, expected_type) in registry {
@@ -479,6 +484,20 @@ fn aad_domains_are_closed_transcripts() {
     assert_eq!(
         AadDomain::SpaceAttachmentKeyGrant.as_bytes(),
         b"hub.space-attachment-key-grant-aad.v1"
+    );
+    assert_eq!(
+        AadDomain::MediaKeyGrant.message_type(),
+        MessageType::LiveAudio
+    );
+    assert_eq!(
+        AadDomain::MediaKeyGrant.as_bytes(),
+        b"hub.media-key-grant-aad.v1"
+    );
+    assert_eq!(AadDomain::MediaFrame.message_type(), MessageType::LiveAudio);
+    assert_eq!(AadDomain::MediaFrame.as_bytes(), b"hub.media-frame-aad.v1");
+    assert_ne!(
+        aad_transcript(AadDomain::MediaKeyGrant, b"same-body").unwrap(),
+        aad_transcript(AadDomain::MediaFrame, b"same-body").unwrap()
     );
     assert!(
         transcript

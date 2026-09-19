@@ -23,6 +23,7 @@ pub enum TranscriptError {
 pub enum SignatureDomain {
     ChannelObjectKeyGrant,
     MediaAdmissionLease,
+    MediaKeyGrant,
     FriendRequest,
     FriendRejection,
     FriendCancellation,
@@ -91,6 +92,7 @@ impl SignatureDomain {
         match self {
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-signature.v1",
             Self::MediaAdmissionLease => b"hub.media-admission-lease-signature.v1",
+            Self::MediaKeyGrant => b"hub.media-key-grant-signature.v1",
             Self::FriendRequest => b"hub.friend-request-signature.v1",
             Self::FriendRejection => b"hub.friend-rejection-signature.v1",
             Self::FriendCancellation => b"hub.friend-cancellation-signature.v1",
@@ -192,6 +194,7 @@ impl SignatureDomain {
         match self {
             Self::ChannelObjectKeyGrant => MessageType::RoomSync,
             Self::MediaAdmissionLease => MessageType::LiveAudio,
+            Self::MediaKeyGrant => MessageType::LiveAudio,
             Self::FriendRequest => MessageType::FriendRequest,
             Self::FriendRejection | Self::FriendCancellation => MessageType::FriendDecision,
             Self::RootGovernance => MessageType::RootGovernance,
@@ -266,6 +269,8 @@ pub enum AadDomain {
     ContentMetadata,
     ContentKeySlot,
     SpaceAttachmentKeyGrant,
+    MediaKeyGrant,
+    MediaFrame,
 }
 
 /// BLAKE3 derive-key contexts for V1 protocol identifiers.
@@ -443,6 +448,8 @@ impl AadDomain {
             Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-aad.v1",
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
+            Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
+            Self::MediaFrame => b"hub.media-frame-aad.v1",
         }
     }
 
@@ -456,6 +463,7 @@ impl AadDomain {
             | Self::ContentMetadata
             | Self::ContentKeySlot => MessageType::Content,
             Self::SpaceAttachmentKeyGrant | Self::ChannelObjectKeyGrant => MessageType::RoomSync,
+            Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }
     }
 }

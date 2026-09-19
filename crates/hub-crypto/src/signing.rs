@@ -2,10 +2,13 @@
 
 mod channel_object_grant;
 mod media_admission;
+mod media_key_grant;
 pub(crate) use channel_object_grant::sign_channel_object_key_grant;
 pub use channel_object_grant::verify_channel_object_key_grant_signature;
 mod room_target_join;
 pub use media_admission::{MediaAdmissionSigningKey, verify_media_admission_lease_signature};
+pub(crate) use media_key_grant::sign_media_key_grant;
+pub use media_key_grant::verify_media_key_grant_signature;
 pub(crate) use room_target_join::sign_room_target_join_request;
 pub use room_target_join::verify_room_target_join_request_signature;
 
