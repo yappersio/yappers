@@ -5,6 +5,7 @@
 
 pub mod account_governance;
 pub mod audio_session;
+pub mod channel_object;
 pub mod channel_object_grant;
 pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
 pub use signing::verify_channel_object_key_grant_signature;
@@ -50,6 +51,10 @@ pub use account_governance::{
 pub use audio_session::{
     AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret, audio_session_exporter_context,
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
+};
+pub use channel_object::{
+    ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,
+    encrypt_channel_object, open_channel_object,
 };
 pub use content::{
     ContentCryptoError, ContentKey, ContentOfferError, ContentOfferParameters, EncryptedContent,

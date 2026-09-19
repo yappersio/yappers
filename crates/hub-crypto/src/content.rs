@@ -150,6 +150,39 @@ pub fn encrypt_content_container(
     )
 }
 
+/// Narrow variant of [`encrypt_content_container`] for callers whose content
+/// ID is derived rather than random, such as ADR 0055 channel objects whose
+/// commitment requires the content ID to equal a value derived from identity.
+///
+/// Otherwise identical: the content key and nonce prefix are still freshly
+/// drawn from `entropy`, and existing callers of [`encrypt_content_container`]
+/// are unaffected.
+pub(crate) fn encrypt_content_container_with_content_id(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+    writer: &mut (impl Write + Seek),
+    content_id: ContentId,
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedContent, ContentCryptoError> {
+    let mut content_key = Zeroizing::new([0_u8; 32]);
+    entropy
+        .fill(&mut content_key[..])
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+    let mut nonce_prefix = [0_u8; 16];
+    entropy
+        .fill(&mut nonce_prefix)
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+
+    encrypt_content_container_with_material(
+        reader,
+        plaintext_bytes,
+        writer,
+        content_id,
+        ContentKey::from_secret_bytes(content_key),
+        nonce_prefix,
+    )
+}
+
 fn encrypt_content_container_with_material(
     reader: &mut impl Read,
     plaintext_bytes: u64,
