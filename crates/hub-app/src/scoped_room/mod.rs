@@ -1,27 +1,41 @@
 //! App-level authoring and in-process admission for the scoped protocol
-//! (ADR 0055, plan slice S6): create a Space and a channel, invite and
-//! accept a target, open a device's writer lane, send text and move
-//! already-signed scoped operations between two stores without a network
-//! session. Every public method here either authors, signs and admits
-//! exactly one new operation locally, or drives already-signed operations
-//! (from [`ScopedRoomUseCases::import_operations`]) through the same S3
-//! reducer before committing them, atomically, through
-//! `hub_store::Store::commit_room_scoped_admission`. A non-`Admit` reducer
-//! verdict is always a typed error; nothing this module builds is ever
-//! committed without first being admitted.
+//! (ADR 0055, plan slices S6 and S10): create a Space and a channel, invite
+//! and accept a target, open a device's writer lane, send text and admit
+//! already-signed scoped operations from another store without a network
+//! session. Every authoring method here signs and admits exactly one new
+//! operation locally (through `require_admit` and one
+//! `hub_store::Store::commit_room_scoped_admission` call); already-signed,
+//! externally sourced operations go through
+//! [`ScopedRoomUseCases::import_operations`], which delegates to
+//! [`ScopedRoomUseCases::admit_batch`] for the full inbound admission
+//! pipeline (integrity, historical signature, direct dependencies, S3
+//! authorization, one atomic commit -- see the `admission` module). Nothing
+//! this module builds or admits is ever committed without first being
+//! admitted.
 //!
 //! `authoring` holds the pure and store-read helpers every method below is
 //! built from (scope/proof construction, per-scope author-chain and
 //! causal-parent derivation, channel-membership enumeration); `registry`
 //! holds the process-local accepted-authority cache and the bounded pending
-//! buffer `import_operations` retries against.
+//! buffer `admit_batch` retries against; `admission` holds the S10 inbound
+//! admission pipeline itself.
 
+mod admission;
 mod authoring;
+mod projection;
+#[cfg(test)]
+mod projection_tests;
 // `pub(crate)`: `HubApp` (crate root) names `registry::ScopedRoomRuntime`
 // directly in its own struct definition; see that type's own doc comment.
 pub(crate) mod registry;
 #[cfg(test)]
 mod tests;
+
+pub use projection::{
+    MAX_SCOPED_MESSAGE_PAGE_MESSAGES, ScopedChannelSummary, ScopedMessageContent,
+    ScopedMessageCursor, ScopedMessagePage, ScopedMessagePageRequest, ScopedMessageView,
+    ScopedProjectionError, ScopedSpaceSummary,
+};
 
 use std::{
     collections::BTreeMap,
@@ -106,15 +120,20 @@ pub struct ScopedMessageSent {
     pub operation_id: RoomOperationId,
 }
 
-/// One rejected operation from [`ScopedRoomUseCases::import_operations`],
-/// with the exact reason the S3 reducer gave.
+/// One rejected operation from [`ScopedRoomUseCases::import_operations`].
+/// `reason` narrows [`admission::ScopedAdmissionRejectReason`] down to the
+/// S3 reducer's own [`ScopedRejectReason`] (see
+/// [`admission::legacy_reject_reason`]); an integrity or signature failure
+/// (new in S10) is reported here as [`ScopedRejectReason::InvalidPayload`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopedImportRejection {
     pub operation_id: RoomOperationId,
     pub reason: ScopedRejectReason,
 }
 
-/// Outcome of one [`ScopedRoomUseCases::import_operations`] call.
+/// Outcome of one [`ScopedRoomUseCases::import_operations`] call: the
+/// original S6 report shape, kept for source compatibility over
+/// [`admission::ScopedAdmissionReport`].
 /// `pending` names every operation (from this call or an earlier one) still
 /// waiting on missing evidence or a not-yet-registered author authority; it
 /// remains in the room's bounded pending buffer and is retried by the next
@@ -153,20 +172,22 @@ pub enum ScopedRoomError {
     RoomLockUnavailable,
     #[error("device author sequence is exhausted for this scope")]
     AuthorSequenceExhausted,
+    #[error("channel object key grant sequence is exhausted for this grantor/target device pair")]
+    GrantSequenceExhausted,
     #[error("target invite expiry window overflowed")]
     InviteExpiryOverflow,
     #[error("newly authored scoped operation was not admitted: pending on {missing} dependencies")]
     Pending { missing: usize },
     #[error("newly authored scoped operation was rejected: {0}")]
     Rejected(#[from] ScopedRejectReason),
-    #[error("import batch contains an operation for a different room than requested")]
-    WrongRoom,
     #[error("import pending buffer for room {room_id:?} would exceed its bound")]
     PendingBufferOverflow { room_id: RoomId },
     #[error(transparent)]
     Store(#[from] hub_store::StoreError),
     #[error(transparent)]
     Admission(#[from] hub_store::RoomScopedAdmissionError),
+    #[error(transparent)]
+    Durable(#[from] hub_store::RoomScopedDurableStoreError),
     #[error(transparent)]
     Governance(#[from] hub_store::GovernanceStoreError),
     #[error(transparent)]
@@ -858,14 +879,6 @@ impl ScopedRoomUseCases {
             derive_channel_object_commitment_digest(&encrypted.commitment)?;
         let members = authoring::channel_member_accounts(store, room_id, channel_id)?;
         let mut key_grants = Vec::new();
-        // G10: grant_sequence is the enclosing message's own authoring
-        // timestamp. This slice has no durable "current grant high-water"
-        // reader (only a store-private one backs the strict-monotonicity
-        // check), so it relies on the caller's own `now_ms` strictly
-        // increasing across authoring calls from the same device -- true of
-        // every caller in this slice (a wall clock, or a test that picks
-        // increasing values). See the S6 report for the recorded gap.
-        let grant_sequence = now_ms;
         for member_account_id in members {
             let Some(recipient_access_grant_operation_id) =
                 full_state.channel_access_grant(channel_id, member_account_id)
@@ -880,6 +893,17 @@ impl ScopedRoomUseCases {
                 .active_devices
                 .as_slice()
             {
+                // G10: strictly increasing per (grantor device, target
+                // device) pair regardless of clock (S10): read the durable
+                // high-water this store's own admission commit already
+                // maintains (S4's `ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE`)
+                // rather than trusting `now_ms` to keep increasing across
+                // authoring calls.
+                let grant_sequence = store
+                    .room_scoped_key_grant_sequence(device.device_id(), entry.device_id)?
+                    .unwrap_or(0)
+                    .checked_add(1)
+                    .ok_or(ScopedRoomError::GrantSequenceExhausted)?;
                 let aad = ChannelObjectKeyGrantAad {
                     version: WireVersion::new(),
                     object_commitment_digest,
@@ -983,16 +1007,23 @@ impl ScopedRoomUseCases {
     }
 
     /// Moves already-signed scoped operations (plus any channel objects and
-    /// detached key grants they need) into this store. Every operation is
-    /// authorized against the exact scopes it names (see
-    /// `authoring::relevant_scopes_for_operation`) before being committed
-    /// individually; `Pending` operations (missing evidence, or an
-    /// unregistered author authority) join the room's bounded pending
-    /// buffer and are retried on this and every later call, including one
-    /// supplying no new operations; `Reject`ed operations are dropped
-    /// permanently and reported. Objects are committed first (they have no
-    /// operation dependency of their own); key grants last (each one's
-    /// referenced object must already be durable).
+    /// detached key grants they need) into this store, delegating the full
+    /// inbound admission pipeline (ADR 0055 plan slice S10: integrity,
+    /// historical signature, direct dependencies, S3 authorization, one
+    /// atomic commit) to [`Self::admit_batch`]. `Pending` operations
+    /// (missing evidence, or an unregistered author authority) join the
+    /// room's bounded pending buffer and are retried on this and every
+    /// later call, including one supplying no new operations; `Reject`ed
+    /// operations are dropped permanently and reported.
+    ///
+    /// This method's return type is the original, narrower S6 report shape,
+    /// kept for source compatibility: `pending` names only the still-waiting
+    /// operation IDs, and every rejection is narrowed to a
+    /// [`hub_room::ScopedRejectReason`] (see
+    /// [`admission::legacy_reject_reason`]). A caller that needs the exact
+    /// pending reason (unknown authority vs. a named missing reference) or
+    /// the exact rejection stage (integrity vs. signature vs. S3
+    /// authorization) should call [`Self::admit_batch`] directly.
     pub fn import_operations(
         &self,
         room_id: RoomId,
@@ -1000,129 +1031,23 @@ impl ScopedRoomUseCases {
         objects: Vec<RoomScopedAdmissionObject>,
         key_grants: Vec<ChannelObjectKeyGrant>,
     ) -> Result<ScopedImportReport, ScopedRoomError> {
-        for operation in &operations {
-            if operation.unsigned.id_body.scope.room_id != room_id {
-                return Err(ScopedRoomError::WrongRoom);
-            }
-        }
-
-        let owner = self.room_owner(room_id)?;
-        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
-        let store = self.app.store();
-
-        if !objects.is_empty() {
-            let batch = RoomScopedAdmissionBatch {
-                room_id,
-                operations: BoundedVec::new(Vec::new())?,
-                objects: BoundedVec::new(objects)?,
-                key_grants: BoundedVec::new(Vec::new())?,
-            };
-            store.commit_room_scoped_admission(
-                &batch,
-                &BTreeMap::new(),
-                authoring::SCOPED_ROOM_WORK_LIMIT,
-            )?;
-        }
-
-        let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
-        let mut seen = std::collections::BTreeSet::new();
-        let mut working = Vec::new();
-        for operation in existing_pending.into_iter().chain(operations) {
-            if seen.insert(operation.unsigned.operation_id) {
-                working.push(operation);
-            }
-        }
-        if working.len() > registry::MAX_PENDING_IMPORT_OPERATIONS {
-            return Err(ScopedRoomError::PendingBufferOverflow { room_id });
-        }
-
-        let mut report = ScopedImportReport::default();
-        loop {
-            let mut progressed = false;
-            let mut remaining = Vec::new();
-            for operation in working {
-                let operation_id = operation.unsigned.operation_id;
-                // A candidate already durably admitted in its own scope (an
-                // earlier import call, or a redundant re-send) would
-                // otherwise be folded into `state` below and then rejected
-                // as its own duplicate (`DuplicateSpaceGenesis`,
-                // `ChannelAlreadyExists`, ...): treat it as already admitted
-                // instead of re-authorizing it against a state that already
-                // contains it.
-                let own_scope_operations =
-                    authoring::fetch_scope_operations(store, operation.unsigned.id_body.scope)?;
-                if own_scope_operations
-                    .iter()
-                    .any(|existing| existing.unsigned.operation_id == operation_id)
-                {
-                    report.admitted.push(operation_id);
-                    progressed = true;
-                    continue;
-                }
-
-                let scopes = authoring::relevant_scopes_for_operation(&operation)?;
-                let state = authoring::fetch_state(store, room_id, &scopes)?;
-                match hub_room::authorize_scoped_operation(&state, &operation) {
-                    ScopedAuthorization::Admit => {
-                        let author_account_id = operation.unsigned.id_body.author_account_id;
-                        match self.resolve_authority(room_id, author_account_id) {
-                            Ok(authority) => {
-                                let mut authorities = BTreeMap::new();
-                                authorities.insert((room_id, author_account_id), authority);
-                                self.commit_one(
-                                    room_id,
-                                    operation,
-                                    Vec::new(),
-                                    Vec::new(),
-                                    &authorities,
-                                )?;
-                                report.admitted.push(operation_id);
-                                progressed = true;
-                            }
-                            Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
-                                remaining.push(operation);
-                            }
-                            Err(other) => return Err(other),
-                        }
-                    }
-                    ScopedAuthorization::Pending { .. } => {
-                        remaining.push(operation);
-                    }
-                    ScopedAuthorization::Reject(reason) => {
-                        report.rejected.push(ScopedImportRejection {
-                            operation_id,
-                            reason,
-                        });
-                    }
-                }
-            }
-            working = remaining;
-            if !progressed || working.is_empty() {
-                break;
-            }
-        }
-
-        report.pending = working
-            .iter()
-            .map(|operation| operation.unsigned.operation_id)
-            .collect();
-        self.app.scoped_room_runtime.set_pending(room_id, working);
-
-        if !key_grants.is_empty() {
-            let batch = RoomScopedAdmissionBatch {
-                room_id,
-                operations: BoundedVec::new(Vec::new())?,
-                objects: BoundedVec::new(Vec::new())?,
-                key_grants: BoundedVec::new(key_grants)?,
-            };
-            store.commit_room_scoped_admission(
-                &batch,
-                &BTreeMap::new(),
-                authoring::SCOPED_ROOM_WORK_LIMIT,
-            )?;
-        }
-
-        Ok(report)
+        let report = self.admit_batch(room_id, operations, objects, key_grants)?;
+        Ok(ScopedImportReport {
+            admitted: report.admitted,
+            pending: report
+                .pending
+                .into_iter()
+                .map(|pending| pending.operation_id)
+                .collect(),
+            rejected: report
+                .rejected
+                .into_iter()
+                .map(|rejection| ScopedImportRejection {
+                    operation_id: rejection.operation_id,
+                    reason: admission::legacy_reject_reason(&rejection.reason),
+                })
+                .collect(),
+        })
     }
 
     /// Resolves `account_id`'s accepted authority for `room_id`: freshly for

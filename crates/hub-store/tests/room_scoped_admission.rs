@@ -654,6 +654,41 @@ fn admission_rejects_oversized_or_mismatched_object() {
 }
 
 #[test]
+fn key_grant_sequence_tracks_the_high_water_mark() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let account = Account::new(FIRST_MNEMONIC, 10, 10);
+    let authorities =
+        BTreeMap::from([((ROOM, account.root.account_id()), account.authority(ROOM))]);
+
+    assert_eq!(
+        store
+            .room_scoped_key_grant_sequence(account.device.device_id(), account.device.device_id())
+            .unwrap(),
+        None,
+        "no grant has ever been admitted for this grantor/target pair yet"
+    );
+
+    let encrypted = channel_object(&account, 95, 96);
+    let object = RoomScopedAdmissionObject {
+        commitment: encrypted.commitment.clone(),
+        ciphertext: encrypted.ciphertext.clone(),
+    };
+    let grant = key_grant(&encrypted.commitment, &account, 5, 97);
+    let b = batch(ROOM, Vec::new(), vec![object], vec![grant]);
+    store
+        .commit_room_scoped_admission(&b, &authorities, 64)
+        .unwrap();
+
+    assert_eq!(
+        store
+            .room_scoped_key_grant_sequence(account.device.device_id(), account.device.device_id())
+            .unwrap(),
+        Some(5)
+    );
+}
+
+#[test]
 fn admission_survives_restart() {
     let dir = tempfile::tempdir().unwrap();
     let account = Account::new(FIRST_MNEMONIC, 9, 9);
@@ -706,5 +741,108 @@ fn admission_survives_restart() {
             .room_scoped_key_grant(object_id, account.device.device_id())
             .unwrap(),
         Some(grant)
+    );
+}
+
+/// Builds one more `MESSAGE`-kind operation exactly like `Account::message`,
+/// except in an explicit `scope` rather than always `scope_log_scope`: the
+/// store's own admission commit verifies signature and historical-manifest
+/// provenance only (`room_scoped_durable::verify_and_stage_operation_row`),
+/// never that an operation's kind matches its scope's kind -- that pairing
+/// is `hub_room`'s own S3 reducer concern, not this store layer's -- so this
+/// is enough to register a `CHANNEL_AUTHORITY` scope for the known-scopes
+/// test below without needing a real channel-authority action shape.
+fn operation_in_scope(
+    account: &Account,
+    room_id: RoomId,
+    scope: RoomScopeIdBody,
+    seq: u64,
+    marker: u8,
+) -> SignedRoomScopedOperation {
+    let body = RoomScopedOperationIdBody {
+        version: WireVersion::new(),
+        scope,
+        author_account_id: account.root.account_id(),
+        author_device_id: account.device.device_id(),
+        author_device_generation: account.device.generation(),
+        author_manifest_id: account.manifest.manifest_id,
+        author_seq: seq,
+        previous_operation_id: None,
+        causal_parents: BoundedVec::new(Vec::new()).unwrap(),
+        authority: scoped_operation_authority(room_id),
+        created_at_ms: seq * 10 + u64::from(marker) + 1,
+        operation_kind: RoomOperationKind::MESSAGE,
+        operation_body: BoundedBytes::new(vec![marker; 8]).unwrap(),
+    };
+    account
+        .device
+        .sign_room_scoped_operation(RoomScopedOperationUnsigned {
+            version: WireVersion::new(),
+            operation_id: derive_room_scoped_operation_id(&body).unwrap(),
+            id_body: body,
+        })
+        .unwrap()
+}
+
+#[test]
+fn known_rooms_and_scopes_follow_admissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(Some(dir.path())).unwrap();
+    let account = Account::new(FIRST_MNEMONIC, 11, 11);
+    let other_room = RoomId::from_bytes([233; 32]);
+
+    assert_eq!(
+        store.room_scoped_known_rooms().unwrap(),
+        Vec::new(),
+        "a fresh store knows no rooms yet"
+    );
+    assert_eq!(store.room_scoped_known_scopes(ROOM).unwrap(), Vec::new());
+
+    let authorities = BTreeMap::from([
+        ((ROOM, account.root.account_id()), account.authority(ROOM)),
+        (
+            (other_room, account.root.account_id()),
+            account.authority(other_room),
+        ),
+    ]);
+
+    let space_scope = scope_log_scope(ROOM);
+    let channel_scope = RoomScopeIdBody {
+        version: WireVersion::new(),
+        kind: RoomScopeKind::CHANNEL_AUTHORITY,
+        room_id: ROOM,
+        channel_id: Some(CHANNEL),
+        subject_account_id: None,
+        authority_grant_id: None,
+    };
+    let space_op = account.message(ROOM, 1, None, Vec::new(), 100);
+    let channel_op = operation_in_scope(&account, ROOM, channel_scope, 1, 101);
+    let b = batch(ROOM, vec![space_op, channel_op], Vec::new(), Vec::new());
+    store
+        .commit_room_scoped_admission(&b, &authorities, 64)
+        .unwrap();
+
+    // A second room registers only its own space-governance scope.
+    let other_space_op = account.message(other_room, 1, None, Vec::new(), 102);
+    let other_batch = batch(other_room, vec![other_space_op], Vec::new(), Vec::new());
+    store
+        .commit_room_scoped_admission(&other_batch, &authorities, 64)
+        .unwrap();
+
+    let mut rooms = store.room_scoped_known_rooms().unwrap();
+    rooms.sort_unstable();
+    let mut expected_rooms = vec![ROOM, other_room];
+    expected_rooms.sort_unstable();
+    assert_eq!(rooms, expected_rooms);
+
+    let mut scopes = store.room_scoped_known_scopes(ROOM).unwrap();
+    scopes.sort_by_key(|scope| derive_room_scope_id(scope).unwrap());
+    let mut expected_scopes = vec![space_scope, channel_scope];
+    expected_scopes.sort_by_key(|scope| derive_room_scope_id(scope).unwrap());
+    assert_eq!(scopes, expected_scopes);
+
+    assert_eq!(
+        store.room_scoped_known_scopes(other_room).unwrap(),
+        vec![scope_log_scope(other_room)]
     );
 }

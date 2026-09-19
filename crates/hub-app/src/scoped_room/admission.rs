@@ -1,0 +1,477 @@
+//! Inbound scoped-operation admission (ADR 0055, plan slice S10): the batch
+//! pipeline behind [`ScopedRoomUseCases::import_operations`].
+//!
+//! [`ScopedRoomUseCases::admit_batch`] replaces `import_operations`'s former
+//! per-operation, commit-per-round body (S6's temporary shortcut, recorded
+//! in that slice's own commit) with one pass that, for every candidate
+//! operation:
+//!
+//! 1. **Integrity** -- [`SignedRoomScopedOperation::validate_integrity`]
+//!    recomputes the operation ID from its own body and checks the body's
+//!    shape; the operation's own scope must also name this batch's room.
+//!    Either failure is a permanent [`ScopedAdmissionRejectReason::Integrity`]
+//!    / [`ScopedAdmissionRejectReason::WrongRoom`] rejection.
+//! 2. **Historical signature** -- [`hub_room::verify_scoped_support_signature`]
+//!    checks the device signature against the author account's accepted
+//!    historical authority (see [`ScopedRoomUseCases::register_account_authority`]).
+//!    An author whose authority is not registered anywhere yet is
+//!    [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`], never a
+//!    rejection (owner decision 17 extended to authority, not only direct
+//!    dependencies); a registered authority that itself rejects the exact
+//!    signature/device/manifest binding is
+//!    [`ScopedAdmissionRejectReason::Signature`].
+//! 3. **Direct dependencies and S3 authorization** -- every operation that
+//!    passed steps 1-2 is folded, together with every durably admitted
+//!    operation across the scopes those candidates touch, into exactly one
+//!    [`hub_room::reduce_scoped_space`] call. That reducer's own internal
+//!    fixed point (admit what it can, retry the rest, and only mark a
+//!    `Reject` verdict final once no further admission is possible) is what
+//!    lets a batch delivered in an arbitrary or fully reversed dependency
+//!    order still admit everything it can in this one call, without this
+//!    module re-running its own multi-round loop: calling
+//!    `reduce_scoped_space` per candidate against a minimal, growing state
+//!    (as a hand-rolled outer loop would have to) would treat an
+//!    intermediate `Reject` verdict as final before the rest of the batch
+//!    had a chance to supply the missing context, which is exactly the
+//!    ordering bug this design avoids. A same-scope previous operation or
+//!    causal parent, or a cross-scope reference (a target-invite acceptance,
+//!    a channel-access grant's membership reference, a writer scope's
+//!    access-grant selector) that resolves to nothing admitted anywhere in
+//!    this fold is [`ScopedAdmissionPendingReason::MissingReference`]
+//!    (owner decision 17); anything the reducer rejects outright is
+//!    [`ScopedAdmissionRejectReason::Authorization`].
+//! 4. **One atomic commit** -- every genuinely new admission, the channel
+//!    objects whose publication was admitted, and the detached key grants
+//!    whose object is present and whose grantor and target each resolve to
+//!    a real, signature-verified device, are committed together in exactly
+//!    one [`hub_store::Store::commit_room_scoped_admission`] call. Nothing
+//!    this module rejects, and no object or key grant this module cannot
+//!    verify, is ever stored.
+//!
+//! No Automerge/CRDT document is built anywhere on this path (the
+//! "quadratic staging" risk this slice's plan calls out): every dependency
+//! and authorization decision above is either a direct point lookup or a
+//! call into the pure S3 reducer.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::PoisonError,
+};
+
+use hub_core::{
+    bounded::BoundedVec,
+    channel_object::derive_channel_object_commitment_digest,
+    channel_object_grant::ChannelObjectKeyGrant,
+    channel_publication::decode_scoped_channel_publication,
+    ids::{AccountId, ChannelObjectCommitmentDigest, RoomId, RoomOperationId, RoomScopeId},
+    room_operation::RoomOperationKind,
+    room_scope::{RoomScopeIdBody, derive_room_scope_id},
+    room_scoped_operation::{RoomScopedOperationShapeError, SignedRoomScopedOperation},
+    room_scoped_support::RoomScopedSupportOperation,
+    wire::WireVersion,
+};
+use hub_room::{
+    AcceptedRoomAccountAuthority, ScopedAuthorization, ScopedRejectReason,
+    ScopedSupportSignatureError,
+};
+use hub_store::{RoomScopedAdmissionBatch, RoomScopedAdmissionObject};
+
+use super::{ScopedRoomError, ScopedRoomUseCases, authoring, registry};
+
+/// Typed reason one batch operation is still pending after
+/// [`ScopedRoomUseCases::admit_batch`]. Owner decision 17: evidence that is
+/// simply unknown or not yet resolved is always pending, never rejected, so
+/// delivery order can never turn a genuinely valid operation into a
+/// permanent rejection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopedAdmissionPendingReason {
+    /// No accepted account authority is registered for this operation's
+    /// author account yet (see
+    /// [`ScopedRoomUseCases::register_account_authority`]), so its
+    /// historical signature cannot be checked.
+    UnknownAuthorAuthority { account_id: AccountId },
+    /// [`hub_room::authorize_scoped_operation`] reports evidence this
+    /// operation needs that is not admitted anywhere in this batch or the
+    /// durable store yet: each pair names the scope the missing reference
+    /// belongs to and its exact operation ID.
+    MissingReference {
+        missing: Vec<(RoomScopeIdBody, RoomOperationId)>,
+    },
+}
+
+/// One operation still pending admission; it remains in the room's bounded
+/// pending buffer and is retried on the next [`ScopedRoomUseCases::admit_batch`]
+/// call, including one supplying no new operations at all.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedAdmissionPending {
+    pub operation_id: RoomOperationId,
+    pub reason: ScopedAdmissionPendingReason,
+}
+
+/// A permanent, typed reason one batch operation was rejected. Rejected
+/// operations are never stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ScopedAdmissionRejectReason {
+    /// The operation's own ID does not recompute from its body, or the
+    /// body's shape is invalid.
+    Integrity(RoomScopedOperationShapeError),
+    /// The operation names a different room than the one being admitted
+    /// into.
+    WrongRoom,
+    /// The device signature does not verify under the author's accepted
+    /// historical authority -- a *registered* authority that itself
+    /// rejects the exact signature/device/manifest binding, never simply
+    /// "not yet known" (that is
+    /// [`ScopedAdmissionPendingReason::UnknownAuthorAuthority`]).
+    Signature(ScopedSupportSignatureError),
+    /// The S3 authorization reducer ([`hub_room::authorize_scoped_operation`])
+    /// rejects the operation outright.
+    Authorization(ScopedRejectReason),
+}
+
+/// One rejected operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScopedAdmissionRejection {
+    pub operation_id: RoomOperationId,
+    pub reason: ScopedAdmissionRejectReason,
+}
+
+/// Outcome of one [`ScopedRoomUseCases::admit_batch`] call.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct ScopedAdmissionReport {
+    pub admitted: Vec<RoomOperationId>,
+    pub pending: Vec<ScopedAdmissionPending>,
+    pub rejected: Vec<ScopedAdmissionRejection>,
+}
+
+/// Narrows one [`ScopedAdmissionRejectReason`] down to the S3 reducer's own
+/// [`ScopedRejectReason`], for [`super::ScopedImportReport`]'s source-compatible
+/// return type. `Integrity` and `Signature` are new admission-pipeline
+/// stages `import_operations` never distinguished before S10, so both fold
+/// into [`ScopedRejectReason::InvalidPayload`]; a caller that needs the
+/// precise reason should call [`ScopedRoomUseCases::admit_batch`] directly.
+pub(super) fn legacy_reject_reason(reason: &ScopedAdmissionRejectReason) -> ScopedRejectReason {
+    match reason {
+        ScopedAdmissionRejectReason::WrongRoom => ScopedRejectReason::WrongRoom,
+        ScopedAdmissionRejectReason::Authorization(reason) => *reason,
+        ScopedAdmissionRejectReason::Integrity(_) | ScopedAdmissionRejectReason::Signature(_) => {
+            ScopedRejectReason::InvalidPayload
+        }
+    }
+}
+
+impl ScopedRoomUseCases {
+    /// The full S10 inbound admission pipeline: see the module documentation
+    /// for the exact per-operation order and the one atomic commit this
+    /// performs. [`Self::import_operations`] is the public, source-stable
+    /// entry point that delegates here.
+    pub(super) fn admit_batch(
+        &self,
+        room_id: RoomId,
+        operations: Vec<SignedRoomScopedOperation>,
+        objects: Vec<RoomScopedAdmissionObject>,
+        key_grants: Vec<ChannelObjectKeyGrant>,
+    ) -> Result<ScopedAdmissionReport, ScopedRoomError> {
+        let owner = self.room_owner(room_id)?;
+        let _guard = owner.lock().unwrap_or_else(PoisonError::into_inner);
+        let store = self.app.store();
+
+        let existing_pending = self.app.scoped_room_runtime.peek_pending(room_id);
+        let mut seen = BTreeSet::new();
+        let mut candidates = Vec::new();
+        for operation in existing_pending.into_iter().chain(operations) {
+            if seen.insert(operation.unsigned.operation_id) {
+                candidates.push(operation);
+            }
+        }
+        if candidates.len() > registry::MAX_PENDING_IMPORT_OPERATIONS {
+            return Err(ScopedRoomError::PendingBufferOverflow { room_id });
+        }
+
+        let mut report = ScopedAdmissionReport::default();
+        let mut pending_operations = Vec::new();
+        let mut admitted_ops: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
+            BTreeMap::new();
+        let mut newly_admitted = Vec::new();
+        let mut resolved_authorities: BTreeMap<AccountId, AcceptedRoomAccountAuthority> =
+            BTreeMap::new();
+        let mut signature_passed: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
+            BTreeMap::new();
+
+        // Steps 1-2: integrity and historical signature, independent of
+        // every other candidate and of batch order.
+        for operation in candidates {
+            let operation_id = operation.unsigned.operation_id;
+            let scope = operation.unsigned.id_body.scope;
+            let author_account_id = operation.unsigned.id_body.author_account_id;
+
+            if scope.room_id != room_id {
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::WrongRoom,
+                });
+                continue;
+            }
+            if let Err(shape_error) = operation.validate_integrity() {
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::Integrity(shape_error),
+                });
+                continue;
+            }
+
+            let scope_id = derive_room_scope_id(&scope)?;
+            if store
+                .room_scoped_durable_operation(scope_id, operation_id)?
+                .is_some()
+            {
+                // Already durably admitted (an earlier call, or a
+                // redundant re-send): report it as admitted again rather
+                // than re-running this pipeline against a fold that would
+                // already contain it as its own duplicate.
+                report.admitted.push(operation_id);
+                admitted_ops.insert(operation_id, operation);
+                continue;
+            }
+
+            if !resolved_authorities.contains_key(&author_account_id) {
+                match self.resolve_authority(room_id, author_account_id) {
+                    Ok(authority) => {
+                        resolved_authorities.insert(author_account_id, authority);
+                    }
+                    Err(ScopedRoomError::AuthorityUnavailable { .. }) => {
+                        report.pending.push(ScopedAdmissionPending {
+                            operation_id,
+                            reason: ScopedAdmissionPendingReason::UnknownAuthorAuthority {
+                                account_id: author_account_id,
+                            },
+                        });
+                        pending_operations.push(operation);
+                        continue;
+                    }
+                    Err(other) => return Err(other),
+                }
+            }
+            let authority = resolved_authorities
+                .get(&author_account_id)
+                .expect("just resolved or already cached above");
+
+            let record = RoomScopedSupportOperation {
+                version: WireVersion::new(),
+                scope,
+                operation_id,
+            };
+            if let Err(signature_error) =
+                hub_room::verify_scoped_support_signature(&record, &operation, authority)
+            {
+                report.rejected.push(ScopedAdmissionRejection {
+                    operation_id,
+                    reason: ScopedAdmissionRejectReason::Signature(signature_error),
+                });
+                continue;
+            }
+
+            signature_passed.insert(operation_id, operation);
+        }
+
+        // Step 3: one reducer call over every scope any surviving candidate
+        // touches, folding in that scope's durable operations. See the
+        // module documentation for why this must be one call over the
+        // whole surviving batch rather than a per-operation, per-round loop.
+        if !signature_passed.is_empty() {
+            let mut scopes_by_id: BTreeMap<RoomScopeId, RoomScopeIdBody> = BTreeMap::new();
+            for operation in signature_passed.values() {
+                for scope in authoring::relevant_scopes_for_operation(operation)? {
+                    scopes_by_id.insert(derive_room_scope_id(&scope)?, scope);
+                }
+            }
+
+            let mut combined: BTreeMap<RoomOperationId, SignedRoomScopedOperation> =
+                BTreeMap::new();
+            for scope in scopes_by_id.into_values() {
+                for operation in authoring::fetch_scope_operations(store, scope)? {
+                    combined
+                        .entry(operation.unsigned.operation_id)
+                        .or_insert(operation);
+                }
+            }
+            for operation in signature_passed.values() {
+                combined
+                    .entry(operation.unsigned.operation_id)
+                    .or_insert_with(|| operation.clone());
+            }
+            let ops_vec: Vec<_> = combined.into_values().collect();
+            let state = hub_room::reduce_scoped_space(room_id, &ops_vec)?;
+
+            for (operation_id, operation) in signature_passed {
+                if state.is_admitted(operation_id) {
+                    report.admitted.push(operation_id);
+                    newly_admitted.push(operation.clone());
+                    admitted_ops.insert(operation_id, operation);
+                } else if let Some(reason) = state.rejection_reason(operation_id) {
+                    report.rejected.push(ScopedAdmissionRejection {
+                        operation_id,
+                        reason: ScopedAdmissionRejectReason::Authorization(*reason),
+                    });
+                } else {
+                    let missing = match hub_room::authorize_scoped_operation(&state, &operation) {
+                        ScopedAuthorization::Pending { missing } => missing,
+                        // Unreachable given `reduce_scoped_space`'s own
+                        // fixed-point invariant (a leftover operation's
+                        // final verdict is always `Pending` or `Reject`,
+                        // never `Admit`); kept total rather than panicking.
+                        ScopedAuthorization::Admit | ScopedAuthorization::Reject(_) => Vec::new(),
+                    };
+                    report.pending.push(ScopedAdmissionPending {
+                        operation_id,
+                        reason: ScopedAdmissionPendingReason::MissingReference { missing },
+                    });
+                    pending_operations.push(operation);
+                }
+            }
+        }
+
+        // Step 4a: which channel objects this batch may store -- exactly
+        // those whose commitment is named by an admitted `MESSAGE`
+        // operation's publication, whether newly admitted above or already
+        // durable.
+        let mut admitted_object_digests: BTreeSet<ChannelObjectCommitmentDigest> = BTreeSet::new();
+        for operation in admitted_ops.values() {
+            if operation.unsigned.id_body.operation_kind != RoomOperationKind::MESSAGE {
+                continue;
+            }
+            let Ok(publication) = decode_scoped_channel_publication(operation) else {
+                continue;
+            };
+            let Ok(digest) = derive_channel_object_commitment_digest(&publication.commitment)
+            else {
+                continue;
+            };
+            admitted_object_digests.insert(digest);
+        }
+
+        let mut objects_to_commit = Vec::new();
+        for object in objects {
+            let Ok(digest) = derive_channel_object_commitment_digest(&object.commitment) else {
+                continue;
+            };
+            if admitted_object_digests.contains(&digest) {
+                objects_to_commit.push(object);
+            }
+        }
+
+        // Step 4b: which detached key grants this batch may store -- the
+        // named object must be present (just admitted, or already durable),
+        // and both the grantor and target device must resolve to a real,
+        // signature-verified entry of a resolvable account authority.
+        // Anything that fails any of these checks is silently omitted, not
+        // an error for the batch: a key grant is not itself an admitted
+        // operation this report tracks.
+        let mut key_grants_to_commit = Vec::new();
+        for grant in key_grants {
+            if grant.validate_shape().is_err() {
+                continue;
+            }
+            let aad = grant.unsigned.aad;
+
+            let object_present = admitted_object_digests.contains(&aad.object_commitment_digest)
+                || store
+                    .room_scoped_object(aad.object_commitment_digest)?
+                    .is_some();
+            if !object_present {
+                continue;
+            }
+
+            if !resolved_authorities.contains_key(&aad.grantor_account_id) {
+                match self.resolve_authority(room_id, aad.grantor_account_id) {
+                    Ok(authority) => {
+                        resolved_authorities.insert(aad.grantor_account_id, authority);
+                    }
+                    Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                    Err(other) => return Err(other),
+                }
+            }
+            // Extract an owned copy of exactly what each check needs (a
+            // `Copy` public key, a `bool`) immediately, so no borrow of
+            // `resolved_authorities` is ever still live when this loop
+            // later mutates it for the other side's lookup.
+            let Some(grantor_signing_public_key) = resolved_authorities
+                .get(&aad.grantor_account_id)
+                .expect("just resolved or already cached above")
+                .manifests()
+                .active_device(
+                    aad.grantor_account_id,
+                    aad.grantor_manifest_id,
+                    aad.grantor_device_id,
+                    aad.grantor_device_generation,
+                )
+                .map(|entry| entry.signing_public_key)
+            else {
+                continue;
+            };
+            if hub_crypto::verify_channel_object_key_grant_signature(
+                grantor_signing_public_key,
+                &grant,
+            )
+            .is_err()
+            {
+                continue;
+            }
+
+            if !resolved_authorities.contains_key(&aad.target_account_id) {
+                match self.resolve_authority(room_id, aad.target_account_id) {
+                    Ok(authority) => {
+                        resolved_authorities.insert(aad.target_account_id, authority);
+                    }
+                    Err(ScopedRoomError::AuthorityUnavailable { .. }) => continue,
+                    Err(other) => return Err(other),
+                }
+            }
+            let target_device_known = resolved_authorities
+                .get(&aad.target_account_id)
+                .expect("just resolved or already cached above")
+                .manifests()
+                .active_device(
+                    aad.target_account_id,
+                    aad.target_manifest_id,
+                    aad.target_device_id,
+                    aad.target_device_generation,
+                )
+                .is_some();
+            if !target_device_known {
+                continue;
+            }
+
+            key_grants_to_commit.push(grant);
+        }
+
+        // Step 4c: exactly one atomic commit for everything this call
+        // admits.
+        if !newly_admitted.is_empty()
+            || !objects_to_commit.is_empty()
+            || !key_grants_to_commit.is_empty()
+        {
+            let authorities_for_commit = resolved_authorities
+                .into_iter()
+                .map(|(account_id, authority)| ((room_id, account_id), authority))
+                .collect::<BTreeMap<_, _>>();
+            let batch = RoomScopedAdmissionBatch {
+                room_id,
+                operations: BoundedVec::new(newly_admitted)?,
+                objects: BoundedVec::new(objects_to_commit)?,
+                key_grants: BoundedVec::new(key_grants_to_commit)?,
+            };
+            store.commit_room_scoped_admission(
+                &batch,
+                &authorities_for_commit,
+                authoring::SCOPED_ROOM_WORK_LIMIT,
+            )?;
+        }
+
+        self.app
+            .scoped_room_runtime
+            .set_pending(room_id, pending_operations);
+
+        Ok(report)
+    }
+}

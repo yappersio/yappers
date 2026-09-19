@@ -26,7 +26,7 @@ use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector, UnlockedLocalDevice};
 
-use super::{ScopedRoomError, authoring};
+use super::{ScopedRoomError, admission, authoring};
 
 /// One locally created account plus its data directory, closed over its own
 /// `HubApp`. `restart` closes and reopens it from the same directory to
@@ -235,11 +235,14 @@ fn move_message(
 /// Builds a validly signed, but authorizationally forged, `MESSAGE`
 /// operation: `author_device` genuinely signs it, but `grant_operation_id`
 /// names a channel-access grant that does not belong to `author_account_id`.
+/// `author_manifest_id` must be the author's real current manifest so the
+/// historical signature check passes and authorization is what rejects it.
 fn build_bogus_message(
     author_device: &DeviceKeyBundle,
     room_id: RoomId,
     channel_id: RoomChannelId,
     author_account_id: AccountId,
+    author_manifest_id: ManifestId,
     grant_operation_id: RoomOperationId,
     now_ms: u64,
 ) -> SignedRoomScopedOperation {
@@ -278,7 +281,7 @@ fn build_bogus_message(
         author_account_id,
         author_device_id: author_device.device_id(),
         author_device_generation: author_device.generation(),
-        author_manifest_id: ManifestId::from_bytes([5; 32]),
+        author_manifest_id,
         author_seq: 1,
         previous_operation_id: None,
         causal_parents: BoundedVec::new(Vec::new()).expect("empty causal parents"),
@@ -599,13 +602,34 @@ fn non_member_import_is_rejected() {
         .create_channel(owner.device(), room_id, "general", 1_010)
         .unwrap();
 
+    // S10 verifies the historical device signature before authorization
+    // runs, so the outsider's own accepted account authority must be
+    // registered here for the forged-grant rejection below to be reached at
+    // all (an unregistered author would otherwise be pending, never
+    // rejected -- owner decision 17).
+    owner.app.scoped_rooms().register_account_authority(
+        outsider
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
     // A real, admitted operation id that simply is not `outsider`'s grant.
     let owners_own_grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner.account_id());
+    let outsider_manifest_id = outsider
+        .app
+        .scoped_rooms()
+        .local_account_authority(room_id)
+        .unwrap()
+        .current_manifest()
+        .manifest_id;
     let bogus = build_bogus_message(
         outsider.device(),
         room_id,
         channel_id,
         outsider.account_id(),
+        outsider_manifest_id,
         owners_own_grant_id,
         2_000,
     );
@@ -879,4 +903,553 @@ fn message_key_grant_opens_for_recipient_device() {
         owner.device().signing_key().public_key(),
     );
     assert_eq!(plaintext, b"grant check");
+}
+
+// ADR 0055 plan slice S10 (inbound admission): `admit_batch` and the
+// `send_text` grant-sequence change it depends on.
+
+#[test]
+fn batch_admits_dependent_ops_in_one_commit() {
+    let owner = TestAccount::create("s10-owner-1");
+    let importer = TestAccount::create("s10-importer-1");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 1_030)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+
+    // Every operation this Space has ever admitted (Space, channel and
+    // writer-lane scopes), concatenated in dependency order and then fully
+    // reversed: the writer lane's own content ends up first, the Space
+    // genesis last.
+    let mut ops = space_ops(&owner.app, room_id);
+    ops.extend(channel_ops(&owner.app, room_id, channel_id));
+    ops.extend(
+        authoring::fetch_scope_operations(owner.app.store(), writer)
+            .expect("read writer lane operations"),
+    );
+    ops.reverse();
+
+    assert_eq!(
+        importer.app.store().room_scoped_revision(room_id).unwrap(),
+        0
+    );
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, ops.clone(), Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert_eq!(report.admitted.len(), ops.len());
+    assert_eq!(
+        importer.app.store().room_scoped_revision(room_id).unwrap(),
+        1
+    );
+}
+
+#[test]
+fn forged_signature_is_rejected_and_not_stored() {
+    let owner = TestAccount::create("s10-owner-2");
+    let importer = TestAccount::create("s10-importer-2");
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let mut forged = space_ops(&owner.app, room_id)
+        .into_iter()
+        .next()
+        .expect("space genesis operation exists");
+    let mut signature_bytes = *forged.device_signature.as_bytes();
+    signature_bytes[0] ^= 0xFF;
+    forged.device_signature = hub_core::wire::Ed25519Signature::from_bytes(signature_bytes);
+
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![forged.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    assert!(report.pending.is_empty());
+    assert_eq!(report.rejected.len(), 1);
+    assert_eq!(
+        report.rejected[0].operation_id,
+        forged.unsigned.operation_id
+    );
+    assert!(matches!(
+        report.rejected[0].reason,
+        admission::ScopedAdmissionRejectReason::Signature(_)
+    ));
+
+    let scope_id =
+        hub_core::room_scope::derive_room_scope_id(&authoring::space_scope(room_id)).unwrap();
+    assert_eq!(
+        importer
+            .app
+            .store()
+            .room_scoped_durable_operation(scope_id, forged.unsigned.operation_id)
+            .unwrap(),
+        None,
+        "a rejected operation must never be stored"
+    );
+}
+
+#[test]
+fn unknown_author_authority_is_pending_not_rejected() {
+    let owner = TestAccount::create("s10-owner-3");
+    let importer = TestAccount::create("s10-importer-3");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let genesis_op = space_ops(&owner.app, room_id)
+        .into_iter()
+        .next()
+        .expect("space genesis operation exists");
+
+    // `importer` never registered owner's account authority, and owner is
+    // not importer's own local account.
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![genesis_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), 1);
+    assert_eq!(
+        report.pending[0].operation_id,
+        genesis_op.unsigned.operation_id
+    );
+    assert!(matches!(
+        report.pending[0].reason,
+        admission::ScopedAdmissionPendingReason::UnknownAuthorAuthority { account_id }
+            if account_id == owner_account
+    ));
+}
+
+#[test]
+fn missing_previous_is_pending_then_admitted() {
+    let owner = TestAccount::create("s10-owner-4");
+    let importer = TestAccount::create("s10-importer-4");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let first = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "first", 1_030)
+        .unwrap();
+    let second = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "second", 1_040)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+    // Bring the importer up to date on everything except the writer lane's
+    // own content, so only the direct `previous_operation_id` chain is at
+    // stake below.
+    importer
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            space_ops(&owner.app, room_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+    importer
+        .app
+        .scoped_rooms()
+        .import_operations(
+            room_id,
+            channel_ops(&owner.app, room_id, channel_id),
+            Vec::new(),
+            Vec::new(),
+        )
+        .unwrap();
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read writer lane operations");
+    let opened_op = writer_ops
+        .iter()
+        .find(|op| op.unsigned.id_body.operation_kind == RoomOperationKind::WRITER_LANE_CONTROL)
+        .cloned()
+        .expect("writer lane OPENED operation exists");
+    let first_op = writer_ops
+        .iter()
+        .find(|op| op.unsigned.operation_id == first.operation_id)
+        .cloned()
+        .expect("first message operation exists");
+    let second_op = writer_ops
+        .iter()
+        .find(|op| op.unsigned.operation_id == second.operation_id)
+        .cloned()
+        .expect("second message operation exists");
+
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![second_op.clone()], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert_eq!(report.pending.len(), 1);
+    assert_eq!(
+        report.pending[0].operation_id,
+        second_op.unsigned.operation_id
+    );
+    assert!(matches!(
+        report.pending[0].reason,
+        admission::ScopedAdmissionPendingReason::MissingReference { .. }
+    ));
+
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, vec![opened_op, first_op], Vec::new(), Vec::new())
+        .unwrap();
+    assert!(report.rejected.is_empty(), "{report:?}");
+    assert!(report.pending.is_empty(), "{report:?}");
+    assert!(report.admitted.contains(&second_op.unsigned.operation_id));
+}
+
+#[test]
+fn duplicate_batch_is_idempotent() {
+    let owner = TestAccount::create("s10-owner-5");
+    let importer = TestAccount::create("s10-importer-5");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 1_030)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read writer lane operations");
+    let message_op = writer_ops
+        .iter()
+        .find(|op| op.unsigned.operation_id == sent.operation_id)
+        .cloned()
+        .expect("message operation exists");
+    let publication = hub_core::channel_publication::decode_scoped_channel_publication(&message_op)
+        .expect("decode channel publication");
+    let object_id =
+        hub_core::channel_object::derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object commitment digest");
+    let object = owner
+        .app
+        .store()
+        .room_scoped_object(object_id)
+        .expect("read channel object")
+        .expect("channel object is durable");
+    let grant = owner
+        .app
+        .store()
+        .room_scoped_key_grant(object_id, owner.device().device_id())
+        .expect("read key grant")
+        .expect("owner device has a self key grant");
+
+    let mut ops = space_ops(&owner.app, room_id);
+    ops.extend(channel_ops(&owner.app, room_id, channel_id));
+    ops.extend(writer_ops);
+
+    let first = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(
+            room_id,
+            ops.clone(),
+            vec![object.clone()],
+            vec![grant.clone()],
+        )
+        .unwrap();
+    assert!(first.rejected.is_empty(), "{first:?}");
+    assert!(first.pending.is_empty(), "{first:?}");
+    let revision_after_first = importer.app.store().room_scoped_revision(room_id).unwrap();
+    assert!(revision_after_first > 0);
+
+    let second = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, ops, vec![object], vec![grant])
+        .unwrap();
+    assert!(second.rejected.is_empty(), "{second:?}");
+    assert!(second.pending.is_empty(), "{second:?}");
+
+    let mut first_admitted = first.admitted.clone();
+    first_admitted.sort_unstable();
+    let mut second_admitted = second.admitted.clone();
+    second_admitted.sort_unstable();
+    assert_eq!(second_admitted, first_admitted);
+    assert_eq!(
+        importer.app.store().room_scoped_revision(room_id).unwrap(),
+        revision_after_first,
+        "resending the exact same batch must not bump the revision again"
+    );
+}
+
+#[test]
+fn key_grant_for_unadmitted_object_is_not_stored() {
+    let owner = TestAccount::create("s10-owner-6");
+    let importer = TestAccount::create("s10-importer-6");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+    let sent = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "hello", 1_030)
+        .unwrap();
+
+    importer.app.scoped_rooms().register_account_authority(
+        owner
+            .app
+            .scoped_rooms()
+            .local_account_authority(room_id)
+            .unwrap(),
+    );
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let message_op = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read writer lane operations")
+        .into_iter()
+        .find(|op| op.unsigned.operation_id == sent.operation_id)
+        .expect("message operation exists");
+    let publication = hub_core::channel_publication::decode_scoped_channel_publication(&message_op)
+        .expect("decode channel publication");
+    let object_id =
+        hub_core::channel_object::derive_channel_object_commitment_digest(&publication.commitment)
+            .expect("derive channel object commitment digest");
+    let grant = owner
+        .app
+        .store()
+        .room_scoped_key_grant(object_id, owner.device().device_id())
+        .expect("read key grant")
+        .expect("owner device has a self key grant");
+
+    // Import only the detached key grant, deliberately omitting both the
+    // message operation and its channel object, so the object this grant
+    // names is never admitted at the importer.
+    let report = importer
+        .app
+        .scoped_rooms()
+        .admit_batch(room_id, Vec::new(), Vec::new(), vec![grant])
+        .unwrap();
+    assert!(report.admitted.is_empty());
+    assert!(report.pending.is_empty());
+    assert!(report.rejected.is_empty());
+
+    assert_eq!(
+        importer
+            .app
+            .store()
+            .room_scoped_key_grant(object_id, owner.device().device_id())
+            .unwrap(),
+        None,
+        "a key grant for an unadmitted object must never be stored"
+    );
+}
+
+#[test]
+fn grant_sequence_increases_without_clock() {
+    let owner = TestAccount::create("s10-owner-7");
+    let owner_account = owner.account_id();
+
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(owner.device(), "Space", 1_000)
+        .unwrap();
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(owner.device(), room_id, "general", 1_010)
+        .unwrap();
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(owner.device(), room_id, channel_id, 1_020)
+        .unwrap();
+
+    let first = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "first", 5_000)
+        .unwrap();
+    // The same or an earlier `now_ms` than the previous send: the grant
+    // sequence must still strictly increase.
+    let second = owner
+        .app
+        .scoped_rooms()
+        .send_text(owner.device(), room_id, channel_id, "second", 1_000)
+        .unwrap();
+
+    let grant_id = channel_grant_id(&owner.app, room_id, channel_id, owner_account);
+    let writer = authoring::writer_scope(room_id, channel_id, owner_account, grant_id);
+    let writer_ops = authoring::fetch_scope_operations(owner.app.store(), writer)
+        .expect("read writer lane operations");
+    let first_op = writer_ops
+        .iter()
+        .find(|op| op.unsigned.operation_id == first.operation_id)
+        .expect("first message operation exists");
+    let second_op = writer_ops
+        .iter()
+        .find(|op| op.unsigned.operation_id == second.operation_id)
+        .expect("second message operation exists");
+
+    let first_publication =
+        hub_core::channel_publication::decode_scoped_channel_publication(first_op)
+            .expect("decode first channel publication");
+    let second_publication =
+        hub_core::channel_publication::decode_scoped_channel_publication(second_op)
+            .expect("decode second channel publication");
+    let first_object_id = hub_core::channel_object::derive_channel_object_commitment_digest(
+        &first_publication.commitment,
+    )
+    .unwrap();
+    let second_object_id = hub_core::channel_object::derive_channel_object_commitment_digest(
+        &second_publication.commitment,
+    )
+    .unwrap();
+
+    let first_grant = owner
+        .app
+        .store()
+        .room_scoped_key_grant(first_object_id, owner.device().device_id())
+        .unwrap()
+        .expect("owner device has a self key grant for the first message");
+    let second_grant = owner
+        .app
+        .store()
+        .room_scoped_key_grant(second_object_id, owner.device().device_id())
+        .unwrap()
+        .expect("owner device has a self key grant for the second message");
+
+    assert_eq!(first_grant.unsigned.aad.grant_sequence, 1);
+    assert_eq!(second_grant.unsigned.aad.grant_sequence, 2);
+    assert!(second_grant.unsigned.aad.grant_sequence > first_grant.unsigned.aad.grant_sequence);
+
+    assert_eq!(
+        owner
+            .app
+            .store()
+            .room_scoped_key_grant_sequence(owner.device().device_id(), owner.device().device_id())
+            .unwrap(),
+        Some(2)
+    );
 }

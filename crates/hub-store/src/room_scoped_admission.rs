@@ -105,6 +105,20 @@ pub const MAX_ROOM_SCOPED_ADMISSION_KEY_GRANTS: usize = MAX_ROOM_SCOPED_ADMISSIO
 /// `SCOPE_LOG` document rows already enforce on their head list, as this
 /// table's per-(scope, generation) head-set ceiling.
 const MAX_ROOM_SCOPED_ADMISSION_HEADS: usize = DOCUMENT_SYNC_HEADS;
+/// Bounds [`Store::room_scoped_known_rooms`]'s result: the number of
+/// distinct rooms one store's `ROOM_SCOPED_ADMISSION_SCOPES` registry may
+/// hold before a read refuses rather than silently truncating. Nothing in
+/// this slice's data model caps how many rooms one device can locally know
+/// about, so this is a fresh, deliberately generous MVP ceiling rather than
+/// a reused, unrelated bound.
+pub const MAX_ROOM_SCOPED_KNOWN_ROOMS: usize = 4_096;
+/// Bounds [`Store::room_scoped_known_scopes`]'s result: the number of
+/// distinct scopes registered for one room. Reuses
+/// [`MAX_ROOM_SCOPED_ADMISSION_OPERATIONS`] (the S3 reducer's own per-room
+/// operation ceiling): a room can never register more distinct scopes than
+/// operations it could ever have admitted to canonicalize them in the first
+/// place.
+pub const MAX_ROOM_SCOPED_KNOWN_SCOPES: usize = MAX_ROOM_SCOPED_ADMISSION_OPERATIONS;
 /// G10 keeps channel-object ciphertext transport inline-only for the MVP.
 /// Bounds the exact largest ciphertext
 /// [`hub_crypto::channel_object::encrypt_channel_object`] can ever produce:
@@ -447,6 +461,32 @@ impl Store {
             .unwrap_or(0))
     }
 
+    /// The current key-grant sequence high-water mark for one exact
+    /// (grantor device, target device) pair (G10: strictly increasing per
+    /// pair), or `None` if no key grant has ever been admitted for it. The
+    /// read-only counterpart of this module's own
+    /// `read_grant_high_water_in_write`/`write_grant_high_water_in_write`
+    /// pair, which every admitted key grant's strict-monotonicity check
+    /// already maintains; exposed publicly so a caller authoring a new
+    /// grant (see `hub_app::scoped_room::ScopedRoomUseCases::send_text`) can
+    /// derive its next sequence without depending on a strictly increasing
+    /// clock.
+    pub fn room_scoped_key_grant_sequence(
+        &self,
+        grantor_device_id: DeviceId,
+        target_device_id: DeviceId,
+    ) -> Result<Option<u64>, RoomScopedAdmissionError> {
+        let key = grant_sequence_key(grantor_device_id, target_device_id);
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_GRANT_SEQUENCE)
+            .map_err(StoreError::from)?;
+        Ok(table
+            .get(key.as_slice())
+            .map_err(StoreError::from)?
+            .map(|value| value.value()))
+    }
+
     /// One durable channel object by its commitment digest, alongside the
     /// exact ciphertext bytes admitted for it.
     pub fn room_scoped_object(
@@ -514,6 +554,74 @@ impl Store {
         }
         let closure = self.room_scoped_durable_closure(scope_id, &heads, &[], work_limit)?;
         Ok(closure.into_values().collect())
+    }
+
+    /// Every room this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
+    /// ever recorded a scope for, sorted and deduplicated. A room appears
+    /// here as soon as [`Store::commit_room_scoped_admission`] has admitted
+    /// an operation, channel object or key grant naming any single scope for
+    /// it -- typically its own genesis first -- and stays here for as long
+    /// as this store exists; the registry is never pruned. Bounded by
+    /// [`MAX_ROOM_SCOPED_KNOWN_ROOMS`].
+    pub fn room_scoped_known_rooms(&self) -> Result<Vec<RoomId>, RoomScopedAdmissionError> {
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .map_err(StoreError::from)?;
+        let mut rooms = BTreeSet::new();
+        for entry in table.iter().map_err(StoreError::from)? {
+            let (key, _value) = entry.map_err(StoreError::from)?;
+            let bytes = key.value();
+            if bytes.len() != 64 {
+                return Err(corrupt().into());
+            }
+            let room_id_bytes: [u8; 32] = bytes[..32].try_into().map_err(|_| corrupt())?;
+            rooms.insert(RoomId::from_bytes(room_id_bytes));
+            if rooms.len() > MAX_ROOM_SCOPED_KNOWN_ROOMS {
+                return Err(RoomScopedAdmissionError::KnownRoomsLimit {
+                    limit: MAX_ROOM_SCOPED_KNOWN_ROOMS,
+                });
+            }
+        }
+        Ok(rooms.into_iter().collect())
+    }
+
+    /// Every scope this store's `ROOM_SCOPED_ADMISSION_SCOPES` registry has
+    /// recorded for `room_id`, in key order (room_id then scope_id bytes).
+    /// Bounded by [`MAX_ROOM_SCOPED_KNOWN_SCOPES`].
+    pub fn room_scoped_known_scopes(
+        &self,
+        room_id: RoomId,
+    ) -> Result<Vec<RoomScopeIdBody>, RoomScopedAdmissionError> {
+        let mut start = [0_u8; 64];
+        start[..32].copy_from_slice(room_id.as_bytes());
+        let mut end = start;
+        end[32..].fill(u8::MAX);
+
+        let read = self.database().begin_read().map_err(StoreError::from)?;
+        let table = read
+            .open_table(schema::ROOM_SCOPED_ADMISSION_SCOPES)
+            .map_err(StoreError::from)?;
+        let mut scopes = Vec::new();
+        for entry in table
+            .range(start.as_slice()..=end.as_slice())
+            .map_err(StoreError::from)?
+        {
+            let (_key, value) = entry.map_err(StoreError::from)?;
+            let scope: RoomScopeIdBody =
+                decode_canonical_body(value.value()).map_err(|_| corrupt())?;
+            if scope.room_id != room_id {
+                return Err(corrupt().into());
+            }
+            if scopes.len() >= MAX_ROOM_SCOPED_KNOWN_SCOPES {
+                return Err(RoomScopedAdmissionError::KnownScopesLimit {
+                    room_id,
+                    limit: MAX_ROOM_SCOPED_KNOWN_SCOPES,
+                });
+            }
+            scopes.push(scope);
+        }
+        Ok(scopes)
     }
 }
 
@@ -894,6 +1002,12 @@ pub enum RoomScopedAdmissionError {
         "room scoped admission promoted operation row does not stably re-read back as the bytes just written"
     )]
     StableReadMismatch,
+    #[error("room scoped admission has more distinct known rooms than the read bound of {limit}")]
+    KnownRoomsLimit { limit: usize },
+    #[error(
+        "room scoped admission room {room_id:?} has more known scopes than the read bound of {limit}"
+    )]
+    KnownScopesLimit { room_id: RoomId, limit: usize },
 }
 
 #[cfg(test)]
