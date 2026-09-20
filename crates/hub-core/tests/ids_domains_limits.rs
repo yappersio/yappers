@@ -3,7 +3,7 @@ use hub_core::domains::{
     signature_preimage,
 };
 use hub_core::ids::{
-    AccountId, DeliveryId, DeviceId, HubCardGovernanceBootstrapAnchorId,
+    AccountId, ChannelKeyEpochId, DeliveryId, DeviceId, HubCardGovernanceBootstrapAnchorId,
     HubCardGovernanceBootstrapEnvelopeDigest, HubCardGovernanceBootstrapEvidenceSetHash,
     HubCardGovernanceBootstrapPageId, HubCardGovernanceBootstrapRequestId, HubCardHash,
     MailboxItemId, MailboxLeaseId, MailboxRequestId, ManifestAuthorityBindingId,
@@ -43,6 +43,7 @@ fn fixed_ids_preserve_exact_bytes_and_postcard_shape() {
     assert_eq!(ManifestAuthorityEnvelopeDigest::BYTE_LEN, 32);
     assert_eq!(ReceiptAuthoritySubjectId::BYTE_LEN, 32);
     assert_eq!(RoomSiblingAuthoritySubjectId::BYTE_LEN, 32);
+    assert_eq!(ChannelKeyEpochId::BYTE_LEN, 32);
 
     let delivery = DeliveryId::from_bytes([0xa5; 16]);
     assert_eq!(
@@ -390,6 +391,11 @@ fn signature_domain_registry_is_exact() {
             MessageType::RoomSync,
         ),
         (
+            SignatureDomain::ChannelEpochKeyGrant,
+            b"hub.channel-epoch-key-grant-signature.v1".as_slice(),
+            MessageType::RoomSync,
+        ),
+        (
             SignatureDomain::MediaKeyGrant,
             b"hub.media-key-grant-signature.v1".as_slice(),
             MessageType::LiveAudio,
@@ -486,6 +492,18 @@ fn aad_domains_are_closed_transcripts() {
         b"hub.space-attachment-key-grant-aad.v1"
     );
     assert_eq!(
+        AadDomain::ChannelEpochKeyGrant.message_type(),
+        MessageType::RoomSync
+    );
+    assert_eq!(
+        AadDomain::ChannelEpochKeyGrant.as_bytes(),
+        b"hub.channel-epoch-key-grant-aad.v1"
+    );
+    assert_ne!(
+        aad_transcript(AadDomain::ChannelEpochKeyGrant, b"same-body").unwrap(),
+        aad_transcript(AadDomain::ChannelObjectKeyGrant, b"same-body").unwrap()
+    );
+    assert_eq!(
         AadDomain::MediaKeyGrant.message_type(),
         MessageType::LiveAudio
     );
@@ -557,6 +575,10 @@ fn identifier_domain_registry_is_exact() {
         (
             IdentifierDomain::ChannelObjectCommitment,
             "hub.channel-object-commitment.v1",
+        ),
+        (
+            IdentifierDomain::ChannelKeyEpochId,
+            "hub.channel-key-epoch-id.v1",
         ),
         (IdentifierDomain::Manifest, "hub.manifest-id.v1"),
         (IdentifierDomain::EncryptionKey, "hub.encryption-key-id.v1"),
@@ -713,6 +735,8 @@ fn key_v1_limits_and_type_profiles_are_exact() {
     assert_eq!(limits::PRIVATE_RELATIONSHIP_POLICY_BODY_BYTES, 512);
     assert_eq!(limits::RELATIONSHIP_LANE_OVERFLOW_EVENTS, 65);
     assert_eq!(limits::RELATIONSHIP_SELECTOR_OVERFLOW_SELECTORS, 33);
+    assert_eq!(limits::CHANNEL_KEY_EPOCH_ID_BODY_BYTES, 171);
+    assert_eq!(limits::CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, 206);
     assert_eq!(
         hub_core::hub_card_governance_bootstrap::MAX_HUB_CARD_GOVERNANCE_BOOTSTRAP_AGGREGATE_CLOSURE_BYTES,
         64 * 1024 * 1024

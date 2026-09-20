@@ -5,18 +5,19 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use crate::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     codec::{
         CanonicalBody, CanonicalShapeError, CanonicalWireError, decode_canonical_body,
         encode_canonical_body, private,
     },
     domains::IdentifierDomain,
-    ids::{AccountId, DeviceId, RoomId, RoomOperationId},
+    ids::{AccountId, ChannelKeyEpochId, DeviceId, RoomId, RoomOperationId},
     limits::{
-        ROOM_CHANNEL_CREATED_ACTION_BYTES, ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES,
-        ROOM_SCOPED_GENESIS_ID_BODY_BYTES, ROOM_SCOPED_OBSERVED_BANS,
-        ROOM_SPACE_CREATED_ACTION_BYTES, ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES,
-        ROOM_TARGET_INVITE_BODY_BYTES, ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES,
-        ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
+        CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES, ROOM_CHANNEL_CREATED_ACTION_BYTES,
+        ROOM_LANE_MAP_HEADS, ROOM_SCOPED_CONTROL_BODY_BYTES, ROOM_SCOPED_GENESIS_ID_BODY_BYTES,
+        ROOM_SCOPED_OBSERVED_BANS, ROOM_SPACE_CREATED_ACTION_BYTES,
+        ROOM_TARGET_INVITE_ACCEPTANCE_BODY_BYTES, ROOM_TARGET_INVITE_BODY_BYTES,
+        ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES, ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS,
     },
     room::RoomName,
     room_channel::RoomChannelName,
@@ -61,13 +62,22 @@ closed_kind!(
     TARGET_INVITE_ACCEPTED = 6,
     TARGET_INVITE_CANCELLED = 7,
     SPACE_CREATED = 8,
-    CHANNEL_CREATED = 9
+    CHANNEL_CREATED = 9,
+    CHANNEL_KEY_EPOCH = 10
 );
 closed_kind!(RoomScopedDenialKind, GRANT_REVOKED = 1, ACCOUNT_BANNED = 2);
 // Single closed variant today; a future authority scheme gets its own code
 // without a wire-breaking change to the enclosing action.
 closed_kind!(RoomSpaceCreatedKind, GENESIS = 1);
 closed_kind!(RoomChannelCreatedKind, GENESIS = 1);
+// Why this epoch replaced the previous one (ADR 0055 owner decision 20).
+// MEMBERSHIP_CHANGED/ROTATED name the previous epoch; INITIAL does not.
+closed_kind!(
+    ChannelKeyEpochReasonKind,
+    INITIAL = 1,
+    MEMBERSHIP_CHANGED = 2,
+    ROTATED = 3
+);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedCutoffCommitment {
@@ -264,6 +274,37 @@ impl RoomChannelCreatedAction {
     }
 }
 
+/// Announces which channel epoch key is now current and why. The enclosing
+/// scoped operation supplies room, channel and issuer proof; this payload
+/// carries no key material -- only the metadata every replica needs to agree
+/// on the current epoch (ADR 0055 owner decision 20). Its context checker
+/// binds it to the exact issuer and, when a previous epoch is named, checks
+/// that the named epoch strictly increases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelKeyEpochAnnouncementAction {
+    pub version: WireVersion,
+    pub epoch: ChannelKeyEpochIdBody,
+    pub reason: ChannelKeyEpochReasonKind,
+    pub previous_epoch_id: Option<ChannelKeyEpochId>,
+}
+
+impl ChannelKeyEpochAnnouncementAction {
+    pub fn validate_shape(&self) -> Result<(), RoomScopedControlShapeError> {
+        self.epoch
+            .validate_shape()
+            .map_err(|_| RoomScopedControlShapeError::InvalidChannelKeyEpoch)?;
+        match (self.reason, self.previous_epoch_id) {
+            (ChannelKeyEpochReasonKind::INITIAL, None) => {}
+            (
+                ChannelKeyEpochReasonKind::MEMBERSHIP_CHANGED | ChannelKeyEpochReasonKind::ROTATED,
+                Some(id),
+            ) if id.as_bytes() != &[0; 32] => {}
+            _ => return Err(RoomScopedControlShapeError::InvalidEpochReason),
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomScopedControlAction {
     pub version: WireVersion,
@@ -282,6 +323,7 @@ pub enum DecodedRoomScopedControlAction {
     TargetInviteCancelled(RoomTargetInviteCancellationAction),
     SpaceCreated(RoomSpaceCreatedAction),
     ChannelCreated(RoomChannelCreatedAction),
+    ChannelKeyEpoch(ChannelKeyEpochAnnouncementAction),
 }
 
 impl RoomChannelAccessGrantedAction {
@@ -393,6 +435,11 @@ impl RoomScopedControlAction {
     pub fn channel_created(body: &RoomChannelCreatedAction) -> Result<Self, CanonicalWireError> {
         Self::encode(RoomScopedControlKind::CHANNEL_CREATED, body)
     }
+    pub fn channel_key_epoch(
+        body: &ChannelKeyEpochAnnouncementAction,
+    ) -> Result<Self, CanonicalWireError> {
+        Self::encode(RoomScopedControlKind::CHANNEL_KEY_EPOCH, body)
+    }
 
     fn encode<T: CanonicalBody>(
         kind: RoomScopedControlKind,
@@ -441,6 +488,8 @@ impl RoomScopedControlAction {
                 .map(DecodedRoomScopedControlAction::SpaceCreated),
             RoomScopedControlKind::CHANNEL_CREATED => decode_canonical_body(self.body.as_slice())
                 .map(DecodedRoomScopedControlAction::ChannelCreated),
+            RoomScopedControlKind::CHANNEL_KEY_EPOCH => decode_canonical_body(self.body.as_slice())
+                .map(DecodedRoomScopedControlAction::ChannelKeyEpoch),
             _ => unreachable!("closed control kind"),
         }
     }
@@ -480,6 +529,7 @@ pub fn decode_room_scoped_control_action(
         DecodedRoomScopedControlAction::ChannelCreated(_) => {
             channel_scope && operation.authority.channel_proof.is_none()
         }
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(_) => channel,
     };
     if !allowed {
         return Err(RoomScopedControlDecodeError::WrongScope);
@@ -619,6 +669,47 @@ pub fn validate_channel_created_context(
     Ok(())
 }
 
+/// Binding only; does not verify the device signature, issuer permission or
+/// that this announcement is the channel's still-current epoch. `previous`
+/// must be supplied whenever the announcement itself names a previous epoch
+/// (`MEMBERSHIP_CHANGED`/`ROTATED`); its identity must then equal the named
+/// `previous_epoch_id` and its epoch number must be strictly smaller than
+/// the announcement's own. Full authority/causal replay of both the
+/// announcement and its named predecessor remain required separately.
+pub fn validate_channel_key_epoch_context(
+    operation: &SignedRoomScopedOperation,
+    previous: Option<&ChannelKeyEpochIdBody>,
+) -> Result<(), ChannelKeyEpochContextError> {
+    let DecodedRoomScopedControlAction::ChannelKeyEpoch(action) =
+        decode_room_scoped_control_action(operation)?
+    else {
+        return Err(ChannelKeyEpochContextError::WrongAction);
+    };
+    let body = &operation.unsigned.id_body;
+    if body.scope.kind != RoomScopeKind::CHANNEL_AUTHORITY
+        || body.scope.channel_id != Some(action.epoch.channel_id)
+        || body.scope.room_id != action.epoch.room_id
+        || body.author_account_id != action.epoch.issuer_account_id
+        || body.author_device_id != action.epoch.issuer_device_id
+        || body.author_device_generation != action.epoch.issuer_device_generation
+    {
+        return Err(ChannelKeyEpochContextError::BindingMismatch);
+    }
+    match (action.previous_epoch_id, previous) {
+        (None, _) => Ok(()),
+        (Some(_), None) => Err(ChannelKeyEpochContextError::MissingPreviousEpoch),
+        (Some(id), Some(previous)) => {
+            if id != derive_channel_key_epoch_id(previous)? {
+                return Err(ChannelKeyEpochContextError::BindingMismatch);
+            }
+            if action.epoch.epoch <= previous.epoch {
+                return Err(ChannelKeyEpochContextError::NonIncreasingEpoch);
+            }
+            Ok(())
+        }
+    }
+}
+
 macro_rules! canonical {
     ($body:ty, $name:literal) => {
         impl private::Sealed for $body {}
@@ -701,6 +792,15 @@ impl CanonicalBody for RoomChannelCreatedAction {
             .map_err(|_| CanonicalShapeError::new("invalid channel created action"))
     }
 }
+impl private::Sealed for ChannelKeyEpochAnnouncementAction {}
+impl CanonicalBody for ChannelKeyEpochAnnouncementAction {
+    const BODY_NAME: &'static str = "channel-key-epoch-announcement-action-v1";
+    const MAX_BODY_BYTES: usize = CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES;
+    fn validate_shape(&self) -> Result<(), CanonicalShapeError> {
+        self.validate_shape()
+            .map_err(|_| CanonicalShapeError::new("invalid channel key epoch announcement"))
+    }
+}
 impl private::Sealed for RoomScopedControlAction {}
 impl CanonicalBody for RoomScopedControlAction {
     const BODY_NAME: &'static str = "room-scoped-control-action-v1";
@@ -734,6 +834,10 @@ pub enum RoomScopedControlShapeError {
     InvalidChannel,
     #[error("inline signed target join request is invalid")]
     InvalidJoinRequest,
+    #[error("channel key epoch id body is invalid")]
+    InvalidChannelKeyEpoch,
+    #[error("channel key epoch reason and previous-epoch selector do not match")]
+    InvalidEpochReason,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -790,6 +894,22 @@ pub enum RoomChannelCreatedContextError {
     WrongAction,
     #[error("channel scope, channel id or channel proof binding does not match")]
     BindingMismatch,
+    #[error(transparent)]
+    Control(#[from] RoomScopedControlDecodeError),
+    #[error(transparent)]
+    Canonical(#[from] CanonicalWireError),
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ChannelKeyEpochContextError {
+    #[error("channel key epoch context has the wrong control action")]
+    WrongAction,
+    #[error("channel key epoch scope, channel or issuer binding does not match")]
+    BindingMismatch,
+    #[error("channel key epoch names a previous epoch but none was supplied for comparison")]
+    MissingPreviousEpoch,
+    #[error("channel key epoch is not strictly greater than its named previous epoch")]
+    NonIncreasingEpoch,
     #[error(transparent)]
     Control(#[from] RoomScopedControlDecodeError),
     #[error(transparent)]

@@ -529,3 +529,8 @@ fixed_id!(
     RoomScopedWriterLaneId,
     32
 );
+fixed_id!(
+    /// Domain-separated identity of one channel epoch key announcement (ADR 0055 decision 20).
+    ChannelKeyEpochId,
+    32
+);

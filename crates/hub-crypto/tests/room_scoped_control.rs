@@ -324,7 +324,8 @@ fn scoped_control_signature_rejects_rebound_denial_subject_witness_and_observed_
                     unreachable!("this regression selects only denial vectors")
                 }
                 DecodedRoomScopedControlAction::SpaceCreated(_)
-                | DecodedRoomScopedControlAction::ChannelCreated(_) => {
+                | DecodedRoomScopedControlAction::ChannelCreated(_)
+                | DecodedRoomScopedControlAction::ChannelKeyEpoch(_) => {
                     unreachable!("this regression selects only denial vectors")
                 }
             };

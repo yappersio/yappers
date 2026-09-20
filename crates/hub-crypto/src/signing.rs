@@ -1,8 +1,11 @@
 //! Typed canonical signing and strict verification.
 
+mod channel_epoch_key_grant;
 mod channel_object_grant;
 mod media_admission;
 mod media_key_grant;
+pub(crate) use channel_epoch_key_grant::sign_channel_epoch_key_grant;
+pub use channel_epoch_key_grant::verify_channel_epoch_key_grant_signature;
 pub(crate) use channel_object_grant::sign_channel_object_key_grant;
 pub use channel_object_grant::verify_channel_object_key_grant_signature;
 mod room_target_join;

@@ -20,6 +20,10 @@ pub const ROOM_TARGET_INVITE_CANCELLATION_BODY_BYTES: usize = 33;
 pub const ROOM_SCOPED_MESSAGE_ID_BODY_BYTES: usize = 129;
 pub const CHANNEL_OBJECT_IDENTITY_BYTES: usize = 366;
 pub const CHANNEL_OBJECT_COMMITMENT_BYTES: usize = 446;
+/// V1 byte + four fixed 32-byte selectors + two maximum u32 varints + 32-byte nonce.
+pub const CHANNEL_KEY_EPOCH_ID_BODY_BYTES: usize = 171;
+/// V1 byte + channel key epoch id body + reason byte + optional 32-byte previous epoch id.
+pub const CHANNEL_KEY_EPOCH_ANNOUNCEMENT_ACTION_BYTES: usize = 206;
 pub const ROOM_TARGET_INVITE_DEFAULT_LIFETIME_MS: u64 = 7 * 24 * 60 * 60 * 1_000;
 pub const FRIEND_REQUEST_REJECTION_COOLDOWN_MS: u64 = 24 * 60 * 60 * 1_000;
 pub const MEDIA_ADMISSION_LEASE_UNSIGNED_BYTES: usize = 254;

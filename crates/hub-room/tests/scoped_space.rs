@@ -5,6 +5,7 @@
 
 use hub_core::{
     bounded::{BoundedBytes, BoundedVec},
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     channel_object::{
         ChannelObjectCommitment, ChannelObjectIdentity, ChannelObjectKind, RoomScopedMessageIdBody,
         derive_channel_object_id,
@@ -26,6 +27,7 @@ use hub_core::{
         derive_room_scope_id,
     },
     room_scoped_control::{
+        ChannelKeyEpochAnnouncementAction, ChannelKeyEpochReasonKind,
         RoomChannelAccessGrantedAction, RoomChannelCreatedAction, RoomChannelCreatedKind,
         RoomScopedControlAction, RoomScopedGenesisIdBody, RoomSpaceCreatedAction,
         RoomSpaceCreatedKind, RoomTargetInviteAcceptanceAction, RoomTargetInviteAction,
@@ -425,6 +427,62 @@ fn grant_operation(
     )
 }
 
+fn channel_key_epoch_body(
+    issuer_key: &DeviceKeyBundle,
+    issuer_account: AccountId,
+    room: RoomId,
+    channel: RoomChannelId,
+    epoch: u32,
+    nonce: [u8; 32],
+) -> ChannelKeyEpochIdBody {
+    ChannelKeyEpochIdBody {
+        version: WireVersion::new(),
+        room_id: room,
+        channel_id: channel,
+        epoch,
+        issuer_account_id: issuer_account,
+        issuer_device_id: issuer_key.device_id(),
+        issuer_device_generation: issuer_key.generation(),
+        nonce,
+    }
+}
+
+fn channel_key_epoch_operation(
+    author_key: &DeviceKeyBundle,
+    author_account: AccountId,
+    author_manifest: ManifestId,
+    room: RoomId,
+    channel: RoomChannelId,
+    epoch: ChannelKeyEpochIdBody,
+    reason: ChannelKeyEpochReasonKind,
+    previous_epoch: Option<ChannelKeyEpochIdBody>,
+    author_seq: u64,
+    previous_operation_id: Option<RoomOperationId>,
+    created_at_ms: u64,
+) -> SignedRoomScopedOperation {
+    let previous_epoch_id = previous_epoch.map(|body| derive_channel_key_epoch_id(&body).unwrap());
+    let action = ChannelKeyEpochAnnouncementAction {
+        version: WireVersion::new(),
+        epoch,
+        reason,
+        previous_epoch_id,
+    };
+    let control = RoomScopedControlAction::channel_key_epoch(&action).unwrap();
+    build_operation(
+        channel_scope(room, channel),
+        author_key,
+        author_account,
+        author_manifest,
+        author_seq,
+        previous_operation_id,
+        vec![],
+        channel_grant_authority(room, channel),
+        created_at_ms,
+        RoomOperationKind::GOVERNANCE,
+        encode_canonical_body(&control).unwrap(),
+    )
+}
+
 fn opened_operation(
     key: &DeviceKeyBundle,
     account: AccountId,
@@ -548,6 +606,8 @@ struct World {
     member_key: DeviceKeyBundle,
     genesis_op: SignedRoomScopedOperation,
     channel_op: SignedRoomScopedOperation,
+    epoch_op: SignedRoomScopedOperation,
+    epoch_body: ChannelKeyEpochIdBody,
     owner_grant_op: SignedRoomScopedOperation,
     invite_op: SignedRoomScopedOperation,
     accept_op: SignedRoomScopedOperation,
@@ -564,14 +624,28 @@ fn build_world() -> World {
     let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
     let (channel_op, channel) =
         channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let epoch_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let epoch_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_015,
+    );
     let owner_grant_op = grant_operation(
         &owner_key,
         room,
         channel,
         OWNER,
         genesis_op.unsigned.operation_id,
-        2,
-        Some(channel_op.unsigned.operation_id),
+        3,
+        Some(epoch_op.unsigned.operation_id),
         1_020,
     );
     let invite_op = invite_created_operation(
@@ -602,7 +676,7 @@ fn build_world() -> World {
         channel,
         MEMBER,
         accept_op.unsigned.operation_id,
-        3,
+        4,
         Some(owner_grant_op.unsigned.operation_id),
         1_050,
     );
@@ -661,6 +735,8 @@ fn build_world() -> World {
         member_key,
         genesis_op,
         channel_op,
+        epoch_op,
+        epoch_body,
         owner_grant_op,
         invite_op,
         accept_op,
@@ -677,6 +753,7 @@ impl World {
         vec![
             self.genesis_op.clone(),
             self.channel_op.clone(),
+            self.epoch_op.clone(),
             self.owner_grant_op.clone(),
             self.invite_op.clone(),
             self.accept_op.clone(),
@@ -727,6 +804,13 @@ fn reduce_is_permutation_invariant() {
     );
     assert!(expected.is_admitted(world.owner_message.unsigned.operation_id));
     assert!(expected.is_admitted(world.member_message.unsigned.operation_id));
+    let current_epoch = expected.channel_key_epoch(world.channel).unwrap();
+    assert_eq!(current_epoch.epoch_id_body, world.epoch_body);
+    assert_eq!(current_epoch.epoch, 1);
+    assert_eq!(
+        current_epoch.operation_id,
+        world.epoch_op.unsigned.operation_id
+    );
 
     let mut reversed = natural.clone();
     reversed.reverse();
@@ -745,6 +829,7 @@ fn reduce_is_permutation_invariant() {
         world.owner_message.clone(),
         world.invite_op.clone(),
         world.member_open.clone(),
+        world.epoch_op.clone(),
         world.owner_grant_op.clone(),
     ];
     assert_eq!(
@@ -757,6 +842,7 @@ fn reduce_is_permutation_invariant() {
         world.member_open.clone(),
         world.invite_op.clone(),
         world.owner_message.clone(),
+        world.epoch_op.clone(),
         world.genesis_op.clone(),
         world.member_grant_op.clone(),
         world.channel_op.clone(),
@@ -1140,5 +1226,243 @@ fn governance_op_with_missing_previous_is_pending() {
         ScopedAuthorization::Pending {
             missing: vec![(expected_scope, genesis_op.unsigned.operation_id)],
         }
+    );
+}
+
+#[test]
+fn channel_key_epoch_requires_manage_channels() {
+    let owner_key = device(1);
+    let member_key = device(2);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let invite_op = invite_created_operation(
+        &owner_key,
+        room,
+        2,
+        Some(genesis_op.unsigned.operation_id),
+        [21; 32],
+        1_030,
+    );
+    let request = join_request(
+        &member_key,
+        room,
+        invite_op.unsigned.operation_id,
+        [31; 32],
+        1_035,
+    );
+    let accept_op = acceptance_operation(
+        &member_key,
+        room,
+        invite_op.unsigned.operation_id,
+        request,
+        1_040,
+    );
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op, invite_op, accept_op]).unwrap();
+    assert!(state.is_member(MEMBER));
+
+    // The member is a real current member but holds only the default
+    // (view + send) permissions, not manage_channels.
+    let epoch_body = channel_key_epoch_body(&member_key, MEMBER, room, channel, 1, [95; 32]);
+    let attempt = channel_key_epoch_operation(
+        &member_key,
+        MEMBER,
+        MEMBER_MANIFEST,
+        room,
+        channel,
+        epoch_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        1,
+        None,
+        1_050,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &attempt),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochPermissionDenied)
+    );
+}
+
+#[test]
+fn first_epoch_must_be_initial_and_second_must_name_previous() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let first_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let first_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        first_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_015,
+    );
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op, first_op.clone()]).unwrap();
+    let current = state.channel_key_epoch(channel).unwrap();
+    assert_eq!(current.epoch_id_body, first_body);
+    assert_eq!(current.epoch, 1);
+
+    // A second announcement that also claims INITIAL (naming no previous)
+    // is rejected: the channel already has a current epoch, so the first
+    // epoch cannot be re-initialized.
+    let bad_second_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [92; 32]);
+    let bad_second = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        bad_second_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        3,
+        Some(first_op.unsigned.operation_id),
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &bad_second),
+        ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochAlreadyInitialized)
+    );
+
+    // A properly chained second announcement -- naming the first epoch as
+    // its previous, with a strictly greater epoch number -- is admitted.
+    let good_second_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [93; 32]);
+    let good_second = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        good_second_body,
+        ChannelKeyEpochReasonKind::ROTATED,
+        Some(first_body),
+        3,
+        Some(first_op.unsigned.operation_id),
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &good_second),
+        ScopedAuthorization::Admit
+    );
+}
+
+#[test]
+fn epoch_announcement_with_unknown_previous_is_pending() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let state = reduce_scoped_space(room, &[genesis_op, channel_op.clone()]).unwrap();
+    assert!(state.channel_key_epoch(channel).is_none());
+
+    // Names a previous epoch that was never admitted anywhere in this
+    // reduction: the channel has no current epoch at all yet, so this
+    // reduction simply has not admitted it -- not a claim that contradicts
+    // known evidence -- and must be Pending, never Reject.
+    let unseen_previous = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [96; 32]);
+    let announcement_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [97; 32]);
+    let announcement = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        announcement_body,
+        ChannelKeyEpochReasonKind::ROTATED,
+        Some(unseen_previous),
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_020,
+    );
+    assert_eq!(
+        authorize_scoped_operation(&state, &announcement),
+        ScopedAuthorization::Pending {
+            missing: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn concurrent_same_number_epochs_resolve_deterministically() {
+    let owner_key = device(1);
+    let (genesis_op, room) = genesis_operation(&owner_key, [9; 32]);
+    let (channel_op, channel) =
+        channel_created_operation(&owner_key, OWNER, OWNER_MANIFEST, room, [4; 32], 1_010);
+    let first_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 1, [91; 32]);
+    let first_op = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        first_body,
+        ChannelKeyEpochReasonKind::INITIAL,
+        None,
+        2,
+        Some(channel_op.unsigned.operation_id),
+        1_015,
+    );
+
+    // Two independent rotations, both claiming epoch 2 and both naming the
+    // same real first epoch as their previous: a genuine concurrent fork.
+    let candidate_a_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [92; 32]);
+    let candidate_a = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        candidate_a_body,
+        ChannelKeyEpochReasonKind::ROTATED,
+        Some(first_body),
+        3,
+        Some(first_op.unsigned.operation_id),
+        1_020,
+    );
+    let candidate_b_body = channel_key_epoch_body(&owner_key, OWNER, room, channel, 2, [93; 32]);
+    let candidate_b = channel_key_epoch_operation(
+        &owner_key,
+        OWNER,
+        OWNER_MANIFEST,
+        room,
+        channel,
+        candidate_b_body,
+        ChannelKeyEpochReasonKind::ROTATED,
+        Some(first_body),
+        3,
+        Some(first_op.unsigned.operation_id),
+        1_020,
+    );
+    let (winner, winner_body, loser) =
+        if candidate_a.unsigned.operation_id < candidate_b.unsigned.operation_id {
+            (&candidate_a, candidate_a_body, &candidate_b)
+        } else {
+            (&candidate_b, candidate_b_body, &candidate_a)
+        };
+
+    let base = [genesis_op.clone(), channel_op.clone(), first_op.clone()];
+    let mut ops_forward = base.to_vec();
+    ops_forward.push(candidate_a.clone());
+    ops_forward.push(candidate_b.clone());
+    let state_forward = reduce_scoped_space(room, &ops_forward).unwrap();
+
+    let mut ops_reversed = base.to_vec();
+    ops_reversed.push(candidate_b.clone());
+    ops_reversed.push(candidate_a.clone());
+    let state_reversed = reduce_scoped_space(room, &ops_reversed).unwrap();
+
+    assert_eq!(state_forward, state_reversed);
+    let current = state_forward.channel_key_epoch(channel).unwrap();
+    assert_eq!(current.epoch_id_body, winner_body);
+    assert_eq!(current.operation_id, winner.unsigned.operation_id);
+    assert_eq!(
+        state_forward.rejection_reason(loser.unsigned.operation_id),
+        Some(&ScopedRejectReason::ChannelKeyEpochMismatch)
     );
 }

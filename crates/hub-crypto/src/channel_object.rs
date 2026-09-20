@@ -42,6 +42,22 @@ pub struct EncryptedChannelObject {
 }
 
 impl EncryptedChannelObject {
+    /// Assembles an already-encrypted object from its parts. Used by callers
+    /// elsewhere in this crate (such as the ADR 0055 channel-epoch wrappers)
+    /// that encrypt through a different path than [`encrypt_channel_object`]
+    /// but still need to return this same self-committing type.
+    pub(crate) fn from_parts(
+        ciphertext: Vec<u8>,
+        commitment: ChannelObjectCommitment,
+        content_key: ContentKey,
+    ) -> Self {
+        Self {
+            ciphertext,
+            commitment,
+            content_key,
+        }
+    }
+
     #[must_use]
     pub const fn content_key(&self) -> &ContentKey {
         &self.content_key

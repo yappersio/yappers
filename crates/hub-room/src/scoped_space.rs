@@ -29,6 +29,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use hub_core::{
+    channel_key_epoch::{ChannelKeyEpochIdBody, derive_channel_key_epoch_id},
     channel_publication::{ChannelPublicationKind, decode_scoped_channel_publication},
     ids::{AccountId, DeviceId, RoomChannelId, RoomId, RoomOperationId},
     room::RoomName,
@@ -37,9 +38,10 @@ use hub_core::{
     room_permissions::RoomPermissions,
     room_scope::RoomScopeIdBody,
     room_scoped_control::{
-        DecodedRoomScopedControlAction, RoomChannelAccessGrantedAction,
-        RoomTargetInviteAcceptanceAction, RoomTargetInviteCancellationAction,
-        decode_room_scoped_control_action, validate_channel_created_context,
+        ChannelKeyEpochAnnouncementAction, DecodedRoomScopedControlAction,
+        RoomChannelAccessGrantedAction, RoomTargetInviteAcceptanceAction,
+        RoomTargetInviteCancellationAction, decode_room_scoped_control_action,
+        validate_channel_created_context, validate_channel_key_epoch_context,
         validate_space_created_context, validate_target_invite_acceptance_context,
         validate_target_invite_cancellation_context,
     },
@@ -84,6 +86,17 @@ pub struct ScopedSpaceChannel {
     pub name: RoomChannelName,
 }
 
+/// A channel's current epoch key metadata (ADR 0055 owner decision 20): no
+/// key material, just enough for a caller to know which epoch to encrypt
+/// with and to detect a rotation. Superseded once a later, admitted
+/// announcement replaces it in [`ScopedSpaceState`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScopedChannelKeyEpoch {
+    pub epoch_id_body: ChannelKeyEpochIdBody,
+    pub epoch: u32,
+    pub operation_id: RoomOperationId,
+}
+
 /// Genesis-generation authority state for one Space, folded from an
 /// authorization-admitted subset of its scoped operations.
 ///
@@ -106,6 +119,8 @@ pub struct ScopedSpaceState {
     /// (channel, account, access-grant operation ID) to the set of that
     /// grant's device lanes that have an admitted `OPENED`.
     writer_lanes: BTreeMap<(RoomChannelId, AccountId, RoomOperationId), BTreeSet<(DeviceId, u32)>>,
+    /// Each channel's current epoch key metadata.
+    channel_key_epochs: BTreeMap<RoomChannelId, ScopedChannelKeyEpoch>,
     /// Every admitted operation, keyed by ID, retained so a later operation
     /// can resolve a direct dependency or a target-invite/channel-access
     /// reference against the exact evidence that admitted it.
@@ -123,6 +138,7 @@ impl ScopedSpaceState {
             channels: BTreeMap::new(),
             channel_access_grants: BTreeMap::new(),
             writer_lanes: BTreeMap::new(),
+            channel_key_epochs: BTreeMap::new(),
             admitted: BTreeMap::new(),
             rejected: BTreeMap::new(),
         }
@@ -215,6 +231,14 @@ impl ScopedSpaceState {
             .get(&(channel_id, account_id, grant_operation_id))
     }
 
+    /// The channel's current epoch key metadata, if one has been announced
+    /// and admitted yet. Slice K2 uses this to know which epoch to encrypt
+    /// with and to detect a rotation.
+    #[must_use]
+    pub fn channel_key_epoch(&self, channel_id: RoomChannelId) -> Option<&ScopedChannelKeyEpoch> {
+        self.channel_key_epochs.get(&channel_id)
+    }
+
     #[must_use]
     pub fn is_admitted(&self, operation_id: RoomOperationId) -> bool {
         self.admitted.contains_key(&operation_id)
@@ -288,6 +312,14 @@ pub enum ScopedRejectReason {
     CrossScopeDependency,
     #[error("writer lane operation's predecessor or causal sequence is invalid")]
     InvalidWriterLanePredecessor,
+    #[error("a channel key epoch has already been initialized for this channel")]
+    ChannelKeyEpochAlreadyInitialized,
+    #[error("announcement's named previous epoch does not match the channel's current epoch")]
+    ChannelKeyEpochMismatch,
+    #[error("channel key epoch announcement context is invalid")]
+    InvalidChannelKeyEpochContext,
+    #[error("issuer lacks manage_channels permission for channel key epoch announcements")]
+    ChannelKeyEpochPermissionDenied,
 }
 
 /// Error from [`reduce_scoped_space`] itself, before any per-operation
@@ -485,6 +517,9 @@ fn authorize_governance(
         }
         DecodedRoomScopedControlAction::ChannelAccessGranted(action) => {
             authorize_channel_access_granted(state, operation, &action)
+        }
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
+            authorize_channel_key_epoch(state, operation, &action)
         }
         DecodedRoomScopedControlAction::Denial(_)
         | DecodedRoomScopedControlAction::ObservedUnban(_)
@@ -695,6 +730,81 @@ fn authorize_channel_access_granted(
             ScopedAuthorization::Admit
         }
         _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelAccessGrantPermissionDenied),
+    }
+}
+
+/// Announces the channel's current epoch key (ADR 0055 owner decision 20).
+///
+/// The channel must exist, else `Reject(UnknownChannel)`: like channel
+/// access grants, an epoch id names no operation a `Pending` could point
+/// to, so an unknown channel is a hard rejection within this closed
+/// reduction rather than a named gap.
+///
+/// The announcement's own `previous_epoch_id` (an opaque
+/// [`hub_core::ids::ChannelKeyEpochId`] hash, not an operation ID) is
+/// resolved against the channel's currently recorded epoch, never a
+/// broader history: only the current epoch's full body is retained, so
+/// only it can be supplied to [`validate_channel_key_epoch_context`].
+/// - No current epoch and no previous named: this is the first epoch;
+///   `ChannelKeyEpochAnnouncementAction::validate_shape` already forces
+///   `INITIAL` whenever `previous_epoch_id` is absent, so nothing further
+///   to check here.
+/// - No current epoch but a previous is named: this reduction has not
+///   admitted a current epoch for this channel yet -- genuinely missing
+///   evidence, not evidence that contradicts a claim, so `Pending`. There
+///   is no operation ID to name (a `ChannelKeyEpochId` is not one), so the
+///   missing list is deliberately empty; see the accompanying report.
+/// - A current epoch exists but the announcement names no previous (or a
+///   different one): the current epoch is definite, known evidence that
+///   contradicts the claim, so `Reject`, never `Pending`. The same branch
+///   also rejects the loser of two concurrent same-number announcements
+///   once the winner has been admitted (see [`apply_admitted_governance`]).
+/// - A current epoch exists and the announcement names exactly it: defer
+///   to [`validate_channel_key_epoch_context`] for the strictly-increasing
+///   epoch-number check and issuer/scope binding.
+fn authorize_channel_key_epoch(
+    state: &ScopedSpaceState,
+    operation: &SignedRoomScopedOperation,
+    action: &ChannelKeyEpochAnnouncementAction,
+) -> ScopedAuthorization {
+    let body = &operation.unsigned.id_body;
+    let Some(channel_id) = body.scope.channel_id else {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+    };
+    if !state.channels.contains_key(&channel_id) {
+        return ScopedAuthorization::Reject(ScopedRejectReason::UnknownChannel);
+    }
+    let current = state.channel_key_epochs.get(&channel_id);
+    let context_previous = match (action.previous_epoch_id, current) {
+        (None, None) => None,
+        (None, Some(_)) => {
+            return ScopedAuthorization::Reject(
+                ScopedRejectReason::ChannelKeyEpochAlreadyInitialized,
+            );
+        }
+        (Some(_), None) => {
+            return ScopedAuthorization::Pending {
+                missing: Vec::new(),
+            };
+        }
+        (Some(claimed), Some(current)) => {
+            let Ok(current_id) = derive_channel_key_epoch_id(&current.epoch_id_body) else {
+                return ScopedAuthorization::Reject(ScopedRejectReason::InvalidPayload);
+            };
+            if claimed != current_id {
+                return ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochMismatch);
+            }
+            Some(&current.epoch_id_body)
+        }
+    };
+    if validate_channel_key_epoch_context(operation, context_previous).is_err() {
+        return ScopedAuthorization::Reject(ScopedRejectReason::InvalidChannelKeyEpochContext);
+    }
+    match state.permission_of(body.author_account_id) {
+        Some(permissions) if permissions.contains(RoomPermissions::MANAGE_CHANNELS) => {
+            ScopedAuthorization::Admit
+        }
+        _ => ScopedAuthorization::Reject(ScopedRejectReason::ChannelKeyEpochPermissionDenied),
     }
 }
 
@@ -939,6 +1049,18 @@ fn apply_admitted_governance(
                 state
                     .channel_access_grants
                     .insert((channel_id, action.subject_account_id), operation_id);
+            }
+        }
+        DecodedRoomScopedControlAction::ChannelKeyEpoch(action) => {
+            if let Some(channel_id) = body.scope.channel_id {
+                state.channel_key_epochs.insert(
+                    channel_id,
+                    ScopedChannelKeyEpoch {
+                        epoch_id_body: action.epoch,
+                        epoch: action.epoch.epoch,
+                        operation_id,
+                    },
+                );
             }
         }
         DecodedRoomScopedControlAction::Denial(_)

@@ -6,6 +6,10 @@
 pub mod account_governance;
 pub mod audio_media;
 pub mod audio_session;
+pub mod channel_epoch_key_grant;
+pub use channel_epoch_key_grant::{open_channel_epoch_key_grant, seal_channel_epoch_key_grant};
+pub use signing::verify_channel_epoch_key_grant_signature;
+pub mod channel_key_epoch;
 pub mod channel_object;
 pub mod channel_object_grant;
 pub use channel_object_grant::{open_channel_object_key_grant, seal_channel_object_key_grant};
@@ -57,6 +61,10 @@ pub use audio_media::{
 pub use audio_session::{
     AUDIO_SESSION_EXPORTER_LABEL, AudioSessionExporterSecret, audio_session_exporter_context,
     bind_audio_session_exporter, create_audio_session_proof, verify_audio_session_proof,
+};
+pub use channel_key_epoch::{
+    ChannelEpochKey, derive_channel_message_key, encrypt_channel_object_with_epoch,
+    open_channel_object_with_epoch,
 };
 pub use channel_object::{
     ChannelObjectCryptoError, EncryptedChannelObject, MAX_CHANNEL_OBJECT_PLAINTEXT_BYTES,

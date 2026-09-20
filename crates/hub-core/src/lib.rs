@@ -9,6 +9,8 @@ pub mod audio;
 pub mod audio_media;
 pub mod audio_session;
 pub mod bounded;
+pub mod channel_epoch_key_grant;
+pub mod channel_key_epoch;
 pub mod channel_object;
 pub mod channel_object_grant;
 pub mod channel_publication;

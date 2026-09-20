@@ -22,6 +22,7 @@ pub enum TranscriptError {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SignatureDomain {
     ChannelObjectKeyGrant,
+    ChannelEpochKeyGrant,
     MediaAdmissionLease,
     MediaKeyGrant,
     FriendRequest,
@@ -91,6 +92,7 @@ impl SignatureDomain {
     pub const fn as_bytes(self) -> &'static [u8] {
         match self {
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-signature.v1",
+            Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-signature.v1",
             Self::MediaAdmissionLease => b"hub.media-admission-lease-signature.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-signature.v1",
             Self::FriendRequest => b"hub.friend-request-signature.v1",
@@ -193,6 +195,7 @@ impl SignatureDomain {
     pub const fn message_type(self) -> MessageType {
         match self {
             Self::ChannelObjectKeyGrant => MessageType::RoomSync,
+            Self::ChannelEpochKeyGrant => MessageType::RoomSync,
             Self::MediaAdmissionLease => MessageType::LiveAudio,
             Self::MediaKeyGrant => MessageType::LiveAudio,
             Self::FriendRequest => MessageType::FriendRequest,
@@ -262,6 +265,7 @@ impl SignatureDomain {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AadDomain {
     ChannelObjectKeyGrant,
+    ChannelEpochKeyGrant,
     PacketPayload,
     HpkeKeySlot,
     ContentManifest,
@@ -289,6 +293,7 @@ pub enum IdentifierDomain {
     RoomScopedMessage,
     ChannelObject,
     ChannelObjectCommitment,
+    ChannelKeyEpochId,
     FriendRequestAttempt,
     Manifest,
     EncryptionKey,
@@ -366,6 +371,7 @@ impl IdentifierDomain {
             Self::RoomScopedMessage => "hub.room-scoped-message-id.v1",
             Self::ChannelObject => "hub.channel-object-id.v1",
             Self::ChannelObjectCommitment => "hub.channel-object-commitment.v1",
+            Self::ChannelKeyEpochId => "hub.channel-key-epoch-id.v1",
             Self::FriendRequestAttempt => "hub.friend-request-attempt-id.v1",
             Self::Manifest => "hub.manifest-id.v1",
             Self::EncryptionKey => "hub.encryption-key-id.v1",
@@ -448,6 +454,7 @@ impl AadDomain {
             Self::ContentKeySlot => b"hub.content-key-slot-aad.v1",
             Self::SpaceAttachmentKeyGrant => b"hub.space-attachment-key-grant-aad.v1",
             Self::ChannelObjectKeyGrant => b"hub.channel-object-key-grant-aad.v1",
+            Self::ChannelEpochKeyGrant => b"hub.channel-epoch-key-grant-aad.v1",
             Self::MediaKeyGrant => b"hub.media-key-grant-aad.v1",
             Self::MediaFrame => b"hub.media-frame-aad.v1",
         }
@@ -462,7 +469,9 @@ impl AadDomain {
             | Self::ContentChunk
             | Self::ContentMetadata
             | Self::ContentKeySlot => MessageType::Content,
-            Self::SpaceAttachmentKeyGrant | Self::ChannelObjectKeyGrant => MessageType::RoomSync,
+            Self::SpaceAttachmentKeyGrant
+            | Self::ChannelObjectKeyGrant
+            | Self::ChannelEpochKeyGrant => MessageType::RoomSync,
             Self::MediaKeyGrant | Self::MediaFrame => MessageType::LiveAudio,
         }
     }

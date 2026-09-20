@@ -183,6 +183,33 @@ pub(crate) fn encrypt_content_container_with_content_id(
     )
 }
 
+/// Narrow variant of [`encrypt_content_container_with_content_id`] for
+/// callers whose content key is deterministically derived rather than drawn
+/// fresh, such as an ADR 0055 channel-epoch message key. The nonce prefix is
+/// still freshly drawn from `entropy`; only the content key is supplied.
+pub(crate) fn encrypt_content_container_with_key(
+    reader: &mut impl Read,
+    plaintext_bytes: u64,
+    writer: &mut (impl Write + Seek),
+    content_id: ContentId,
+    content_key: ContentKey,
+    entropy: &mut impl EntropySource,
+) -> Result<EncryptedContent, ContentCryptoError> {
+    let mut nonce_prefix = [0_u8; 16];
+    entropy
+        .fill(&mut nonce_prefix)
+        .map_err(|_| ContentCryptoError::EntropyUnavailable)?;
+
+    encrypt_content_container_with_material(
+        reader,
+        plaintext_bytes,
+        writer,
+        content_id,
+        content_key,
+        nonce_prefix,
+    )
+}
+
 fn encrypt_content_container_with_material(
     reader: &mut impl Read,
     plaintext_bytes: u64,
