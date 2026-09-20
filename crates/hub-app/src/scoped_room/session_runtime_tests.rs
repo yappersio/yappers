@@ -12,7 +12,9 @@
 //! `open_and_reveal`/`wait_for`/`settle`/`has_message_text` are trimmed,
 //! adapted copies of `sync_tests.rs`'s own helpers of the same name, per
 //! that module's own doc comment about copying rather than sharing across
-//! sibling test modules.
+//! sibling test modules. [`owner_creates_space_with_history_and_invite`] is
+//! copied the same way from `join_tests.rs`'s own helper of the same
+//! (singular) name.
 //!
 //! Every test that needs an accept side to actually exist, but is not
 //! itself testing the accept side's own scheduling, drives it by hand
@@ -20,8 +22,23 @@
 //! runtime: this both keeps each test focused on the one behaviour it
 //! names and gives it an independent `dial_count` no runtime API exposes,
 //! for the timing assertions `runtime_backs_off_when_the_peer_refuses_busy`/
-//! `runtime_reconnects_after_a_session_ends` need. Only the end-to-end test
-//! runs two full runtimes with no manual session call at all.
+//! `runtime_reconnects_after_a_session_ends`/
+//! `redeemed_session_keeps_syncing_without_a_further_dial` need. Only the
+//! end-to-end test and [`redeem_invite_joins_the_space_with_pre_join_history`]
+//! run two full runtimes with no manual session call at all -- the latter
+//! because ADR 0055 plan slice S15's own requirement is specifically that
+//! redeeming an invite works over a genuine, fully self-scheduled invitee
+//! runtime, exactly as `redeem_invite`'s own doc comment says.
+//!
+//! The `redeem_invite_*`/`redeemed_session_*` tests below (S15) are the one
+//! place in this file where authored timestamps are offset from
+//! [`test_now_ms`] rather than a small virtual constant -- see
+//! `end_to_end_tests.rs`'s own `invitee_joins_over_the_runtimes_and_receives_history`
+//! doc comment for exactly why: the issuing runtime's inbound admission
+//! stamps `current_time_ms()` (real wall time) on the very dial a
+//! redemption drives, however paused this test's own timers are, so a
+//! small constant would make the invite look years expired by the time the
+//! handshake classifies it.
 
 use std::{
     sync::{
@@ -43,7 +60,8 @@ use tokio::io::AsyncWriteExt;
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
-    ScopedMessageContent, ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
+    ScopedInviteRedemptionError, ScopedInviteTicket, ScopedMessageContent,
+    ScopedMessagePageRequest, ScopedRoomSessionRuntime, authoring,
     establish_and_join_scoped_session, scoped_session_accept, sync,
 };
 
@@ -601,4 +619,287 @@ async fn two_runtimes_converge_a_message_end_to_end() {
 
     let _ = owner_runtime.shutdown().await;
     let _ = member_runtime.shutdown().await;
+}
+
+/// Creates a Space, a channel and one pre-join message as `owner`, then
+/// issues `invitee_account` an invite ticket -- copied from `join_tests.rs`'s
+/// own `owner_creates_space_with_history_and_invites`, per this file's own
+/// doc comment about copying rather than sharing helpers across sibling
+/// test modules. Unlike [`join_space`], `invitee_account`'s own store is
+/// left completely untouched here (no `register_account_authority`, no
+/// imported operations): every ADR 0055 plan slice S15 test below needs to
+/// start from exactly "an account holding nothing but a ticket", which is
+/// the one gap [`ScopedRoomSessionRuntime::redeem_invite`] exists to close.
+fn owner_creates_space_with_history_and_invite(
+    owner: &TestAccount,
+    invitee_account: AccountId,
+    base_ms: u64,
+) -> (RoomId, hub_core::ids::RoomChannelId, ScopedInviteTicket) {
+    let space = owner
+        .app
+        .scoped_rooms()
+        .create_space(&owner.device, "Space", base_ms)
+        .expect("create space");
+    let room_id = space.room_id;
+    let channel_id = owner
+        .app
+        .scoped_rooms()
+        .create_channel(&owner.device, room_id, "general", base_ms + 10)
+        .expect("create channel");
+    owner
+        .app
+        .scoped_rooms()
+        .ensure_writer_lane(&owner.device, room_id, channel_id, base_ms + 20)
+        .expect("open owner's writer lane");
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "before you joined",
+            base_ms + 30,
+        )
+        .expect("owner sends text before the invite");
+    let ticket = owner
+        .app
+        .scoped_rooms()
+        .invite(&owner.device, room_id, invitee_account, base_ms + 40)
+        .expect("invite the invitee");
+    (room_id, channel_id, ticket)
+}
+
+/// ADR 0055 plan slice S15, requirement 1: redeeming a ticket over the
+/// invitee's own runtime -- started with *no* rooms at all, exactly the
+/// "holds nothing but a ticket" starting point `redeem_invite` exists for --
+/// must return the room id the ticket names and leave the invitee a local
+/// Space member holding the issuer's pre-join history, with both runtimes
+/// genuinely running and no manual session call anywhere (mirrors
+/// `two_runtimes_converge_a_message_end_to_end`'s own "two full runtimes,
+/// nothing hand-driven" shape).
+#[tokio::test(start_paused = true)]
+async fn redeem_invite_joins_the_space_with_pre_join_history() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("s15-owner-1").await;
+    let invitee = TestAccount::create("s15-invitee-1").await;
+    let invitee_account = invitee.account_id();
+
+    let (room_id, channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee_account, base);
+
+    let network = MemoryNetwork::new();
+    let owner_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&owner.app),
+        owner.identity,
+        Arc::clone(&owner.device),
+        network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&invitee.app),
+        invitee.identity,
+        Arc::clone(&invitee.device),
+        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    let redeemed_room_id = invitee_runtime
+        .redeem_invite(ticket)
+        .await
+        .expect("redeeming the ticket succeeds");
+    assert_eq!(redeemed_room_id, room_id);
+
+    wait_for(|| has_message_text(&invitee, room_id, channel_id, "before you joined")).await;
+
+    let invitee_state = authoring::fetch_state(
+        invitee.app.store(),
+        room_id,
+        &[authoring::space_scope(room_id)],
+    )
+    .expect("invitee folds its own space state");
+    assert!(
+        invitee_state.is_member(invitee_account),
+        "invitee's own store must consider it a Space member after redeeming the ticket"
+    );
+
+    let _ = owner_runtime.shutdown().await;
+    let _ = invitee_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice S15, requirement 2: the session a successful
+/// `redeem_invite` installs is not a one-shot join-only link -- it keeps
+/// syncing exactly like any other session `install_session` tracks
+/// (`outbound = true`), so a message the issuer authors right after the
+/// join arrives too, with no further dial. The issuer's own side is driven
+/// by [`spawn_manual_acceptor`] here, rather than a second full
+/// [`ScopedRoomSessionRuntime`] as in the previous test: this test's whole
+/// point is proving *no further dial* happens, and `dial_count` is exactly
+/// this file's own established way to observe that from outside a
+/// runtime's otherwise-opaque reconcile loop
+/// (`runtime_reconnects_after_a_session_ends` and siblings already rely on
+/// it the same way). The invitee's own side is still a genuine
+/// [`ScopedRoomSessionRuntime`], since that is what `redeem_invite` lives
+/// on and is exactly what must be proven to keep using its own installed
+/// session rather than reconnecting.
+#[tokio::test(start_paused = true)]
+async fn redeemed_session_keeps_syncing_without_a_further_dial() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("s15-owner-2").await;
+    let invitee = TestAccount::create("s15-invitee-2").await;
+    let invitee_account = invitee.account_id();
+
+    let (room_id, channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee_account, base);
+
+    let network = MemoryNetwork::new();
+    let dial_count = Arc::new(AtomicUsize::new(0));
+    let _acceptor = spawn_manual_acceptor(
+        Arc::clone(&owner.app),
+        Arc::clone(&owner.device),
+        network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+        Arc::clone(&dial_count),
+    );
+
+    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&invitee.app),
+        invitee.identity,
+        Arc::clone(&invitee.device),
+        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    let redeemed_room_id = invitee_runtime
+        .redeem_invite(ticket)
+        .await
+        .expect("redeeming the ticket succeeds");
+    assert_eq!(redeemed_room_id, room_id);
+    wait_for(|| has_message_text(&invitee, room_id, channel_id, "before you joined")).await;
+    assert_eq!(
+        dial_count.load(Ordering::SeqCst),
+        1,
+        "the redemption's own dial must be the only one so far"
+    );
+    settle().await;
+
+    owner
+        .app
+        .scoped_rooms()
+        .send_text(
+            &owner.device,
+            room_id,
+            channel_id,
+            "after you joined",
+            base + 2_000,
+        )
+        .expect("owner sends a live message");
+    wait_for(|| has_message_text(&invitee, room_id, channel_id, "after you joined")).await;
+
+    assert_eq!(
+        dial_count.load(Ordering::SeqCst),
+        1,
+        "the live message must arrive through the redemption's own session -- no further dial"
+    );
+
+    let _ = invitee_runtime.shutdown().await;
+}
+
+/// ADR 0055 plan slice S15, requirement 3: G15's endpoint hint is
+/// best-effort and sometimes simply absent (see
+/// `super::ScopedInviteEndpointHint`'s own doc) -- redeeming such a ticket
+/// has nothing to dial at all, so it must fail with the typed
+/// `ScopedInviteRedemptionError::NoEndpointHint` rather than hang or panic,
+/// and the runtime itself must come through unaffected: shutdown afterward
+/// still completes promptly and cleanly, exactly as
+/// `runtime_stops_cleanly_on_shutdown` already proves for an otherwise-idle
+/// runtime.
+#[tokio::test(start_paused = true)]
+async fn redeem_invite_without_an_endpoint_hint_fails() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("s15-owner-3").await;
+    let invitee = TestAccount::create("s15-invitee-3").await;
+    let invitee_account = invitee.account_id();
+
+    let (_room_id, _channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee_account, base);
+    let ticket_without_hint = ScopedInviteTicket {
+        issuer_endpoint_hint: None,
+        ..ticket
+    };
+
+    let network = MemoryNetwork::new();
+    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&invitee.app),
+        invitee.identity,
+        Arc::clone(&invitee.device),
+        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    let error = invitee_runtime
+        .redeem_invite(ticket_without_hint)
+        .await
+        .expect_err("redeeming a ticket with no endpoint hint must fail");
+    assert!(
+        matches!(error, ScopedInviteRedemptionError::NoEndpointHint),
+        "expected NoEndpointHint, got {error:?}"
+    );
+
+    let result = tokio::time::timeout(Duration::from_secs(30), invitee_runtime.shutdown()).await;
+    assert!(result.is_ok(), "shutdown must complete promptly, not hang");
+    assert!(
+        result.expect("bounded above").is_ok(),
+        "shutdown must report success"
+    );
+}
+
+/// ADR 0055 plan slice S15, requirement 4: an issuer nobody can actually
+/// reach -- here, simply nobody ever calls `network.listen` for the
+/// owner's own endpoint id, so the ticket's own hint names an address with
+/// no registered listener at all -- must fail the redemption with the
+/// typed dial error, promptly (this test needs no virtual clock advance at
+/// all: `MemoryScopedDialer::dial` refuses an unregistered endpoint
+/// synchronously, so the elapsed-time assertion below also incidentally
+/// shows the failure path never waits out the full recovery deadline for a
+/// failure this immediate), and the runtime must still shut down cleanly
+/// afterward.
+#[tokio::test(start_paused = true)]
+async fn redeem_invite_with_an_unreachable_issuer_fails() {
+    let base = test_now_ms();
+    let owner = TestAccount::create("s15-owner-4").await;
+    let invitee = TestAccount::create("s15-invitee-4").await;
+    let invitee_account = invitee.account_id();
+
+    let (_room_id, _channel_id, ticket) =
+        owner_creates_space_with_history_and_invite(&owner, invitee_account, base);
+
+    let network = MemoryNetwork::new();
+    let invitee_runtime = ScopedRoomSessionRuntime::spawn(
+        Arc::clone(&invitee.app),
+        invitee.identity,
+        Arc::clone(&invitee.device),
+        network.dialer(invitee.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(invitee.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    let started_at = tokio::time::Instant::now();
+    let error = invitee_runtime
+        .redeem_invite(ticket)
+        .await
+        .expect_err("redeeming against an unreachable issuer must fail");
+    assert!(
+        matches!(error, ScopedInviteRedemptionError::DialFailed(_)),
+        "expected DialFailed, got {error:?}"
+    );
+    assert!(
+        tokio::time::Instant::now().duration_since(started_at) < Duration::from_secs(5),
+        "an unreachable endpoint must fail the dial immediately, not wait out the recovery deadline"
+    );
+
+    let result = tokio::time::timeout(Duration::from_secs(30), invitee_runtime.shutdown()).await;
+    assert!(result.is_ok(), "shutdown must complete promptly, not hang");
+    assert!(
+        result.expect("bounded above").is_ok(),
+        "shutdown must report success"
+    );
 }

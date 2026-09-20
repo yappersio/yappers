@@ -93,6 +93,50 @@
 //! peer's own dial. [`install_session`] resolves that conflict the same way
 //! on both ends -- see its own doc for exactly how and why a rule based on
 //! local role alone can never agree with itself across both sides.
+//!
+//! ## Invite redemption
+//!
+//! [`ScopedRoomSessionRuntime::redeem_invite`] (ADR 0055 plan slice S15) is
+//! the one caller-driven entry point into this otherwise fully
+//! self-scheduled loop. A person who has just accepted an out-of-band
+//! [`super::ScopedInviteTicket`] (G15) has, by construction, no local Space
+//! state yet -- [`reconcile_targets`] only ever proposes a pairing this
+//! store already folds as a current member of an already-known room, so it
+//! can never be the thing that discovers an invite's issuer. `redeem_invite`
+//! sends a [`RuntimeCommand`] into this exact loop over a small channel and
+//! awaits a `oneshot` reply, so the attempt it starts is spawned onto this
+//! loop's own `outbound_attempts` [`tokio::task::JoinSet`] -- identical in
+//! kind to an ordinary reconcile-driven attempt, sharing the same
+//! `in_flight` bookkeeping and, on success, the exact same [`install_session`]
+//! call (`outbound = true`; see that function's own doc for why a
+//! redemption's session needs no special-casing there). A redemption's own
+//! `(RoomId, AccountId)` key is read entirely off the ticket itself -- the
+//! room id it names, and the account that signed its `TARGET_INVITE_CREATED`
+//! -- never a store lookup, since this side has no local record of either
+//! yet.
+//!
+//! [`run_redemption_attempt`] otherwise mirrors [`run_outbound_attempt`]
+//! closely: it resolves an endpoint from the ticket's own best-effort
+//! [`super::ScopedInviteEndpointHint`] (never
+//! [`super::ScopedRoomUseCases::peer_active_endpoint_ids`], which needs an
+//! authority this side does not have yet -- that is exactly the gap a
+//! redemption exists to close), acquires the same per-room outbound
+//! recovery budget permit (so a redemption competes with, rather than
+//! bypasses, an ordinary attempt already dialing this room), and bounds the
+//! whole dial-handshake-join sequence by [`RECOVERY_TOTAL_DEADLINE`]. It
+//! then calls [`super::establish_and_join_scoped_session`] with the ticket
+//! attached, rather than [`spawn_scoped_sync`] directly, since this side is
+//! not yet a member and must run the S11b2 join exchange first -- the same
+//! function, and the same branch, [`run_inbound_accept`]'s own issuer-side
+//! call into it already takes for a peer classified as an invitee.
+//!
+//! The one deliberate asymmetry with every other failure mode in this file:
+//! a failed redemption is never scheduled onto [`RoomRecoveryRetrySchedule`].
+//! See [`ScopedInviteRedemptionError`]'s own doc and `redeem_invite`'s.
+//! Redeeming an invite is a one-off decision a person made; its own typed
+//! failure is reported straight back to them over the `oneshot`, and
+//! nothing about it is retried on a later tick the way a merely-offline
+//! peer's ordinary session would be.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -106,11 +150,12 @@ use hub_core::{
 };
 use hub_crypto::{DeviceKeyBundle, EntropySource, OsEntropy};
 use hub_net::{
-    IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedListener, endpoint_addr_from_device_route,
+    EndpointHintError, IrohEndpointAddr, ScopedDialer, ScopedLink, ScopedLinkError, ScopedListener,
+    endpoint_addr_from_device_route,
 };
 use hub_store::LocalIdentity;
 use tokio::{
-    sync::mpsc,
+    sync::{mpsc, oneshot},
     task::{JoinHandle, JoinSet},
     time::{Instant, MissedTickBehavior},
 };
@@ -122,8 +167,9 @@ use crate::{
 };
 
 use super::{
-    EstablishedScopedSession, ScopedSyncHandle, authoring, establish_and_join_scoped_session,
-    scoped_session_accept, scoped_session_initiate, spawn_scoped_sync,
+    EstablishedScopedSession, ScopedInviteTicket, ScopedJoinError, ScopedSessionError,
+    ScopedSyncHandle, authoring, establish_and_join_scoped_session, scoped_session_accept,
+    scoped_session_initiate, spawn_scoped_sync,
 };
 
 /// How often the reconciliation pass re-lists known rooms/members and
@@ -137,11 +183,118 @@ const RECONCILE_TICK: Duration = Duration::from_secs(1);
 /// ever does cheap work (spawn a task, loop back) before reading the next
 /// one, exactly `super::sync::spawn_frame_reader`'s own one-slot precedent.
 const INBOUND_LINK_CHANNEL_CAPACITY: usize = 1;
+/// Bound on the [`RuntimeCommand`] channel [`ScopedRoomSessionRuntime::redeem_invite`]
+/// sends into. Generous relative to `INBOUND_LINK_CHANNEL_CAPACITY`'s own
+/// single slot: unlike an inbound link (a continuous stream this process
+/// does not control the pace of), a redemption is a rare, person-initiated
+/// action, so a handful may reasonably queue up (for example, one per
+/// pending invite in a UI that lets someone accept several before this
+/// runtime's loop gets back around to the first) without ever needing the
+/// caller to block on a full channel in practice.
+const COMMAND_CHANNEL_CAPACITY: usize = 8;
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScopedRoomSessionRuntimeError {
     #[error("scoped room session runtime task panicked")]
     TaskPanicked,
+}
+
+/// Why [`ScopedRoomSessionRuntime::redeem_invite`] could not turn a
+/// [`ScopedInviteTicket`] into a joined Space membership (ADR 0055 plan
+/// slice S15). Every variant is reported straight back to that call's own
+/// caller rather than folded into a retry -- see the module doc's "Invite
+/// redemption" -- so, unlike this file's other error-ish types, each one
+/// names a distinct, user-facing reason rather than merely wrapping an
+/// inner error verbatim; that keeps this closer to `join.rs`'s own
+/// [`ScopedJoinError`]/`mod.rs`'s own [`super::ScopedRoomError`] in spirit
+/// (one variant per meaningfully different phase) even where it borrows
+/// `#[from]` for the ergonomics.
+///
+/// `pub`, not `pub(crate)`, and re-exported through `scoped_room::mod` and
+/// this crate's own root exactly like [`ScopedJoinError`]/[`super::ScopedSessionError`]
+/// are: [`ScopedRoomSessionRuntime`] itself stays `pub(crate)` (see that
+/// type's own doc -- it is `crate::account_network_runtime`'s to hold, not
+/// this crate's public API), so `redeem_invite` has no `pub` caller of its
+/// own yet either, but this error type is the one piece of its surface a
+/// future desktop-facing caller (S7's desktop routing, still unbuilt -- see
+/// the ADR 0055 plan's slice table) will need to name.
+#[derive(Debug, thiserror::Error)]
+pub enum ScopedInviteRedemptionError {
+    /// `ticket.issuer_endpoint_hint` was `None`. G15's ticket carries no
+    /// other way to find the issuer (see [`super::ScopedInviteEndpointHint`]'s
+    /// own doc on why this hint is minimal, and sometimes simply absent), so
+    /// there is nothing here to dial at all.
+    #[error("invite ticket carries no issuer endpoint hint to dial")]
+    NoEndpointHint,
+    /// The hinted endpoint id itself could not be turned into a dialable
+    /// address.
+    #[error("invite ticket's issuer endpoint hint is unusable: {0}")]
+    InvalidEndpointHint(#[from] EndpointHintError),
+    /// This room's outbound recovery budget already has an establishment in
+    /// flight -- an ordinary reconcile-driven attempt, or another
+    /// concurrent redemption -- see the module doc's "Backoff and the
+    /// outbound budget". Unlike an ordinary attempt, this is reported to
+    /// the caller rather than silently retried on a later tick: the caller
+    /// decides for itself whether to ask again.
+    #[error("this room's outbound recovery budget is busy with another attempt")]
+    Busy,
+    /// Dialing the issuer's hinted endpoint failed (unreachable, refused,
+    /// or partitioned in a test).
+    #[error("dialing the invite's issuer failed: {0}")]
+    DialFailed(#[from] ScopedLinkError),
+    /// The S11a handshake with the dialed endpoint did not complete.
+    #[error("the handshake with the invite's issuer failed: {0}")]
+    HandshakeFailed(#[from] ScopedSessionError),
+    /// The handshake completed, but authenticated a *different* account
+    /// than the one that signed this ticket's own invite -- never trust a
+    /// dial target's claimed identity purely from where it answered; see
+    /// `dial_and_handshake`'s own identical defensive check on an ordinary
+    /// attempt.
+    #[error("the endpoint answered as a different account than the ticket's issuer")]
+    IssuerMismatch,
+    /// The S11b2 join exchange itself did not complete: see [`super::join`]'s
+    /// own "Failure handling" for the exact reasons (an unknown, cancelled,
+    /// already-accepted or expired invite reference; a structural protocol
+    /// violation; or the issuer's own typed close).
+    #[error("the issuer refused the join: {0}")]
+    JoinRefused(#[from] ScopedJoinError),
+    /// The dial, handshake and join together did not finish within
+    /// [`RECOVERY_TOTAL_DEADLINE`].
+    #[error("redeeming the invite exceeded the recovery deadline")]
+    TimedOut,
+    /// The local system clock is unavailable or out of range (see
+    /// [`current_time_ms`]'s own doc) -- practically unreachable, but every
+    /// other caller of that helper in this module treats it as a typed
+    /// possibility rather than panicking, so this does too.
+    #[error("the local system clock is unavailable")]
+    ClockUnavailable,
+    /// The runtime's own loop was not available to run this redemption at
+    /// all: either [`ScopedRoomSessionRuntime::shutdown`] had already torn
+    /// it down, or every [`ScopedRoomSessionRuntime`] handle was dropped
+    /// without calling it (see that type's own doc on what dropping it
+    /// leaves running), so nothing was left to send the command to, or to
+    /// answer it once sent. Named for the common case; a task that
+    /// panicked mid-redemption (never expected, but not `unreachable!`)
+    /// surfaces here too, since its own `oneshot::Sender` simply drops
+    /// unanswered exactly as it would on a real shutdown -- see the
+    /// completion arm in `run` for exactly how.
+    #[error("the scoped room session runtime is shutting down")]
+    RuntimeShuttingDown,
+}
+
+/// A caller-driven request sent into this runtime's own loop from outside
+/// it -- today, only [`ScopedRoomSessionRuntime::redeem_invite`] (ADR 0055
+/// plan slice S15). Modelled as a channel plus enum, rather than (say) a
+/// `Mutex`-guarded field this method could just write into directly,
+/// because the loop already owns every piece of state a command needs to
+/// touch (`outbound_attempts`, `in_flight`) and must stay the *only*
+/// mutator of it -- exactly why the module doc's "Invite redemption"
+/// insists this command runs inside the loop, not beside it.
+enum RuntimeCommand {
+    RedeemInvite {
+        ticket: ScopedInviteTicket,
+        reply: oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
+    },
 }
 
 /// One account's scheduler for scoped-room sessions (see the module doc).
@@ -152,6 +305,7 @@ pub(crate) enum ScopedRoomSessionRuntimeError {
 pub(crate) struct ScopedRoomSessionRuntime {
     cancel: CancellationToken,
     join: JoinHandle<()>,
+    commands: mpsc::Sender<RuntimeCommand>,
 }
 
 impl ScopedRoomSessionRuntime {
@@ -172,8 +326,21 @@ impl ScopedRoomSessionRuntime {
     ) -> Self {
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
-        let join = tokio::spawn(run(app, identity, device, dialer, listener, task_cancel));
-        Self { cancel, join }
+        let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CHANNEL_CAPACITY);
+        let join = tokio::spawn(run(
+            app,
+            identity,
+            device,
+            dialer,
+            listener,
+            task_cancel,
+            commands_rx,
+        ));
+        Self {
+            cancel,
+            join,
+            commands: commands_tx,
+        }
     }
 
     /// Signals the loop to stop, tears down every tracked session and
@@ -183,6 +350,52 @@ impl ScopedRoomSessionRuntime {
         self.join
             .await
             .map_err(|_join_error| ScopedRoomSessionRuntimeError::TaskPanicked)
+    }
+
+    /// Redeems an out-of-band [`ScopedInviteTicket`] this account was
+    /// handed (G15), joining the Space it names -- ADR 0055 plan slice S15,
+    /// the piece nothing before it wired up: [`reconcile_targets`] only
+    /// ever dials a peer this store already folds as a current member of an
+    /// already-known room, and neither of this crate's own calls into
+    /// [`establish_and_join_scoped_session`] (this file's `run_inbound_accept`,
+    /// and the join exchange's own issuer/invitee split in `join.rs`) had a
+    /// production caller that ever supplied a ticket before this method. An
+    /// account holding nothing but a ticket therefore had no way to ever
+    /// reach its issuer.
+    ///
+    /// The dial, handshake and join exchange all run *inside* this
+    /// runtime's own loop -- sent in as a [`RuntimeCommand`] over a small
+    /// channel and answered over a `oneshot` -- rather than beside it, so a
+    /// successful redemption's session lands in the loop's own `sessions`
+    /// map through the exact same [`install_session`] call every ordinary
+    /// outbound attempt uses (`outbound = true`) and keeps syncing
+    /// afterward with no second handshake (`join_tests.rs`'s own
+    /// `joined_member_continues_in_the_same_session` proves the underlying
+    /// mechanism this relies on). See the module doc's "Invite redemption"
+    /// for the full shape and [`run_redemption_attempt`] for the attempt
+    /// itself. This `await` only ever blocks the *caller*: the loop itself
+    /// never blocks on this call, since the actual dial/handshake/join runs
+    /// as an ordinary task on the loop's own `outbound_attempts`
+    /// [`JoinSet`], identical in kind to any reconcile-driven attempt.
+    ///
+    /// Unlike every other failure this runtime handles, a failed redemption
+    /// is never quietly retried on a later tick -- redeeming an invite is a
+    /// person's own explicit decision, so the outcome (the joined
+    /// [`RoomId`], or exactly which typed [`ScopedInviteRedemptionError`]
+    /// stopped it) is reported back to this call and nothing else happens
+    /// on its own.
+    pub(crate) async fn redeem_invite(
+        &self,
+        ticket: ScopedInviteTicket,
+    ) -> Result<RoomId, ScopedInviteRedemptionError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::RedeemInvite { ticket, reply })
+            .await
+            .map_err(|_send_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?;
+        reply_rx
+            .await
+            .map_err(|_recv_error| ScopedInviteRedemptionError::RuntimeShuttingDown)?
     }
 }
 
@@ -206,6 +419,21 @@ struct InboundEstablished {
     handle: ScopedSyncHandle,
 }
 
+/// What one `outbound_attempts` task produced: either an ordinary
+/// reconcile-driven attempt's own folded outcome (see [`run_outbound_attempt`]'s
+/// doc on why every one of *its* own failure modes is just `None`) or a
+/// caller-driven [`ScopedRoomSessionRuntime::redeem_invite`]'s own typed
+/// `Result` (see [`run_redemption_attempt`]). Both kinds of attempt are
+/// spawned onto the exact same `JoinSet` and complete through the exact
+/// same arm in `run` below -- ADR 0055 plan slice S15's own "Invite
+/// redemption" -- so this one type is what lets that arm stay singular
+/// instead of duplicating `in_flight`/`install_session` handling per
+/// attempt kind.
+enum OutboundAttemptOutcome {
+    Ordinary(Option<ScopedSyncHandle>),
+    Redemption(Result<ScopedSyncHandle, ScopedInviteRedemptionError>),
+}
+
 async fn run(
     app: Arc<HubApp>,
     identity: LocalIdentity,
@@ -213,10 +441,12 @@ async fn run(
     dialer: Arc<dyn ScopedDialer>,
     listener: Arc<dyn ScopedListener>,
     cancel: CancellationToken,
+    mut commands: mpsc::Receiver<RuntimeCommand>,
 ) {
     let local_account_id = identity.account_id();
     let (mut accept_rx, accept_loop_task) = spawn_accept_loop(listener, cancel.clone());
     let mut listener_closed = false;
+    let mut commands_closed = false;
 
     let mut sessions: BTreeMap<(RoomId, AccountId), SessionEntry> = BTreeMap::new();
     // Keyed by the spawned task's own id (not the pair it targets) so a
@@ -225,8 +455,21 @@ async fn run(
     // connect and release that pair for a future attempt, exactly
     // `room_live_session_runtime.rs`'s own `worker_tasks`/`jobs` pattern.
     let mut in_flight: HashMap<tokio::task::Id, (RoomId, AccountId)> = HashMap::new();
+    // A redemption task's own reply channel, keyed the same way as
+    // `in_flight` (and always inserted alongside it -- see the `RuntimeCommand`
+    // arm below): an ordinary reconcile-driven attempt's task id never gets
+    // an entry here, so the completion arm's `redemption_replies.remove`
+    // naturally returns `None` for one. Kept separate from `in_flight`
+    // itself (rather than, say, widening that map's value) so `in_flight`'s
+    // own long-established `(RoomId, AccountId)` shape -- read by
+    // `reconcile_targets`' own caller to skip a pair that already has an
+    // attempt running -- stays exactly what it always was.
+    let mut redemption_replies: HashMap<
+        tokio::task::Id,
+        oneshot::Sender<Result<RoomId, ScopedInviteRedemptionError>>,
+    > = HashMap::new();
     let mut retries: BTreeMap<(RoomId, AccountId), RetryState> = BTreeMap::new();
-    let mut outbound_attempts: JoinSet<Option<ScopedSyncHandle>> = JoinSet::new();
+    let mut outbound_attempts: JoinSet<OutboundAttemptOutcome> = JoinSet::new();
     let mut inbound_accepts: JoinSet<Option<InboundEstablished>> = JoinSet::new();
 
     // Run the first reconciliation pass immediately, before any tick has
@@ -253,7 +496,7 @@ async fn run(
                 Instant::now(),
             );
             for key in targets {
-                let abort_handle = outbound_attempts.spawn(run_outbound_attempt(
+                let abort_handle = outbound_attempts.spawn(ordinary_attempt_outcome(
                     Arc::clone(&app),
                     Arc::clone(&dialer),
                     Arc::clone(&device),
@@ -268,6 +511,29 @@ async fn run(
         tokio::select! {
             biased;
             _ = cancel.cancelled() => break,
+            maybe_command = commands.recv(), if !commands_closed => {
+                match maybe_command {
+                    Some(RuntimeCommand::RedeemInvite { ticket, reply }) => {
+                        let key = (ticket.room_id, invite_issuer_account_id(&ticket));
+                        let abort_handle = outbound_attempts.spawn(redemption_attempt_outcome(
+                            Arc::clone(&app),
+                            Arc::clone(&dialer),
+                            Arc::clone(&device),
+                            ticket,
+                        ));
+                        in_flight.insert(abort_handle.id(), key);
+                        redemption_replies.insert(abort_handle.id(), reply);
+                    }
+                    // Every `ScopedRoomSessionRuntime` handle (hence every
+                    // sender for this channel) was dropped without calling
+                    // `shutdown` -- see that type's own doc on what
+                    // dropping it leaves running. There is nothing left to
+                    // ever send a command again, so this branch is simply
+                    // disabled from here on, exactly `listener_closed`'s
+                    // own treatment of `accept_rx` running dry.
+                    None => commands_closed = true,
+                }
+            }
             maybe_link = accept_rx.recv(), if !listener_closed => {
                 match maybe_link {
                     Some(link) => {
@@ -283,18 +549,59 @@ async fn run(
             }
             completed = outbound_attempts.join_next_with_id(), if !outbound_attempts.is_empty() => {
                 if let Some(outcome) = completed {
-                    let (task_id, handle) = match outcome {
-                        Ok((task_id, handle)) => (task_id, handle),
+                    let (task_id, attempt) = match outcome {
+                        Ok((task_id, attempt)) => (task_id, Some(attempt)),
                         Err(join_error) => (join_error.id(), None),
                     };
                     if let Some(key) = in_flight.remove(&task_id) {
-                        match handle {
-                            Some(handle) => {
+                        // Present only for a redemption's own task id (see
+                        // `redemption_replies`' own doc); taken unconditionally
+                        // so every arm below -- including a panic, which
+                        // matches neither `Some` variant -- lets an
+                        // unanswered reply simply drop, surfacing
+                        // `RuntimeShuttingDown` to its waiting caller.
+                        let reply = redemption_replies.remove(&task_id);
+                        match attempt {
+                            Some(OutboundAttemptOutcome::Ordinary(Some(handle))) => {
                                 install_session(&mut sessions, local_account_id, key, handle, true)
                                     .await;
                                 retries.remove(&key);
                             }
-                            None => schedule_retry(&mut retries, key, Instant::now()),
+                            Some(OutboundAttemptOutcome::Ordinary(None)) => {
+                                schedule_retry(&mut retries, key, Instant::now());
+                            }
+                            Some(OutboundAttemptOutcome::Redemption(Ok(handle))) => {
+                                install_session(&mut sessions, local_account_id, key, handle, true)
+                                    .await;
+                                retries.remove(&key);
+                                if let Some(reply) = reply {
+                                    let _ = reply.send(Ok(key.0));
+                                }
+                            }
+                            Some(OutboundAttemptOutcome::Redemption(Err(error))) => {
+                                tracing::warn!(
+                                    account = ?local_account_id,
+                                    room = ?key.0,
+                                    peer = ?key.1,
+                                    ?error,
+                                    "scoped session runtime: an invite redemption failed"
+                                );
+                                if let Some(reply) = reply {
+                                    let _ = reply.send(Err(error));
+                                }
+                            }
+                            // The task panicked. An ordinary attempt (no
+                            // reply registered) still gets the usual retry
+                            // clock; a redemption instead never schedules
+                            // one -- see `redeem_invite`'s own doc on why a
+                            // redemption's own failure is never a
+                            // "try again later" -- and its `reply`, taken
+                            // above, has already simply dropped by now.
+                            None => {
+                                if reply.is_none() {
+                                    schedule_retry(&mut retries, key, Instant::now());
+                                }
+                            }
                         }
                     }
                 }
@@ -341,6 +648,13 @@ async fn run(
 /// race forever. A same-direction arrival (a fresh reconnect superseding a
 /// session that already ended) always just replaces the old one -- there is
 /// no conflict to resolve.
+///
+/// A redemption's own successful session ([`ScopedRoomSessionRuntime::redeem_invite`],
+/// ADR 0055 plan slice S15) is installed here the exact same way, always
+/// with `outbound = true`: from the peer's own side, a session that landed
+/// through the invitee having just redeemed a ticket is indistinguishable
+/// from any other outbound dial, so nothing about this tie-break needs to
+/// special-case it.
 async fn install_session(
     sessions: &mut BTreeMap<(RoomId, AccountId), SessionEntry>,
     local_account_id: AccountId,
@@ -632,6 +946,156 @@ async fn dial_and_handshake(
         return None;
     }
     Some((link, session))
+}
+
+/// Runs [`run_outbound_attempt`] and folds its result into the
+/// [`OutboundAttemptOutcome`] both it and [`redemption_attempt_outcome`]
+/// feed into the shared `outbound_attempts` [`JoinSet`] -- see that type's
+/// own doc. A thin wrapper rather than changing `run_outbound_attempt`'s
+/// own return type: that function is `reconcile_targets`' own established,
+/// separately-reasoned-about attempt shape, and nothing about it needs to
+/// know its result is about to be wrapped.
+async fn ordinary_attempt_outcome(
+    app: Arc<HubApp>,
+    dialer: Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    local_account_id: AccountId,
+    room_id: RoomId,
+    peer_account_id: AccountId,
+) -> OutboundAttemptOutcome {
+    OutboundAttemptOutcome::Ordinary(
+        run_outbound_attempt(
+            app,
+            dialer,
+            device,
+            local_account_id,
+            room_id,
+            peer_account_id,
+        )
+        .await,
+    )
+}
+
+/// Runs [`run_redemption_attempt`] and folds its result into the same
+/// [`OutboundAttemptOutcome`] [`ordinary_attempt_outcome`] produces -- see
+/// that function's own doc for why this wrapping, rather than changing
+/// either attempt function's own return type, is what lets both share one
+/// `JoinSet`.
+async fn redemption_attempt_outcome(
+    app: Arc<HubApp>,
+    dialer: Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    ticket: ScopedInviteTicket,
+) -> OutboundAttemptOutcome {
+    OutboundAttemptOutcome::Redemption(run_redemption_attempt(app, dialer, device, ticket).await)
+}
+
+/// The ticket's own issuer account id: whoever authored the
+/// `TARGET_INVITE_CREATED` operation it carries. Read entirely off the
+/// ticket's own already-signed content, with no store lookup -- exactly
+/// what lets the `RuntimeCommand::RedeemInvite` arm in `run` key its
+/// attempt into the loop's ordinary `(RoomId, AccountId)` bookkeeping
+/// before any dial has even started.
+fn invite_issuer_account_id(ticket: &ScopedInviteTicket) -> AccountId {
+    ticket.invite_operation.unsigned.id_body.author_account_id
+}
+
+/// One caller-driven [`ScopedRoomSessionRuntime::redeem_invite`] attempt --
+/// see the module doc's "Invite redemption" for the overall shape, and
+/// [`run_outbound_attempt`], which this mirrors closely: resolve an
+/// endpoint, acquire the room's outbound recovery budget permit, then run a
+/// dial/handshake/join sequence bounded by [`RECOVERY_TOTAL_DEADLINE`].
+///
+/// Two differences from `run_outbound_attempt`, both structural rather than
+/// incidental:
+///
+/// - The endpoint comes from the ticket's own best-effort
+///   [`super::ScopedInviteEndpointHint`]
+///   ([`endpoint_addr_from_device_route`], no device route -- this slice's
+///   ticket carries only the bare endpoint id, see that struct's own doc),
+///   never [`super::ScopedRoomUseCases::peer_active_endpoint_ids`]: that
+///   helper resolves an endpoint from an *already accepted* account
+///   authority, and a first-time invitee holds none for the issuer at all
+///   until the handshake below completes.
+/// - Every failure is a distinct, typed [`ScopedInviteRedemptionError`]
+///   rather than `run_outbound_attempt`'s own folded `None`. That function's
+///   only caller is this same reconciliation loop, which always has a next
+///   tick to try again on; this function's result instead flows straight
+///   back to a person who just asked to join a Space and is waiting to be
+///   told whether it worked -- see `redeem_invite`'s own doc.
+async fn run_redemption_attempt(
+    app: Arc<HubApp>,
+    dialer: Arc<dyn ScopedDialer>,
+    device: Arc<DeviceKeyBundle>,
+    ticket: ScopedInviteTicket,
+) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
+    let room_id = ticket.room_id;
+    let issuer_account_id = invite_issuer_account_id(&ticket);
+    let hint = ticket
+        .issuer_endpoint_hint
+        .ok_or(ScopedInviteRedemptionError::NoEndpointHint)?;
+    let remote = endpoint_addr_from_device_route(hint.iroh_endpoint_id, None)?;
+
+    // Same one-outbound-establishment-per-room budget `run_outbound_attempt`
+    // itself acquires (`registry::ScopedRoomRuntime::recovery_budget`,
+    // keyed only by `room_id`): a redemption competes with, rather than
+    // bypasses, an ordinary attempt already dialing this same room. Held
+    // across the dial, handshake *and* join exchange below (unlike an
+    // ordinary attempt, which releases it the moment the handshake alone
+    // finishes -- see the module doc's "Backoff and the outbound budget"):
+    // for a first-time invitee the join exchange is as much a part of
+    // "establishing" this session as the handshake is, since there is no
+    // ordinary sync loop to hand off to until it completes.
+    let budget = app.scoped_room_runtime.recovery_budget(room_id);
+    let permit = budget
+        .try_acquire_outbound()
+        .map_err(|_busy| ScopedInviteRedemptionError::Busy)?;
+    let outcome = tokio::time::timeout(
+        RECOVERY_TOTAL_DEADLINE,
+        redeem_over_dial(&app, &dialer, &device, issuer_account_id, ticket, remote),
+    )
+    .await;
+    drop(permit);
+
+    outcome.map_err(|_elapsed| ScopedInviteRedemptionError::TimedOut)?
+}
+
+/// The dial, handshake and join-exchange sequence [`run_redemption_attempt`]
+/// bounds by [`RECOVERY_TOTAL_DEADLINE`] and gates by the room's outbound
+/// recovery budget permit. Split out only so the outer function can hold
+/// that permit across exactly this span via a plain `drop(permit)` once the
+/// `timeout` future resolves -- the same shape `run_outbound_attempt`/
+/// [`dial_and_handshake`] already use.
+async fn redeem_over_dial(
+    app: &Arc<HubApp>,
+    dialer: &Arc<dyn ScopedDialer>,
+    device: &DeviceKeyBundle,
+    issuer_account_id: AccountId,
+    ticket: ScopedInviteTicket,
+    remote: IrohEndpointAddr,
+) -> Result<ScopedSyncHandle, ScopedInviteRedemptionError> {
+    let link = dialer.dial(remote, ALPN_ROOM_SCOPED_SESSION).await?;
+    let now_ms = current_time_ms().ok_or(ScopedInviteRedemptionError::ClockUnavailable)?;
+    let session =
+        scoped_session_initiate(app, Arc::clone(&link), ticket.room_id, device, now_ms).await?;
+    // Defensive, exactly like `dial_and_handshake`'s own identical check:
+    // only ever trust a handshake that authenticated as the exact account
+    // this ticket names as its issuer, never merely whoever answered at the
+    // hinted address -- an out-of-band hint is, unlike `peer_active_endpoint_ids`'
+    // own already-accepted authority, entirely unverified before this dial.
+    if session.peer_account_id != issuer_account_id {
+        return Err(ScopedInviteRedemptionError::IssuerMismatch);
+    }
+    establish_and_join_scoped_session(
+        Arc::clone(app),
+        link,
+        session,
+        device,
+        Some(&ticket),
+        now_ms,
+    )
+    .await
+    .map_err(ScopedInviteRedemptionError::from)
 }
 
 async fn run_inbound_accept(

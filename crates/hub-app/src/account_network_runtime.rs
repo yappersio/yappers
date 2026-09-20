@@ -981,6 +981,20 @@ impl AccountNetworkRuntime {
         self.joined_space_lifecycle.retry_room(room_id).await
     }
 
+    /// ADR 0055 plan slice S15: redeems an out-of-band scoped invite ticket
+    /// by dialing its issuer and running the join exchange, leaving the
+    /// established session in the scoped session runtime's own hands so it
+    /// keeps syncing afterwards. Explicit, and never retried on its own:
+    /// accepting an invite is a person's decision and its failure is theirs
+    /// to see, which is why this forwards a typed error rather than the
+    /// "try again later" every reconcile-driven dial reports.
+    pub async fn redeem_scoped_invite(
+        &self,
+        ticket: crate::ScopedInviteTicket,
+    ) -> Result<hub_core::ids::RoomId, crate::ScopedInviteRedemptionError> {
+        self.scoped_room_sessions.redeem_invite(ticket).await
+    }
+
     #[must_use]
     pub fn room_durability_repair_snapshot(
         &self,

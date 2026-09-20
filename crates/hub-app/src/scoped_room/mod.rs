@@ -71,6 +71,14 @@ pub use session::{
 // runtime; it is not part of this crate's own public API, matching
 // `JoinedSpaceLifecycleRuntime`'s own visibility.
 pub(crate) use session_runtime::ScopedRoomSessionRuntime;
+// `ScopedInviteRedemptionError` (unlike the runtime itself) is `pub`: ADR
+// 0055 plan slice S15's `ScopedRoomSessionRuntime::redeem_invite` has no
+// public caller yet (that is S7's desktop routing, still unbuilt -- see
+// that method's own doc), but this is the one piece of its surface such a
+// caller will need to name, so it is re-exported here and from this
+// crate's own root the same way `ScopedJoinError`/`ScopedSessionError`
+// already are.
+pub use session_runtime::ScopedInviteRedemptionError;
 pub use sync::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, SCOPED_SYNC_BUSY_RETRY_AFTER_MS,
     SCOPED_SYNC_MAX_UNKNOWN_REFERENCE_ROUNDS, ScopedSyncError, ScopedSyncHandle, spawn_scoped_sync,

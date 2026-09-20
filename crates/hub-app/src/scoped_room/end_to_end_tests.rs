@@ -9,9 +9,14 @@
 //! visibility-gated delivery permutation. No test drives a session by hand
 //! (calling `scoped_session_initiate`/`scoped_session_accept`/
 //! `spawn_scoped_sync`/`establish_and_join_scoped_session` directly from the
-//! test body) *except* [`invitee_joins_over_the_runtimes_and_receives_history`],
-//! whose own doc comment explains the one call this codebase genuinely has
-//! no runtime-driven path for yet.
+//! test body) anywhere in this file, including
+//! [`invitee_joins_over_the_runtimes_and_receives_history`]: ADR 0055 plan
+//! slice S15 gave that test's own cold join a genuine runtime-driven path
+//! ([`super::ScopedRoomSessionRuntime::redeem_invite`]), so member now
+//! dials, handshakes and joins exactly the same way every other test here
+//! does, over member's own full runtime -- see that test's own doc comment
+//! for what it used to have to do instead, and `session_runtime.rs`'s
+//! module doc's "Invite redemption" for `redeem_invite` itself.
 //!
 //! `TestAccount`/`join_space`/`has_message_text`/`wait_for`/`settle` are
 //! trimmed, adapted copies of `session_runtime_tests.rs`'s own helpers of
@@ -20,13 +25,9 @@
 //! only the helpers this file actually uses are kept. [`message_summaries`]
 //! and [`wait_until_ok`] are new to this file.
 //!
-//! Two tests fall short of the letter of "no manual session call anywhere"
-//! and say so in their own doc comments rather than silently working around
-//! it: [`invitee_joins_over_the_runtimes_and_receives_history`] (member's
-//! own first cold dial has no runtime-driven path to redeem an invite
-//! ticket yet -- `session_runtime.rs::reconcile_targets` only ever dials a
-//! peer already folded as a current Space member) and
-//! [`a_message_that_arrives_before_its_channel_access_is_delivered_after`]
+//! One test falls short of the letter of "no manual session call anywhere"
+//! and says so in its own doc comment rather than silently working around
+//! it: [`a_message_that_arrives_before_its_channel_access_is_delivered_after`]
 //! (this codebase's current single-epoch design makes a channel access
 //! grant and its epoch key grant land atomically whenever a full-runtime
 //! peer pair can grant access at all, so the exact "admission blocked on a
@@ -40,17 +41,14 @@ use hub_core::{
     room_scoped_session::ROOM_SCOPED_SESSION_ALPN,
 };
 use hub_crypto::{DeviceKeyBundle, VaultPassword};
-use hub_net::{
-    EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener, endpoint_addr_from_device_route,
-};
+use hub_net::{EndpointMode, MemoryNetwork, ScopedDialer, ScopedListener};
 use hub_store::LocalIdentity;
 
 use crate::{HubApp, InitialVaultProtector};
 
 use super::{
     SCOPED_SYNC_ANTI_ENTROPY_INTERVAL, ScopedMessageContent, ScopedMessagePageRequest,
-    ScopedRoomSessionRuntime, ScopedSessionVisibility, authoring,
-    establish_and_join_scoped_session, scoped_session_initiate,
+    ScopedRoomSessionRuntime, authoring,
 };
 
 /// Wall-clock milliseconds, for the one test whose authored state is judged
@@ -489,42 +487,24 @@ async fn both_accounts_exchange_messages_and_converge() {
 /// is what actually moves the Space/channel/grant/message operations and
 /// the message's own channel object across).
 ///
-/// This test's own two phases are deliberately not symmetric, and that
-/// asymmetry is the interesting part, not an oversight:
-///
-/// **Phase A**, the one manual step this codebase cannot yet avoid: member
-/// dials straight at the owner's own already-running
-/// [`ScopedRoomSessionRuntime`] and drives its own initiator/invitee side of
-/// the S11a handshake and S11b2 join exchange by hand
-/// ([`scoped_session_initiate`]/[`establish_and_join_scoped_session`]).
-/// *Owner's* whole half of this exchange is genuinely runtime-driven with no
-/// test code involved at all: that runtime's inbound accept path
-/// (`session_runtime.rs::run_inbound_accept`) classifies an unrecognised
-/// dialer and runs the *issuer* side generically, exactly as it would for a
-/// real incoming invitee dial in production (see `account_network_runtime.rs`'s
-/// own `ScopedRoomSessionRuntime::spawn` wiring, which registers this same
-/// accept path against the shared production router). Member's side cannot
-/// be driven by *its own* runtime instead: `session_runtime.rs::reconcile_targets`
-/// only ever dials a peer this store already folds as a *current member* of
-/// an *already-known* room (`if !state.is_member(local_account_id) {
-/// continue }`, and its target list, `space_member_accounts`, never names a
-/// mere invitee) -- a brand-new invitee holding only an out-of-band ticket
-/// has no local membership yet on *either* side, so neither runtime's own
-/// reconcile loop would ever dial the other for it. Nothing else in this
-/// codebase wires a "redeem this ticket" outbound dial into the runtime
-/// either -- `hub_app`'s crate root re-exports `scoped_session_initiate`/
-/// `establish_and_join_scoped_session` publicly for exactly this
-/// still-unbuilt caller (a future "accept invite" UI action). This is
-/// therefore the minimum irreducible manual step, not a shortcut around a
-/// path that already exists.
-///
-/// **Phase B**: once the join finishes and its history is confirmed, the
-/// hand-driven session is stopped cleanly and member's *own*
-/// [`ScopedRoomSessionRuntime`] is spawned for the first time -- now that
-/// member is genuinely a local Space member, its reconcile loop finds owner
-/// as a peer and reconnects on its own. Everything from here on (a message
-/// each direction) is proven with zero manual session calls, over the exact
-/// same owner runtime that ran through the whole join above.
+/// Both accounts run their own full [`ScopedRoomSessionRuntime`] for this
+/// test's entire duration, with no manual session call anywhere -- this
+/// test used to be the one exception to that (see git history / ADR 0055
+/// plan slice S15's own report for what it had to do instead), until S15
+/// gave member's own cold join a genuine runtime-driven path:
+/// [`ScopedRoomSessionRuntime::redeem_invite`] resolves the ticket's own
+/// issuer endpoint hint, dials, runs the S11a handshake and the S11b2 join
+/// exchange, and installs the resulting session into member's own runtime
+/// loop exactly like any other outbound attempt -- see that method's own
+/// doc comment, and `session_runtime.rs`'s module doc's "Invite redemption",
+/// for exactly how. Owner's whole half of the exchange is, as it always
+/// was, genuinely runtime-driven with no test code involved at all: that
+/// runtime's inbound accept path (`session_runtime.rs::run_inbound_accept`)
+/// classifies an unrecognised dialer and runs the *issuer* side
+/// generically, exactly as it would for a real incoming invitee dial in
+/// production (see `account_network_runtime.rs`'s own
+/// `ScopedRoomSessionRuntime::spawn` wiring, which registers this same
+/// accept path against the shared production router).
 #[tokio::test(start_paused = true)]
 async fn invitee_joins_over_the_runtimes_and_receives_history() {
     init_test_logging();
@@ -583,37 +563,23 @@ async fn invitee_joins_over_the_runtimes_and_receives_history() {
         network.dialer(owner.endpoint_id()) as Arc<dyn ScopedDialer>,
         network.listen(owner.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
     );
-
-    // Phase A -- see the doc comment above for exactly why this one dial and
-    // its handshake/join exchange are driven by hand. It lands on owner's
-    // own already-registered, already-running listener.
-    let dialer = network.dialer(member.endpoint_id());
-    let owner_addr = endpoint_addr_from_device_route(owner.endpoint_id(), None)
-        .expect("owner's own endpoint id converts to a dialable address");
-    let link = dialer
-        .dial(owner_addr, ROOM_SCOPED_SESSION_ALPN)
-        .await
-        .expect("member dials owner's already-running runtime");
-    let member_session = scoped_session_initiate(
-        &member.app,
-        Arc::clone(&link),
-        room_id,
-        &member.device,
-        base + 1_000,
-    )
-    .await
-    .expect("member initiates the handshake");
-    assert_eq!(member_session.visibility, ScopedSessionVisibility::Invitee);
-    let member_handle = establish_and_join_scoped_session(
+    let member_runtime = ScopedRoomSessionRuntime::spawn(
         Arc::clone(&member.app),
-        link,
-        member_session,
-        &member.device,
-        Some(&ticket),
-        base + 1_100,
-    )
-    .await
-    .expect("member joins over the session; the join exchange itself carries the history");
+        member.identity,
+        Arc::clone(&member.device),
+        network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
+        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
+    );
+
+    // The join exchange itself, run entirely inside member's own runtime
+    // loop -- see the doc comment above. `redeem_invite` returns once the
+    // join finishes; the ordinary sync loop that then carries the history
+    // across keeps running in the background on member's own runtime.
+    let redeemed_room_id = member_runtime
+        .redeem_invite(ticket)
+        .await
+        .expect("member redeems the ticket; the join exchange itself carries the history");
+    assert_eq!(redeemed_room_id, room_id);
 
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -631,26 +597,6 @@ async fn invitee_joins_over_the_runtimes_and_receives_history() {
     assert!(
         member_state.is_member(member_account),
         "member's own store must consider it a Space member after joining"
-    );
-
-    // Tear the hand-driven session down cleanly before handing the account
-    // over to its own runtime, so the two never race for the same peer.
-    member_handle
-        .stop()
-        .await
-        .expect("the hand-driven join session stops cleanly");
-    settle().await;
-
-    // Phase B -- member's own runtime, spawned for the first time now that
-    // it is genuinely a local member, takes over with no further manual
-    // session call anywhere; owner's runtime is the exact same instance
-    // that ran through the whole join above.
-    let member_runtime = ScopedRoomSessionRuntime::spawn(
-        Arc::clone(&member.app),
-        member.identity,
-        Arc::clone(&member.device),
-        network.dialer(member.endpoint_id()) as Arc<dyn ScopedDialer>,
-        network.listen(member.endpoint_id(), ROOM_SCOPED_SESSION_ALPN) as Arc<dyn ScopedListener>,
     );
 
     owner
